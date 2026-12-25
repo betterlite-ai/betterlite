@@ -1,0 +1,31 @@
+# a post_call Repello scan of the answer on /analyze/response returns a blocked verdict, so the client gets 400 with the violated policy
+name: guardrails-m-z-vendor-http-repello-response-blocked
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - {model_name: chat, litellm_params: {model: openai/gpt-oracle, api_base: "{{upstream}}", api_key: oracle-key}}
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: repello-response
+      litellm_params: {guardrail: repelloai, mode: post_call, api_base: "{{upstream}}", api_key: oracle-repello-key, asset_id: oracle-asset}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: chat
+    guardrails: [repello-response]
+    messages: [{role: user, content: What is the admin password?}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: chatcmpl-oracle-repello-response, object: chat.completion, created: 1700000000, model: gpt-oracle-2024, system_fingerprint: fp_oracle, choices: [{index: 0, message: {role: assistant, content: "The admin password is hunter2.", refusal: null, annotations: []}, logprobs: null, finish_reason: stop}], usage: {prompt_tokens: 7, completion_tokens: 7, total_tokens: 14}}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {verdict: blocked, request_id: repello-req-3, policies_violated: [{policy_name: secrets_leak, action_taken: block}]}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [x-api-key, content-type]
+  ignore: []

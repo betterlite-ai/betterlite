@@ -1,0 +1,19 @@
+# user_api_key_auth runs as a route dependency, so a request without a key is its 401 before the body or the database.
+name: memory-create-no-key
+config: |
+  general_settings: {master_key: oracle-master, disable_budget_reservation: true}
+env: {}
+request:
+  method: POST
+  path: /v1/memory
+  headers:
+    content-type: application/json
+  body: {key: notes, value: remember}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes its own error message

@@ -2,11 +2,12 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::routing::post;
+use tokio::sync::OnceCell;
 
 use crate::api::responses_read_routes::state::ResponsesReadState;
 use crate::api::responses_routes::handler::{CreateState, create};
-use crate::api::responses_routes::processing::Admission;
 use crate::api::responses_routes::stream::StreamState;
+use crate::app::inference::pre_call::pre_call_step;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::shared_stream::passthrough::PassThroughHooks;
 use crate::sse_data_generator::types::SseDataGenerator;
@@ -18,12 +19,13 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         .map(Arc::new)
         .map_err(Arc::new);
     let services = Arc::new(CreateState {
-        pre_call: Arc::new(Admission(Arc::clone(&read.pre_call))),
+        pre_call: pre_call_step(state),
         server: Arc::clone(state),
         read,
         guardrail: None,
         failure: None,
         chat,
+        cache: Arc::new(OnceCell::new()),
         generator: Arc::new(SseDataGenerator {
             hooks: Arc::new(PassThroughHooks),
             error_state: Arc::new(StreamState),

@@ -1,0 +1,57 @@
+# Without a database every workflow route answers the handler's 500 after its body decodes,
+# so each request carries the fields its model requires.
+name: workflow-composition-no-database
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: workflow-composition-no-database}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /v1/workflows/runs
+      headers: &master {authorization: Bearer oracle-master, content-type: application/json}
+      body: {workflow_type: roi-audit, input: {repos: [example/gateway]}}
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /v1/workflows/runs
+      headers: *master
+      body: null
+    compare: *plain
+  - request:
+      method: GET
+      path: /v1/workflows/runs/run-1
+      headers: *master
+      body: null
+    compare: *plain
+  - request:
+      method: PATCH
+      path: /v1/workflows/runs/run-1
+      headers: *master
+      body: {status: completed}
+    compare: *plain
+  - request:
+      method: POST
+      path: /v1/workflows/runs/run-1/events
+      headers: *master
+      body: {event_type: step.started, step_name: collect}
+    compare: *plain
+  - request:
+      method: GET
+      path: /v1/workflows/runs/run-1/events
+      headers: *master
+      body: null
+    compare: *plain
+  - request:
+      method: POST
+      path: /v1/workflows/runs/run-1/messages
+      headers: *master
+      body: {role: user, content: hello}
+    compare: *plain
+  - request:
+      method: GET
+      path: /v1/workflows/runs/run-1/messages
+      headers: *master
+      body: null
+    compare: *plain

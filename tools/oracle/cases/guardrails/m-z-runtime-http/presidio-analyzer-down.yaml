@@ -1,0 +1,38 @@
+# with pii_entities_config set, a 500 from the analyzer fails the request closed before any anonymize or model call
+name: guardrails-m-z-runtime-http-presidio-analyzer-down
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: presidio-closed
+      litellm_params:
+        guardrail: presidio
+        mode: pre_call
+        presidio_analyzer_api_base: "{{upstream}}"
+        presidio_anonymizer_api_base: "{{upstream}}"
+        pii_entities_config: {PHONE_NUMBER: MASK}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: chat
+    guardrails: [presidio-closed]
+    messages:
+      - {role: user, content: Call me at 212-555-0147 tomorrow.}
+upstream:
+  - status: 500
+    headers: {content-type: application/json}
+    body: {error: analyzer unavailable}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [content-type]
+  ignore: []

@@ -15,6 +15,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::genai_chat_input::GenAiInputError;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
@@ -42,13 +43,14 @@ use tracing::subscriber::set_default;
 
 use super::GoogleGeneration;
 use super::direct::DirectCall;
-use super::pipeline::{GenerationError, VERSION, logged_model_id};
+use super::pipeline::{VERSION, logged_model_id};
 use crate::api::genai_routes::ports::{
     GenaiRoutesState, TokenCountRequest, TokenCountResponse, TokenCounter, TranslateContents,
 };
 use crate::api::genai_routes::routes;
 use crate::api::llm_api_exception::LlmApiFailure;
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
+use crate::app::inference::json_tail::PipelineError;
 use crate::app::inference::router_calls::router_calls;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::failure_hook::ports::RequestStatus;
@@ -69,6 +71,7 @@ use crate::proxy_logging::testing::{RecordingProxyHooks, RecordingStatusWriter};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
+use crate::utility_routes::UtilityRouteError;
 
 const CONFIG: &str = include_str!("fixtures/config.yaml");
 const GEMINI_ANSWER: &str = include_str!("../google_sdk_call/fixtures/gemini_answer.json");
@@ -233,7 +236,7 @@ impl TranslateContents for NoTranslation {
         &self,
         _model: &str,
         _contents: &Json,
-    ) -> Result<Vec<ChatMessage>, Box<ProxyException>> {
+    ) -> Result<Vec<ChatMessage>, GenAiInputError> {
         Ok(Vec::new())
     }
 }
@@ -246,7 +249,7 @@ impl TokenCounter for NoCounter {
         &self,
         _request: &TokenCountRequest,
         _call_endpoint: bool,
-    ) -> Result<Option<TokenCountResponse>, Box<ProxyException>> {
+    ) -> Result<Option<TokenCountResponse>, UtilityRouteError> {
         Ok(None)
     }
 }
@@ -945,7 +948,7 @@ fn the_failure_model_id_reads_the_logging_object(
 #[test]
 fn a_pipeline_error_is_a_plain_failure_with_no_status() {
     let unreadable = serde_json::from_str::<JsonMap>("[").unwrap_err();
-    let failure = LlmApiFailure::from(GenerationError::from(unreadable));
+    let failure = LlmApiFailure::from(PipelineError::from(unreadable));
     let LlmApiFailure::Other(plain) = failure else {
         panic!("a pipeline error is no plain failure");
     };

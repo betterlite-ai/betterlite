@@ -23,11 +23,11 @@ use crate::route_read_through::{ModelNotFoundCause as _, ModelReadThrough};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Flag(pub bool);
 
-fn text(value: &str) -> JsonValue {
+pub(super) fn text(value: &str) -> JsonValue {
     JsonValue::String(value.to_owned())
 }
 
-fn object(entries: &[(&str, JsonValue)]) -> JsonMap {
+pub(super) fn object(entries: &[(&str, JsonValue)]) -> JsonMap {
     entries
         .iter()
         .map(|(key, value)| ((*key).to_owned(), value.clone()))
@@ -35,7 +35,7 @@ fn object(entries: &[(&str, JsonValue)]) -> JsonMap {
 }
 
 #[derive(Default)]
-struct FakeDispatch {
+pub(super) struct FakeDispatch {
     calls: Mutex<Vec<JsonMap>>,
 }
 
@@ -259,6 +259,9 @@ fn input(model: Option<&str>, has_model: bool) -> MessagesRouteInput {
         has_api_key_or_base: RouteFlag(false),
         has_user_config: RouteFlag(false),
         has_override: RouteFlag(false),
+        skips_model_routing: RouteFlag(false),
+        direct_without_model: RouteFlag(false),
+        model_optional: RouteFlag(false),
         user_model: None,
     }
 }
@@ -959,6 +962,8 @@ fn the_step_errors_answer_their_status_and_detail() {
     );
 }
 
+mod agents;
 mod edges;
 mod overrides;
+mod route_lists;
 mod standalone;

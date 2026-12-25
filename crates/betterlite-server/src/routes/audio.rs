@@ -14,7 +14,7 @@ use crate::state::ServerState;
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     router(AudioState {
         config: Arc::new(state.config.clone()),
-        user_model: None,
+        user_model: state.shared.cli.user_model.clone(),
         calls: Arc::new(ProductionCalls {
             executor: Arc::clone(state),
             vertex_mint: vertex_credential_cache(state),

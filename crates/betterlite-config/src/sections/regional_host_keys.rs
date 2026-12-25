@@ -31,8 +31,6 @@ struct RawSettings {
 // The provider variables each arm falls back to; an empty one counts as unset
 #[derive(Debug, Clone, Default)]
 pub struct Environment {
-    pub gigachat_api_key: Option<SecretString>,
-    pub gigachat_credentials: Option<SecretString>,
     pub nlp_cloud_api_key: Option<SecretString>,
     pub nlp_cloud_api_base: Option<String>,
     pub minimax_api_key: Option<SecretString>,
@@ -114,8 +112,6 @@ where
 {
     let read = |name: &str| lookup.lookup(name).filter(|value| !value.is_empty());
     Environment {
-        gigachat_api_key: read("GIGACHAT_API_KEY").map(SecretString::from),
-        gigachat_credentials: read("GIGACHAT_CREDENTIALS").map(SecretString::from),
         nlp_cloud_api_key: read("NLP_CLOUD_API_KEY").map(SecretString::from),
         nlp_cloud_api_base: read("NLP_CLOUD_API_BASE"),
         minimax_api_key: read("MINIMAX_API_KEY").map(SecretString::from),

@@ -159,7 +159,7 @@ fn reported(
         Ok(()) => fields.headers = Some(headers(stream, trail)?),
         Err(RetryError::Provider(error)) => {
             fields.outcome = wire::Outcome::Failed;
-            fields.error = Some(failure(&error));
+            fields.error = Some(failure(&error.error));
         }
         Err(RetryError::Timeout(TimeoutError::Cancelled)) => {
             fields.outcome = wire::Outcome::Cancelled;

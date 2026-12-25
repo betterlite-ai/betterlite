@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+mod budget_stage;
+mod health_filter;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -236,6 +239,7 @@ fn request(facts: &RequestFacts) -> RouteRequest<'_> {
         affinity_pinned: false,
         excluded_deployment_ids: &[],
         retry_skipped_deployment_ids: &[],
+        scoped_weights: None,
     }
 }
 
@@ -441,8 +445,8 @@ async fn selected_from(
 
 fn cooldown_runtime(source: &str, install: bool) -> (Runtime, Arc<RouterHandle>, RouterServices) {
     let loaded = config(source);
-    let runtime = Runtime::new(&loaded).unwrap();
     let handle = Arc::new(RouterHandle::new(None));
+    let runtime = Runtime::new(&loaded, Arc::clone(&handle)).unwrap();
     if install {
         assert!(
             handle
@@ -452,7 +456,8 @@ fn cooldown_runtime(source: &str, install: bool) -> (Runtime, Arc<RouterHandle>,
     }
     let services = RouterServices::from_config(&loaded, prompt_inputs())
         .unwrap()
-        .with_cooldowns(Arc::clone(&runtime.cooldowns), Arc::clone(&handle));
+        .with_cooldowns(Arc::clone(&runtime.cooldowns), Arc::clone(&handle))
+        .with_health(Arc::clone(&runtime.health), &loaded);
     (runtime, handle, services)
 }
 
@@ -511,8 +516,8 @@ async fn a_cooldown_written_by_the_runtime_reaches_the_shared_store() {
     let mut loaded = config(COOLDOWN_CONFIG);
     loaded.sections.routing_state_store.redis_host = Some("127.0.0.1".to_owned());
     loaded.sections.routing_state_store.redis_port = Some(i64::from(redis.port()));
-    let runtime = Runtime::new(&loaded).unwrap();
     let handle = Arc::new(RouterHandle::new(None));
+    let runtime = Runtime::new(&loaded, Arc::clone(&handle)).unwrap();
     assert!(
         handle
             .install_from_config(&loaded, false, RouterConstruction::default())
@@ -520,7 +525,7 @@ async fn a_cooldown_written_by_the_runtime_reaches_the_shared_store() {
     );
     assert!(cool_rate_limited(&runtime, &handle).await);
     assert_eq!(runtime.counters.failures_for_minute("dep-1"), 1);
-    let replica = Runtime::new(&loaded).unwrap();
+    let replica = Runtime::new(&loaded, Arc::clone(&handle)).unwrap();
     let mut batch = RoutingReadBatch::default();
     let mut request = RequestReads::default();
     let cooling = replica

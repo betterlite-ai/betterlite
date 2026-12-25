@@ -18,9 +18,6 @@ deviations:
   - what: When the framework redaction applies and the redacted map cannot be read back as a StandardLoggingPayload, the event is dropped with a warning. LiteLLM redacts the Python dict in place and always appends the row.
     why: betterlite redacts through its typed payload, and a map whose required field was excluded by standard_logging_payload_excluded_fields no longer parses; logging it unredacted would leak the content the exclusion was meant to hide, so the row is dropped and the drop is logged.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/zerobus/logger.py#L189-L197
-  - what: A configured secret resolves from the environment only, through the injected secret source. LiteLLM's get_secret_str also consults the configured secret manager.
-    why: The general get_secret_str dispatcher belongs to B189; until it lands this adapter consumes the environment-backed secret source the catalog injects.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/zerobus/logger.py#L25-L32
   - what: The server endpoint is parsed as an absolute URL and its workspace label must be ASCII digits. LiteLLM reads the hostname with urlsplit, which accepts a bare authority such as //123.example.com, and Python's isdigit also accepts non-ASCII digits.
     why: betterlite parses the endpoint with the url crate, and a Databricks workspace id is an ASCII number, so an endpoint that is not an https URL is a configuration error instead of a host that happens to parse in Python.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/zerobus/logger.py#L55-L64

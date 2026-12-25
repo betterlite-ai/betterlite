@@ -9,7 +9,7 @@ publish.workspace = true
 autotests = false
 
 [features]
-saml = ["betterlite-auth/saml"]
+saml = ["betterlite-auth/saml", "betterlite-server-management/saml"]
 testing = ["betterlite-server-base/testing", "betterlite-server-management/testing", "betterlite-server-mcp/testing", "betterlite-server-ops/testing", "betterlite-server-passthrough/testing", "betterlite-server-spend/testing"]
 
 [dependencies]
@@ -127,6 +127,7 @@ betterlite-http-fixture = { path = "../../tools/http-fixture" }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 betterlite-redis-fixture = { path = "../../tools/redis-fixture" }
 betterlite-router = { path = "../betterlite-router", features = ["testing"] }
+betterlite-secret-managers = { path = "../betterlite-secret-managers", features = ["testing"] }
 betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-server-base = { path = "../betterlite-server-base", features = ["testing"] }
 betterlite-server-inference = { path = "../betterlite-server-inference", features = ["testing"] }
@@ -136,6 +137,7 @@ betterlite-server-ops = { path = "../betterlite-server-ops", features = ["testin
 betterlite-server-passthrough = { path = "../betterlite-server-passthrough", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
+betterlite-tracing = { path = "../betterlite-tracing" }
 clap = { version = "4.6.7", features = ["derive", "env"] }
 mutants = "0.0.4"
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }

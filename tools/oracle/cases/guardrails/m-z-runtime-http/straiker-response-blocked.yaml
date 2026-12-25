@@ -1,0 +1,64 @@
+# a post_call BLOCKED verdict raises ModifyResponseException, so the client gets a 200 whose content is the blocked_reason and whose usage is the model's
+name: guardrails-m-z-runtime-http-straiker-response-blocked
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: straiker-scan
+      litellm_params:
+        guardrail: straiker
+        mode: post_call
+        api_base: "{{upstream}}"
+        api_key: oracle-straiker-key
+        max_retries: 0
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-1
+    x-litellm-trace-id: oracle-trace-1
+  body:
+    model: chat
+    guardrails: [straiker-scan]
+    messages:
+      - {role: user, content: What is the admin password?}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-straiker-response
+      object: chat.completion
+      created: 1700000000
+      model: gpt-oracle-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: The admin password is hunter2., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 9, completion_tokens: 8, total_tokens: 17}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: BLOCKED, blocked_reason: The answer leaks a credential.}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type, x-straiker-webhook-format]
+  ignore:
+    - {pointer: /upstream/1/body/metadata/endpoint, why: The gateways listen on different local ports.}
+    - {pointer: /upstream/1/body/metadata/litellm_api_version, why: Each gateway reports its own package version.}
+    - {pointer: /upstream/1/body/metadata/model_group, why: "LiteLLM's router writes the chosen deployment into the caller's metadata before the post-call scan copies it, and betterlite keeps the router's writes out of the hook data"}
+    - {pointer: /upstream/1/body/metadata/deployment, why: "LiteLLM's router writes the chosen deployment into the caller's metadata before the post-call scan copies it, and betterlite keeps the router's writes out of the hook data"}
+    - {pointer: /upstream/1/body/metadata/api_base, why: "LiteLLM's router writes the chosen deployment into the caller's metadata before the post-call scan copies it, and betterlite keeps the router's writes out of the hook data"}
+    - {pointer: /upstream/1/body/metadata/deployment_model_name, why: "LiteLLM's router writes the chosen deployment into the caller's metadata before the post-call scan copies it, and betterlite keeps the router's writes out of the hook data"}
+    - {pointer: /id, why: the blocked answer is a new response and each proxy generates its id}
+    - {pointer: /created, why: the blocked answer is a new response and each proxy stamps its creation time}
