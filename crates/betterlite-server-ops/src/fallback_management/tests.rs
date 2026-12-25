@@ -28,11 +28,13 @@ async fn fallback_management_follows_a_swapped_cost_map() {
     ]);
     let settings = SettingsStore::from(Section::RouterSettings);
     let service = Service::new(&config, settings, None, Some(models), Arc::clone(&store));
-    assert!(
-        service
-            .get("swapped-fallback-model", Kind::General)
-            .await
-            .is_err()
+    let missing = service
+        .get("swapped-fallback-model", Kind::General)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        missing.to_string(),
+        "No general fallbacks configured for model 'swapped-fallback-model'"
     );
     let swapped =
         r#"{"swapped-fallback-model": {"litellm_provider": "anthropic", "mode": "chat"}}"#;
