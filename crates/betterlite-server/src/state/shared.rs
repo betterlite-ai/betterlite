@@ -160,7 +160,7 @@ pub struct Shared {
     // the one vector store and index registry config boot and the database loaders fill
     pub vector_stores: Arc<VectorStores>,
     pub budget: Arc<BudgetServices>,
-    // the receiver the lifespan's tracing step started, None while no trace store runs
+    // the trace receiver the routes read, None while no trace store runs
     pub trace_receiver: Option<Arc<dyn TraceRuntime>>,
     pub pass_through_logging: OnceLock<Arc<PassThroughRuntime>>,
     pub mcp_area: OnceLock<Arc<McpState>>,

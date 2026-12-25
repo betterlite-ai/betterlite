@@ -139,7 +139,6 @@ impl StartupOutputs {
             shutdown: values.shutdown,
             environment: Arc::default(),
             tool_calls: values.services.tool_calls,
-            trace_receiver: None,
         })
     }
 }

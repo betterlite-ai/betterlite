@@ -125,7 +125,7 @@ struct Reply {
     body: Vec<u8>,
 }
 
-// the whole proxy router over a Shared that carries the receiver, as the lifespan hands it over
+// the whole proxy router over a Shared that carries the given receiver
 fn application(source: &str, receiver: Option<Arc<dyn TraceRuntime>>) -> Router {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),

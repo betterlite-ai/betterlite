@@ -145,8 +145,6 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         in_flight: shared.in_flight,
         spend_producer: Arc::new(OnceLock::new()),
         spend_runtime: Arc::new(OnceLock::new()),
-        // the tracing step hands no receiver back yet, so the trace routes answer 501
-        trace_receiver: None,
         stop: booted.stop,
     }
 }
