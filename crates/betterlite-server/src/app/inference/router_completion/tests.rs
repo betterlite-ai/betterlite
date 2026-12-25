@@ -3,7 +3,7 @@
 mod applied_checks;
 mod budget_selection;
 mod compaction;
-mod cooldown_selection;
+pub(crate) mod cooldown_selection;
 mod runtime_settings;
 
 use std::collections::BTreeMap;

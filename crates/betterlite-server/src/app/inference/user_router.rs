@@ -13,14 +13,22 @@ use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_core::api::user_router_ports::UserConfigRefusal;
 use betterlite_models::decisions::Json;
+use betterlite_openai::chat::execution::ChatExecutor;
 use indexmap::IndexMap;
+use rand::SeedableRng as _;
+use rand::rngs::{StdRng, SysRng};
 use serde::Serialize;
 use tokio::task::JoinSet;
 
 use self::error::UserRouterError;
 use self::keys::{REDIS_ARGUMENTS, ROUTER_ARGUMENTS};
+use crate::app::inference::router_calls::{RouterCalls, calls_over};
+use crate::app::inference::router_completion::{RouterSeam, assemble_completion};
 use crate::health_access_and_connections::credential_scope::reject_os_environ_references;
 use crate::proxy_router::handle::RouterHandle;
+use crate::routes::chat::streaming::ChatCalls;
+use crate::routing::io_token_limits::Runtime as RoutingRuntime;
+use crate::server::chat_setup::chat_executor;
 use crate::state::ServerState;
 
 // the proxy whose process-wide parts a user router shares; nothing a build makes is stored back into it
@@ -28,9 +36,10 @@ pub struct UserRouterSource {
     pub state: Arc<ServerState>,
 }
 
-// the per-request Router, which drops with the caller's last handle as user_router.discard() ends it
+// the per-request Router and its calls, which drop with the caller's last handle as user_router.discard() ends them
 pub struct UserRouter {
     pub router: Arc<RouterHandle>,
+    pub calls: Arc<RouterCalls>,
 }
 
 // the kept arguments as one config document: model_list where config.yaml has it, the rest as its router_settings
@@ -41,9 +50,11 @@ struct UserDocument {
     router_settings: IndexMap<String, Json>,
 }
 
+// the user's Config with the deployments chat_executor resolved from it, the startup step the proxy's come from
 struct LoadedConfig {
     config: Config,
     cache_responses: bool,
+    executor: ChatExecutor,
 }
 
 impl UserRouterSource {
@@ -51,30 +62,69 @@ impl UserRouterSource {
     pub async fn build(&self, user_config: Json) -> Result<UserRouter, UserConfigRefusal> {
         let environment = self.state.shared.environment.clone();
         let mut blocking = JoinSet::new();
-        // ConfigLoader joins its own load thread
-        blocking.spawn_blocking(move || load(environment, user_config));
+        // ConfigLoader joins its own load thread and chat_executor reads certificate files
+        blocking.spawn_blocking(move || prepare(&environment, user_config));
         let answer = blocking
             .join_next()
             .await
             .ok_or(UserRouterError::Unanswered)?;
-        let loaded = answer.map_err(UserRouterError::Join)??;
-        let shared = &self.state.shared;
-        // cache_responses only switches on a response cache the proxy already holds, never installs one
-        let cache_enabled = loaded.cache_responses && shared.response_cache.get().is_some();
-        let construction = RouterConstruction::read(&shared.secrets, &shared.environment);
-        let router = Arc::new(RouterHandle::default());
-        router
-            .install_from_config(&loaded.config, cache_enabled, construction)
-            .map_err(UserRouterError::Router)?;
-        Ok(UserRouter { router })
+        let loaded = answer.map_err(|source| UserRouterError::Join(Box::new(source)))??;
+        assemble(&self.state, loaded).map_err(UserConfigRefusal::from)
     }
+}
+
+// the router, ChatCalls and routing Runtime of the user's own Config, so no counter, cooldown or client is the proxy's
+fn assemble(state: &Arc<ServerState>, loaded: LoadedConfig) -> Result<UserRouter, UserRouterError> {
+    let shared = &state.shared;
+    // cache_responses only switches on a response cache the proxy already holds, never installs one
+    let cache_enabled = loaded.cache_responses && shared.response_cache.get().is_some();
+    let construction = RouterConstruction::read(&shared.secrets, &shared.environment);
+    let router = Arc::new(RouterHandle::default());
+    router
+        .install_from_config(&loaded.config, cache_enabled, construction)
+        .map_err(|source| UserRouterError::Router(Box::new(source)))?;
+    let chat_calls = ChatCalls::new(&loaded.config, Arc::new(loaded.executor), state)
+        .map_err(|source| UserRouterError::ChatCalls(Box::new(source)))?;
+    // load refused every Redis argument, so its stores are local, and nothing calls its start
+    let runtime = RoutingRuntime::new(&loaded.config, Arc::clone(&router))
+        .map_err(|source| UserRouterError::Runtime(Box::new(source)))?;
+    let seam = RouterSeam {
+        router: Arc::clone(&router),
+        config: &loaded.config,
+        runtime: Some(&runtime),
+        calls: Arc::new(chat_calls),
+        budgets: None,
+    };
+    let completion = assemble_completion(state, &seam)
+        .map_err(|source| UserRouterError::Completion(Box::new(source)))?;
+    let calls = calls_over(state, &seam, completion)
+        .map_err(|source| UserRouterError::Calls(Box::new(source)))?;
+    Ok(UserRouter {
+        router,
+        calls: Arc::new(calls),
+    })
+}
+
+fn prepare(
+    environment: &BTreeMap<String, String>,
+    user_config: Json,
+) -> Result<LoadedConfig, UserRouterError> {
+    let (config, cache_responses) = load(environment, user_config)?;
+    let random = StdRng::try_from_rng(&mut SysRng)?;
+    let executor = chat_executor(&config, environment, random)
+        .map_err(|source| UserRouterError::Executor(Box::new(source)))?;
+    Ok(LoadedConfig {
+        config,
+        cache_responses,
+        executor,
+    })
 }
 
 // get_valid_args' filter, then the refusals a request-supplied Router argument earns before anything reads it
 fn load(
-    environment: BTreeMap<String, String>,
+    environment: &BTreeMap<String, String>,
     user_config: Json,
-) -> Result<LoadedConfig, UserRouterError> {
+) -> Result<(Config, bool), UserRouterError> {
     let Json::Object(fields) = user_config else {
         return Err(UserRouterError::NotObject);
     };
@@ -101,12 +151,12 @@ fn load(
     };
     let source = serde_json::to_string(&document).map_err(UserRouterError::Encode)?;
     let loader = ConfigLoader {
-        lookup: environment,
+        lookup: environment.clone(),
     };
-    Ok(LoadedConfig {
-        config: loader.load(&source)?,
-        cache_responses,
-    })
+    let config = loader
+        .load(&source)
+        .map_err(|error| UserRouterError::Load(Box::new(error)))?;
+    Ok((config, cache_responses))
 }
 
 // absent or null is Router.__init__'s False; any other type names the field, as docs/compatibility.md says

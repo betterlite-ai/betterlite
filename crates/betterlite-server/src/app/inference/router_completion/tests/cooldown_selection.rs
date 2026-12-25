@@ -60,7 +60,7 @@ fn unreachable_groups(id_suffix: &str, second_weight: &str) -> Arc<ServerState> 
     cooldown_state(&source)
 }
 
-async fn cool(state: &Arc<ServerState>, deployment_id: &str, seconds: f64) {
+pub(crate) async fn cool(state: &Arc<ServerState>, deployment_id: &str, seconds: f64) {
     let runtime = state.token_limits.as_ref().unwrap();
     let failure = FailureFacts {
         class: FailureClass::RateLimit,

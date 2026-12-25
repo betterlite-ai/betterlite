@@ -1,31 +1,77 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
-use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_core::api::user_router_ports::UserConfigRefusal;
+use betterlite_core::routes::CallType;
+use betterlite_http_fixture::error::FixtureError;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_completion::types::AsyncAnswer;
+use betterlite_sdk::router_generic::ANTHROPIC_MESSAGES;
+use betterlite_sdk::router_passthrough::ALLM_PASSTHROUGH_ROUTE;
 use rstest::rstest;
 
 use super::{UserRouter, UserRouterSource};
-use crate::routes::tests::state_for;
+use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::router_completion::tests::cooldown_selection::cool;
+use crate::app::inference::router_completion::tests::state_from;
 
-const PROXY_CONFIG: &str = "model_list:\n  - model_name: proxy-model\n    model_info:\n      id: proxy-one\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: http://127.0.0.1:1/v1\n      api_key: proxy-key\n";
-const USER_ROW: &str = r#"{"model_name":"user-model","model_info":{"id":"user-one"},"litellm_params":{"model":"openai/gpt-4o-mini","api_base":"http://127.0.0.1:1/v1","api_key":"user-key"}}"#;
+const ANSWER: &str = r#"{"id":"answer","model":"gpt-4o","object":"chat.completion","created":1,"choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}]}"#;
+const UNREACHABLE: &str = "127.0.0.1:1";
+
+fn proxy_config(address: &str) -> String {
+    format!(
+        "model_list:\n  - model_name: proxy-model\n    model_info:\n      id: proxy-one\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://{address}/v1\n      api_key: proxy-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n"
+    )
+}
+
+// a proxy whose config.yaml router is installed, as startup leaves it
+fn source_at(address: &str) -> UserRouterSource {
+    let environment = BTreeMap::from([
+        (String::from("INITIAL_RETRY_DELAY"), String::from("0")),
+        (String::from("MAX_RETRY_DELAY"), String::from("0")),
+        (String::from("JITTER"), String::from("0")),
+    ]);
+    let state = state_from(&proxy_config(address), &environment);
+    let construction = RouterConstruction::default();
+    let installed = state
+        .shared
+        .router
+        .install_from_config(&state.config, false, construction);
+    assert!(installed.unwrap());
+    UserRouterSource { state }
+}
 
 fn source() -> UserRouterSource {
-    let loader = ConfigLoader {
-        lookup: BTreeMap::new(),
-    };
-    UserRouterSource {
-        state: state_for(&loader.load(PROXY_CONFIG).unwrap()),
-    }
+    source_at(UNREACHABLE)
+}
+
+fn user_row(address: &str, id: &str) -> String {
+    format!(
+        r#"{{"model_name":"user-model","model_info":{{"id":"{id}"}},"litellm_params":{{"model":"openai/gpt-4o","api_base":"http://{address}/v1","api_key":"user-key"}}}}"#
+    )
 }
 
 fn user_config(text: &str) -> Json {
     serde_json::from_str::<Json>(text).unwrap()
+}
+
+fn chat_request(model: &str) -> RequestMap {
+    let text = format!(r#"{{"model":"{model}","messages":[{{"role":"user","content":"hi"}}]}}"#);
+    serde_json::from_str(&text).unwrap()
+}
+
+fn answering() -> Serving {
+    let headers = [("content-type", "application/json")];
+    serve(reply("200 OK", &headers, ANSWER), Duration::ZERO).unwrap()
 }
 
 fn model_names(built: &UserRouter) -> Vec<String> {
@@ -37,10 +83,78 @@ fn model_names(built: &UserRouter) -> Vec<String> {
     catalog.model_names.iter().cloned().collect()
 }
 
+// the one chat request the fixture took, with its header names lowercased for the bearer check
+fn sent_head(upstream: Serving) -> String {
+    let taken = upstream.finish().unwrap();
+    assert_eq!(taken.line, "POST /v1/chat/completions HTTP/1.1");
+    taken.head.to_lowercase()
+}
+
+#[tokio::test]
+async fn a_user_row_is_called_with_its_own_key() {
+    let upstream = answering();
+    let address = upstream.address.to_string();
+    let users = source_at(UNREACHABLE);
+    let config = format!(r#"{{"model_list":[{}]}}"#, user_row(&address, "user-one"));
+    let built = users.build(user_config(&config)).await.unwrap();
+    let completion = &built.calls.completion;
+    completion
+        .acompletion(chat_request("user-model"), None, None)
+        .await
+        .unwrap();
+    assert!(sent_head(upstream).contains("authorization: bearer user-key"));
+}
+
+#[tokio::test]
+async fn a_mock_response_row_answers_without_an_upstream_request() {
+    let upstream = answering();
+    let config = format!(
+        r#"{{"model_list":[{{"model_name":"mocked","model_info":{{"id":"mocked-one"}},"litellm_params":{{"model":"openai/gpt-4o","api_base":"http://{}/v1","api_key":"user-key","mock_response":"from the row"}}}}]}}"#,
+        upstream.address
+    );
+    let built = source().build(user_config(&config)).await.unwrap();
+    let answer = built
+        .calls
+        .completion
+        .acompletion(chat_request("mocked"), None, None)
+        .await
+        .unwrap();
+    let AsyncAnswer::Response(body) = answer else {
+        panic!("the mock answered a stream");
+    };
+    assert!(
+        serde_json::to_string(&body)
+            .unwrap()
+            .contains("from the row")
+    );
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn a_model_only_config_yaml_lists_has_no_deployment() {
+    let upstream = answering();
+    let users = source_at(&upstream.address.to_string());
+    let config = format!(
+        r#"{{"model_list":[{}]}}"#,
+        user_row(UNREACHABLE, "user-one")
+    );
+    let built = users.build(user_config(&config)).await.unwrap();
+    let completion = &built.calls.completion;
+    let answer = completion
+        .acompletion(chat_request("proxy-model"), None, None)
+        .await;
+    let Err(_refused) = answer else {
+        panic!("the user router answered a proxy model");
+    };
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+}
+
 #[tokio::test]
 async fn a_key_outside_the_router_arguments_is_dropped() {
-    let config =
-        format!(r#"{{"model_list":[{USER_ROW}],"not_a_router_argument":{{"nested":true}}}}"#);
+    let config = format!(
+        r#"{{"model_list":[{}],"not_a_router_argument":{{"nested":true}}}}"#,
+        user_row(UNREACHABLE, "user-one")
+    );
     let built = source().build(user_config(&config)).await.unwrap();
     assert_eq!(model_names(&built), vec!["user-model".to_owned()]);
 }
@@ -49,6 +163,51 @@ async fn a_key_outside_the_router_arguments_is_dropped() {
 async fn a_router_without_model_list_holds_no_deployment() {
     let built = source().build(user_config("{}")).await.unwrap();
     assert!(model_names(&built).is_empty());
+}
+
+#[tokio::test]
+async fn the_user_router_keeps_its_own_cooldowns() {
+    let upstream = answering();
+    let address = upstream.address.to_string();
+    let users = source_at(UNREACHABLE);
+    // the proxy cools its row; the user's row of the same id must still be picked and called
+    cool(&users.state, "proxy-one", 30.0_f64).await;
+    let config = format!(r#"{{"model_list":[{}]}}"#, user_row(&address, "proxy-one"));
+    let built = users.build(user_config(&config)).await.unwrap();
+    let completion = &built.calls.completion;
+    completion
+        .acompletion(chat_request("user-model"), None, None)
+        .await
+        .unwrap();
+    assert!(sent_head(upstream).contains("authorization: bearer user-key"));
+}
+
+#[rstest]
+#[case::decisions(<&str>::from(CallType::Adecisions))]
+#[case::systemone(<&str>::from(CallType::Asystemone))]
+#[case::passthrough(ALLM_PASSTHROUGH_ROUTE)]
+#[case::messages(ANTHROPIC_MESSAGES)]
+#[case::unknown("not_a_call_type")]
+#[tokio::test]
+async fn the_user_router_knows_the_proxy_call_types(#[case] call_type: &str) {
+    let users = source();
+    let built = users.build(user_config("{}")).await.unwrap();
+    let proxy = router_calls(&users.state).unwrap();
+    let args: RequestMap = serde_json::from_str(r#"{"model":"absent-model"}"#).unwrap();
+    let user_answer = built
+        .calls
+        .generic
+        .dispatch_generic_call_type(call_type, args.clone())
+        .await;
+    let proxy_answer = proxy
+        .generic
+        .dispatch_generic_call_type(call_type, args)
+        .await;
+    assert_eq!(
+        matches!(user_answer, Err(GenericError::UnknownCallType(_))),
+        matches!(proxy_answer, Err(GenericError::UnknownCallType(_)))
+    );
+    assert!(!Arc::ptr_eq(&built.calls.generic, &proxy.generic));
 }
 
 #[rstest]
@@ -86,15 +245,38 @@ async fn refuse_environment_reference_with_the_health_route_message() {
 
 #[tokio::test]
 async fn refuse_a_null_redis_argument_is_its_default() {
-    let config = format!(r#"{{"model_list":[{USER_ROW}],"redis_host":null,"redis_url":null}}"#);
+    let config = format!(
+        r#"{{"model_list":[{}],"redis_host":null,"redis_url":null}}"#,
+        user_row(UNREACHABLE, "user-one")
+    );
     let built = source().build(user_config(&config)).await.unwrap();
     assert_eq!(model_names(&built), vec!["user-model".to_owned()]);
 }
 
 #[tokio::test]
+async fn refuse_a_config_yaml_id_to_reach_the_proxy_key() {
+    let upstream = answering();
+    let address = upstream.address.to_string();
+    let users = source_at(&address);
+    let config = format!(r#"{{"model_list":[{}]}}"#, user_row(&address, "proxy-one"));
+    let built = users.build(user_config(&config)).await.unwrap();
+    let completion = &built.calls.completion;
+    completion
+        .acompletion(chat_request("user-model"), None, None)
+        .await
+        .unwrap();
+    let head = sent_head(upstream);
+    assert!(head.contains("authorization: bearer user-key"), "{head}");
+    assert!(!head.contains("proxy-key"), "{head}");
+}
+
+#[tokio::test]
 async fn refuse_cache_responses_without_a_proxy_cache_installs_none() {
     let users = source();
-    let config = format!(r#"{{"model_list":[{USER_ROW}],"cache_responses":true}}"#);
+    let config = format!(
+        r#"{{"model_list":[{}],"cache_responses":true}}"#,
+        user_row(UNREACHABLE, "user-one")
+    );
     let built = users.build(user_config(&config)).await.unwrap();
     let router = built.router.get().unwrap();
     assert!(!router.cache_responses.load(Ordering::SeqCst));
