@@ -1,0 +1,45 @@
+# The Azure key lives only in Vault, so the file content call reads AZURE_API_KEY through the manager and the upstream sees it as the api-key header.
+# The CLI's first load runs before LiteLLM's eligibility hook sets premium_user, so --config carries an empty config and CONFIG_FILE_PATH names the Vault config loaded at lifespan after the hook runs.
+name: vault-held-azure-files-key
+native_feature_eligibility: true
+config: |
+  model_list: []
+  general_settings: {}
+files:
+  vault-config.yaml: |
+    model_list: []
+    general_settings:
+      master_key: oracle-vault-held-azure-files-key
+      key_management_system: hashicorp_vault
+      key_management_settings:
+        hosted_keys:
+          - AZURE_API_KEY
+    # The LiteLLM CLI overwrites AZURE_API_VERSION after loading YAML.
+    litellm_settings:
+      api_version: "2024-02-01"
+    environment_variables:
+      AZURE_API_BASE: "{{upstream}}"
+env:
+  CONFIG_FILE_PATH: "{{files}}/vault-config.yaml"
+  HCP_VAULT_ADDR: "{{upstream}}"
+  HCP_VAULT_TOKEN: oracle-vault-token
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      data:
+        data:
+          key: vault-azure-files-key
+  - status: 200
+    headers: {content-type: text/plain}
+    body: vault held content
+request:
+  method: GET
+  path: /azure/v1/files/f1/content
+  headers:
+    authorization: Bearer oracle-vault-held-azure-files-key
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [api-key]
+  ignore: []

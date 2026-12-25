@@ -4,11 +4,13 @@ use std::sync::Arc;
 use betterlite_config::sections::resource_sdk_settings::Settings as ConfiguredSettings;
 use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::SecretString;
 
 use crate::api::file_provider_write::{FileWriteError, LoggerSeed, SuppliedClient};
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 use crate::api::resource_sdk_settings::timeout::FineTuningTimeout;
 use betterlite_http::client_kind::ClientKind;
 
@@ -34,14 +36,23 @@ fn configured() -> ConfiguredSettings {
         openai_api_base: None,
         openai_api_key: Some(SecretString::from("sk-env")),
         openai_organization: Some("org-env".to_owned()),
-        azure_api_base: Some("https://azure.example".to_owned()),
-        azure_api_version: Some("2024-06-01".to_owned()),
+        azure_api_base: None,
+        azure_api_version: None,
         azure_openai_api_key: None,
-        azure_api_key: Some(SecretString::from("az-env")),
+        azure_api_key: None,
         vertexai_project: None,
         vertexai_location: None,
         vertexai_credentials: None,
     }
+}
+
+// the Azure fallbacks come through the call's live secrets, not the section
+fn environment() -> LiveSecrets {
+    environment_only(&[
+        ("AZURE_API_BASE", "https://azure.example"),
+        ("AZURE_API_VERSION", "2024-06-01"),
+        ("AZURE_API_KEY", "az-env"),
+    ])
 }
 
 fn handler() -> SuppliedClient<&'static str> {
@@ -151,10 +162,16 @@ fn write_provider_dispatch(#[case] provider: &str) {
     uploading.params.max_retries = Some(1);
     uploading.params.client = Some(SuppliedClient::Sdk("ignored"));
     let upload_request = Request::Upload(uploading);
-    write_with(&recorder, &configured(), ClientKind::Sync, upload_request)
-        .file()
-        .expect("the case uploads")
-        .unwrap();
+    write_with(
+        &recorder,
+        &configured(),
+        &environment(),
+        ClientKind::Sync,
+        upload_request,
+    )
+    .file()
+    .expect("the case uploads")
+    .unwrap();
     let mut deleting = delete_input(Some(provider));
     deleting.params.max_retries = Some(1);
     deleting.params.client = Some(SuppliedClient::Sdk("ignored"));
@@ -162,6 +179,7 @@ fn write_provider_dispatch(#[case] provider: &str) {
     write_with(
         &recorder,
         &configured(),
+        &environment(),
         ClientKind::Asynchronous,
         delete_request,
     )
@@ -191,6 +209,7 @@ fn azure_upload_receives_version_and_retries() {
     let sent = write_with(
         &recorder,
         &configured(),
+        &environment(),
         ClientKind::Sync,
         Request::Upload(uploading),
     )
@@ -213,6 +232,7 @@ fn azure_delete_forwards_its_client() {
     write_with(
         &recorder,
         &configured(),
+        &environment(),
         ClientKind::Sync,
         Request::Delete(deleting),
     )
@@ -285,14 +305,26 @@ fn provider_failures_pass_through_unchanged() {
         failure: Some(failure.clone()),
     };
     let upload_request = Request::Upload(upload_input(Presence::Value("anthropic")));
-    let uploaded = write_with(&recorder, &configured(), ClientKind::Sync, upload_request)
-        .file()
-        .expect("the case uploads");
+    let uploaded = write_with(
+        &recorder,
+        &configured(),
+        &environment(),
+        ClientKind::Sync,
+        upload_request,
+    )
+    .file()
+    .expect("the case uploads");
     assert!(matches!(&uploaded, Err(FileWriteError::Provider(seen)) if *seen == failure));
     let delete_request = Request::Delete(delete_input(None));
-    let deleted = write_with(&recorder, &configured(), ClientKind::Sync, delete_request)
-        .deleted()
-        .expect("the case deletes");
+    let deleted = write_with(
+        &recorder,
+        &configured(),
+        &environment(),
+        ClientKind::Sync,
+        delete_request,
+    )
+    .deleted()
+    .expect("the case deletes");
     assert!(matches!(&deleted, Err(FileWriteError::Provider(seen)) if *seen == failure));
 }
 

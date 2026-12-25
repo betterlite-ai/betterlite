@@ -31,6 +31,26 @@ pub enum JsonMessagesPolicyError {
     Transform(#[from] TransformError),
 }
 
+// the class and status every config built on these policies answers; the class only names the failure
+impl JsonMessagesPolicyError {
+    #[must_use]
+    pub const fn status_code(&self) -> Option<u16> {
+        match self {
+            Self::BaseRequired | Self::Beta(_) => None,
+            Self::Transform(error) => Some(error.status_code()),
+        }
+    }
+
+    #[must_use]
+    pub const fn class_name(&self) -> &'static str {
+        match self {
+            Self::BaseRequired => "BadRequestError",
+            Self::Beta(_) => "BetaFilterError",
+            Self::Transform(_) => "AnthropicError",
+        }
+    }
+}
+
 // LiteLLM's native classes resolve the key, the base and the beta headers from these call values
 pub struct MessagesCredentials<'call> {
     pub api_base: Option<&'call str>,
@@ -163,11 +183,13 @@ pub fn generic_validate_environment(
     )
 }
 
+// the deployment's model_info.cache_control_ttl keeps the cache hints whole, as OpenAILikeAnthropicMessagesConfig's flag does
 pub async fn generic_transform_request<Capabilities>(
     capabilities: &mut Capabilities,
     model: &str,
     messages: Vec<Json>,
     optional_params: Object,
+    cache_control_ttl: bool,
 ) -> Result<Object, JsonMessagesPolicyError>
 where
     Capabilities: ThinkingCapabilities + Send,
@@ -175,7 +197,7 @@ where
     native_body(
         capabilities,
         native_request(model, messages, optional_params, GENERIC_PROVIDER, false),
-        false,
+        cache_control_ttl,
     )
     .await
 }

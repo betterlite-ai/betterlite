@@ -1,0 +1,17 @@
+# hours=0 answers 400 after the admin check and before the database check.
+name: reload-routes-schedule-zero-hours
+config: |
+  model_list: []
+env: {}
+request:
+  method: POST
+  path: /schedule/model_cost_map_reload?hours=0
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

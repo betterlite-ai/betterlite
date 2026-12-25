@@ -1,7 +1,7 @@
 id: B8272
 milestone: M4 keys, spend and management
 title: Serve model insights and task insights routes
-status: todo
+status: done
 depends_on: [B003, B732, B860, B1734, B8676]
 file: tasks/B8272-model-insights-routes.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/types/model_insights.py"
 parent: B075
 split_from: B075
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4484

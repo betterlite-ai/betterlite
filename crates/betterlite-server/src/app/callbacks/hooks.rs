@@ -10,6 +10,7 @@ use betterlite_config::sections::guardrail_identity::item::{CallbackArgs, Guardr
 use betterlite_config::types::Config;
 use betterlite_guardrails::guardrail_startup::legacy::plan_legacy_callbacks;
 use betterlite_logging::registry::error::RegistryError;
+use futures_util::future::BoxFuture;
 
 use crate::app::callbacks::third_party_legacy::{aporia, lakera};
 use crate::app::callbacks::{azure_content_safety, prompt_injection, third_party_legacy};
@@ -21,8 +22,10 @@ use names::HookName;
 // the args map named after the hook in its path, None when that path has none
 pub type HookArgs<'args> = Option<&'args BTreeMap<String, GuardrailValue>>;
 // None is a name that registers no proxy hook, such as the cache hook the prompt factory serves
+pub type HookBuild = Result<Option<Arc<dyn ProxyCallback>>, HookError>;
+// a build is a future, since the lakera arm awaits its LAKERA_API_BASE read
 pub type HookBuilder<'build> =
-    dyn FnMut(HookName, HookArgs<'_>) -> Result<Option<Arc<dyn ProxyCallback>>, HookError> + 'build;
+    dyn for<'args> FnMut(HookName, HookArgs<'args>) -> BoxFuture<'args, HookBuild> + Send + 'build;
 type NamedHook = (String, Arc<dyn ProxyCallback>);
 
 #[derive(Debug, thiserror::Error)]
@@ -40,14 +43,23 @@ pub enum HookError {
     ThirdPartyLegacy(#[from] third_party_legacy::error::BuildError),
 }
 
+// what start installs: every hook name built over the booted server's state
+pub async fn booted(state: &Arc<ServerState>) -> Result<Vec<NamedHook>, HookError> {
+    configured(&state.config, &mut |name, args| {
+        let shared = Arc::clone(state);
+        Box::pin(async move { hook_for(name, args, &shared).await })
+    })
+    .await
+}
+
 // the hooks of litellm_settings.callbacks, then those of the legacy guardrail plan, which LiteLLM appends after them
-pub fn configured(
+pub async fn configured(
     config: &Config,
     build: &mut HookBuilder<'_>,
 ) -> Result<Vec<NamedHook>, HookError> {
     let sections = &config.sections;
     let callbacks = &sections.callback_settings.callbacks;
-    let mut hooks = path_hooks(callbacks, &sections.hook_callback_args.args, build)?;
+    let mut hooks = path_hooks(callbacks, &sections.hook_callback_args.args, build).await?;
     // init_guardrails.py's `not in litellm.callbacks` only matches the hooks LiteLLM keeps as text in litellm.callbacks until startup
     let is_started = |callback: &str| {
         matches!(
@@ -59,12 +71,12 @@ pub fn configured(
         ) && callbacks.iter().any(|name| name == callback)
     };
     let legacy = plan_legacy_callbacks(&sections.legacy_guardrails.items, &is_started);
-    hooks.extend(path_hooks(&legacy.callbacks, &legacy.callback_args, build)?);
+    hooks.extend(path_hooks(&legacy.callbacks, &legacy.callback_args, build).await?);
     Ok(hooks)
 }
 
 // one path builds a name once and hands its Arc to each position of that name
-fn path_hooks(
+async fn path_hooks(
     names: &[String],
     args: &CallbackArgs,
     build: &mut HookBuilder<'_>,
@@ -78,7 +90,7 @@ fn path_hooks(
         let callback = if let Some((_, ready)) = prepared.iter().find(|(seen, _)| *seen == hook) {
             ready.as_ref().map(Arc::clone)
         } else {
-            let fresh = build(hook, args.get(name))?;
+            let fresh = build(hook, args.get(name)).await?;
             prepared.push((hook, fresh.as_ref().map(Arc::clone)));
             fresh
         };
@@ -90,15 +102,12 @@ fn path_hooks(
 }
 
 // each owner swaps its name for a build call: presidio B10415; vector_store_pre_call_hook stays unavailable (B8742)
-pub fn hook_for(
-    name: HookName,
-    args: HookArgs<'_>,
-    state: &Arc<ServerState>,
-) -> Result<Option<Arc<dyn ProxyCallback>>, HookError> {
+pub async fn hook_for(name: HookName, args: HookArgs<'_>, state: &Arc<ServerState>) -> HookBuild {
     let limiters = &state.callback_loggers.limiters;
     match name {
         // a CustomPromptManagement with no proxy hook: B8747's prompt factory serves it
         HookName::AnthropicCacheControlHook => Ok(None),
+        HookName::BatchRedisRequests => Ok(Some(BatchRedisHook::build(state))),
         HookName::DynamicRateLimiter => {
             let hook: Arc<dyn ProxyCallback> = limiters.legacy();
             Ok(Some(hook))
@@ -120,7 +129,7 @@ pub fn hook_for(
         }
         // callback_settings.lakera_prompt_injection, or the callback_args of the legacy item that lists it
         HookName::LakeraPromptInjection => {
-            let hook: Arc<dyn ProxyCallback> = lakera::build(state, args)?;
+            let hook: Arc<dyn ProxyCallback> = lakera::build(state, args).await?;
             Ok(Some(hook))
         }
         // AporiaGuardrail() is built without params, so the arm never reads its HookArgs
@@ -128,7 +137,6 @@ pub fn hook_for(
             let hook: Arc<dyn ProxyCallback> = aporia::build(state)?;
             Ok(Some(hook))
         }
-        HookName::BatchRedisRequests => Ok(Some(BatchRedisHook::build(state))),
         HookName::VectorStorePreCallHook | HookName::Presidio => {
             Err(HookError::from(RegistryError::UnavailableAdapter {
                 name: <&str>::from(name).to_owned(),
