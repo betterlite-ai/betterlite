@@ -17,10 +17,9 @@ use betterlite_provider::api::image_contracts::shared::{ImageEnvironment, ImageU
 use secrecy::ExposeSecret as _;
 
 use super::super::super::success::now_seconds;
-use super::super::seam::{RouteImageOperations, configured_secret, text_param};
-
-const API_KEY_SECRET: &str = "RECRAFT_API_KEY";
-const API_BASE_SECRET: &str = "RECRAFT_API_BASE";
+use super::super::seam::{
+    RECRAFT_SECRETS, RouteImageOperations, config_secrets, looked_up, text_param,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum RecraftCallError {
@@ -114,14 +113,11 @@ pub(super) async fn resolved_config(
     let own_key = request
         .api_key
         .filter(|key| !key.expose_secret().is_empty());
-    config.settings.api_key = configured_secret(
-        operations,
-        own_key.is_none(),
-        &[API_KEY_SECRET],
-        request.model,
-        request.provider,
-    )
-    .await?;
+    let own_base = text_param(request.litellm_params, "api_base");
+    let secrets = &operations.calls.generation.secrets;
+    let read = config_secrets(secrets, &RECRAFT_SECRETS, own_key, own_base).await;
+    let found = looked_up(read, request.model, request.provider)?;
+    config.settings.api_key = found.key;
     let auth = config
         .validate_environment(ImageHeaders::new(), own_key)
         .map_err(|missing| {
@@ -131,17 +127,8 @@ pub(super) async fn resolved_config(
                 Some(request.provider),
             ))
         })?;
-    let base_unset = text_param(request.litellm_params, "api_base").is_none_or(str::is_empty);
-    let base = configured_secret(
-        operations,
-        base_unset,
-        &[API_BASE_SECRET],
-        request.model,
-        request.provider,
-    );
-    if let Some(found) = base.await? {
-        found
-            .expose_secret()
+    if let Some(base) = found.base {
+        base.expose_secret()
             .clone_into(&mut config.settings.api_base);
     }
     Ok(RecraftGeneration { config, auth })

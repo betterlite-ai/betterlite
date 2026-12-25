@@ -188,7 +188,7 @@ pub(super) fn parts(
 }
 
 // resolve_mantle_region's globals: the proxy's Mantle settings over the environment's AWS regions
-fn attempt_mantle(state: &ServerState) -> MantleGlobals {
+pub(crate) fn attempt_mantle(state: &ServerState) -> MantleGlobals {
     let sections = &state.config.sections;
     let endpoints = &sections.bedrock_aws_endpoints;
     let regions = RegionInputs {
