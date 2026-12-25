@@ -26,7 +26,7 @@ use crate::state::ServerState;
 use crate::state::shared::Shared;
 
 // LiteLLM's route tables carry none of these, so the route gate admits them here; the plugin proxy's empty path has its own pattern
-pub(crate) const PATHS: [&str; 10] = [
+pub(crate) const PATHS: [&str; 11] = [
     MODEL_SETTINGS_PATH,
     ALERTING_SETTINGS_PATH,
     "/config/update",
@@ -35,6 +35,7 @@ pub(crate) const PATHS: [&str; 10] = [
     "/config/list",
     "/config/field/delete",
     "/api/plugins",
+    "/api/plugins/auth-token",
     "/plugin-proxy/{plugin_name}/",
     "/plugin-proxy/{plugin_name}/{path:path}",
 ];
