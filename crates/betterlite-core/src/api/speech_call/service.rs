@@ -14,6 +14,7 @@ use betterlite_openai::files::records::BinaryContent;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::speech::result::{SpeechResponse, SpeechTransport};
 use betterlite_redact::secret::Redactor;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::ExposeSecret as _;
 use serde_json::Value;
 
@@ -39,6 +40,8 @@ const OPTIONAL_KWARGS: &str = "azure_ad_token tenant_id client_id client_secret 
 // speech() over the services it composes; every provider family arrives through one of the seams
 pub struct SpeechDispatch<'service, Transport, Completions, Configs, Operations> {
     pub settings: &'service Settings,
+    // the get_secret reader the OpenAI and Azure branches ask on every call
+    pub secrets: &'service LiveSecrets,
     pub resolution: &'service ResolutionContext<'service>,
     pub transport: &'service Transport,
     pub completions: &'service Completions,

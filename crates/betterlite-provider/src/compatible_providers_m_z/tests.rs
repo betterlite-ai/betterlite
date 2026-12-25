@@ -565,36 +565,6 @@ fn maritalk_stream_request_prepares_a_stream() {
 }
 
 #[test]
-fn a_stream_asks_for_usage_only_where_stream_options_is_listed() {
-    let maritalk = deployment(
-        "litellm_settings:\n  maritalk_key: fixture-maritalk\n",
-        &[],
-        r#"{"model":"sabia","api_base":"https://mock.test/v1"}"#,
-    );
-    let prepared = chat(
-        "maritalk",
-        &maritalk,
-        r#"{"stream":true,"messages":[{"role":"user","content":"hi"}]}"#,
-        true,
-    );
-    let prepared_body = body(&prepared);
-    let options = object(&prepared_body["stream_options"]);
-    assert_eq!(options.get("include_usage"), Some(&Json::Bool(true)));
-    let morph = deployment(
-        "",
-        &[],
-        r#"{"model":"morph-model","api_base":"https://morph.test/v1","api_key":"morph-key"}"#,
-    );
-    let morph_prepared = chat(
-        "morph",
-        &morph,
-        r#"{"stream":true,"messages":[{"role":"user","content":"hi"}]}"#,
-        true,
-    );
-    assert!(body(&morph_prepared).get("stream_options").is_none());
-}
-
-#[test]
 fn a_buffered_call_writes_the_stream_flag_only_where_the_handler_always_adds_it() {
     let message = r#"{"messages":[{"role":"user","content":"hi"}]}"#;
     let moonshot = deployment(
@@ -624,6 +594,46 @@ fn a_buffered_call_writes_the_stream_flag_only_where_the_handler_always_adds_it(
         body(&chat("ovhcloud", &ovhcloud, message, false)).get("stream"),
         Some(&Json::Bool(false))
     );
+}
+
+// get_stream_options runs only behind _complete_custom_openai and asks for usage only from an OpenAI base
+#[rstest]
+#[case::maritalk_native("maritalk", "https://mock.test/v1", "false", None, None)]
+#[case::morph_custom_base("morph", "https://morph.test/v1", "false", None, None)]
+#[case::morph_openai_base("morph", "https://api.openai.com/v1", "false", None, Some(true))]
+#[case::moonshot_keeps(
+    "moonshot",
+    "https://api.openai.com/v1",
+    "false",
+    Some(false),
+    Some(false)
+)]
+#[case::morph_experimental("morph", "https://api.openai.com/v1", "true", None, None)]
+fn a_stream_gets_the_sdk_usage_default_only_on_an_openai_base(
+    #[case] slug: &str,
+    #[case] base: &str,
+    #[case] experimental: &str,
+    #[case] given: Option<bool>,
+    #[case] expected: Option<bool>,
+) {
+    let source = if slug == "maritalk" {
+        "litellm_settings:\n  maritalk_key: fixture-maritalk\n"
+    } else {
+        ""
+    };
+    let environment = [("EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER", experimental)];
+    let params = format!(r#"{{"model":"{slug}-model","api_base":"{base}","api_key":"key"}}"#);
+    let asked = given.map_or(String::new(), |usage| {
+        format!(r#","stream_options":{{"include_usage":{usage}}}"#)
+    });
+    let request =
+        format!(r#"{{"stream":true,"messages":[{{"role":"user","content":"hi"}}]{asked}}}"#);
+    let selected = deployment(source, &environment, &params);
+    let sent = body(&chat(slug, &selected, &request, true));
+    let usage = sent
+        .get("stream_options")
+        .map(|options| object(options)["include_usage"].clone());
+    assert_eq!(usage, expected.map(Json::Bool));
 }
 
 #[test]
@@ -717,46 +727,6 @@ fn sambanova_embedding_keeps_a_base_that_names_the_endpoint() {
     assert_eq!(
         prepared.http.url.as_str(),
         "https://samba.test/v1/embeddings"
-    );
-}
-
-#[test]
-fn ovhcloud_embedding_does_not_read_the_chat_key() {
-    let selected = deployment(
-        "litellm_settings:\n  ovhcloud_key: fixture-ovhcloud\n",
-        &[("OVHCLOUD_API_BASE", "https://ovh.test/v1")],
-        r#"{"model":"embed-model"}"#,
-    );
-    let prepared = embedding(
-        "ovhcloud",
-        &selected,
-        r#"{"model":"alias","input":"hello"}"#,
-    );
-    assert_eq!(prepared.http.url.as_str(), "https://ovh.test/v1/embeddings");
-    assert_eq!(
-        prepared.http.headers.get("authorization").unwrap(),
-        "Bearer None"
-    );
-    let from_environment = deployment(
-        "litellm_settings:\n  ovhcloud_key: fixture-ovhcloud\n",
-        &[
-            ("OVHCLOUD_API_KEY", "environment-key"),
-            ("OVHCLOUD_API_BASE", "https://ovh.test/v1"),
-        ],
-        r#"{"model":"embed-model"}"#,
-    );
-    let environment_prepared = embedding(
-        "ovhcloud",
-        &from_environment,
-        r#"{"model":"alias","input":"hello"}"#,
-    );
-    assert_eq!(
-        environment_prepared
-            .http
-            .headers
-            .get("authorization")
-            .unwrap(),
-        "Bearer environment-key"
     );
 }
 

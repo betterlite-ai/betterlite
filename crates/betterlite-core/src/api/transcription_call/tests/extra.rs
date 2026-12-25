@@ -19,6 +19,7 @@ use super::{
     FakeError, Harness, Recorder, TargetKind, fixed_boundary, json, params, response, runtime,
     secret, value, wav,
 };
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 use crate::api::transcription_call::call::SuppliedClientKind;
 use crate::api::transcription_call::dispatch::{TranscriptionAnswer, TranscriptionDispatch};
 use crate::api::transcription_call::error::{
@@ -407,7 +408,8 @@ fn openai_key_fallback_applies_alone() {
 fn openai_api_base_fallback_applies_alone() {
     runtime().block_on(async {
         let mut harness = Harness::new();
-        harness.settings.openai_api_base = Some(String::from("https://openai-api-base.test/v1"));
+        harness.secrets =
+            environment_only(&[("OPENAI_API_BASE", "https://openai-api-base.test/v1")]);
         harness.dispatch.reply(response(r#"{"text":"Hello"}"#));
         harness
             .service()
@@ -444,7 +446,7 @@ fn azure_key_fallback_applies_alone() {
 fn azure_api_key_environment_fills_the_key_alone() {
     runtime().block_on(async {
         let mut harness = Harness::new();
-        harness.settings.azure_api_key = Some(secret("env-azure-key"));
+        harness.secrets = environment_only(&[("AZURE_API_KEY", "env-azure-key")]);
         harness.dispatch.reply(response(r#"{"text":"Hello"}"#));
         harness
             .service()
@@ -463,8 +465,10 @@ fn azure_api_key_environment_fills_the_key_alone() {
 fn azure_base_and_version_apply_alone() {
     runtime().block_on(async {
         let mut base = Harness::new();
-        base.settings.azure_api_base = Some(String::from("https://azure-api-base.test"));
-        base.settings.azure_api_version = Some(String::from("2025-01-01"));
+        base.secrets = environment_only(&[
+            ("AZURE_API_BASE", "https://azure-api-base.test"),
+            ("AZURE_API_VERSION", "2025-01-01"),
+        ]);
         base.dispatch.reply(response(r#"{"text":"Hello"}"#));
         base.service()
             .transcription(&request_for("azure/whisper"), AudioFile::Bytes(&wav(1)))
@@ -681,6 +685,7 @@ fn native_keeps_the_named_options_beside_the_nested_extra_body() {
         let service = Transcriptions {
             dispatch: &mapped,
             settings: template.settings,
+            secrets: template.secrets,
             resolution: template.resolution,
             bundled: template.bundled,
             files: template.files,

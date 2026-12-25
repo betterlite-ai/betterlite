@@ -39,19 +39,18 @@ use crate::server::chat_setup::provider_call::{CallError, Runtimes, chat_error, 
 
 use self::chunks::{ChatChunks, Origin, first_answer, frames_answer};
 use self::pump::{FrameSource, Pump, next_frame};
-use self::usage_options::strip_stream_usage;
 
 use super::CompletionCalls;
 use super::bridge::{chat_call_failure, converted};
 
-// The route whose upstream rules a chat stream follows: only the chat route's provider adds stream usage
+// The route a chat stream serves: a text stream names its route to the self-hosted members
 #[derive(Clone, Copy)]
 pub(crate) enum StreamUsage {
     Chat,
     Text,
 }
 
-// what the stream's route adds to the provider call: its usage rules and the runtimes it reaches
+// what the stream's route adds to the provider call: its route and the runtimes it reaches
 #[derive(Clone, Copy)]
 pub(crate) struct StreamRoute<'runtime> {
     pub(crate) usage: StreamUsage,
@@ -76,7 +75,7 @@ pub(crate) async fn provider_stream(
     };
     let mut inputs = runtimes.inputs(deployment);
     let mut chat = merged_request(deployment, request);
-    // atext_completion names its route, so the self-hosted params never ask it for usage in the general case
+    // atext_completion names its route, which native Lemonade's text_completion flag reads
     if matches!(usage, StreamUsage::Text) && matches!(&provider, Provider::SelfHosted(_)) {
         chat.passthrough
             .insert(String::from(TEXT_COMPLETION_ROUTE), serde_json::json!(true));
@@ -86,17 +85,10 @@ pub(crate) async fn provider_stream(
         Some(vertex) => vertex,
         None => OperationRequest::Stream(Box::new(ChatOperation { model: inputs.model.clone(), request: chat, control })),
     };
-    let mut prepared = provider
+    let prepared = provider
         .prepare_with_secrets(&operation, &mut inputs, &executor.catalog)
         .await
         .map_err(chat_error)?;
-    // atext_completion asks for stream usage only under always_include_stream_usage, and only then keeps the options
-    let keeps_usage = runtimes
-        .self_hosted
-        .is_some_and(|runtime| runtime.always_include_stream_usage == Some(true));
-    if matches!(usage, StreamUsage::Text) && request.stream_options.is_none() && !keeps_usage {
-        strip_stream_usage(&mut prepared)?;
-    }
     #[rustfmt::skip] // one line for the deployment's client keeps this dispatch within clippy's line limit
     let client = executor.client.deployments.get(&deployment.model_id).unwrap_or(&executor.client);
     let answer = provider
@@ -271,4 +263,3 @@ fn include_usage(request: &CompletionRequest) -> bool {
 pub(crate) mod chunks;
 pub(crate) mod pump;
 mod tests;
-mod usage_options;

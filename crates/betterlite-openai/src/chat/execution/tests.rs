@@ -383,24 +383,33 @@ async fn refuses_calls_it_cannot_make(
     assert!(error.to_string().contains(message), "{error}");
 }
 
+// get_stream_options asks for usage only from an OpenAI-backed base, and with no api_base the deployment posts to api.openai.com
 #[rstest]
-#[case::default(r#"{"messages":[],"stream":true}"#, Some(true))]
+#[case::default("", r#"{"messages":[],"stream":true}"#, Some(true))]
+#[case::custom_base(
+    ", api_base: 'http://127.0.0.1:9/v1'",
+    r#"{"messages":[],"stream":true}"#,
+    None
+)]
 #[case::enabled(
+    "",
     r#"{"messages":[],"stream":true,"stream_options":{"include_usage":true}}"#,
     Some(true)
 )]
 #[case::disabled(
+    "",
     r#"{"messages":[],"stream":true,"stream_options":{"include_usage":false}}"#,
     Some(false)
 )]
-#[case::buffered(r#"{"messages":[]}"#, None)]
-fn stream_options_preserve_caller(#[case] input: &str, #[case] usage: Option<bool>) {
-    let chat = executor(
-        "[{model_name: g, litellm_params: {model: openai/up, api_key: k}}]",
-        1,
-        None,
-        MockPermission::default(),
-    );
+#[case::buffered("", r#"{"messages":[]}"#, None)]
+fn stream_options_preserve_caller(
+    #[case] base: &str,
+    #[case] input: &str,
+    #[case] usage: Option<bool>,
+) {
+    let entries =
+        format!("[{{model_name: g, litellm_params: {{model: openai/up, api_key: k{base}}}}}]");
+    let chat = executor(&entries, 1, None, MockPermission::default());
     let request = ChatRequest::parse(input.as_bytes()).unwrap();
     let body = chat
         .body(chat.deployments.first().unwrap(), &request, "up")

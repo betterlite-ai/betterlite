@@ -7,6 +7,8 @@ use betterlite_redact::secret::Redactor;
 use strum::VariantArray as _;
 use thiserror::Error;
 
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
+
 // speech()'s own failures before litellm's exception mapping runs
 #[derive(Debug, Error)]
 pub enum SpeechCallError {
@@ -35,6 +37,9 @@ pub enum SpeechCallError {
     },
     #[error("{message}")]
     Internal { message: String },
+    // a get_secret read the branch makes per call failed, or answered a boolean where text belongs
+    #[error(transparent)]
+    Secret(#[from] LiveChainError),
 }
 
 // what a caller of speech() catches: a mapped litellm exception, or a plain Python exception
@@ -143,12 +148,13 @@ pub fn exception(
             failure: SpeechFailure::Class { class },
             message: message.clone(),
         },
-        SpeechCallError::Unmapped { message, .. } | SpeechCallError::Internal { message } => {
-            SpeechException {
-                failure: SpeechFailure::Class { class: "Exception" },
-                message: message.clone(),
-            }
-        }
+        // each of these displays as its own message, a Secret one as its lookup failure
+        SpeechCallError::Unmapped { .. }
+        | SpeechCallError::Internal { .. }
+        | SpeechCallError::Secret(_) => SpeechException {
+            failure: SpeechFailure::Class { class: "Exception" },
+            message: error.to_string(),
+        },
     }
 }
 

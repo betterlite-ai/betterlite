@@ -16,6 +16,7 @@ use betterlite_openai::api::audio_file_input::{
 };
 use betterlite_openai::api::transcription_contract::TranscriptionResponse;
 use betterlite_redact::secret::Redactor;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use num_traits::ToPrimitive as _;
 use serde_json::Number;
 use uuid::Uuid;
@@ -36,6 +37,8 @@ mod run;
 pub struct Transcriptions<'context, Dispatch> {
     pub dispatch: &'context Dispatch,
     pub settings: &'context Settings,
+    // the get_secret reader the Azure and OpenAI branches ask on every call
+    pub secrets: &'context LiveSecrets,
     pub resolution: ResolutionContext<'context>,
     pub bundled: &'context ModelCatalog,
     pub files: &'context (dyn AuthorizedAudioFiles + Sync),

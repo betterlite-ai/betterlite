@@ -4,9 +4,11 @@ mod aliases;
 mod deviations;
 mod errors;
 mod formats;
+mod live_secrets;
 mod media;
 mod models;
 mod support;
+pub(super) mod upstream;
 
 use std::fs;
 use std::path::PathBuf;

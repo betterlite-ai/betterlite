@@ -432,15 +432,8 @@ fn chat_requests(#[case] case: ChatCase<'_>) {
         Some(&Json::Bool(case.streamed)),
         "{body:?}"
     );
-    if case.streamed {
-        let Some(Json::Object(options)) = body.get("stream_options") else {
-            panic!("the chat stream asks the member for usage: {body:?}");
-        };
-        assert_eq!(options.get("include_usage"), Some(&Json::Bool(true)));
-        assert_eq!(options.len(), 1);
-    } else {
-        assert!(body.get("stream_options").is_none(), "{body:?}");
-    }
+    // no member here posts to an OpenAI base, so no stream gets get_stream_options' usage default
+    assert!(body.get("stream_options").is_none(), "{body:?}");
 }
 
 #[rstest]

@@ -120,6 +120,7 @@ where
         let dispatcher = AssistantDispatcher {
             settings: &config.sections.assistant_settings,
             resources: &config.sections.resource_sdk_settings,
+            secrets: &self.server.shared.live_secrets,
             azure: &config.sections.azure_endpoints,
             environment,
             sources: self.sources.clone(),
@@ -218,6 +219,7 @@ fn read_delete_failure(
     match error {
         AssistantReadDeleteError::Limits(limit) => limit_failure(limit),
         AssistantReadDeleteError::Timeout(timeout) => RouteFailure::plain(timeout.to_string()),
+        AssistantReadDeleteError::Secret(secret) => RouteFailure::plain(secret.to_string()),
         AssistantReadDeleteError::MissingAssistantId => RouteFailure::plain(String::from(
             "assistant_id is required for delete_assistant",
         )),

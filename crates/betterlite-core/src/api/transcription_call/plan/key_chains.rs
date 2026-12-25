@@ -1,38 +1,16 @@
 use betterlite_config::sections::transcription_call::Settings;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use crate::api::resource_sdk_settings::{ResourceSdkRequestOptions, ResourceSdkSettings};
+use crate::api::resource_sdk_settings::live_chains::{LiveChainError, ReadAs, live_value};
+use crate::api::speech_call::openai::DEFAULT_OPENAI_API_BASE;
 use crate::api::transcription_call::call::TranscriptionCall;
 
 use super::Plan;
 
 // transcription()'s OpenAI branch reads the OpenAI key and organization for these alone; any other host stops at litellm.api_key
 const OPENAI_CHAIN: [&str; 2] = ["openai", "litellm_proxy"];
-
-// the request scope both credential chains read; only these three fields ever come from the caller
-fn sdk_options(plan: &Plan, api_version: Option<String>) -> ResourceSdkRequestOptions {
-    ResourceSdkRequestOptions {
-        api_base: plan.api_base.clone(),
-        api_version,
-        api_key: plan.api_key.clone(),
-        organization: None,
-        vertex_project: None,
-        vertex_location: None,
-        vertex_credentials: None,
-    }
-}
-
-// the two branches main selects before any provider config: which one, and the credentials it carries
-#[derive(Clone, Copy)]
-pub(in crate::api::transcription_call) enum CredentialScheme {
-    Azure,
-    OpenAi,
-}
-
-pub(in crate::api::transcription_call) enum BranchCredentials {
-    Azure(AzureCredentials),
-    OpenAi(OpenAiCredentials),
-}
+const OPENAI_BASES: [&str; 2] = ["OPENAI_BASE_URL", "OPENAI_API_BASE"];
 
 pub(in crate::api::transcription_call) struct OpenAiCredentials {
     pub api_base: String,
@@ -48,95 +26,81 @@ pub(in crate::api::transcription_call) struct AzureCredentials {
     pub azure_ad_token: Option<SecretString>,
 }
 
-pub(in crate::api::transcription_call) fn credentials(
-    scheme: CredentialScheme,
+// the azure branch reads through get_secret_str when the call runs: base, version, the token, then the key
+pub(in crate::api::transcription_call) async fn azure_credentials(
     plan: &Plan,
     call: &TranscriptionCall,
     settings: &Settings,
-) -> BranchCredentials {
-    let resolved = ResourceSdkSettings::from(settings);
-    match scheme {
-        CredentialScheme::Azure => {
-            let options = sdk_options(plan, call.api_version.clone());
-            BranchCredentials::Azure(AzureCredentials {
-                api_base: resolved.azure_base(&options).map(str::to_owned),
-                api_version: resolved.azure_version(&options).map(str::to_owned),
-                api_key: first_secret([
-                    options.api_key.as_ref(),
-                    resolved.api_key.as_ref(),
-                    resolved.azure_key.as_ref(),
-                    resolved.azure_api_key.as_ref(),
-                ]),
-                azure_ad_token: first_secret([
-                    call.azure_ad_token.as_ref(),
-                    resolved.azure_ad_token.as_ref(),
-                ]),
-            })
-        }
-        CredentialScheme::OpenAi => BranchCredentials::OpenAi(openai_credentials(plan, &resolved)),
-    }
+    secrets: &LiveSecrets,
+) -> Result<AzureCredentials, LiveChainError> {
+    let base = [plan.api_base.as_deref(), settings.api_base.as_deref()];
+    let api_base = live_value(secrets, &base, &["AZURE_API_BASE"], ReadAs::SecretStr).await?;
+    let version = [call.api_version.as_deref(), settings.api_version.as_deref()];
+    let api_version =
+        live_value(secrets, &version, &["AZURE_API_VERSION"], ReadAs::SecretStr).await?;
+    let token = [call
+        .azure_ad_token
+        .as_ref()
+        .map(SecretString::expose_secret)];
+    let azure_ad_token =
+        live_value(secrets, &token, &["AZURE_AD_TOKEN"], ReadAs::SecretStr).await?;
+    let keys = [&plan.api_key, &settings.api_key, &settings.azure_key]
+        .map(|tier| tier.as_ref().map(SecretString::expose_secret));
+    let api_key = live_value(secrets, &keys, &["AZURE_API_KEY"], ReadAs::SecretStr).await?;
+    Ok(AzureCredentials {
+        api_base: api_base.map(|value| value.expose_secret().to_owned()),
+        api_version: api_version.map(|value| value.expose_secret().to_owned()),
+        api_key,
+        azure_ad_token,
+    })
 }
 
-// the openai branch: api_base, key and organization, each through its own fallback chain
-fn openai_credentials(plan: &Plan, resolved: &ResourceSdkSettings) -> OpenAiCredentials {
-    let options = sdk_options(plan, None);
-    let api_base = resolved.openai_base(&options);
-    if !OPENAI_CHAIN.contains(&plan.slug.as_str()) {
-        return OpenAiCredentials {
+// the OpenAI transport reads base, organization, then key through get_secret when the call runs
+pub(in crate::api::transcription_call) async fn openai_credentials(
+    plan: &Plan,
+    settings: &Settings,
+    secrets: &LiveSecrets,
+) -> Result<OpenAiCredentials, LiveChainError> {
+    let base = [plan.api_base.as_deref(), settings.api_base.as_deref()];
+    let found_base = live_value(secrets, &base, &OPENAI_BASES, ReadAs::Secret).await?;
+    let api_base = found_base.map_or_else(
+        || DEFAULT_OPENAI_API_BASE.to_owned(),
+        |value| value.expose_secret().to_owned(),
+    );
+    if OPENAI_CHAIN.contains(&plan.slug.as_str()) {
+        let (organization, api_key) = openai_scope(plan, settings, secrets).await?;
+        return Ok(OpenAiCredentials {
             api_base,
-            api_key: first_secret([options.api_key.as_ref(), resolved.api_key.as_ref()]),
-            organization: None,
-        };
+            api_key,
+            organization,
+        });
     }
-    OpenAiCredentials {
+    // B9210: any other host stops its key chain at litellm.api_key and sends no organization
+    let keys = [&plan.api_key, &settings.api_key]
+        .map(|tier| tier.as_ref().map(SecretString::expose_secret));
+    Ok(OpenAiCredentials {
         api_base,
-        api_key: resolved.openai_api_key(&options).cloned(),
-        organization: first_text([
-            resolved.organization.as_deref(),
-            resolved.openai_organization.as_deref(),
-        ]),
-    }
+        api_key: live_value(secrets, &keys, &[], ReadAs::Secret).await?,
+        organization: None,
+    })
 }
 
-fn first_text<const N: usize>(candidates: [Option<&str>; N]) -> Option<String> {
-    candidates
-        .into_iter()
-        .flatten()
-        .find(|value| !value.is_empty())
-        .map(str::to_owned)
-}
-
-fn first_secret<const N: usize>(candidates: [Option<&SecretString>; N]) -> Option<SecretString> {
-    candidates
-        .into_iter()
-        .flatten()
-        .find(|value| !value.expose_secret().is_empty())
-        .cloned()
-}
-
-impl From<&Settings> for ResourceSdkSettings {
-    fn from(settings: &Settings) -> Self {
-        Self {
-            api_base: settings.api_base.clone(),
-            api_version: settings.api_version.clone(),
-            api_key: settings.api_key.clone(),
-            openai_key: settings.openai_key.clone(),
-            azure_key: settings.azure_key.clone(),
-            azure_ad_token: settings.azure_ad_token.clone(),
-            organization: settings.organization.clone(),
-            vertex_project: None,
-            vertex_location: None,
-            openai_base_url: settings.openai_base_url.clone(),
-            openai_api_base: settings.openai_api_base.clone(),
-            openai_api_key: settings.openai_api_key.clone(),
-            openai_organization: settings.openai_organization.clone(),
-            azure_api_base: settings.azure_api_base.clone(),
-            azure_api_version: settings.azure_api_version.clone(),
-            azure_openai_api_key: settings.azure_openai_api_key.clone(),
-            azure_api_key: settings.azure_api_key.clone(),
-            vertexai_project: None,
-            vertexai_location: None,
-            vertexai_credentials: None,
-        }
-    }
+// openai.organization, then the key chain, both of which only the OpenAI hosts reach
+async fn openai_scope(
+    plan: &Plan,
+    settings: &Settings,
+    secrets: &LiveSecrets,
+) -> Result<(Option<String>, Option<SecretString>), LiveChainError> {
+    let organization = [settings.organization.as_deref()];
+    let found = live_value(
+        secrets,
+        &organization,
+        &["OPENAI_ORGANIZATION"],
+        ReadAs::Secret,
+    )
+    .await?;
+    let keys = [&plan.api_key, &settings.api_key, &settings.openai_key]
+        .map(|tier| tier.as_ref().map(SecretString::expose_secret));
+    let api_key = live_value(secrets, &keys, &["OPENAI_API_KEY"], ReadAs::Secret).await?;
+    Ok((found.map(|value| value.expose_secret().to_owned()), api_key))
 }

@@ -7,7 +7,6 @@ use serde_json::Value;
 use super::super::branches::take_azure_ad_token;
 use super::super::call::SpeechCall;
 use super::super::error::SpeechFailure;
-use super::super::openai::openai_scopes;
 use super::support::*;
 
 fn keyed(key: Option<&str>) -> SpeechCall {
@@ -174,56 +173,6 @@ fn openai_organization_and_project_are_not_forwarded() {
 }
 
 #[test]
-fn openai_scopes_follow_the_call_the_globals_and_the_environment() {
-    let variables = [
-        ("OPENAI_ORGANIZATION", "org-env"),
-        ("OPENAI_PROJECT", "proj-env"),
-    ];
-    let global = loaded_settings(
-        "litellm_settings:\n  organization: org-global\n  project: proj-global\n",
-        &variables,
-    );
-    let native = SpeechCall {
-        organization: Some(String::from("org-call")),
-        project: Some(String::from("proj-call")),
-        ..base_call("openai/tts-1")
-    };
-    assert_eq!(
-        openai_scopes(&native, &global),
-        (
-            Some(String::from("org-call")),
-            Some(String::from("proj-call"))
-        )
-    );
-    let empty = SpeechCall {
-        organization: Some(String::new()),
-        project: Some(String::new()),
-        ..base_call("openai/tts-1")
-    };
-    assert_eq!(
-        openai_scopes(&empty, &global),
-        (
-            Some(String::from("org-global")),
-            Some(String::from("proj-global"))
-        )
-    );
-    assert_eq!(
-        openai_scopes(
-            &base_call("openai/tts-1"),
-            &loaded_settings(SOURCE, &variables)
-        ),
-        (
-            Some(String::from("org-env")),
-            Some(String::from("proj-env"))
-        )
-    );
-    assert_eq!(
-        openai_scopes(&base_call("openai/tts-1"), &loaded_settings(SOURCE, &[])),
-        (None, None)
-    );
-}
-
-#[test]
 fn azure_credentials_fill_the_operation() {
     let variables = [("AZURE_AD_TOKEN", "env-token")];
     let harness = Harness::new(
@@ -321,10 +270,9 @@ fn azure_environment_tiers_fill_the_operation() {
 
 #[test]
 fn azure_ad_token_prefers_the_options_body() {
-    let settings = loaded_settings(SOURCE, &[("AZURE_AD_TOKEN", "env-token")]);
     let mut params = object(r#"{"extra_body": {"azure_ad_token": "body-token", "other": 1}}"#);
     assert_eq!(
-        take_azure_ad_token(&mut params, &settings)
+        take_azure_ad_token(&mut params)
             .map(|token| token.expose_secret().to_owned())
             .as_deref(),
         Some("body-token")
@@ -333,16 +281,10 @@ fn azure_ad_token_prefers_the_options_body() {
         Value::Object(params),
         Value::Object(object(r#"{"extra_body": {"other": 1}}"#))
     );
+    // an empty or missing body token leaves the AZURE_AD_TOKEN read to the branch
     let mut empty = object(r#"{"extra_body": {"azure_ad_token": ""}}"#);
-    assert_eq!(
-        take_azure_ad_token(&mut empty, &settings)
-            .map(|token| token.expose_secret().to_owned())
-            .as_deref(),
-        Some("env-token")
-    );
-    let mut without = Object::new();
-    assert!(take_azure_ad_token(&mut without, &settings).is_some());
-    assert!(take_azure_ad_token(&mut Object::new(), &loaded_settings(SOURCE, &[])).is_none());
+    assert!(take_azure_ad_token(&mut empty).is_none());
+    assert!(take_azure_ad_token(&mut Object::new()).is_none());
 }
 
 #[test]

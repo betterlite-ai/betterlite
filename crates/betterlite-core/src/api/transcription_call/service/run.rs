@@ -18,7 +18,7 @@ use crate::api::transcription_call::dispatch::{TranscriptionAnswer, Transcriptio
 use crate::api::transcription_call::error::TranscriptionError;
 use crate::api::transcription_call::plan::Plan;
 use crate::api::transcription_call::plan::key_chains::{
-    AzureCredentials, BranchCredentials, CredentialScheme, OpenAiCredentials, credentials,
+    AzureCredentials, OpenAiCredentials, azure_credentials, openai_credentials,
 };
 use crate::api::transcription_call::target::{
     AzureTranscription, InjectedTranscription, OpenAiTranscription, TranscriptionInput,
@@ -130,11 +130,14 @@ where
     Dispatch: TranscriptionDispatch,
 {
     let plan = branch.plan;
+    let (settings, secrets) = (service.settings, service.secrets);
     if matches!(plan.slug.as_str(), "azure" | "azure_ai") && plan.config.is_none() {
-        return provider(service, CredentialScheme::Azure, branch).await;
+        let azure = azure_credentials(plan, branch.call, settings, secrets).await?;
+        return route(service, branch, Destination::Azure(&azure)).await;
     }
     if plan.openai_transport {
-        return provider(service, CredentialScheme::OpenAi, branch).await;
+        let openai = openai_credentials(plan, settings, secrets).await?;
+        return route(service, branch, Destination::OpenAi(&openai)).await;
     }
     let injected = match plan.slug.as_str() {
         "nvidia_riva" => Some(InjectedTarget::Riva),
@@ -153,25 +156,6 @@ where
         return route(service, branch, native).await;
     }
     Err(TranscriptionError::UnmappedProvider)
-}
-
-// the two transports main selects before its injected branches, each with its own credential chain
-async fn provider<Dispatch>(
-    service: &Transcriptions<'_, Dispatch>,
-    scheme: CredentialScheme,
-    branch: &BranchCall<'_>,
-) -> Result<TranscriptionAnswer, TranscriptionError<Dispatch::Error>>
-where
-    Dispatch: TranscriptionDispatch,
-{
-    match credentials(scheme, branch.plan, branch.call, service.settings) {
-        BranchCredentials::Azure(secrets) => {
-            route(service, branch, Destination::Azure(&secrets)).await
-        }
-        BranchCredentials::OpenAi(secrets) => {
-            route(service, branch, Destination::OpenAi(&secrets)).await
-        }
-    }
 }
 
 // one provider branch: the plan's input with the destination's overrides, then its target
