@@ -5,20 +5,36 @@ use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use http::HeaderValue;
 use secrecy::ExposeSecret;
 
+use super::super::live_reads::CallValues;
 use super::transport;
 use crate::api::polly::speech::credentials::CredentialResolver;
 use crate::api::polly::speech::error::SpeechError;
-use crate::api::polly::speech::region::RegionEnvironment;
+use crate::api::polly::speech::region::{
+    AWS_REGION, AWS_REGION_NAME, RegionEnvironment, explicit_region,
+};
 use crate::api::polly::speech::request::{self, Dispatch, Dispatched, SignedRequest};
 use crate::api::speech_call::error::SpeechCallError;
 use crate::api::speech_call::operations::SpeechOperation;
 
+pub(super) fn call_values(
+    operation: &SpeechOperation<'_>,
+) -> Result<CallValues<'static>, SpeechCallError> {
+    let (kwargs, optional) = request::region_fields(&operation.kwargs, &operation.optional_params)
+        .map_err(|source| failure(&source))?;
+    Ok(CallValues {
+        api_key: None,
+        api_base: None,
+        settings_keys: [None, None],
+        explicit_region: explicit_region(kwargs, optional).is_some(),
+    })
+}
+
 pub(super) async fn request(
     operation: &SpeechOperation<'_>,
-    environment: &BTreeMap<String, String>,
+    answers: &BTreeMap<String, String>,
     credentials: Option<&dyn CredentialResolver>,
 ) -> Result<OutboundRequest, SpeechCallError> {
-    let dispatched = dispatch(operation, environment)?;
+    let dispatched = dispatch(operation, answers)?;
     let resolver = credentials.ok_or_else(|| SpeechCallError::Sdk {
         class: "Exception",
         message: String::from("the AWS Polly credentials could not be resolved"),
@@ -54,7 +70,7 @@ pub(super) async fn request(
 
 fn dispatch(
     operation: &SpeechOperation<'_>,
-    environment: &BTreeMap<String, String>,
+    answers: &BTreeMap<String, String>,
 ) -> Result<Dispatched, SpeechCallError> {
     request::dispatch(Dispatch {
         voice: operation.voice.as_ref(),
@@ -64,8 +80,8 @@ fn dispatch(
         api_base: operation.api_base.as_deref(),
         api_key: operation.api_key.as_ref().map(ExposeSecret::expose_secret),
         environment: RegionEnvironment {
-            region_name: environment.get("AWS_REGION_NAME").map(String::as_str),
-            region: environment.get("AWS_REGION").map(String::as_str),
+            region_name: answers.get(AWS_REGION_NAME).map(String::as_str),
+            region: answers.get(AWS_REGION).map(String::as_str),
         },
     })
     .map_err(|source| failure(&source))
