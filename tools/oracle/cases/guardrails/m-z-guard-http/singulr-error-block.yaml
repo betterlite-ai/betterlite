@@ -1,0 +1,40 @@
+name: guardrails-m-z-guard-http-singulr-error-block
+config: |
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: singulr-guard
+      litellm_params:
+        guardrail: singulr
+        mode: pre_call
+        singulr_api_base: "{{upstream}}"
+        singulr_api_key: oracle-singulr-key
+        singulr_application_id: oracle-app-1
+        singulr_guardrail_id: oracle-guardrail-1
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-1
+  body:
+    model: chat
+    guardrails: [singulr-guard]
+    messages:
+      - {role: user, content: What is the capital of France?}
+upstream:
+  - status: 500
+    headers: {content-type: application/json}
+    body: {error: singulr unavailable}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [authorization, x-singulr-gateway-token, x-singulr-enforcement-entity-id, x-singulr-guardrail-id, content-type]
+  ignore: []

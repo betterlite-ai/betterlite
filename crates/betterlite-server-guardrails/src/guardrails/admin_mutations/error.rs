@@ -55,6 +55,8 @@ pub(super) const fn is_configuration_error(error: &RegistryError) -> bool {
             | RegistryError::ScanOnlyWithSkipTool { .. }
             | RegistryError::Base(_)
             | RegistryError::Initializer(_)
+            | RegistryError::ReferenceNotText { .. }
+            | RegistryError::Reference { .. }
             | RegistryError::InitFailed { .. }
     )
 }
