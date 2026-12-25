@@ -91,6 +91,10 @@ fn configured(input: &Input) -> BudgetWindows {
     windows
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "The probe dispatch hands every operation a Result, and since B10417 the budget filter's only refusal is a crossed budget, which the probe answers as selected: null."
+)]
 pub(crate) fn run(
     input: &Input,
     _random: &mut InjectedRandom<'_>,
