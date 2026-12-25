@@ -184,7 +184,7 @@ impl ServerState {
             // the loaded config's fallback_generalizations rules, which every route reads through the routing state
             routing: RoutingState::new(config),
             routing_budgets: routing_budgets::Slot::new(),
-            token_limits: io_token_limits::Runtime::new(config)
+            token_limits: io_token_limits::Runtime::new(config, Arc::clone(&shared.router))
                 .inspect_err(|error| {
                     tracing::warn!(%error, "the routing counter cache is unavailable");
                 })
@@ -216,7 +216,7 @@ impl ServerState {
             auth_route_policy: auth_route_policy::Slot::new(config, &shared),
             auth_tag_budgets: auth_tag_budgets::Slot::new(config, &shared),
             auth_tenant_budgets: auth_tenant_budgets::Slot::new(config, &shared),
-            azure_runtime: azure_runtime::Slot::new(config),
+            azure_runtime: azure_runtime::Slot::new(config, &shared),
             budget_admission_handoff: budget_admission_handoff::Slot::new(config, &shared),
             callback_loggers: callback_loggers::Slot::new(config, &shared),
             central_auth_checks: central_auth_checks::Slot::new(config, &shared),

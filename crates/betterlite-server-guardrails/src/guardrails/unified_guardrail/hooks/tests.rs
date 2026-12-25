@@ -29,8 +29,8 @@ use crate::guardrails::unified_guardrail::recorder::{
     AppliedGuardrailRecorder as _, MetadataGuardrailRecorder,
 };
 use crate::guardrails::unified_guardrail::tests::support::{
-    FakeGuardrail, FixedClock, Hooks, NAME, SpanLog, blocked, hooks, object, principal, settings,
-    to_run, value,
+    FakeGuardrail, FixedClock, Hooks, NAME, SpanLog, blocked, cache, hooked, hooks, object,
+    principal, settings, to_run, value,
 };
 
 type Data = BTreeMap<String, GuardrailValue>;
@@ -49,6 +49,7 @@ fn request<'call>(
         data,
         user_api_key_dict: user,
         principal,
+        tool_calls: Arc::new(cache()),
         logging_obj: None,
         logging_call_type: None,
     }
@@ -57,13 +58,6 @@ fn request<'call>(
 fn plain_hooks() -> (Hooks, Arc<SpanLog>) {
     let spans = Arc::new(SpanLog::default());
     (hooks(&spans, GuardrailSkipDefaults::default()), spans)
-}
-
-fn hooked(event: &str) -> GuardrailSettings {
-    let mut chosen = settings();
-    chosen.default_on = true;
-    chosen.event_hook = Some(LitellmParamsMode::One(event.to_owned()));
-    chosen
 }
 
 fn self_recording() -> GuardrailSettings {

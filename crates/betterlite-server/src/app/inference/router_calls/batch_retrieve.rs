@@ -24,7 +24,8 @@ pub fn batch_retrieve(
     let handle = Arc::clone(&state.shared.router);
     let services = startup_services(state)
         .map_err(|error| RouterPortError::Services(Box::new(error)))?
-        .with_cooldowns(Arc::clone(&runtime.cooldowns), Arc::clone(&handle));
+        .with_cooldowns(Arc::clone(&runtime.cooldowns), Arc::clone(&handle))
+        .with_health(Arc::clone(&runtime.health), &state.config);
     let source: Arc<dyn RouterSource> = handle;
     let models = ModelListAdapter {
         source: Arc::clone(&source),

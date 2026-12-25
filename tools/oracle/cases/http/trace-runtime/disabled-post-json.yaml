@@ -1,0 +1,17 @@
+name: disabled-post-json
+config: |
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /v1/traces
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body: {resourceSpans: []}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
