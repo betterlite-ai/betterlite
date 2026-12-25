@@ -144,8 +144,8 @@ async fn runtime_install_keeps_the_limiter_through_a_list_without_it() {
 // _get_router_deployment_budget_limiter finds the limiter startup built, so the list adds no second one
 #[tokio::test]
 async fn runtime_install_never_builds_a_second_limiter() {
-    let listed = format!("{BOOT}  optional_pre_call_checks: [router_budget_limiting]\n");
-    let (state, tasks) = booted(&listed).await;
+    let yaml = format!("{BOOT}  optional_pre_call_checks: [router_budget_limiting]\n");
+    let (state, tasks) = booted(&yaml).await;
     let startup = Arc::clone(state.routing_budgets.get().unwrap());
     let completion = router_completion(&state).unwrap();
     let request = chat_request();
