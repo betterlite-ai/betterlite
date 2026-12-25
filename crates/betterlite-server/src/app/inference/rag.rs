@@ -1,29 +1,38 @@
 mod embedder;
 mod ingest;
+mod ocr;
 mod rerank;
 mod search;
 mod tests;
 
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use std::time::SystemTime;
 
+use async_trait::async_trait;
 use axum::Router;
 use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::rag::document::RAGIngestResponse;
 use betterlite_config::tls::TlsPolicyError;
+use betterlite_error::error::ErrorClass;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_rag::bedrock_ingestion::client::clock::SystemClock;
+use betterlite_rag::rag_ingest_entry::entry::IngestCall;
 use betterlite_redact::error::RedactionError;
+use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::rag_query_call::pipeline::{QueryAnswer, QueryRequest};
 use thiserror::Error;
 
 use self::ingest::ingest_deps;
+use self::ocr::RouterOcr;
 use self::rerank::{ProxyPricing, RagRerank};
 use self::search::RagSearch;
-use crate::api::rag_routes::services::{Native, Persistence};
+use crate::api::rag_routes::services::{Calls, Native, Persistence};
 use crate::api::rag_routes::{RagRoutes, StoreAccess, routes};
 use crate::api::rerank_routes::direct::DirectRerank;
 use crate::api::vector_management_read::database::PostgresVectorDatabase;
-use crate::api::vector_search_routes::registry::{RegistryError, Stores, load_registry};
+use crate::api::vector_search_routes::registry::Stores;
 use crate::app::inference::chat_stream::ProxySlotRelease;
 use crate::app::inference::chat_stream::logging::ChatRequestLogging;
 use crate::app::inference::completion_target::targets::SdkAsyncTarget;
@@ -37,8 +46,9 @@ use crate::stream_cleanup::cleanup::DisconnectCleanup;
 
 #[derive(Debug, Error)]
 enum MountError {
-    #[error(transparent)]
-    Stores(#[from] RegistryError),
+    // authorize answers the RegistryError itself before a call gets here
+    #[error("the vector store access checks are not built")]
+    Stores,
     #[error(transparent)]
     Completion(#[from] SetupError),
     #[error(transparent)]
@@ -47,56 +57,63 @@ enum MountError {
     Tls(#[from] TlsPolicyError),
 }
 
+// a service the mount could not build: every RAG call answers its setup error after the key check
+struct Unbuilt(MountError);
+
+#[async_trait]
+impl Calls for Unbuilt {
+    async fn ingest(
+        &self,
+        _call: IngestCall,
+        _data: JsonObject,
+    ) -> Result<RAGIngestResponse, ErrorClass> {
+        Err(plain_error(&self.0.to_string()))
+    }
+
+    async fn query(&self, _request: QueryRequest) -> Result<QueryAnswer, ErrorClass> {
+        Err(plain_error(&self.0.to_string()))
+    }
+}
+
 // app.include_router(rag_router): the four RAG paths inside the key layers, over the proxy's own services
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
-    match rag_routes(state) {
-        Ok(rag) => router.merge(routes(rag)),
+    let stores = Stores::new(state, routed_stores(state)).map(Arc::new);
+    let built = match &stores {
+        Ok(held) => native(state, held),
+        Err(_failed) => Err(MountError::Stores),
+    };
+    let calls: Arc<dyn Calls> = match built {
+        Ok(services) => Arc::new(services),
         Err(error) => {
-            tracing::error!(%error, "the RAG routes are not mounted");
-            router
+            tracing::error!(%error, "the RAG services are not built, so every RAG call answers this error");
+            Arc::new(Unbuilt(error))
         }
-    }
-}
-
-fn rag_routes(state: &Arc<ServerState>) -> Result<RagRoutes, MountError> {
-    seed_registry(state)?;
-    let stores = Arc::new(Stores::new(state, routed_stores(state))?);
-    let calls = native(state, &stores)?;
-    Ok(RagRoutes {
+    };
+    let access = stores.map(|held| StoreAccess {
+        registry: Arc::clone(&state.shared.vector_stores),
+        database: held.database.is_some(),
+        cache: Arc::<GatewayCache>::clone(&held.cache),
+        rows: Arc::<Stores>::clone(&held),
+        permissions: Arc::<Stores>::clone(&held),
+        teams: Arc::<TeamLookup>::clone(&held.teams),
+        sessions: Arc::<UserLookup>::clone(&held.users),
+    });
+    router.merge(routes(RagRoutes {
         server: Arc::clone(state),
         version: env!("CARGO_PKG_VERSION").to_owned(),
-        calls: Arc::new(calls),
+        calls,
         save: persistence(state),
-        stores: StoreAccess {
-            registry: Arc::clone(&state.shared.vector_stores),
-            database: stores.database.is_some(),
-            cache: Arc::<GatewayCache>::clone(&stores.cache),
-            rows: Arc::<Stores>::clone(&stores),
-            permissions: Arc::<Stores>::clone(&stores),
-            teams: Arc::<TeamLookup>::clone(&stores.teams),
-            sessions: Arc::<UserLookup>::clone(&stores.users),
-        },
+        stores: access,
         cleanup: Arc::new(cleanup(state)),
-    })
+    }))
 }
 
-// B9998 loads shared.vector_stores at startup; until it does, the config's registry fills the empty slot once
-fn seed_registry(state: &ServerState) -> Result<(), RegistryError> {
-    let slot = &state.shared.vector_stores.stores;
-    let mut held = slot.write().unwrap_or_else(PoisonError::into_inner);
-    if held.is_none() {
-        let (registry, _credentials) = load_registry(state)?;
-        *held = Some(registry);
-    }
-    Ok(())
-}
-
-// aingest and aquery over the proxy's router, client and stores; Router.aocr is not built, so OCR runs natively
+// aingest and aquery over the proxy's router, client and stores
 fn native(state: &Arc<ServerState>, stores: &Arc<Stores>) -> Result<Native, MountError> {
     Ok(Native {
         server: Arc::clone(state),
         ingestion: ingest_deps(state)?,
-        ocr_router: None,
+        ocr_router: Some(Arc::new(RouterOcr(Arc::clone(state)))),
         search: Arc::new(RagSearch {
             server: Arc::clone(state),
             stores: Arc::clone(stores),

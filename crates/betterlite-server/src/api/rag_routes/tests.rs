@@ -189,7 +189,7 @@ fn with_store(script: &Arc<Script>, save: Option<Arc<dyn Persistence>>, settings
         version: String::from("v-test"),
         calls: Arc::<Script>::clone(script),
         save,
-        stores: StoreAccess {
+        stores: Ok(StoreAccess {
             registry: Arc::new(VectorStores {
                 stores: RwLock::new(Some(registry)),
                 indexes: RwLock::default(),
@@ -200,7 +200,7 @@ fn with_store(script: &Arc<Script>, save: Option<Arc<dyn Persistence>>, settings
             permissions: Arc::new(World),
             teams: Arc::new(World),
             sessions: Arc::new(World),
-        },
+        }),
         cleanup: Arc::<Script>::clone(script),
     };
     with_key_auth(routes(state), &server)

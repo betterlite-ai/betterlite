@@ -29,6 +29,7 @@ use serde::Serialize;
 
 use self::services::{Calls, Persistence};
 use crate::api::vector_management_read::caller::CallerView;
+use crate::api::vector_search_routes::registry::RegistryError;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
 use crate::middleware::request_size_limit::SizeLimitLayer;
@@ -40,7 +41,8 @@ pub struct RagRoutes {
     pub version: String,
     pub calls: Arc<dyn Calls>,
     pub save: Option<Arc<dyn Persistence>>,
-    pub stores: StoreAccess,
+    // a failed setup keeps the four paths mounted and answers each authorization with its error
+    pub(crate) stores: Result<StoreAccess, RegistryError>,
     pub cleanup: Arc<dyn StreamCleanup<UserAPIKeyAuth>>,
 }
 
@@ -91,7 +93,10 @@ impl RagRoutes {
         payload: &JsonValue,
         key: &UserAPIKeyAuth,
     ) -> Result<AuthorizedStores, Box<Response>> {
-        let stores = &self.stores;
+        let stores = match &self.stores {
+            Ok(stores) => stores,
+            Err(error) => return Err(Box::new(failed("store access", error.to_string()))),
+        };
         let registry = stores.registry.store_snapshot();
         let lookup = ManagedStoreLookup {
             registry: registry.as_ref(),

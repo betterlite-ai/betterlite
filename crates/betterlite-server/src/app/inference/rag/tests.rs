@@ -12,6 +12,7 @@ use axum::response::{IntoResponse as _, Response};
 use axum::serve as serve_http;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
 use rstest::rstest;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
@@ -123,6 +124,11 @@ fn gateway(settings: &str) -> Router {
     ))
     .unwrap();
     let server = state_for(&config);
+    // boot's config_vector_stores fills the registry slot the routes read, and state_for leaves it empty
+    let mut stores = VectorStoreRegistry::default();
+    let entries = &server.config.sections.vector_store_registry.stores;
+    stores.load_vector_stores_from_config(entries).unwrap();
+    *server.shared.vector_stores.stores.write().unwrap() = Some(stores);
     let construction = RouterConstruction::default();
     let _installed = server
         .shared
