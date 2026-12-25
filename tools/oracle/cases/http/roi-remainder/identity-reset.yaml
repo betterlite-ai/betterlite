@@ -1,0 +1,71 @@
+# Settings and the identity map persist across requests; setup reset empties repos and the report but keeps
+# the identity map and both stored secrets. The estimator model is absent from the router, so nothing calls out.
+name: roi-remainder-identity-reset
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: roi-remainder-identity-reset}
+upstream: []
+database:
+  seed:
+    users: [{user_id: roi-admin}]
+steps:
+  - request:
+      method: PUT
+      path: /roi-calculator/settings
+      headers: &master {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        repos: [example/gateway]
+        estimator_model: not-configured
+        github_token: fixture-github
+        estimator_key: fixture-estimator
+        update_interval_minutes: 0
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: PUT
+      path: /roi-calculator/identity-map
+      headers: *master
+      body: {github_login: Alex, email: alex@example.com}
+    compare: *plain
+  - request:
+      method: GET
+      path: /roi-calculator/settings
+      headers: *master
+      body: null
+    compare: *plain
+  - request:
+      method: PUT
+      path: /roi-calculator/identity-map
+      headers: *master
+      body: {github_login: Alex, email: null}
+    compare: *plain
+  - request:
+      method: GET
+      path: /roi-calculator/settings
+      headers: *master
+      body: null
+    compare: *plain
+  - request:
+      method: PUT
+      path: /roi-calculator/identity-map
+      headers: *master
+      body: {github_login: Alex, email: alex@example.com}
+    compare: *plain
+  - request:
+      method: POST
+      path: /roi-calculator/setup/reset
+      headers: *master
+      body: null
+    compare: *plain
+  - request:
+      method: GET
+      path: /roi-calculator/settings
+      headers: *master
+      body: null
+    compare: *plain
+  - request:
+      method: GET
+      path: /roi-calculator/report
+      headers: *master
+      body: null
+    compare: *plain

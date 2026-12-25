@@ -1,0 +1,29 @@
+name: b8608-azure-body-form-not-relayed
+config: |
+  general_settings:
+    master_key: oracle-b8608-azure
+  model_list:
+    - model_name: oracle-group
+      litellm_params:
+        model: azure/oracle-azure-dep
+        api_base: "{{upstream}}"
+        api_key: oracle-b8608-deployment-key
+        api_version: "2024-10-21"
+env: {}
+request:
+  method: POST
+  path: /azure/openai/v1/chat/completions
+  headers:
+    authorization: Bearer oracle-b8608-azure
+  body_kind: multipart
+  body:
+    parts:
+      - {name: model, text: oracle-group}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: the form body skips the body-model relay and falls through to the missing AZURE_API_BASE, where LiteLLM's unhandled-exception handler answers "Internal server error" and betterlite keeps the message (docs/deviations/B3624.yaml)

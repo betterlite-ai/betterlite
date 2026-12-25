@@ -1,14 +1,14 @@
 id: B8541
 milestone: M8 platform
 title: Memory API routes
-status: todo
+status: done
 depends_on: [B003, B726, B732, B4530, B8770]
 file: tasks/B8541-memory-routes.yaml
 covers:
   - "litellm/proxy/memory/memory_endpoints.py"
 parent: B133
 split_from: B133
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4468
