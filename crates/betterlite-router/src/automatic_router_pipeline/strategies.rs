@@ -36,7 +36,7 @@ where
             .map_err(HookError::from),
         Strategy::Adaptive(AdaptiveEntry::Standalone(router)) => {
             let headers = call.request_kwargs.get("headers").cloned();
-            let routed = with_metadata(call.request_kwargs, |metadata| {
+            let picked = with_metadata(call.request_kwargs, |metadata| {
                 let request = PreRoutingRequest {
                     messages,
                     headers: headers.as_ref(),
@@ -47,13 +47,13 @@ where
                     .unwrap_or_else(PoisonError::into_inner)
                     .pre_route(request)
             })?;
-            answer(routed.model, routed.messages, &routed.routing_decision).map(Some)
+            answer(picked.model, picked.messages, &picked.routing_decision).map(Some)
         }
         Strategy::Quality(router) => {
-            let routed = with_metadata(call.request_kwargs, |metadata| {
+            let picked = with_metadata(call.request_kwargs, |metadata| {
                 router.pre_route(messages, metadata)
             })?;
-            let Some(found) = routed else {
+            let Some(found) = picked else {
                 return Ok(None);
             };
             answer(found.model, Some(found.messages), &found.decision.record()?).map(Some)

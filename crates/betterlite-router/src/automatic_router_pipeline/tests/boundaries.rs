@@ -75,10 +75,10 @@ async fn arm_refused() {
     };
     let mut unrouted = case("plain", None);
     let error = run(&ports, Some(&arm), &mut unrouted).await.unwrap_err();
-    assert!(matches!(error, HookError::Raised { ref class } if *class == refusal));
+    assert!(matches!(&error, HookError::Raised { class } if *class == refusal));
     let mut routed = case("smart", Some(SYSTEM));
     let failed = run(&ports, Some(&arm), &mut routed).await.unwrap_err();
-    assert!(matches!(failed, HookError::Raised { ref class } if *class == refusal));
+    assert!(matches!(&failed, HookError::Raised { class } if *class == refusal));
     assert_eq!(
         ports.calls.into_inner().unwrap(),
         ["plugins plain", "plugins smart"]

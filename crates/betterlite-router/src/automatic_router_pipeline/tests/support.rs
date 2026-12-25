@@ -34,9 +34,12 @@ pub(super) struct Ports {
     pub(super) stalled: bool,
 }
 
+// the model and messages each arm call saw
+type ArmCall = (Option<String>, Option<Vec<Message>>);
+
 #[derive(Default)]
 pub(super) struct Arm {
-    pub(super) calls: Mutex<Vec<(Option<String>, Option<Vec<Message>>)>>,
+    pub(super) calls: Mutex<Vec<ArmCall>>,
     pub(super) refused: Option<ErrorClass>,
 }
 
