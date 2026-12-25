@@ -1,0 +1,97 @@
+# The attached child inherits its parent's only guard and removes it, so the provider runs with no scanner call;
+# naming the parent in the request brings that guard back for the same model.
+name: policy-inference-http-inherited-remove
+config: |
+  model_list:
+    - model_name: chat-b9323-inherit
+      litellm_params:
+        model: openai/chat-b9323-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info:
+        id: b9323-inherit-deployment
+  general_settings:
+    master_key: oracle-master
+  router_settings:
+    num_retries: 0
+  guardrails:
+    - guardrail_name: parent-guard
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: false
+        api_base: "{{upstream}}/parent-guard"
+        api_key: parent-guard-key
+  policies:
+    parent:
+      description: The guard every child starts from
+      guardrails:
+        add: [parent-guard]
+    child:
+      inherit: parent
+      description: Drops the parent's guard
+      guardrails:
+        remove: [parent-guard]
+  policy_attachments:
+    - policy: child
+      models: [chat-b9323-inherit]
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: &completion
+      id: chatcmpl-b9323-inherit
+      object: chat.completion
+      created: 1700000000
+      model: chat-b9323-upstream
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: No scan ran., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 6
+        completion_tokens: 3
+        total_tokens: 9
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: NONE}
+  - status: 200
+    headers: {content-type: application/json}
+    body: *completion
+steps:
+  - request:
+      method: POST
+      path: /engines/chat-b9323-inherit/chat/completions
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+        x-litellm-call-id: oracle-b9323-inherit-child
+        x-litellm-trace-id: oracle-b9323-inherit-child-trace
+      body:
+        model: chat-b9323-inherit
+        messages:
+          - {role: user, content: Only the child policy is attached.}
+    compare: &chat
+      headers: [content-type, x-litellm-applied-policies, x-litellm-policy-sources, x-litellm-applied-guardrails]
+      headers_present: []
+      upstream_headers: [authorization, content-type, x-api-key]
+      ignore: []
+  - request:
+      method: POST
+      path: /engines/chat-b9323-inherit/chat/completions
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+        x-litellm-call-id: oracle-b9323-inherit-parent
+        x-litellm-trace-id: oracle-b9323-inherit-parent-trace
+      body:
+        model: chat-b9323-inherit
+        messages:
+          - {role: user, content: The request also names the parent.}
+        policies: [parent]
+    compare: *chat

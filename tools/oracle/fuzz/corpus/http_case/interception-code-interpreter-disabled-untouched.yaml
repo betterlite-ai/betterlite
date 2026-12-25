@@ -1,0 +1,7 @@
+name: interception-code-interpreter-disabled-untouched
+config: ""
+env: {}
+upstream: []
+steps:
+  - request: {"method": "POST", "path": "/v1/responses", "headers": {"authorization": "Bearer oracle-master", "content-type": "application/json"}, "body": {"model": "gpt-code", "input": "What is 1 + 1?", "tools": [{"type": "code_interpreter", "container": {"type": "auto"}}]}}
+    compare: {"headers": ["content-type"], "headers_present": [], "upstream_headers": ["authorization", "content-type"], "ignore": [{"pointer": "/id", "why": "both gateways encode the advertised response id with a fresh nonce"}]}

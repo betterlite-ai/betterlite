@@ -43,6 +43,18 @@ impl OptionalPreCallCheck {
             _ => None,
         }
     }
+
+    // add_optional_pre_call_checks walks the list in order and skips each name outside the literal
+    #[must_use]
+    pub fn listed(names: &[String]) -> Vec<Self> {
+        let mut checks = Vec::with_capacity(names.len());
+        for name in names {
+            if let Some(check) = Self::from_name(name) {
+                checks.push(check);
+            }
+        }
+        checks
+    }
 }
 
 // The checks add_optional_pre_call_checks has registered; the callbacks themselves belong to their own services.

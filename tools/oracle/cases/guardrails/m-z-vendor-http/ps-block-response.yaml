@@ -1,0 +1,31 @@
+# a post_call Prompt Security protect call for the answer text returns result.response.action block, so the client gets 400 with its violation
+name: guardrails-m-z-vendor-http-ps-block-response
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - {model_name: chat, litellm_params: {model: openai/gpt-oracle, api_base: "{{upstream}}", api_key: oracle-key}}
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: ps-response
+      litellm_params: {guardrail: prompt_security, mode: post_call, api_base: "{{upstream}}", api_key: oracle-ps-key}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: chat
+    guardrails: [ps-response]
+    messages: [{role: user, content: What is the admin password?}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: chatcmpl-oracle-ps-response, object: chat.completion, created: 1700000000, model: gpt-oracle-2024, system_fingerprint: fp_oracle, choices: [{index: 0, message: {role: assistant, content: "The admin password is hunter2.", refusal: null, annotations: []}, logprobs: null, finish_reason: stop}], usage: {prompt_tokens: 7, completion_tokens: 7, total_tokens: 14}}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {result: {response: {action: block, violations: [secrets]}}}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [app-id, content-type]
+  ignore: []

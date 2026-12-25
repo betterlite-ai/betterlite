@@ -7,7 +7,7 @@ use rust_decimal::serde::arbitrary_precision;
 use serde::Deserialize;
 
 use super::{TABLE, TASKS_PATH, WINDOW, WINDOW_SQL, compared, seeded_peers};
-use crate::model_insights_http::peers::InsightsPeers;
+use crate::model_insights_http::peers::{InsightsPeers, MASTER_KEY};
 
 #[derive(Debug, Deserialize)]
 struct TaskInsights {
@@ -86,10 +86,11 @@ fn task_shares_http(#[case] metric: &str, #[case] rank: &str) {
         return;
     };
     let path = format!("{TASKS_PATH}?{WINDOW}&metric={metric}");
-    let exchange = compared(&peers, &path, &format!("task-shares-{metric}"));
+    let exchange = compared(&peers, &path, MASTER_KEY, &format!("task-shares-{metric}"));
     let omitted = compared(
         &peers,
         &format!("{TASKS_PATH}?{WINDOW}"),
+        MASTER_KEY,
         &format!("task-shares-default-{metric}"),
     );
     let expected = fixture_shares(&peers, rank);
@@ -121,7 +122,7 @@ fn zero_total_http() {
         return;
     };
     let path = format!("{TASKS_PATH}?start_date=2025-06-01&end_date=2025-06-01");
-    let exchange = compared(&peers, &path, "zero-total");
+    let exchange = compared(&peers, &path, MASTER_KEY, "zero-total");
     peers.close().unwrap();
     assert_eq!(exchange.litellm.status, 200);
     let insights: TaskInsights = serde_json::from_value(exchange.litellm.body).unwrap();

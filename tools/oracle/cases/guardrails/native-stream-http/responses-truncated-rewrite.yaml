@@ -1,0 +1,64 @@
+# a truncated stream whose terminal envelope lost its output gets the pipeline rewrite on the deltas alone: the first output_text position takes the whole rewrite and every later delta and position is blanked
+name: guardrails-native-stream-responses-truncated-rewrite
+config: |
+  general_settings:
+    master_key: sk-test
+  model_list:
+    - model_name: responses-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/v1"
+        api_key: sk-upstream
+  guardrails:
+    - guardrail_name: stream-mask
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
+        default_on: false
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+  policies:
+    stream-writeback:
+      guardrails:
+        add: [stream-mask]
+      pipeline:
+        mode: post_call
+        steps:
+          - {guardrail: stream-mask, on_pass: allow, on_fail: block}
+  policy_attachments:
+    - {policy: stream-writeback, scope: "*"}
+  router_settings:
+    num_retries: 0
+env: {}
+request:
+  method: POST
+  path: /openai/v1/responses
+  headers:
+    authorization: Bearer sk-test
+    content-type: application/json
+    x-litellm-call-id: oracle-call-native-responses-truncated
+    x-litellm-trace-id: oracle-trace-native-responses-truncated
+  body: {model: responses-model, input: Tell me my SSN and phone., stream: true}
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"type":"response.created","sequence_number":0,"response":{"id":"resp_native_truncated","object":"response","created_at":1741476542,"status":"in_progress","model":"gpt-4o-2024-08-06","output":[],"parallel_tool_calls":true,"tool_choice":"auto","tools":[]}}'
+      - '{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_native_truncated","status":"in_progress","role":"assistant","content":[]}}'
+      - '{"type":"response.content_part.added","sequence_number":2,"item_id":"msg_native_truncated","output_index":0,"content_index":0,"part":{"type":"output_text","text":"","annotations":[]}}'
+      - '{"type":"response.output_text.delta","sequence_number":3,"item_id":"msg_native_truncated","output_index":0,"content_index":0,"delta":"My SSN is "}'
+      - '{"type":"response.output_text.delta","sequence_number":4,"item_id":"msg_native_truncated","output_index":0,"content_index":0,"delta":"078-05-1120."}'
+      - '{"type":"response.content_part.added","sequence_number":5,"item_id":"msg_native_truncated","output_index":0,"content_index":1,"part":{"type":"output_text","text":"","annotations":[]}}'
+      - '{"type":"response.output_text.delta","sequence_number":6,"item_id":"msg_native_truncated","output_index":0,"content_index":1,"delta":" Call me at 555-0100."}'
+      - '{"type":"response.incomplete","sequence_number":7,"response":{"id":"resp_native_truncated","object":"response","created_at":1741476542,"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"model":"gpt-4o-2024-08-06","output":[],"parallel_tool_calls":true,"tool_choice":"auto","tools":[],"usage":{"input_tokens":8,"output_tokens":11,"total_tokens":19}}}'
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: GUARDRAIL_INTERVENED, texts: ["My SSN is [ssn]. Call me at [phone]."]}
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: []
+  upstream_headers: [authorization, content-type, x-api-key]
+  ignore:
+    - {pointer: /0/response/id, why: Response ID encryption uses a fresh random nonce.}
+    - {pointer: /7/response/id, why: Response ID encryption uses a fresh random nonce.}
+    - {pointer: /upstream/1/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}

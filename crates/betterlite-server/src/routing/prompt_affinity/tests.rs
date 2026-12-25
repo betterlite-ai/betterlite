@@ -13,6 +13,7 @@ use betterlite_core::message_utilities::prompt_cache_checks::PromptCacheSettings
 use betterlite_logging::callback_logger::CallbackLogger as _;
 use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::fields::payload::StandardLoggingPayload;
+use betterlite_logging::logging_metadata::base64::Base64Truncator;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
 use betterlite_prompts::cache_accounting::dialect::ModelFacts;
@@ -21,16 +22,18 @@ use betterlite_router::prompt_affinity::service::{InjectionDefaults, TokenGate};
 use betterlite_router::router_core::services::RouteServices as _;
 use indexmap::IndexMap;
 
-use crate::routing::prompt_affinity::settings;
 use crate::routing::router_core::RouterServices;
 
-use super::{DualCachePins, PinCache, PromptAffinityInputs};
+use super::{DualCachePins, PinCache, PromptAffinityInputs, dependencies};
 
-fn configured(prompt_caching: bool, maximum_base64_length: i64) -> section::Settings {
-    section::Settings {
-        prompt_caching,
+fn truncator(maximum_base64_length: i64) -> Base64Truncator {
+    let section = section::Settings {
+        prompt_caching: true,
         maximum_base64_length,
-    }
+    };
+    dependencies(&section, inputs(cache_at(clock())))
+        .expect("the base64 limit resolves")
+        .truncator
 }
 
 fn pin(model_id: &str) -> Json {
@@ -44,7 +47,7 @@ fn clock_at(handle: Arc<Mutex<f64>>) -> Arc<dyn Fn() -> f64 + Send + Sync> {
     Arc::new(move || *handle.lock().unwrap())
 }
 
-fn cache_at(now: Arc<Mutex<f64>>) -> Arc<DualCache<LocalMemoryOps>> {
+pub(crate) fn cache_at(now: Arc<Mutex<f64>>) -> Arc<DualCache<LocalMemoryOps>> {
     let memory = LocalMemoryOps::new(1024, clock_at(now)).unwrap();
     Arc::new(DualCache::new(
         Arc::new(memory),
@@ -67,17 +70,11 @@ fn message_uri(payload: &str) -> Json {
 }
 
 #[test]
-fn the_check_is_off_unless_the_config_names_it() {
-    assert!(!settings(&configured(false, 64)).unwrap().enabled);
-    assert!(settings(&configured(true, 64)).unwrap().enabled);
-}
-
-#[test]
 fn the_configured_base64_limit_decides_which_payloads_shrink() {
     let payload = "A".repeat(12);
     let message = message_uri(&payload);
-    let default = settings(&configured(true, 64)).unwrap().truncator;
-    let short = settings(&configured(true, 8)).unwrap().truncator;
+    let default = truncator(64);
+    let short = truncator(8);
     assert_eq!(default.truncate_messages(&message).unwrap(), message);
     assert_ne!(short.truncate_messages(&message).unwrap(), message);
 }
@@ -86,7 +83,7 @@ fn the_configured_base64_limit_decides_which_payloads_shrink() {
 #[test]
 fn a_negative_base64_limit_turns_truncation_off() {
     let message = message_uri(&"A".repeat(12));
-    let off = settings(&configured(true, -1)).unwrap().truncator;
+    let off = truncator(-1);
     assert_eq!(off.truncate_messages(&message).unwrap(), message);
 }
 
@@ -162,7 +159,9 @@ impl CacheFacts for NoFacts {
     }
 }
 
-fn inputs(cache: Arc<DualCache<LocalMemoryOps>>) -> PromptAffinityInputs<LocalMemoryOps> {
+pub(crate) fn inputs(
+    cache: Arc<DualCache<LocalMemoryOps>>,
+) -> PromptAffinityInputs<LocalMemoryOps> {
     PromptAffinityInputs {
         cache,
         gate: Arc::new(AllowAll),
@@ -175,7 +174,7 @@ fn inputs(cache: Arc<DualCache<LocalMemoryOps>>) -> PromptAffinityInputs<LocalMe
     }
 }
 
-fn loaded(checks: &[&str]) -> Config {
+pub(crate) fn loaded(checks: &[&str]) -> Config {
     let joined = checks.join(", ");
     let source =
         format!("model_list: []\nrouter_settings:\n  optional_pre_call_checks: [{joined}]\n");
@@ -185,7 +184,7 @@ fn loaded(checks: &[&str]) -> Config {
         .expect("the test config loads")
 }
 
-fn event(payload: StandardLoggingPayload) -> Arc<LoggerEvent> {
+pub(crate) fn event(payload: StandardLoggingPayload) -> Arc<LoggerEvent> {
     Arc::new(LoggerEvent {
         payload: Arc::new(payload),
         dynamic_params: Arc::new(Json::Null),
@@ -195,15 +194,15 @@ fn event(payload: StandardLoggingPayload) -> Arc<LoggerEvent> {
     })
 }
 
-fn payload() -> StandardLoggingPayload {
+pub(crate) fn payload() -> StandardLoggingPayload {
     serde_json::from_str(PAYLOAD).expect("the payload fixture parses")
 }
 
-fn clock() -> Arc<Mutex<f64>> {
+pub(crate) fn clock() -> Arc<Mutex<f64>> {
     Arc::new(Mutex::new(0.0_f64))
 }
 
-async fn pinned_after(services: &RouterServices) -> Option<String> {
+pub(crate) async fn pinned_after(services: &RouterServices) -> Option<String> {
     let messages: Vec<Json> = serde_json::from_str(MESSAGES).expect("the messages fixture parses");
     services
         .prompt_affinity()

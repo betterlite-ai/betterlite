@@ -1,0 +1,58 @@
+name: b8662-scoped-missing-db-before-dates-and-scope
+config: |
+  general_settings:
+    master_key: oracle-b8662-scoped-nodb
+env: {}
+native_feature_eligibility: true
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /key/spend/report
+      headers: {authorization: Bearer oracle-b8662-scoped-nodb}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /key/spend/report?start_date=2026-07-21&end_date=2026-07-20&api_key=sk-b8662-other
+      headers: {authorization: Bearer oracle-b8662-scoped-nodb}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /user/spend/report?start_date=not-a-date&end_date=2026-07-20
+      headers: {authorization: Bearer oracle-b8662-scoped-nodb}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /team/spend/report?start_date=2025-01-01&end_date=2026-07-20&team_id=team-x
+      headers: {authorization: Bearer oracle-b8662-scoped-nodb}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /organization/spend/report?start_date=2026-07-20&end_date=2026-07-20
+      headers: {authorization: Bearer oracle-b8662-scoped-nodb}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

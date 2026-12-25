@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_logging::callback_logger::CallbackLogger;
@@ -116,8 +116,9 @@ async fn the_registry_keeps_both_callback_names_and_neither_is_slack() {
     assert_eq!(success, [METRICS_CALLBACK_NAME, LATENCY_CALLBACK_NAME]);
     assert_eq!(METRICS_CALLBACK_NAME, "SlackAlerting");
     assert_eq!(LATENCY_CALLBACK_NAME, "response_taking_too_long_callback");
+    let locked = RwLock::new(registry);
     let failure = FailureCallbacks {
-        registry: &registry,
+        registry: &locked,
         dynamic: None,
     };
     assert_eq!(names(&failure.async_loggers()), [METRICS_CALLBACK_NAME]);
@@ -158,9 +159,10 @@ async fn a_stream_chunk_reaches_neither_alert_method() {
     assert!(queued(logging).is_empty());
 }
 
-async fn deliver_failures(registry: &CallbackRegistry, class: &str, code: &str) {
+async fn deliver_failures(registry: CallbackRegistry, class: &str, code: &str) {
+    let locked = RwLock::new(registry);
     let failure = FailureCallbacks {
-        registry,
+        registry: &locked,
         dynamic: None,
     };
     let logged = event(failed_payload(class, code), IndexMap::new());
@@ -205,7 +207,7 @@ async fn a_provider_failure_counts_toward_an_outage_and_a_proxy_failure_does_not
     #[case] alerts: usize,
 ) {
     let (state, registry) = installed("", vec![AlertType::OutageAlerts]);
-    deliver_failures(&registry, class, code).await;
+    deliver_failures(registry, class, code).await;
     let sent = queued(&state.shared.proxy_logging);
     assert_eq!(sent.len(), alerts);
     assert!(
