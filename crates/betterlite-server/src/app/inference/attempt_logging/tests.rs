@@ -17,6 +17,7 @@ use indexmap::IndexMap;
 use super::AttemptLogging;
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::failure_logging::FailureExit;
+use crate::proxy_logging::failure_ports::runtime::{FailureRuntime, failure_runtime};
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
 
@@ -61,12 +62,16 @@ impl DeploymentFailureListener for SeenDeployments {
     }
 }
 
-// the server's failure exit with the recording listener in the router's seat
+// the server's failure exit with the recording listener in the router's seat of its runtime
 pub(crate) fn recording(server: &ServerState) -> (Arc<AttemptLogging>, Arc<SeenDeployments>) {
     let seen = Arc::new(SeenDeployments::default());
     let listener: Arc<dyn DeploymentFailureListener> = Arc::<SeenDeployments>::clone(&seen);
+    let runtime = FailureRuntime {
+        listeners: vec![listener],
+        ..failure_runtime(server).unwrap()
+    };
     let exit = FailureExit {
-        listeners: Arc::new(vec![listener]),
+        runtime: Arc::new(runtime),
         ..FailureExit::for_server(server).unwrap()
     };
     let attempts = Arc::new(AttemptLogging {
