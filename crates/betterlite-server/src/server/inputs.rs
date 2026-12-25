@@ -51,7 +51,9 @@ use crate::proxy_router::handle::RouterHandle;
 use crate::shared_ports::cache::CacheRuntime;
 use crate::spend::startup::SpendProducerHandle;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
-use crate::state::shared::{SharedConfigSync, SharedGuardrails, SharedModelSync, SharedRedis};
+use crate::state::shared::{
+    SharedCli, SharedConfigSync, SharedGuardrails, SharedModelSync, SharedRedis,
+};
 
 impl Clone for SharedRedis {
     fn clone(&self) -> Self {
@@ -74,6 +76,7 @@ pub struct StartupOutputs {
     pub redis: SharedRedis,
     pub model_sync: SharedModelSync,
     pub config_sync: SharedConfigSync,
+    pub cli: SharedCli,
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     pub cache: CacheRuntime,
     pub cache_writes: Arc<CacheWriteTracker>,

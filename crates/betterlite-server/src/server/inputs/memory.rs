@@ -50,7 +50,7 @@ use crate::shared_ports::cache::{CacheAttachTargets, CacheRuntime, CacheRuntimeE
 use crate::state::end_user_identity::production_cache;
 use crate::state::shared::offline::{self, OfflineError};
 use crate::state::shared::{
-    CacheEvents, SharedConfigSync, SharedGuardrails, SharedModelSync, SharedRedis,
+    CacheEvents, SharedCli, SharedConfigSync, SharedGuardrails, SharedModelSync, SharedRedis,
 };
 
 // LiteLLM's MAX_CALLBACKS default, the capacity of every callback list
@@ -114,6 +114,7 @@ impl StartupOutputs {
             redis: values.redis,
             model_sync: values.services.model_sync,
             config_sync: values.config_sync,
+            cli: SharedCli::default(),
             auth_cache: values.auth_cache,
             cache: values.cache,
             cache_writes: values.cache_writes,
