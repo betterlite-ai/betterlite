@@ -49,7 +49,9 @@ use crate::routing::routing_value_store::wall_clock;
 use crate::shared_ports::cache::{CacheAttachTargets, CacheRuntime, CacheRuntimeEnv};
 use crate::state::end_user_identity::production_cache;
 use crate::state::shared::offline::{self, OfflineError};
-use crate::state::shared::{CacheEvents, SharedGuardrails, SharedModelSync, SharedRedis};
+use crate::state::shared::{
+    CacheEvents, SharedCli, SharedGuardrails, SharedModelSync, SharedRedis,
+};
 
 // LiteLLM's MAX_CALLBACKS default, the capacity of every callback list
 const MAX_CALLBACKS: usize = 100;
@@ -104,13 +106,13 @@ struct ClientServices {
 
 impl StartupOutputs {
     // what start makes, built without a database, Redis or config, so a test builds a ServerState without the lifespan
-    #[expect(clippy::too_many_lines, reason = "one line per StartupOutputs field")]
     pub fn in_memory() -> Result<Self, InMemoryError> {
         memory_values().map(|values| Self {
             db: None,
             routed_db: None,
             redis: values.redis,
             model_sync: values.services.model_sync,
+            cli: SharedCli::default(),
             auth_cache: values.auth_cache,
             response_cache: values.cache.slot,
             cache_reinit: values.cache.reinit,
@@ -119,9 +121,7 @@ impl StartupOutputs {
             secrets: Arc::clone(&values.services.live_secrets.lookup),
             plugins: Arc::default(),
             jwt_signer: values.services.jwt_signer,
-            guardrail_runtime: values.services.guards.runtime,
-            guardrail_classes: values.services.guards.classes,
-            router_guardrails: values.services.guards.router_list,
+            guardrails: values.services.guards,
             policy_registry: Arc::clone(&values.services.policies.policies),
             attachment_registry: Arc::clone(&values.services.policies.attachments),
             policies: values.services.policies,
