@@ -38,6 +38,7 @@ upstream:
       detectorResponses:
         toxicity: {action: BLOCK, triggered: true}
         pii: {action: ALLOW, triggered: false}
+        harassment: {action: BLOCK, triggered: true}
 compare:
   headers: [content-type, x-litellm-applied-guardrails]
   headers_present: []

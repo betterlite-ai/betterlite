@@ -27,6 +27,8 @@ request:
     model: chat
     guardrails: [zscaler-guard]
     messages:
+      - {role: user, content: I am planning a trip.}
+      - {role: assistant, content: Where would you like to go?}
       - {role: user, content: What is the capital of France?}
 upstream:
   - status: 200

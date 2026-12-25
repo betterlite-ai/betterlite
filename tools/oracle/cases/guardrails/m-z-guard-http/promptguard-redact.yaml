@@ -26,6 +26,8 @@ request:
     model: chat
     guardrails: [promptguard-guard]
     messages:
+      - {role: user, content: I need help with a payment.}
+      - {role: assistant, content: What went wrong?}
       - {role: user, content: My card number is 4111 1111 1111 1111. Is it valid?}
 upstream:
   - status: 200
@@ -36,6 +38,8 @@ upstream:
       confidence: 0.91
       event_id: pg-evt-redact
       redacted_messages:
+        - {role: user, content: I need help with a payment.}
+        - {role: assistant, content: What went wrong?}
         - {role: user, content: "My card number is [CREDIT_CARD]. Is it valid?"}
   - status: 200
     headers: {content-type: application/json}

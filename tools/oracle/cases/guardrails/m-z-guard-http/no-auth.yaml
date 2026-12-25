@@ -28,7 +28,7 @@ request:
       - {role: user, content: What is the capital of France?}
 upstream: []
 compare:
-  headers: [content-type]
+  headers: [content-type, x-litellm-applied-guardrails]
   headers_present: []
   upstream_headers: []
   ignore: []

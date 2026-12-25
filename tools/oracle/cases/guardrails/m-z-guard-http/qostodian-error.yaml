@@ -13,6 +13,9 @@ config: |
         guardrail: qostodian_nexus
         mode: pre_call
         api_base: "{{upstream}}"
+        # Nexus omits both settings when constructing the generic API client.
+        api_key: oracle-unused-key
+        fail_on_error: false
 env: {}
 request:
   method: POST

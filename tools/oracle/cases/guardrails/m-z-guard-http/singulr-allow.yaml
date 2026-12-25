@@ -28,6 +28,8 @@ request:
     model: chat
     guardrails: [singulr-guard]
     messages:
+      - {role: user, content: What is the capital of Italy?}
+      - {role: assistant, content: Rome.}
       - {role: user, content: What is the capital of France?}
 upstream:
   - status: 200

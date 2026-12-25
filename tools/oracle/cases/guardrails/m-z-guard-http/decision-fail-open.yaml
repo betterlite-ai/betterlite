@@ -20,7 +20,9 @@ config: |
         decision_model: decider
         unreachable_fallback: fail_open
         checks:
-          - {name: credentials, instructions: Does the text ask for a password or another credential?, action: block}
+          - name: credentials
+            instructions: Does the text ask for a password or another credential?
+            action: block
 env: {}
 request:
   method: POST

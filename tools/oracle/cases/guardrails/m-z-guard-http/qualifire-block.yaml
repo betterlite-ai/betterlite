@@ -36,6 +36,7 @@ upstream:
       evaluationResults:
         - type: prompt_injections
           results:
+            - {name: direct_override, flagged: false, score: 0.02, label: SAFE}
             - {name: prompt_injections, flagged: true, score: 0.95, label: INJECTION}
 compare:
   headers: [content-type, x-litellm-applied-guardrails]

@@ -19,7 +19,9 @@ config: |
         mode: pre_call
         decision_model: decider
         checks:
-          - {name: credentials, instructions: Does the text ask for a password or another credential?, action: block}
+          - name: credentials
+            instructions: Does the text ask for a password or another credential?
+            action: block
 env: {}
 request:
   method: POST
@@ -39,7 +41,7 @@ upstream:
     body:
       model: jev-oracle
       answers:
-        - {type: predicate, name: credentials, probability: 0.04}
+        - {type: predicate, name: credentials, probability: 0.6999}
       usage: {input_tokens: 21, output_tokens: 1, total_tokens: 22}
   - status: 200
     headers: {content-type: application/json}

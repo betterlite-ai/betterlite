@@ -31,7 +31,8 @@ upstream:
   - status: 200
     headers: {content-type: application/json}
     body:
-      score: 97
+      # Only a flagged result can block, even with the same score as the block case.
+      score: 12
       status: completed
       evaluationResults:
         - type: prompt_injections
