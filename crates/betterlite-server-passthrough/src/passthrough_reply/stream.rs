@@ -4,6 +4,7 @@ use axum::http::header::CONTENT_LENGTH;
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::passthrough_call::PassthroughRelay;
+use betterlite_core::model_catalog_fetch::header_pairs;
 use betterlite_core::passthrough_stream::error::PassthroughStreamError;
 use betterlite_server_guardrails::guardrails::bedrock_passthrough::event_stream::hook::PostCallSuccessHook;
 use futures_util::StreamExt as _;
@@ -14,7 +15,7 @@ use super::dispatch::{event_stream_media, stream_rewritable};
 use super::error::ReplyError;
 use super::headers::merge_stream_headers;
 use super::hooks::{ReplyHooks, ReplyScope, UpstreamView};
-use super::parts::{header_map, header_pairs, reply};
+use super::parts::{header_map, reply};
 
 pub type ChunkStream = BoxStream<'static, Result<Bytes, PassthroughStreamError>>;
 
@@ -59,7 +60,7 @@ where
     Hook: PostCallSuccessHook,
 {
     let streaming_headers =
-        merge_stream_headers(Some(upstream.headers.as_slice()), &header_pairs(custom)?);
+        merge_stream_headers(Some(upstream.headers.as_slice()), &header_pairs(custom));
     let chunks = match upstream.body {
         ReplyBody::Stream(chunks) => chunks,
         ReplyBody::Full(bytes) => {
@@ -80,7 +81,7 @@ where
         .and_then(JsonValue::as_str);
     let endpoint = scope.data.get("endpoint").and_then(JsonValue::as_str);
     if scope.guardrail_runs && stream_rewritable(provider, endpoint) {
-        return rewritten_stream(scope, chunks, custom).await;
+        return rewritten_stream(scope, chunks, provider, custom).await;
     }
     let headers = header_map(&streaming_headers)?;
     let body = Body::from_stream(chunks);
@@ -96,6 +97,7 @@ where
 async fn rewritten_stream<Hooks, Hook>(
     scope: &ReplyScope<'_, Hooks, Hook>,
     mut chunks: ChunkStream,
+    provider: Option<&str>,
     custom: &HeaderMap,
 ) -> Result<Response, ReplyError<Hook::Error>>
 where
@@ -106,10 +108,6 @@ where
     while let Some(chunk) = chunks.next().await {
         collected.extend_from_slice(&chunk.map_err(ReplyError::Relay)?);
     }
-    let provider = scope
-        .data
-        .get("custom_llm_provider")
-        .and_then(JsonValue::as_str);
     let rewritten = rewritten_body(scope, &Bytes::from(collected), provider).await?;
     let mut kept = custom.clone();
     kept.remove(CONTENT_LENGTH);

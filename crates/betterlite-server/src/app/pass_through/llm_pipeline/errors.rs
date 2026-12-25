@@ -8,8 +8,13 @@ use betterlite_core::dispatch::llm_passthrough::error::{LlmPassthroughError, Mod
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_openai::error::ProviderError;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::Redactor;
+use betterlite_server_guardrails::guardrails::bedrock_passthrough::event_stream::hook::EventStreamError;
 use betterlite_server_passthrough::passthrough_processor::ExceptionMapper;
+use betterlite_server_passthrough::passthrough_reply::error::ReplyError;
+use betterlite_server_passthrough::passthrough_reply::gate::GateError;
+use betterlite_server_passthrough::passthrough_reply::parts::PartsError;
 use serde_json::json;
 
 use crate::api::llm_api_exception::convert::Raised;
@@ -17,6 +22,9 @@ use crate::api::llm_api_exception::{
     FailureCall, LlmApiAnswer, LlmApiFailure, PlainFailure, handle_llm_api_exception,
 };
 use crate::api::proxy_diagnostics::BugReportNotices;
+use crate::app::callbacks::post_call::PostCallHookError;
+use crate::app::inference::router_calls::error::RouterCallsError;
+use crate::custom_headers::input::CustomHeadersError;
 use crate::proxy_logging::state::ProxyLogging;
 
 const BAD_REQUEST: u16 = 400;
@@ -132,4 +140,48 @@ impl From<ProviderError> for PlainFailure {
         plain.headers = provider.headers.unwrap_or_default().into_iter().collect();
         plain
     }
+}
+
+// What the pipeline itself can fail on, which LiteLLM would raise as a plain exception with no status
+#[derive(Debug, thiserror::Error)]
+pub enum PipelineError {
+    #[error("the request data could not be read as the pass-through call's arguments: {0}")]
+    Arguments(#[from] serde_json::Error),
+    #[error(transparent)]
+    KeyFields(#[from] CustomHeadersError),
+    #[error(transparent)]
+    Gate(#[from] GateError),
+    #[error(transparent)]
+    Reply(#[from] ReplyError<PostCallHookError>),
+    #[error(transparent)]
+    Parts(#[from] PartsError),
+}
+
+impl From<PipelineError> for LlmApiFailure {
+    fn from(error: PipelineError) -> Self {
+        // a guardrail that blocks the reply keeps the exception it raised
+        let raised = match error {
+            PipelineError::Reply(
+                ReplyError::Hook(hook)
+                | ReplyError::EventStream(EventStreamError::Hook(PostCallHookError::Hook(hook))),
+            ) => hook,
+            other => {
+                let message = other.to_string();
+                return Self::from(Raised {
+                    status: None,
+                    message,
+                });
+            }
+        };
+        Self::from(raised)
+    }
+}
+
+// What stops LlmPipelinePorts at startup
+#[derive(Debug, thiserror::Error)]
+pub enum PortsError {
+    #[error(transparent)]
+    Calls(#[from] RouterCallsError),
+    #[error("the pass-through failure redactor could not be built: {0}")]
+    Redactor(#[from] RedactionError),
 }

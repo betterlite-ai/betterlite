@@ -1,6 +1,6 @@
 mod answers;
 mod direct;
-mod pipeline;
+pub(crate) mod pipeline;
 mod tests;
 
 use std::sync::Arc;

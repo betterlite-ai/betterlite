@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use axum::body::Body;
-use axum::http::header::{CONTENT_TYPE, InvalidHeaderName, InvalidHeaderValue, ToStrError};
+use axum::http::header::{CONTENT_TYPE, InvalidHeaderName, InvalidHeaderValue};
 use axum::http::status::InvalidStatusCode;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::Response;
@@ -24,12 +24,6 @@ pub enum PartsError {
         name: String,
         #[source]
         source: InvalidHeaderValue,
-    },
-    #[error("the reply header {name} has a value that is not visible ASCII text")]
-    HeaderText {
-        name: String,
-        #[source]
-        source: ToStrError,
     },
     #[error("the upstream status {status} is not a valid HTTP status")]
     Status {
@@ -87,18 +81,6 @@ pub fn header_map(pairs: &[(String, String)]) -> Result<HeaderMap, PartsError> {
         headers.append(header, text);
     }
     Ok(headers)
-}
-
-pub fn header_pairs(headers: &HeaderMap) -> Result<Vec<(String, String)>, PartsError> {
-    let mut pairs = Vec::new();
-    for (name, value) in headers {
-        let text = value.to_str().map_err(|source| PartsError::HeaderText {
-            name: name.as_str().to_owned(),
-            source,
-        })?;
-        pairs.push((name.as_str().to_owned(), text.to_owned()));
-    }
-    Ok(pairs)
 }
 
 // Starlette's Response: the media type becomes the content type only when the headers carry none

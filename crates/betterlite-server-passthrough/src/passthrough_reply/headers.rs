@@ -17,7 +17,7 @@ pub fn merge_stream_headers(
     upstream: Option<&[(String, String)]>,
     custom: &[(String, String)],
 ) -> Vec<(String, String)> {
-    let mut merged = Vec::new();
+    let mut merged: Vec<(String, String)> = Vec::new();
     for (name, value) in upstream.unwrap_or_default() {
         let lowered = name.to_ascii_lowercase();
         if DROPPED_HEADERS.contains(&lowered.as_str()) {
