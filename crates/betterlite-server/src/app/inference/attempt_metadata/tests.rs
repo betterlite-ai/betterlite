@@ -45,7 +45,7 @@ impl BillingTokenCounter for NoCounts {
     }
 }
 
-struct Call<'call> {
+struct Scenario<'call> {
     call_type: &'call str,
     model: &'call str,
     request: &'call str,
@@ -53,7 +53,7 @@ struct Call<'call> {
     hidden: &'call str,
 }
 
-const CHAT: Call<'static> = Call {
+const CHAT: Scenario<'static> = Scenario {
     call_type: "acompletion",
     model: "gpt-4o",
     request: CHAT_REQUEST,
@@ -125,7 +125,7 @@ fn logging(callback_ms: f64) -> LoggingHandle {
     }
 }
 
-async fn stamped(call: &Call<'_>, logging: Option<&LoggingHandle>) -> JsonObject {
+async fn stamped(call: &Scenario<'_>, logging: Option<&LoggingHandle>) -> JsonObject {
     let request = object(call.request);
     let answer: Json = serde_json::from_str(call.answer).expect("the answer is JSON");
     let mut hidden = object(call.hidden);
@@ -206,7 +206,7 @@ async fn result_without_hidden_params_puts_the_timing_on_the_state_only() {
 #[case::stamped_cost_kept(r#"{"response_cost":0.5}"#, "0.5")]
 #[tokio::test]
 async fn image_answer_cost(#[case] hidden: &str, #[case] cost: &str) {
-    let call = Call {
+    let call = Scenario {
         call_type: "image_generation",
         model: "azure/standard/1024-x-1024/dall-e-3",
         request: IMAGE_REQUEST,
@@ -220,7 +220,7 @@ async fn image_answer_cost(#[case] hidden: &str, #[case] cost: &str) {
 
 #[tokio::test]
 async fn unbilled_get_responses_answer_costs_zero() {
-    let call = Call {
+    let call = Scenario {
         call_type: "aget_responses",
         model: "gpt-4o",
         request: r#"{"model":"gpt-4o","litellm_call_id":"call-3"}"#,
@@ -236,7 +236,7 @@ async fn unbilled_get_responses_answer_costs_zero() {
 
 #[tokio::test]
 async fn additional_headers_come_back_prefixed_with_the_internal_ones_kept() {
-    let call = Call {
+    let call = Scenario {
         hidden: r#"{"additional_headers":{"x-request-id":"req-1","x-litellm-model-group":"group-1","llm_provider-date":"today"}}"#,
         ..CHAT
     };
