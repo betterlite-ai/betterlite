@@ -1,0 +1,24 @@
+{
+  "targets": [
+    {
+      "path": "ui/litellm-dashboard/src/app/(dashboard)/lens/_components/LensWelcome.tsx",
+      "preimage": "1332636bee7d0b142715d0744122e1f2865c0b13ddf248094295db4ae8715a58",
+      "postimage": "44dbaeff9c410869a4f4af7529fc0d21d8b7efb641a495965a0d97eb3a747b26"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/app/(dashboard)/lens/_components/WorkerSetup.integration.test.tsx",
+      "preimage": "924bbb2341dcd579524a2fc60963667ad7a982a08659fae6f6ba1c7508a85267",
+      "postimage": "58afec37bb41fafb256619c29d283c1c4c0d54f2cc025c7b1fedd9159994ef7e"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/app/(dashboard)/lens/_components/WorkerSetup.tsx",
+      "preimage": "c9373e294ca38b44de99be33eeaec2b1de7b6bd612d1221bdc788b9c044c9f22",
+      "postimage": "866e060c6b1dd990676c53e9510b2a87babc21105d34844d73f55d9bcfa12872"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/app/(dashboard)/roi-calculator/_components/ROICalculatorViews.tsx",
+      "preimage": "939a9ef79c6f9247a5194e213ec05d0ed56e71d96f1ca60cdfc0a38f4c91a067",
+      "postimage": "fab71f484d797739820804cae9a11c29500d958b732ec642afcb02f6b2e25ea1"
+    }
+  ]
+}
