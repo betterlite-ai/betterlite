@@ -1,0 +1,181 @@
+# The Agents page's whole life of one LangGraph agent with an Entra identity, as the add form, AgentInfo and the
+# table send it. The identity fields read the trusted issuers from GET /v1/agents/identity/providers first. The add
+# form then POSTs /v1/agents with buildDynamicAgentData's card and litellm_params (template provider, the api_base
+# and api_key credential fields, the model filled from assistant_id), the outbound trace flags with their iteration
+# and budget caps inside litellm_params, the identity with execution_mode and enabled, and only the grants it has.
+# AgentIdentityDetails reads GET /v1/agents/{id}/identity once the agent has an identity.
+# AgentInfo's save PATCHes the edited fields. The api_key field still holds the redaction marker the detail read
+# showed, so the stored secret stays and no answer ever shows it. The MCP grant lists go empty on purpose, so the
+# models grant stays. An internal user gets the admin-only 403 on every write and identity read. DELETE has no body.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L4546-L4572
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L6028-L6145
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/agents/_components/add_agent_form.tsx#L339-L408
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/agents/_components/agent_info.tsx#L226-L254
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/agents/_components/agent_identity.ts#L60-L107
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L554-L783
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L893-L1055
+name: ui-agents-create-patch-identity-delete
+config: |
+  general_settings:
+    master_key: oracle-master
+    enable_jwt_auth: true
+    litellm_jwtauth:
+      issuers:
+        - issuer: "https://login.microsoftonline.com/3f2c9a1e-5b7d-4c8e-9a10-2b3c4d5e6f70/v2.0"
+          audience: "api://8a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+env: {ORACLE_CASE_GROUP: ui-agents-create-patch-identity-delete}
+upstream: []
+database:
+  seed:
+    users: [{user_id: support-agent, user_email: agent@example.com}]
+    keys: [{token: sk-support, user_id: support-agent, role: internal_user}]
+steps:
+  # the identity fields list the configured issuer, which names the tenant the form offers
+  - request:
+      method: GET
+      path: /v1/agents/identity/providers
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json}
+      body: null
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # the add form's body for a LangGraph agent bound to an Entra application
+  - request:
+      method: POST
+      path: /v1/agents
+      headers: *admin
+      body:
+        agent_name: support_graph
+        agent_card_params:
+          protocolVersion: "1.0"
+          name: support_graph
+          description: Answers support tickets from the LangGraph deployment
+          url: "http://127.0.0.1:9"
+          version: "1.0.0"
+          defaultInputModes: [text]
+          defaultOutputModes: [text]
+          capabilities: {streaming: true}
+          skills:
+            - {id: chat, name: Chat, description: General chat capability, tags: [chat, conversation]}
+        litellm_params:
+          custom_llm_provider: langgraph
+          api_base: "http://127.0.0.1:9"
+          api_key: lg-support-secret
+          model: langgraph/support
+          require_trace_id_on_calls_by_agent: true
+          max_iterations: 8
+          max_budget_per_session: 2.5
+        identity:
+          provider: microsoft_entra
+          tenant_id: 3f2c9a1e-5b7d-4c8e-9a10-2b3c4d5e6f70
+          client_id: 8a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d
+          service_principal_id: 0d9e8f7a-6b5c-4d3e-8f2a-1b0c9d8e7f6a
+          required_roles: [Agent.Invoke]
+          required_scopes: [user_impersonation]
+        execution_mode: autonomous
+        enabled: true
+        object_permission: {mcp_servers: [billing_tools], models: [gpt-4o-mini]}
+    captures: [{name: agent-id, source: {body: {pointer: /agent_id}}}]
+    compare: &record
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /agent_id, why: &id each peer generates its own agent uuid4}
+        - {pointer: /identity/agent_id, why: *id}
+        - {pointer: /identity/revision, why: each peer stamps the binding with its own uuid4 revision}
+        - {pointer: /object_permission/object_permission_id, why: each peer generates its own permission row id}
+        - {pointer: /agent_card_params/supportedInterfaces/0/url, why: &base the card names each peer's own base URL}
+        - {pointer: /agent_card_params/provider/url, why: *base}
+        - {pointer: /created_at, why: &clock each peer stamps the row with its own database clock}
+        - {pointer: /updated_at, why: *clock}
+  # AgentIdentityDetails reads the binding, its execution state and when it last authenticated
+  - request: &status {method: GET, path: "/v1/agents/{{capture:agent-id:query}}/identity", headers: *admin, body: null}
+    compare: &binding
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /identity/agent_id, why: *id}
+        - {pointer: /identity/revision, why: each peer stamps the binding with its own uuid4 revision}
+  # an internal user can open the page but every admin action answers the admin-only 403
+  - request:
+      method: GET
+      path: /v1/agents/identity/providers
+      headers: &member {authorization: Bearer sk-support, content-type: application/json}
+      body: null
+    compare: *plain
+  - request: {method: GET, path: "/v1/agents/{{capture:agent-id:query}}/identity", headers: *member, body: null}
+    compare: *plain
+  - request:
+      method: PATCH
+      path: "/v1/agents/{{capture:agent-id:query}}"
+      headers: *member
+      body: {agent_name: support_graph, object_permission: {mcp_servers: [], mcp_access_groups: [], mcp_toolsets: [], mcp_tool_permissions: {}}, access_group_ids: []}
+    compare: *plain
+  - request: {method: DELETE, path: "/v1/agents/{{capture:agent-id:query}}", headers: *member, body: null}
+    compare: *plain
+  # a managed agent needs an explicit grant even for a direct read, and the list shows only granted agents
+  - request: {method: GET, path: "/v1/agents/{{capture:agent-id:query}}", headers: *member, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /detail, why: the 403 text names the uuid each peer generated}]
+  - request: {method: GET, path: /v1/agents, headers: *member, body: null}
+    compare: *plain
+  # AgentInfo's save: the rebuilt card and params, the unchanged identity, emptied MCP grants and no access groups
+  - request:
+      method: PATCH
+      path: "/v1/agents/{{capture:agent-id:query}}"
+      headers: *admin
+      body:
+        agent_name: support_graph
+        agent_card_params:
+          protocolVersion: "1.0"
+          name: support_graph
+          description: Answers billing and support tickets
+          url: "http://127.0.0.1:9"
+          version: "1.0.0"
+          defaultInputModes: [text]
+          defaultOutputModes: [text]
+          capabilities: {streaming: true}
+          skills:
+            - {id: chat, name: Chat, description: General chat capability, tags: [chat, conversation]}
+        litellm_params:
+          custom_llm_provider: langgraph
+          api_base: "http://127.0.0.1:9"
+          api_key: REDACTED_BY_LITELM
+          cost_per_query: 0.01
+          model: langgraph/support
+        identity:
+          provider: microsoft_entra
+          tenant_id: 3f2c9a1e-5b7d-4c8e-9a10-2b3c4d5e6f70
+          client_id: 8a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d
+          service_principal_id: 0d9e8f7a-6b5c-4d3e-8f2a-1b0c9d8e7f6a
+          required_roles: [Agent.Invoke]
+          required_scopes: [user_impersonation]
+        execution_mode: autonomous
+        enabled: true
+        object_permission: {mcp_servers: [], mcp_access_groups: [], mcp_toolsets: [], mcp_tool_permissions: {}}
+        access_group_ids: []
+    compare: *record
+  # the detail read after the save: one record, not the list wrapper, with the secret still masked
+  - request: &detail {method: GET, path: "/v1/agents/{{capture:agent-id:query}}", headers: *admin, body: null}
+    compare: *record
+  # the same identity keeps its binding, so the status reads as before
+  - request: *status
+    compare: *binding
+  # the table's delete sends no body and the page only checks that it succeeded
+  - request: {method: DELETE, path: "/v1/agents/{{capture:agent-id:query}}", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /message, why: the message names the uuid each peer generated}]
+  - request: *detail
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /detail, why: the 404 text names the uuid each peer generated}]
+  - request: {method: GET, path: /v1/agents, headers: *admin, body: null}
+    compare: *plain
