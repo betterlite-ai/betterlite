@@ -94,7 +94,7 @@ pub(super) fn alert_update(
 }
 
 // Slack alerting with every given type sent to the fixture webhook, so no SLACK_WEBHOOK_URL is needed
-pub(super) fn configure(logging: &ProxyLogging, alert_types: Vec<AlertType>) {
+pub(crate) fn configure(logging: &ProxyLogging, alert_types: Vec<AlertType>) {
     let urls = alert_types
         .iter()
         .map(|alert_type| (*alert_type, RawWebhookUrl::Single(WEBHOOK_URL.to_owned())))
@@ -105,7 +105,7 @@ pub(super) fn configure(logging: &ProxyLogging, alert_types: Vec<AlertType>) {
 }
 
 // The alerts waiting for the fixture webhook, as (alert type, text); the flush runs only after its interval
-pub(super) fn queued(logging: &ProxyLogging) -> Vec<(AlertType, String)> {
+pub(crate) fn queued(logging: &ProxyLogging) -> Vec<(AlertType, String)> {
     let pending = logging.slack_alerting().snapshot().delivery.queue.pending();
     pending
         .into_iter()
