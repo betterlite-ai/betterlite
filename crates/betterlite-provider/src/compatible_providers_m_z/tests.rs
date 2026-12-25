@@ -19,7 +19,7 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use tokio::runtime::Builder;
+use tokio::runtime::{Builder, Runtime};
 use tokio::sync::Mutex as AsyncMutex;
 
 fn deployment(source: &str, environment: &[(&str, &str)], params: &str) -> Deployment {
@@ -79,15 +79,21 @@ fn catalog() -> CatalogCapabilities {
     }
 }
 
+// the adapter and the runtime its credential step awaits on, built outside the Result helper below
+fn host(slug: &str) -> (Compatible, Runtime) {
+    let adapter = Compatible::from_slug(slug).unwrap();
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    (adapter, runtime)
+}
+
 // the route's order: the credential step over the call's own deployment copy, then the plain prepare
 fn prepared(
     slug: &str,
     operation: &OperationRequest,
     deployment: &Deployment,
 ) -> Result<PreparedRequest, OperationError> {
-    let adapter = Compatible::from_slug(slug).unwrap();
+    let (adapter, runtime) = host(slug);
     let mut call = deployment.clone();
-    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     runtime.block_on(adapter.credentials(operation, &mut call))?;
     adapter.prepare(operation, &call, &catalog())
 }
