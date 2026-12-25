@@ -1,20 +1,18 @@
 use std::future::ready;
 use std::sync::Arc;
 
-use async_trait::async_trait;
+use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_config::types::Config;
-use betterlite_logging::callback_logger::CallbackLogger;
-use betterlite_logging::callback_logger::error::LoggerError;
-use betterlite_logging::callback_logger::event::LoggerEvent;
-use betterlite_models::decisions::Json;
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::cooldown_policy::service::CooldownPolicyService;
 use betterlite_router::cooldown_state::filter::HealthInputs;
 use betterlite_router::cooldown_state::health::DeploymentHealthCache;
 use betterlite_router::deployment_affinity::DeploymentAffinity;
 use betterlite_router::model_rate_limits::service::ModelRateLimits;
-use betterlite_router::prompt_affinity::service::{PromptAffinity, SuccessEvent};
+use betterlite_router::prompt_affinity::service::PromptAffinity;
 use betterlite_router::request_scheduler::service::RequestScheduler;
+use betterlite_router::responses_affinity::config::AffinitySettings;
 use betterlite_router::router_core::attempt::AttemptResult;
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::router_core::pipeline::{self, Resolved};
@@ -39,22 +37,21 @@ use self::budgets::RouterBudgets;
 use self::health::HealthReads;
 use self::optional_checks::OptionalChecks;
 use self::rpm::RpmReads;
+use crate::credentials::registry::CredentialRegistry;
 use crate::proxy_router::handle::RouterHandle;
 use crate::routing::deployment_affinity;
 use crate::routing::model_rate_limits::ModelRateLimitInputs;
 use crate::routing::prompt_affinity::{self, PromptAffinityError, PromptAffinityInputs};
 use crate::routing::request_scheduler;
-use crate::state::ServerState;
+use crate::state::{ServerState, request_setup};
 
 mod budgets;
 mod health;
 pub mod optional_checks;
+mod prompt_successes;
 pub mod rpm;
 pub mod startup;
 mod tests;
-
-// the callback name LiteLLM reports for the check, its class name
-const CALLBACK_NAME: &str = "PromptCachingDeploymentCheck";
 
 // the shared cooldown reads and the router handle whose deployments the synchronous reads cover
 struct HandleCooldowns {
@@ -72,6 +69,8 @@ pub struct RouterServices {
     rpm: RpmReads,
     // the routing port reads the slot through it, and asks it whether a later list adds the limiter
     pub(crate) budgets: Option<RouterBudgets>,
+    // litellm.credential_list, which the encrypted content affinity check resolves a litellm_credential_name against
+    credentials: Option<Arc<CredentialRegistry>>,
 }
 
 impl RouterServices {
@@ -91,6 +90,7 @@ impl RouterServices {
             health: None,
             rpm: RpmReads::new(config.sections.router_core.routing_strategy),
             budgets: None,
+            credentials: None,
         })
     }
 
@@ -155,6 +155,13 @@ impl RouterServices {
         });
         self
     }
+
+    // the gateway's live credential list, which credential writes and the database reload keep current
+    #[must_use]
+    pub fn with_credentials(mut self, registry: Arc<CredentialRegistry>) -> Self {
+        self.credentials = Some(registry);
+        self
+    }
 }
 
 impl RouteServices for RouterServices {
@@ -164,6 +171,10 @@ impl RouteServices for RouterServices {
 
     fn prompt_affinity(&self) -> Option<&PromptAffinity> {
         self.optional.prompt_affinity()
+    }
+
+    fn responses_affinity(&self) -> Option<&AffinitySettings> {
+        self.optional.responses_affinity()
     }
 
     fn model_rate_limits(&self) -> Option<&ModelRateLimits> {
@@ -199,6 +210,14 @@ impl RouteServices for RouterServices {
         cooldowns.reads.cooldown_list(&router)
     }
 
+    fn credential_list(&self) -> CredentialSnapshot {
+        self.credentials
+            .as_ref()
+            .map_or_else(CredentialSnapshot::default, |registry| {
+                request_setup::snapshot(&registry.credential_list())
+            })
+    }
+
     fn cooling_deployments<'read>(
         &'read self,
         model_ids: &'read [String],
@@ -217,40 +236,6 @@ impl RouteServices for RouterServices {
     }
 }
 
-// PromptCachingDeploymentCheck.async_log_success_event: the deployment that served this prompt is pinned
-#[async_trait]
-impl CallbackLogger for RouterServices {
-    fn callback_name(&self) -> &str {
-        CALLBACK_NAME
-    }
-
-    async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        // set_optional_pre_call_checks removed the callback while prompt_caching is off, so nothing is recorded
-        let Some(affinity) = self.optional.prompt_affinity() else {
-            return Ok(());
-        };
-        let payload = &event.payload;
-        let Some(Json::List(messages)) = &payload.messages else {
-            return Ok(());
-        };
-        let Some(model_id) = payload.model_id.as_deref() else {
-            return Ok(());
-        };
-        affinity
-            .record_success(&SuccessEvent {
-                call_type: payload.call_type.as_str(),
-                model: payload.model.as_str(),
-                messages: Some(messages.as_slice()),
-                model_id: Some(model_id),
-            })
-            .await
-            .map_err(|error| LoggerError::Delivery {
-                callback: CALLBACK_NAME.to_owned(),
-                message: error.to_string(),
-            })
-    }
-}
-
 // Everything one server route reads besides the catalog's answer: the request, the typed services and the settings.
 #[derive(Clone, Copy)]
 pub struct RouteInputs<'route> {
@@ -259,6 +244,7 @@ pub struct RouteInputs<'route> {
     pub params: &'route (dyn ParamSupport + Sync),
     pub policy: RoutePolicy<'route>,
     pub clients: Option<ClientAccess<'route>>,
+    pub catalog: Option<&'route DeploymentCatalog>,
 }
 
 // Router.async_get_available_deployment over one server route: every stage reads the config's checks through the services.
@@ -279,6 +265,7 @@ where
         params: inputs.params,
         policy: inputs.policy,
         clients: inputs.clients,
+        catalog: inputs.catalog,
     };
     let attempt = pipeline::route(&context, dispatch, resolved, random).await?;
     // async_pre_call_deployment_hook runs once the route selected, on the metadata the call carries
