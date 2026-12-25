@@ -20,6 +20,7 @@ async fn start_reaches_deployment_sync_with_redis() {
         Some(redis),
         Arc::clone(&cache),
         additional,
+        Vec::new(),
     );
     port.start();
     wait_for_log(&logs, "auth cache invalidation subscriber redis error").await;
@@ -31,7 +32,13 @@ async fn start_without_redis_spawns_no_subscriber() {
     let harness = SyncHarness::new();
     let cache = Arc::new(auth_cache());
     let (logs, _guard) = capture_logs();
-    let port = AuthPubSub::new(Arc::clone(&harness.sync), None, cache, Vec::new());
+    let port = AuthPubSub::new(
+        Arc::clone(&harness.sync),
+        None,
+        cache,
+        Vec::new(),
+        Vec::new(),
+    );
     port.start();
     sleep(Duration::from_millis(20)).await;
     assert!(
