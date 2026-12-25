@@ -36,7 +36,6 @@ use betterlite_sdk::router_completion::types::{Deployment, Picked, RouterError, 
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 
-use super::affinity_parts::AffinityParts;
 use super::chains::{parse_chain, resolve};
 use super::error_classes::selection_error;
 use super::errors::sdk_deployment;
@@ -46,6 +45,7 @@ use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
 
 mod pre_call;
+mod pre_routing;
 
 // Everything B016's selection, B364's pre-call checks and B399's response gate need from the server.
 pub struct RoutingConfig {
@@ -161,11 +161,6 @@ impl RoutingAdapter {
         affinity: Option<&Mutex<AffinityRequest>>,
     ) -> Result<Deployment, RouterError> {
         let router = self.source.current()?;
-        if let Some(handle) = selection.5 {
-            handle
-                .arm(selection.0, selection.3, selection.1, selection.4)
-                .await?;
-        }
         let snapshot = router.catalog_snapshot();
         let facts = self.route_facts(&snapshot, selection).await;
         let skipped = routing_helpers::skipped_ids(selection.3);
@@ -210,21 +205,14 @@ impl Routing for RoutingAdapter {
 
     // get_available_deployment never runs the callback filters, so the sync pick lends the encrypted content check nothing
     async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
+        self.source.current()?;
+        pre_routing::arm_by_table(selection).await?;
         self.pick(selection, None).await
     }
 
-    // The encrypted content affinity check rewrites the request it routes, so the pick carries those edits back
+    // The pre-routing hook and the encrypted content affinity check rewrite the request they route, so the pick carries those edits back
     async fn select_editing(&self, selection: &Selection<'_>) -> Result<Picked, RouterError> {
-        // the source reconciles the optional checks with the applied list first, so the lend reads the check a fresh update_settings set
-        self.source.current()?;
-        let parts = AffinityParts::lend(self.config.services.as_ref(), selection.3, selection.1);
-        let deployment = self
-            .pick(selection, parts.as_ref().map(|held| &held.lent))
-            .await?;
-        Ok(Picked {
-            deployment,
-            edits: parts.map_or_else(|| Ok(RequestMap::new()), AffinityParts::edits)?,
-        })
+        pre_routing::select_editing(self, selection).await
     }
 
     fn model_names_contains(&self, model: &str) -> bool {

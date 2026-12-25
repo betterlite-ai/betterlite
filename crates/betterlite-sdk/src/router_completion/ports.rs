@@ -23,6 +23,7 @@ pub trait Routing: Send + Sync {
         Ok(Picked {
             deployment: self.select(selection).await?,
             edits: RequestMap::new(),
+            removed: Vec::new(),
         })
     }
     fn model_names_contains(&self, model: &str) -> bool;

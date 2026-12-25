@@ -17,8 +17,8 @@ pub struct ReasoningAdapter {
     pub params: Arc<dyn ParamSupport + Send + Sync>,
 }
 
-// drop_classifier_effort takes a sized ParamSupport; this newtype lends it the shared trait object.
-struct DynSupport<'support>(&'support (dyn ParamSupport + Send + Sync));
+// drop_classifier_effort and the tier pins take a sized ParamSupport; this newtype lends them the shared trait object.
+pub(crate) struct DynSupport<'support>(pub(crate) &'support (dyn ParamSupport + Send + Sync));
 
 impl ParamSupport for DynSupport<'_> {
     fn is_authenticating_provider(&self, model: &str, custom_llm_provider: Option<&str>) -> bool {

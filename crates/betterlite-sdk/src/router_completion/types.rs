@@ -172,6 +172,8 @@ pub struct Selection<'request>(
 pub struct Picked {
     pub deployment: Deployment,
     pub edits: RequestMap,
+    // the keys a pre-routing pass popped, as the tier pins and the ceiling restore drop them from request_kwargs
+    pub removed: Vec<String>,
 }
 
 impl Picked {
@@ -179,6 +181,9 @@ impl Picked {
     pub fn apply(self, request: &mut RequestMap, messages: &mut Json) -> Deployment {
         if let Some(edited) = self.edits.get("messages") {
             messages.clone_from(edited);
+        }
+        for key in &self.removed {
+            drop(request.shift_remove(key));
         }
         request.extend(self.edits);
         self.deployment
