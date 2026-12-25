@@ -356,14 +356,12 @@ impl OcrTranslations for Translation {
 fn fim_never_sends_deployment_secrets_to_an_untrusted_alias() {
     let settings = Settings {
         global_base: Some("https://codestral.test/fim".to_owned()),
-        chat_base: String::new(),
-        chat_key: None,
-        fim_key: None,
+        api_key: None,
     };
     let request =
         CompletionRequest::parse(br#"{"prompt":"p","base_url":"https://other.test"}"#).unwrap();
     let mut params = options(&request).unwrap();
-    let (url, _) = fim_target(None, None, &mut params, &settings);
+    let url = fim_target(None, &mut params, &settings);
     assert_eq!(
         fim::validate_origin(&url, None, &settings)
             .unwrap_err()
@@ -372,7 +370,7 @@ fn fim_never_sends_deployment_secrets_to_an_untrusted_alias() {
     );
     let mut same: Object =
         serde_json::from_str(r#"{"api_base":"https://codestral.test/custom"}"#).unwrap();
-    let (custom, _) = fim_target(None, None, &mut same, &settings);
+    let custom = fim_target(None, &mut same, &settings);
     assert_eq!(
         fim::validate_origin(&custom, None, &settings)
             .unwrap_err()

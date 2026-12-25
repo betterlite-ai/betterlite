@@ -20,6 +20,7 @@ use betterlite_core::operation::text_completion::{
 use betterlite_core::operation::text_stream::TextStreamAnswer;
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_core::xai_mistral::fim;
+use betterlite_core::xai_mistral::fim::FimSources;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::text_completion_execution::CompletionExecutor;
@@ -144,9 +145,12 @@ impl TextCompletionCall for CompletionCalls {
             return chat_bridge(self, &call, mode).await;
         };
         let prompts = &self.anthropic()?.prompt_factory;
-        let settings = &self.state.config.sections.codestral_credentials;
+        let sources = FimSources {
+            settings: &self.state.config.sections.codestral_credentials,
+            secrets: &self.state.shared.live_secrets,
+        };
         let client = self.execution.client.clone();
-        fim(&call, model, client, prompts, settings).await
+        fim(&call, model, client, prompts, sources).await
     }
 }
 

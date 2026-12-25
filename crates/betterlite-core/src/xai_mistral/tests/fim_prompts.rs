@@ -1,14 +1,12 @@
 #![cfg(test)]
 use crate::dispatch::tests::support::deployment;
 use crate::operation::text_completion::TextCompletionCallInput;
-use crate::xai_mistral::fim as codestral_fim;
-use betterlite_config::sections::codestral_credentials::Settings;
 use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_prompts::arguments::json::Object;
 use rstest::rstest;
 use std::time::Duration;
 
-use super::{fim_prompts, fim_server, finish_server, proxied_client};
+use super::{default_fim, fim_server, finish_server};
 
 #[tokio::test]
 async fn fim_renders_the_requested_custom_prompt_template() {
@@ -24,17 +22,11 @@ async fn fim_renders_the_requested_custom_prompt_template() {
         deployment: target,
         request: &input,
     };
-    let answer = codestral_fim(
-        &call,
-        "codestral-latest",
-        proxied_client(),
-        &fim_prompts(),
-        &Settings::default(),
-    )
-    .await
-    .unwrap()
-    .buffered()
-    .unwrap();
+    let answer = default_fim(&call, "codestral-latest")
+        .await
+        .unwrap()
+        .buffered()
+        .unwrap();
     assert_eq!(
         answer.response.choices.first().unwrap().text.as_deref(),
         Some("hi")
@@ -56,15 +48,7 @@ async fn fim_refuses_an_incomplete_custom_prompt_template() {
         deployment: deployment("id", Duration::from_secs(8)),
         request: &input,
     };
-    let Err(error) = codestral_fim(
-        &call,
-        "codestral-latest",
-        proxied_client(),
-        &fim_prompts(),
-        &Settings::default(),
-    )
-    .await
-    else {
+    let Err(error) = default_fim(&call, "codestral-latest").await else {
         panic!("expected a rejection")
     };
     assert_eq!(error.status, 400);
@@ -100,15 +84,7 @@ async fn fim_refuses_a_malformed_custom_prompt_template(#[case] body: &str, #[ca
         deployment: deployment("id", Duration::from_secs(8)),
         request: &input,
     };
-    let Err(error) = codestral_fim(
-        &call,
-        "codestral-latest",
-        proxied_client(),
-        &fim_prompts(),
-        &Settings::default(),
-    )
-    .await
-    else {
+    let Err(error) = default_fim(&call, "codestral-latest").await else {
         panic!("expected a rejection")
     };
     assert_eq!(error.status, 400);

@@ -1,14 +1,12 @@
 #![cfg(test)]
 use crate::dispatch::tests::support::deployment;
 use crate::operation::text_completion::TextCompletionCallInput;
-use crate::xai_mistral::fim as codestral_fim;
-use betterlite_config::sections::codestral_credentials::Settings;
 use betterlite_http_fixture::{reply::reply, server::serve};
 use betterlite_openai::text_completion_request::CompletionRequest;
 use rstest::rstest;
 use std::time::Duration;
 
-use super::{fim_prompts, finish_server, proxied_client};
+use super::{default_fim, finish_server};
 
 const WIRE: &str = r#"{"id":"cmpl-fixed","created":42,"choices":[{"index":0,"message":{"content":"hi"},"finish_reason":"stop"}]}"#;
 
@@ -30,15 +28,7 @@ async fn fim_ignores_request_extra_headers_and_uses_the_configured_key() {
         deployment: target,
         request: &input,
     };
-    codestral_fim(
-        &call,
-        "codestral-latest",
-        proxied_client(),
-        &fim_prompts(),
-        &Settings::default(),
-    )
-    .await
-    .unwrap();
+    default_fim(&call, "codestral-latest").await.unwrap();
     let sent = finish_server(server).await;
     assert!(sent.head.contains("Bearer configured-key"));
     assert!(!sent.head.contains("evil"));
@@ -59,15 +49,7 @@ async fn fim_uses_the_request_timeout_over_the_deployment() {
         deployment: target,
         request: &input,
     };
-    let Err(error) = codestral_fim(
-        &call,
-        "codestral-latest",
-        proxied_client(),
-        &fim_prompts(),
-        &Settings::default(),
-    )
-    .await
-    else {
+    let Err(error) = default_fim(&call, "codestral-latest").await else {
         panic!("expected a timeout")
     };
     assert_eq!(error.status, 500);
@@ -88,15 +70,7 @@ async fn fim_request_timeout_can_extend_the_deployment_timeout() {
         deployment: target,
         request: &input,
     };
-    codestral_fim(
-        &call,
-        "codestral-latest",
-        proxied_client(),
-        &fim_prompts(),
-        &Settings::default(),
-    )
-    .await
-    .unwrap();
+    default_fim(&call, "codestral-latest").await.unwrap();
     finish_server(server).await;
 }
 
@@ -111,15 +85,7 @@ async fn fim_rejects_timeouts_outside_duration_range(#[case] timeout: &str) {
         deployment: deployment("id", Duration::from_secs(8)),
         request: &input,
     };
-    let Err(error) = codestral_fim(
-        &call,
-        "codestral-latest",
-        proxied_client(),
-        &fim_prompts(),
-        &Settings::default(),
-    )
-    .await
-    else {
+    let Err(error) = default_fim(&call, "codestral-latest").await else {
         panic!("expected invalid timeout")
     };
     assert_eq!(error.status, 400);
