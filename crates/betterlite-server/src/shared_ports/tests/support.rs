@@ -29,6 +29,8 @@ use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::redis_failure_policy::Settings as PolicySettings;
 use betterlite_router::routing_state_store::BreakerClock;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_test_ports::refused_port::RefusedPort;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
@@ -562,6 +564,10 @@ pub(crate) fn cache_runtime(
         usage,
         caches.targets(),
         CacheRuntimeEnv {
+            secrets: LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(AsyncMutex::new(variables.clone())),
+            },
             environment: variables,
             wiring: Arc::new(wiring()),
             router,

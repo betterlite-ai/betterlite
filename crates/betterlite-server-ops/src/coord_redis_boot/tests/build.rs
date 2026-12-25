@@ -1,13 +1,19 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::model::nodes::ClusterNodeConfig;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_test_ports::refused_port::RefusedPort;
 use secrecy::ExposeSecret as _;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::support::{environment, no_environment, params, wiring};
 use crate::coord_redis_boot::build::{
-    build_from_env, build_usage_redis, env_family, env_has_redis_target, usage_family,
+    build_from_env, build_from_live_environment, build_usage_redis, env_family,
+    env_has_redis_target, usage_family,
 };
 use crate::coord_redis_boot::error::CoordRedisError;
 
@@ -391,4 +397,37 @@ fn env_family_reads_the_environment_on_its_own() {
         env_family(&no_environment()).expect("an empty environment is plain"),
         RedisCacheFamily::Standalone
     );
+}
+
+fn live_environment() -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(no_environment())),
+    }
+}
+
+#[tokio::test]
+async fn build_from_live_environment_reads_a_late_redis_host() {
+    let refused = RefusedPort::bind().unwrap();
+    let port = refused.address.port();
+    let secrets = live_environment();
+    let handed = secrets.clone();
+    secrets.environment.lock().await.extend(environment(&[
+        ("REDIS_HOST", "127.0.0.1"),
+        ("REDIS_PORT", &port.to_string()),
+    ]));
+    let cache = build_from_live_environment(&wiring(), &handed)
+        .await
+        .expect("the live environment client builds")
+        .expect("the live environment names a target");
+    assert_eq!(cache.transport.settings.host.as_deref(), Some("127.0.0.1"));
+    assert_eq!(cache.transport.settings.port, Some(i64::from(port)));
+}
+
+#[tokio::test]
+async fn build_from_live_environment_without_a_target_returns_none() {
+    let cache = build_from_live_environment(&wiring(), &live_environment())
+        .await
+        .expect("no target is not an error");
+    assert!(cache.is_none());
 }
