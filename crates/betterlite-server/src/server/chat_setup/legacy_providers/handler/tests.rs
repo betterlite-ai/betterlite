@@ -190,7 +190,7 @@ async fn a_handler_serves_chat_a_stream_and_an_embedding(#[case] instance: &str)
     let OperationResult::Regional(RegionalResult::Stream(frames)) = stream_result else {
         panic!("astreaming's iterator is the frame stream");
     };
-    let bytes: Vec<u8> = frames.map(Result::unwrap).concat().await;
+    let bytes = frames.map(Result::unwrap).concat().await;
     let text = String::from_utf8(bytes).unwrap();
     assert!(text.contains(r#""content":"my-model""#), "{text}");
     assert!(text.contains(CHAT_KEYWORDS), "{text}");
