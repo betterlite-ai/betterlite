@@ -51,7 +51,7 @@ impl ChatTarget {
             (Leg::Blocking, Attempt::Retry) => CallKind::BlockingRetry,
         };
         if let Some(handle) = logging {
-            stamp(handle, &request).map_err(CallError::from)?;
+            stamp(handle, &request)?;
         }
         call_target(self, request, logging, kind).await
     }
