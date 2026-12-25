@@ -195,18 +195,15 @@ impl Effects<'_> {
         let config = &self.engine.server.config.sections;
         let zones = TimeZoneDatabase::from_env();
         let now = Utc::now();
+        let store = self.stores.writer.as_ref();
         let enrollment = RequestEnrollment {
             inner: &self.engine.teams,
             proxy: Mutex::new(None),
         };
         let run = CreateRun {
             effects: self,
-            duplicates: Some(&PostgresDuplicateLookup {
-                store: self.stores.writer.as_ref(),
-            }),
-            team_rows: &PostgresUserTeams {
-                store: self.stores.writer.as_ref(),
-            },
+            duplicates: Some(&PostgresDuplicateLookup { store }),
+            team_rows: &PostgresUserTeams { store },
             team_adder: &enrollment,
             org_adder: self,
             auth,
