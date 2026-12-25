@@ -48,7 +48,8 @@ fn failure(error: &FileWriteError<WireError>) -> Failure {
         FileWriteError::LoggingObjectRequired
         | FileWriteError::TimeoutText { .. }
         | FileWriteError::Timeout(_)
-        | FileWriteError::UnknownProvider { .. } => plain_failure("ValueError", error.to_string()),
+        | FileWriteError::UnknownProvider { .. }
+        | FileWriteError::Secret(_) => plain_failure("ValueError", error.to_string()),
         // the openai client's status error is raised as is by the openai branch
         FileWriteError::Provider(WireError::OpenAi(FilesError::Status(status))) => Failure {
             class: class_for_status(status.status).to_owned(),

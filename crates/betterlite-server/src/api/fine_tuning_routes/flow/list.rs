@@ -71,6 +71,7 @@ where
         flow.state.detailed_timing,
         flow.auth,
         &page.hidden,
+        None,
     )
     .map_err(|error| Failure::Refused(raised("TypeError", error.to_string())))?;
     Ok((headers, Json(page.page)).into_response())
