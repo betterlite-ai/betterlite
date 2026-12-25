@@ -1,0 +1,9 @@
+task: B046
+deviations: []
+kept_bugs:
+  - what: A black_forest_labs deployment's own api_key and api_base are ignored for image generation; the key comes from BFL_API_KEY, then BLACK_FOREST_LABS_API_KEY, and the base from BFL_API_BASE, else https://api.bfl.ai.
+    why: LiteLLM hands the BFL handler litellm_params_dict, built from the call's kwargs without the named api_key and api_base, so a working BFL setup sets its key and base through those variables and a deployment value never reached BFL.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/images/main.py#L407-L422
+  - what: CometAPI and Xinference image generation use their configs only to map the options; the call then goes out through the OpenAI arm with the deployment's own api_base and api_key, so CometAPIImageGenerationConfig's COMETAPI_KEY, COMETAPI_BASE_URL and https://api.cometapi.com reads never run.
+    why: images/main.py sends every openai_compatible_providers entry through openai_chat_completions.image_generation, and get_llm_provider resolves no base or key for cometapi or xinference, so a working setup names both on the deployment.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/images/main.py#L468-L490
