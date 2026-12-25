@@ -1,0 +1,41 @@
+name: messages-stream-restamp-client-model
+# The client's message_start carries the alias it asked for, and every other event is relayed unchanged.
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: oracle-alias
+      litellm_params:
+        model: anthropic/claude-3-5-haiku-20241022
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"type":"message_start","message":{"id":"msg_restamp","type":"message","role":"assistant","content":[],"model":"claude-3-5-haiku-20241022","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":2,"output_tokens":0}}}'
+      - '{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}'
+      - '{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}'
+      - '{"type":"content_block_stop","index":0}'
+      - '{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":1}}'
+      - '{"type":"message_stop"}'
+request:
+  method: POST
+  path: /v1/messages
+  headers:
+    content-type: application/json
+    x-api-key: oracle-master
+    anthropic-version: "2023-06-01"
+  body:
+    model: oracle-alias
+    max_tokens: 16
+    messages:
+      - role: user
+        content: hello
+    stream: true
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: []
+  ignore: []
