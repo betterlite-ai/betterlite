@@ -123,18 +123,13 @@ steps:
           model: preview
           checks: [{id: preview, instruction: Preview recorded activity}]
         lookback_hours: 24
-    compare: &own-detail
-      headers: [content-type]
-      headers_present: []
-      upstream_headers: []
-      ignore:
-        - {pointer: /detail, why: betterlite words its own HTTPException detail}
+    compare: *plain
   # encodeURIComponent of the base64url requests id ["requests","","request-4200"] leaves it unchanged
   - request:
       method: GET
       path: "/lens/{{capture:lens-id:query}}/executions/WyJyZXF1ZXN0cyIsIiIsInJlcXVlc3QtNDIwMCJd?offset=0"
       headers: *session
       body: null
-    compare: *own-detail
+    compare: *plain
   - request: {method: POST, path: /lens, headers: {authorization: Bearer sk-lens-viewer, content-type: application/json}, body: *form}
-    compare: *own-detail
+    compare: *plain

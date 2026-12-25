@@ -1,6 +1,7 @@
 # WorkerSetup's handoff: the AnalysisKey picker lists keys, AnalysisAccessFields generates a limited key, and its
-# token_id (never the secret) registers the worker, moves billing to a second generated key and is deleted once
-# /lens shows no live worker on it. The admin viewer and the internal user keep their own Lens role refusals.
+# token_id (never the secret) registers the worker. A repeated alias is refused, billing moves to the seeded key,
+# and the generated key is deleted once /lens shows no live worker on it. The admin viewer and the internal user
+# keep their own Lens role refusals.
 name: ui-lens-roi-lens-analysis-key-and-worker
 config: |
   model_list: [{model_name: ui-review, litellm_params: {model: openai/gpt-4o}}]
@@ -93,31 +94,24 @@ steps:
       path: /lens/workers/register
       headers: {authorization: Bearer sk-lens-viewer, content-type: application/json}
       body: {name: Lens worker, analysis_key_id: "{{capture:first-hash:raw}}"}
-    compare: &refused
-      headers: [content-type]
-      headers_present: []
-      upstream_headers: []
-      ignore:
-        - {pointer: /detail, why: betterlite words its own HTTPException detail}
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   - request: {method: GET, path: /lens, headers: {authorization: Bearer sk-lens-internal, content-type: application/json}, body: null}
-    compare: *refused
-  # Settings on the worker generates a second key through the same form and moves billing to it
+    compare: *plain
+  # generating again from the same form repeats the alias while the first key exists, which both proxies refuse
   - request: {method: POST, path: /key/generate, headers: *session, body: *analysis}
-    captures:
-      - {name: second-hash, source: {body: {pointer: /token_id}}, secret: true}
-    compare: *generated
+    compare: *plain
+  # Settings on the worker moves billing to the seeded key by its hash, sha256 of sk-lens-existing
   - request:
       method: PUT
       path: "/lens/workers/{{capture:worker-id:query}}/billing-key"
       headers: *session
-      body: {analysis_key_id: "{{capture:second-hash:raw}}"}
+      body: {analysis_key_id: 4e831fbe295154e1d973a78c8c4f166de1d96a4c17506ad009b4211aca988c71}
     compare:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
       ignore:
         - {pointer: /id, why: *uuid}
-        - {pointer: /analysis_key_id, why: *minted}
   # the public worker row carries the billing hash and never the worker token
   - request: {method: GET, path: /lens, headers: *session, body: null}
     compare: &listed
@@ -126,23 +120,16 @@ steps:
       upstream_headers: []
       ignore:
         - {pointer: /workers/0/id, why: *uuid}
-        - {pointer: /workers/0/analysis_key_id, why: *minted}
   # Revoke access sends DELETE with no body
   - request: {method: DELETE, path: "/lens/workers/{{capture:worker-id:query}}", headers: *session, body: null}
-    compare:
-      headers: [content-type]
-      headers_present: []
-      upstream_headers: []
-      ignore: []
-  # the revoked row no longer references either key, so both cleanups may run
+    compare: *plain
+  # the revoked row no longer references the generated key, so its cleanup may run
   - request: {method: GET, path: /lens, headers: *session, body: null}
     compare: *listed
   - request: {method: POST, path: /key/delete, headers: *session, body: {keys: ["{{capture:first-hash:raw}}"]}}
-    compare: &deleted
+    compare:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
       ignore:
         - {pointer: /deleted_keys/0, why: *minted}
-  - request: {method: POST, path: /key/delete, headers: *session, body: {keys: ["{{capture:second-hash:raw}}"]}}
-    compare: *deleted

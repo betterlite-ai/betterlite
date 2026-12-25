@@ -34,12 +34,7 @@ steps:
         update_interval_minutes: 360
         estimator_key: fixture-estimator-key
         github_token: fixture-github-token
-    compare:
-      headers: [content-type]
-      headers_present: []
-      upstream_headers: []
-      ignore:
-        - {pointer: /detail, why: betterlite words its own HTTPException detail}
+    compare: *plain
   - request: {method: PUT, path: /roi-calculator/settings, headers: *session, body: *secrets}
     compare: *plain
   # the read reports both secrets as present and never returns them
