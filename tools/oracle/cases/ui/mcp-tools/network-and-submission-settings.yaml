@@ -64,7 +64,7 @@ steps:
       path: /config/field/update
       headers: *viewer
       body: {field_name: mcp_client_id_header, field_value: x-viewer-client, config_type: general_settings}
-    compare: *whole
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: betterlite writes its own message}]}
   # emptying each network control on the page deletes its field
   - request:
       method: POST
