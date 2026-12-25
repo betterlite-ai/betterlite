@@ -31,7 +31,6 @@ use rstest::rstest;
 use rustls::ServerConfig;
 use rustls::crypto::aws_lc_rs;
 use secrecy::ExposeSecret;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;

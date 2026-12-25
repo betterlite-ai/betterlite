@@ -5,16 +5,16 @@ use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
+use super::answer_metadata::{ASYNC_CALL, Answered, stamped, timed_call};
 use super::mirror::silent_mirrors;
 use super::ports::CallCompaction;
 use super::support::{
-    AttemptContext, ClientKind, content_policy_error, debug_value, finish_arguments,
-    initial_hidden_params, message_list, optional_text_removed, provider_name, release_slot,
-    text_field, with_identity,
+    AttemptContext, ClientKind, content_policy_error, debug_value, finish_arguments, message_list,
+    optional_text_removed, provider_name, release_slot, text_field,
 };
 use super::types::{
-    AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, PromptCalls, RouterError, RouterService,
-    Selection, StreamTakeover,
+    AsyncAnswer, AsyncAttempt, AttemptScope, Deployment, DeploymentSlot, PromptCalls, RouterError,
+    RouterService, Selection, StreamTakeover,
 };
 use super::{CountKind, INCLUDE_FALLBACK_ERRORS, RouterCompletion, SILENT_MODEL};
 use crate::call_setup::RequestMap;
@@ -24,33 +24,38 @@ use crate::call_setup::correlation::CallOutcome;
 pub(crate) struct RouterAsyncAttempt {
     pub(crate) router: RouterCompletion,
     pub(crate) compaction: Arc<dyn CallCompaction>,
+    pub(crate) scope: AttemptScope,
 }
 
 #[async_trait]
 impl AsyncAttempt for RouterAsyncAttempt {
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
         self.router
-            .acompletion_attempt(request, &self.compaction)
+            .acompletion_attempt(request, &self.compaction, &self.scope)
             .await
     }
 }
 
-pub(crate) struct QueuedCompletion(pub(crate) RouterCompletion);
+pub(crate) struct QueuedCompletion {
+    pub(crate) router: RouterCompletion,
+    pub(crate) scope: AttemptScope,
+}
 
 #[async_trait]
 impl AsyncAttempt for QueuedCompletion {
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        run_queued(&self.0, request).await
+        run_queued(&self.router, &self.scope, request).await
     }
 }
 
 // The queued call never reads a priority again, so a default_priority cannot send it round the queue.
 async fn run_queued(
     router: &RouterCompletion,
+    scope: &AttemptScope,
     request: RequestMap,
 ) -> Result<AsyncAnswer, RouterError> {
     let started = router.parts.clock.now();
-    let answer = PromptCalls(router).with_fallbacks(request).await?;
+    let answer = PromptCalls(router, scope).with_fallbacks(request).await?;
     router.parts.metrics.service_success(
         RouterService::ACompletion,
         started,
@@ -63,22 +68,23 @@ async fn run_queued(
 pub(crate) async fn begin_attempt(
     router: &RouterCompletion,
     compaction: &Arc<dyn CallCompaction>,
+    scope: &AttemptScope,
     mut request: RequestMap,
 ) -> Result<AttemptContext, RouterError> {
     let parts = router.parts.as_ref();
-    let (group, messages, stream_request, specific) = attempt_request(&mut request)?;
+    let (group, mut messages, stream_request, specific) = attempt_request(&mut request)?;
     let handle = Some(compaction.as_ref());
     let selection = Selection(
         &group,
         &messages,
         specific.as_deref(),
         &request,
-        None,
+        scope.caller.as_deref(),
         handle,
     );
     let started = parts.clock.now();
-    let deployment = match parts.routing.select(&selection).await {
-        Ok(deployment) => deployment,
+    let deployment = match parts.routing.select_editing(&selection).await {
+        Ok(picked) => picked.apply(&mut request, &mut messages),
         Err(error) => return Err(attempt_error(router, error, None, None, &request)),
     };
     parts
@@ -95,6 +101,7 @@ pub(crate) async fn begin_attempt(
         deployment,
         request,
         model_name: None,
+        scope: scope.clone(),
     })
 }
 
@@ -113,37 +120,41 @@ pub(crate) async fn complete_attempt(
         release_slot(slot);
         return Err(error);
     }
-    let outcome = match parts.async_target.call(arguments, None).await {
-        Ok(outcome) => outcome,
+    let target = parts.async_target.as_ref();
+    let logging = context.scope.logging.as_ref();
+    let answered = match timed_call(parts, target, ASYNC_CALL, arguments, logging).await {
+        Ok(answered) => answered,
         Err(error) => {
             release_slot(slot);
             return Err(RouterError::from(error));
         }
     };
-    finish_outcome(router, context, compaction, slot, outcome)
+    finish_outcome(router, context, compaction, slot, answered).await
 }
 
 fn async_attempt(
     router: &RouterCompletion,
     compaction: &Arc<dyn CallCompaction>,
+    scope: &AttemptScope,
 ) -> Arc<RouterAsyncAttempt> {
     Arc::new(RouterAsyncAttempt {
         router: router.clone(),
         compaction: Arc::clone(compaction),
+        scope: scope.clone(),
     })
 }
 
 // The three shapes a provider answer takes, each releasing or handing on the deployment slot.
-pub(super) fn finish_outcome(
+pub(super) async fn finish_outcome(
     router: &RouterCompletion,
     context: &AttemptContext,
     compaction: &Arc<dyn CallCompaction>,
     slot: Option<Box<dyn DeploymentSlot>>,
-    outcome: CallOutcome,
+    answered: Answered,
 ) -> Result<AsyncAnswer, RouterError> {
     let parts = router.parts.as_ref();
     let model_name = context.model_name.clone().unwrap_or_default();
-    let hidden = initial_hidden_params(&context.deployment, parts.api_base.as_ref());
+    let (outcome, hidden) = stamped(parts, context, answered).await;
     match outcome {
         CallOutcome::Response(response) => {
             release_slot(slot);
@@ -154,9 +165,7 @@ pub(super) fn finish_outcome(
                 return Err(content_policy_error(&context.group));
             }
             router.record_count(&model_name, CountKind::Success);
-            Ok(AsyncAnswer::Response(Box::new(with_identity(
-                response, hidden,
-            ))))
+            Ok(AsyncAnswer::Response(Box::new(response)))
         }
         CallOutcome::ChatStream(stream) => {
             router.record_count(&model_name, CountKind::Success);
@@ -169,14 +178,14 @@ pub(super) fn finish_outcome(
                 stream,
                 model: model_name,
                 slot,
-                attempt: async_attempt(router, compaction),
+                attempt: async_attempt(router, compaction, &context.scope),
             };
             Ok(AsyncAnswer::Stream(parts.streams.wrap(Box::new(takeover))))
         }
         CallOutcome::ResponsesStream(body) => {
             release_slot(slot);
             router.record_count(&model_name, CountKind::Success);
-            Ok(AsyncAnswer::Response(Box::new(with_identity(body, hidden))))
+            Ok(AsyncAnswer::Response(Box::new(body)))
         }
     }
 }
@@ -213,7 +222,7 @@ fn start_async_mirrors(
     params: &mut JsonObject,
     context: &AttemptContext,
 ) -> Result<(), RouterError> {
-    for invocation in silent_mirrors(router, params, &context.messages, &context.request)? {
+    for invocation in silent_mirrors(router, params, context)? {
         let _mirror = router.parts.silent.start(invocation);
     }
     Ok(())

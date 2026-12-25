@@ -1,18 +1,23 @@
 #![cfg(test)]
 
 mod edges;
+mod managed;
 mod network;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::decode::decode_litellm_params;
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
 use betterlite_config::sections::guardrail_params::params::LitellmParams;
 use betterlite_http::proxy::base_builder;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::QualifireGuardrail;
 use super::convert::{self, ApiMessage, ApiTool, ApiToolCall};
@@ -22,22 +27,15 @@ use super::settings::{self, Check, OnFlagged, QualifireSettings};
 use super::wire::{BlockDetail, Payload, QualifireResponse, Verdict};
 use crate::generic_guardrail_contracts::{GuardrailInputType, GuardrailMessage};
 use crate::guardrail_base::inputs::GuardrailApiInputs;
-use crate::hook_initializers::secret_lookup::SecretLookup;
-
-struct NoSecrets;
-
-impl SecretLookup for NoSecrets {
-    fn get_secret_str(&self, _name: &str) -> Option<SecretString> {
-        None
+fn secrets_of(pairs: &[(&str, &str)]) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(environment(pairs))),
     }
 }
 
-struct FixedSecrets(BTreeMap<String, SecretString>);
-
-impl SecretLookup for FixedSecrets {
-    fn get_secret_str(&self, name: &str) -> Option<SecretString> {
-        self.0.get(name).cloned()
-    }
+fn no_secrets() -> LiveSecrets {
+    secrets_of(&[])
 }
 
 fn args() -> QualifireArgs {
@@ -67,18 +65,20 @@ fn environment(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn resolve(
+async fn resolve(
     args: &QualifireArgs,
-    secrets: &dyn SecretLookup,
+    secrets: &LiveSecrets,
     env: &BTreeMap<String, String>,
 ) -> QualifireSettings {
-    settings::resolve(args, secrets, env).unwrap()
+    settings::resolve(args, secrets, env).await.unwrap()
 }
 
-fn build(args: &QualifireArgs) -> QualifireGuardrail {
-    let secrets = NoSecrets;
+async fn build(args: &QualifireArgs) -> QualifireGuardrail {
+    let secrets = no_secrets();
     let client = base_builder().build().unwrap();
-    QualifireGuardrail::new(args, &secrets, &BTreeMap::new(), client).unwrap()
+    QualifireGuardrail::new(args, &secrets, &BTreeMap::new(), client)
+        .await
+        .unwrap()
 }
 
 fn params(extra: &str) -> LitellmParams {
@@ -137,143 +137,133 @@ fn converted_rows(rows: &[BTreeMap<String, GuardrailValue>]) -> Vec<ApiMessage> 
         .collect()
 }
 
-#[test]
-fn settings_take_the_argument_first() {
+#[tokio::test]
+async fn settings_take_the_argument_first() {
     let mut args = args();
     args.api_key = Some(SecretString::from("argument-key".to_owned()));
     args.api_base = Some("https://argument.test".to_owned());
-    let secrets = FixedSecrets(BTreeMap::from([
-        (
-            "QUALIFIRE_API_KEY".to_owned(),
-            SecretString::from("secret-key".to_owned()),
-        ),
-        (
-            "QUALIFIRE_BASE_URL".to_owned(),
-            SecretString::from("https://secret.test".to_owned()),
-        ),
-    ]));
+    let secrets = secrets_of(&[
+        ("QUALIFIRE_API_KEY", "secret-key"),
+        ("QUALIFIRE_BASE_URL", "https://secret.test"),
+    ]);
     let env = environment(&[
         ("QUALIFIRE_API_KEY", "environment-key"),
         ("QUALIFIRE_BASE_URL", "https://environment.test"),
     ]);
-    let resolved = resolve(&args, &secrets, &env);
+    let resolved = resolve(&args, &secrets, &env).await;
     assert_eq!(resolved.api_key.unwrap().expose_secret(), "argument-key");
     assert_eq!(resolved.api_base, "https://argument.test");
 }
 
-#[test]
-fn settings_fall_back_to_the_secret_before_the_environment() {
-    let secrets = FixedSecrets(BTreeMap::from([
-        (
-            "QUALIFIRE_API_KEY".to_owned(),
-            SecretString::from("secret-key".to_owned()),
-        ),
-        (
-            "QUALIFIRE_BASE_URL".to_owned(),
-            SecretString::from("https://secret.test".to_owned()),
-        ),
-    ]));
+#[tokio::test]
+async fn settings_fall_back_to_the_secret_before_the_environment() {
+    let secrets = secrets_of(&[
+        ("QUALIFIRE_API_KEY", "secret-key"),
+        ("QUALIFIRE_BASE_URL", "https://secret.test"),
+    ]);
     let env = environment(&[
         ("QUALIFIRE_API_KEY", "environment-key"),
         ("QUALIFIRE_BASE_URL", "https://environment.test"),
     ]);
-    let resolved = resolve(&args(), &secrets, &env);
+    let resolved = resolve(&args(), &secrets, &env).await;
     assert_eq!(resolved.api_key.unwrap().expose_secret(), "secret-key");
     assert_eq!(resolved.api_base, "https://secret.test");
 }
 
-#[test]
-fn settings_fall_back_to_the_environment() {
+#[tokio::test]
+async fn settings_fall_back_to_the_environment() {
     let env = environment(&[
         ("QUALIFIRE_API_KEY", "environment-key"),
         ("QUALIFIRE_BASE_URL", "https://environment.test"),
     ]);
-    let resolved = resolve(&args(), &NoSecrets, &env);
+    let resolved = resolve(&args(), &no_secrets(), &env).await;
     assert_eq!(resolved.api_key.unwrap().expose_secret(), "environment-key");
     assert_eq!(resolved.api_base, "https://environment.test");
 }
 
-#[test]
-fn settings_ignore_an_empty_environment_value() {
+#[tokio::test]
+async fn settings_ignore_an_empty_environment_value() {
     let env = environment(&[("QUALIFIRE_API_KEY", ""), ("QUALIFIRE_BASE_URL", "")]);
-    let resolved = resolve(&args(), &NoSecrets, &env);
+    let resolved = resolve(&args(), &no_secrets(), &env).await;
     assert!(resolved.api_key.is_none());
     assert_eq!(resolved.api_base, settings::DEFAULT_API_BASE);
 }
 
-#[test]
-fn settings_default_the_api_base_and_timeout() {
-    let resolved = resolve(&args(), &NoSecrets, &BTreeMap::new());
+#[tokio::test]
+async fn settings_default_the_api_base_and_timeout() {
+    let resolved = resolve(&args(), &no_secrets(), &BTreeMap::new()).await;
     assert_eq!(resolved.api_base, "https://proxy.qualifire.ai");
     assert_eq!(resolved.timeout, settings::DEFAULT_TIMEOUT);
     assert_eq!(resolved.on_flagged, OnFlagged::Block);
 }
 
-#[test]
-fn settings_reject_an_unknown_on_flagged() {
+#[tokio::test]
+async fn settings_reject_an_unknown_on_flagged() {
     let mut args = args();
     args.on_flagged = Some("warn".to_owned());
-    let error = settings::resolve(&args, &NoSecrets, &BTreeMap::new()).unwrap_err();
+    let error = settings::resolve(&args, &no_secrets(), &BTreeMap::new())
+        .await
+        .unwrap_err();
     assert_eq!(
         error.to_string(),
         "Qualifire guardrail does not support on_flagged='warn'; only 'block' and 'monitor' are supported."
     );
 }
 
-#[test]
-fn settings_accept_monitor() {
+#[tokio::test]
+async fn settings_accept_monitor() {
     let mut args = args();
     args.on_flagged = Some("monitor".to_owned());
-    let resolved = resolve(&args, &NoSecrets, &BTreeMap::new());
+    let resolved = resolve(&args, &no_secrets(), &BTreeMap::new()).await;
     assert_eq!(resolved.on_flagged, OnFlagged::Monitor);
 }
 
-#[test]
-fn settings_enable_prompt_injections_when_nothing_else_is_set() {
-    let resolved = resolve(&args(), &NoSecrets, &BTreeMap::new());
+#[tokio::test]
+async fn settings_enable_prompt_injections_when_nothing_else_is_set() {
+    let resolved = resolve(&args(), &no_secrets(), &BTreeMap::new()).await;
     assert_eq!(resolved.checks, BTreeSet::from([Check::PromptInjections]));
 }
 
-#[test]
-fn settings_keep_prompt_injections_off_when_a_check_is_set() {
+#[tokio::test]
+async fn settings_keep_prompt_injections_off_when_a_check_is_set() {
     let mut args = args();
     args.pii_check = Some(true);
-    let resolved = resolve(&args, &NoSecrets, &BTreeMap::new());
+    let resolved = resolve(&args, &no_secrets(), &BTreeMap::new()).await;
     assert_eq!(resolved.checks, BTreeSet::from([Check::Pii]));
 }
 
-#[test]
-fn settings_keep_prompt_injections_off_when_assertions_exist() {
+#[tokio::test]
+async fn settings_keep_prompt_injections_off_when_assertions_exist() {
     let mut args = args();
     args.assertions = Some(vec!["be nice".to_owned()]);
-    let resolved = resolve(&args, &NoSecrets, &BTreeMap::new());
+    let resolved = resolve(&args, &no_secrets(), &BTreeMap::new()).await;
     assert!(resolved.checks.is_empty());
     assert_eq!(resolved.assertions, vec!["be nice".to_owned()]);
 }
 
-#[test]
-fn settings_keep_prompt_injections_off_with_an_evaluation_id() {
+#[tokio::test]
+async fn settings_keep_prompt_injections_off_with_an_evaluation_id() {
     let mut args = args();
     args.evaluation_id = Some("evaluation-1".to_owned());
-    let resolved = resolve(&args, &NoSecrets, &BTreeMap::new());
+    let resolved = resolve(&args, &no_secrets(), &BTreeMap::new()).await;
     assert!(resolved.checks.is_empty());
     assert_eq!(resolved.evaluation_id.as_deref(), Some("evaluation-1"));
 }
 
-#[test]
-fn settings_keep_an_explicit_prompt_injection() {
+#[tokio::test]
+async fn settings_keep_an_explicit_prompt_injection() {
     let mut args = args();
     args.prompt_injections = Some(true);
     args.pii_check = Some(false);
-    let resolved = resolve(&args, &NoSecrets, &BTreeMap::new());
+    let resolved = resolve(&args, &no_secrets(), &BTreeMap::new()).await;
     assert_eq!(resolved.checks, BTreeSet::from([Check::PromptInjections]));
 }
 
-#[test]
-fn update_rejects_an_unknown_on_flagged_and_changes_nothing() {
+#[tokio::test]
+async fn update_rejects_an_unknown_on_flagged_and_changes_nothing() {
     let mut args = args();
     args.on_flagged = Some("monitor".to_owned());
-    let mut guardrail = build(&args);
+    let mut guardrail = build(&args).await;
     let error = guardrail
         .update_params(&params(r#", "on_flagged": "banana""#))
         .unwrap_err();
@@ -284,27 +274,27 @@ fn update_rejects_an_unknown_on_flagged_and_changes_nothing() {
     assert_eq!(guardrail.settings.on_flagged, OnFlagged::Monitor);
 }
 
-#[test]
-fn update_takes_the_new_on_flagged() {
-    let mut guardrail = build(&args());
+#[tokio::test]
+async fn update_takes_the_new_on_flagged() {
+    let mut guardrail = build(&args()).await;
     guardrail
         .update_params(&params(r#", "on_flagged": "monitor""#))
         .unwrap();
     assert_eq!(guardrail.settings.on_flagged, OnFlagged::Monitor);
 }
 
-#[test]
-fn update_without_on_flagged_goes_back_to_blocking() {
+#[tokio::test]
+async fn update_without_on_flagged_goes_back_to_blocking() {
     let mut args = args();
     args.on_flagged = Some("monitor".to_owned());
-    let mut guardrail = build(&args);
+    let mut guardrail = build(&args).await;
     guardrail.update_params(&params("")).unwrap();
     assert_eq!(guardrail.settings.on_flagged, OnFlagged::Block);
 }
 
-#[test]
-fn update_copies_the_check_flags_and_assertions() {
-    let mut guardrail = build(&args());
+#[tokio::test]
+async fn update_copies_the_check_flags_and_assertions() {
+    let mut guardrail = build(&args()).await;
     guardrail
         .update_params(&params(
             r#", "pii_check": true, "assertions": ["be brief"], "evaluation_id": "e1""#,
@@ -315,11 +305,11 @@ fn update_copies_the_check_flags_and_assertions() {
     assert_eq!(guardrail.settings.evaluation_id.as_deref(), Some("e1"));
 }
 
-#[test]
-fn update_keeps_the_api_base_when_the_params_have_none() {
+#[tokio::test]
+async fn update_keeps_the_api_base_when_the_params_have_none() {
     let mut args = args();
     args.api_base = Some("https://argument.test".to_owned());
-    let mut guardrail = build(&args);
+    let mut guardrail = build(&args).await;
     guardrail.update_params(&params("")).unwrap();
     assert_eq!(guardrail.settings.api_base, "https://argument.test");
 }
@@ -567,7 +557,7 @@ fn a_response_without_messages_or_texts_selects_nothing() {
 
 #[tokio::test]
 async fn apply_guardrail_returns_the_inputs_when_there_is_nothing_to_check() {
-    let guardrail = build(&args());
+    let guardrail = build(&args()).await;
     let original = inputs();
     let returned = guardrail
         .apply_guardrail(
@@ -580,13 +570,13 @@ async fn apply_guardrail_returns_the_inputs_when_there_is_nothing_to_check() {
     assert_eq!(returned, original);
 }
 
-#[test]
-fn evaluate_payload_carries_the_enabled_checks_and_assertions() {
+#[tokio::test]
+async fn evaluate_payload_carries_the_enabled_checks_and_assertions() {
     let mut args = args();
     args.pii_check = Some(true);
     args.content_moderation_check = Some(true);
     args.assertions = Some(vec!["be brief".to_owned()]);
-    let guardrail = build(&args);
+    let guardrail = build(&args).await;
     let assertions = ["be brief".to_owned()];
     let check = CheckRequest {
         rows: &[row("hi")],
@@ -609,11 +599,11 @@ fn evaluate_payload_carries_the_enabled_checks_and_assertions() {
     );
 }
 
-#[test]
-fn evaluate_payload_skips_tool_selection_without_tools() {
+#[tokio::test]
+async fn evaluate_payload_skips_tool_selection_without_tools() {
     let mut args = args();
     args.tool_selection_quality_check = Some(true);
-    let guardrail = build(&args);
+    let guardrail = build(&args).await;
     let check = CheckRequest {
         rows: &[row("hi")],
         output: None,
@@ -628,11 +618,11 @@ fn evaluate_payload_skips_tool_selection_without_tools() {
     );
 }
 
-#[test]
-fn a_null_tools_value_skips_the_tool_selection_check() {
+#[tokio::test]
+async fn a_null_tools_value_skips_the_tool_selection_check() {
     let mut args = args();
     args.tool_selection_quality_check = Some(true);
-    let guardrail = build(&args);
+    let guardrail = build(&args).await;
     let tools = GuardrailValue::Null;
     let check = CheckRequest {
         rows: &[row("hi")],
@@ -662,11 +652,11 @@ fn a_null_tools_value_skips_the_tool_selection_check() {
     );
 }
 
-#[test]
-fn evaluate_payload_sends_available_tools_with_the_tool_check() {
+#[tokio::test]
+async fn evaluate_payload_sends_available_tools_with_the_tool_check() {
     let mut args = args();
     args.tool_selection_quality_check = Some(true);
-    let guardrail = build(&args);
+    let guardrail = build(&args).await;
     let tools = json(r#"[{"type": "function", "function": {"name": "lookup"}}]"#);
     let check = CheckRequest {
         rows: &[row("hi")],
@@ -684,9 +674,9 @@ fn evaluate_payload_sends_available_tools_with_the_tool_check() {
     );
 }
 
-#[test]
-fn invoke_payload_takes_the_last_user_content_and_tools() {
-    let guardrail = build(&args());
+#[tokio::test]
+async fn invoke_payload_takes_the_last_user_content_and_tools() {
+    let guardrail = build(&args()).await;
     let tools = json(r#"[{"name": "lookup"}]"#);
     let rows = vec![
         row("first"),
@@ -712,9 +702,9 @@ fn invoke_payload_takes_the_last_user_content_and_tools() {
     );
 }
 
-#[test]
-fn invoke_payload_sends_an_empty_output_without_one() {
-    let guardrail = build(&args());
+#[tokio::test]
+async fn invoke_payload_sends_an_empty_output_without_one() {
+    let guardrail = build(&args()).await;
     let check = CheckRequest {
         rows: &[row("hi")],
         output: None,

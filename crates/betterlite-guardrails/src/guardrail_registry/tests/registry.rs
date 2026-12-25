@@ -318,15 +318,17 @@ async fn registry_raw_row_read_wraps_a_failure() {
     );
 }
 
-#[test]
-fn registry_finds_the_first_callback_by_name() {
-    let mut handler = handler();
-    handler
-        .initialize_guardrail(
-            guardrail(None, "pii-guard", PRESIDIO_PARAMS),
-            GuardrailDefinitionLocation::Config,
-        )
-        .unwrap();
+#[tokio::test]
+async fn registry_finds_the_first_callback_by_name() {
+    let started = RwLock::new(handler());
+    initialize_guardrail(
+        &started,
+        guardrail(None, "pii-guard", PRESIDIO_PARAMS),
+        GuardrailDefinitionLocation::Config,
+    )
+    .await
+    .unwrap();
+    let handler = started.into_inner();
     let registry = GuardrailRegistry::new(FakeRows::default());
     let callback = registry
         .get_initialized_guardrail_callback(&handler, "pii-guard")
@@ -342,15 +344,17 @@ fn registry_finds_the_first_callback_by_name() {
     );
 }
 
-#[test]
-fn registry_returns_the_stored_callback_arc() {
-    let mut handler = handler();
-    handler
-        .initialize_guardrail(
-            guardrail(None, "pii-guard", BEDROCK_PARAMS),
-            GuardrailDefinitionLocation::Config,
-        )
-        .unwrap();
+#[tokio::test]
+async fn registry_returns_the_stored_callback_arc() {
+    let started = RwLock::new(handler());
+    initialize_guardrail(
+        &started,
+        guardrail(None, "pii-guard", BEDROCK_PARAMS),
+        GuardrailDefinitionLocation::Config,
+    )
+    .await
+    .unwrap();
+    let handler = started.into_inner();
     let registry = GuardrailRegistry::new(FakeRows::default());
     let callback = registry
         .get_initialized_guardrail_callback(&handler, "pii-guard")

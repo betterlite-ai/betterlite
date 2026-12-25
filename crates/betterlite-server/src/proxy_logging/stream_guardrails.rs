@@ -2,7 +2,7 @@ mod entry;
 pub mod error;
 mod marker;
 mod pipelines;
-mod stops;
+pub(crate) mod stops;
 mod tests;
 
 use std::sync::Arc;

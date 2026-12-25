@@ -27,14 +27,12 @@ use uuid::Uuid;
 
 use super::super::dispatch::{ContentDispatch, DispatchError, SilentLogging, deadline};
 use super::super::flow::support::{NoProviders, pre_call_envelope};
-use super::super::key::ContentKey;
 use super::super::open::environment::environment_variables;
 use super::super::open::{ProductionOpener, failure, integer, kwargs, stream, text, text_map};
 use super::super::ports::{OpenCall, OpenFailure};
 use super::support;
 use crate::auth::entity_model_access::EntityModelRule;
 use crate::pre_call::failure::PreCallFailure;
-use crate::pre_call::key::PreCallKey as _;
 use crate::routes::tests::{snapshot_over, state_for};
 use crate::state::entity_model_access::content::production_rule;
 
@@ -336,14 +334,6 @@ fn environment_variables_expose_secrets_and_keep_unset_names() {
     assert_eq!(variables.len(), 2);
     assert_eq!(variables.get("UP").map(String::as_str), Some("sk-up"));
     assert_eq!(variables.get("DOWN").map(String::as_str), Some(""));
-}
-
-#[test]
-fn the_content_key_reads_no_key_fields() {
-    let key = ContentKey;
-    assert!(key.team_id().is_none());
-    assert!(key.key_aliases().is_none());
-    assert!(key.key_router_settings().is_none());
 }
 
 #[test]

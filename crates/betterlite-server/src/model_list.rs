@@ -88,7 +88,7 @@ fn list_query(query: Option<&str>, infer_model_from_keys: bool) -> Result<ListQu
         ],
     ) = read_query(query, LIST_FLAGS)?;
     let scope = values.get("scope");
-    if let Some(received) = scope.filter(|scope| *scope != "expand") {
+    if let Some(received) = scope.filter(|value| *value != "expand") {
         let detail = format!(
             "Invalid scope parameter. Only 'expand' is currently supported. Received: {received}"
         );
@@ -174,10 +174,10 @@ async fn list_entries(
     let undiscoverable = listing.undiscoverable(&names, team_id)?;
     names.retain(|name| !hidden.contains(name) && !undiscoverable.contains(name));
     let teams = listing.team_names();
-    let named = listing_entries(&names, teams.deployments, teams.enabled);
+    let public = listing_entries(&names, teams.deployments, teams.enabled);
     // _entries_kept_by_listing_callbacks over this moment's callbacks
     let filters = listing.filters().await;
-    let kept = callback_outcome(filters.kept_listing_entries(listing.auth, &named).await)?;
+    let kept = callback_outcome(filters.kept_listing_entries(listing.auth, &public).await)?;
     // the admin branch lists no caller alias
     if expand {
         return Ok(kept);

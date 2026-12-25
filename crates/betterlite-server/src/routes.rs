@@ -52,7 +52,7 @@ mod key_bulk_update;
 mod key_delete;
 mod key_info;
 mod key_list;
-mod key_management;
+pub(crate) mod key_management;
 mod key_regenerate;
 mod key_update;
 mod login;

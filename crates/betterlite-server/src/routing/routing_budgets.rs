@@ -1,6 +1,6 @@
 pub mod logger;
 mod shared;
-mod tests;
+pub(crate) mod tests;
 mod view;
 
 use betterlite_config::provider_budget_view::ProviderBudgetConfig;
@@ -21,7 +21,7 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::provider_budget_view::cache::SpendCache;
 use betterlite_router::provider_budget_view::view::{ProviderBudgetReads, ProviderBudgetView};
 use betterlite_router::routing_budget_state::service::RoutingBudgetState;
-use betterlite_router::routing_budgets::{Filter, Observation, ProviderLookup};
+use betterlite_router::routing_budgets::{BudgetObserver, Filter, ProviderLookup};
 use betterlite_router::routing_value_store::Clock;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
@@ -52,18 +52,20 @@ pub struct Providers {
     selection: ProxySelection,
 }
 
-#[must_use]
-pub fn filter<'call>(
-    state: &'call ServerState,
-    observer: Option<Observation<'call>>,
-) -> Option<Filter<'call>> {
-    let installed = state.routing_budgets.get()?.as_ref()?;
-    Some(Filter {
-        windows: &installed.runtime.windows,
-        cache: installed.runtime.increments.cache.as_ref(),
-        providers: &installed.providers,
-        observer,
-    })
+impl Installed {
+    // RouterBudgetLimiting.async_filter_deployments over the installed windows and spend cache
+    #[must_use]
+    pub fn filter<'call>(
+        &'call self,
+        observer: Option<&'call dyn BudgetObserver>,
+    ) -> Filter<'call> {
+        Filter {
+            windows: &self.runtime.windows,
+            cache: self.runtime.increments.cache.as_ref(),
+            providers: &self.providers,
+            observer,
+        }
+    }
 }
 
 // _get_current_provider_spend and _get_current_provider_budget_reset_at over the windows BudgetLogger spends

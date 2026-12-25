@@ -44,7 +44,7 @@ use betterlite_prometheus::collector_registry::CollectorRegistry;
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
-use crate::guardrails::callback_caps::traits::{GuardrailCallback, HookOverrides, ProxyCallback};
+use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::proxy_logging::adapters::BuiltinProxyHook;
 use crate::proxy_logging::adapters::builtin::BuiltinHooks;
 use crate::proxy_logging::ports::ScheduledAlertTasks;
@@ -53,6 +53,7 @@ use crate::proxy_logging::state::alerts::{self, AlertLoggers};
 use crate::proxy_logging::state::{
     ProxyLogging, ProxyLoggingParts, ProxyLoggingUpdate, callbacks, values,
 };
+use crate::proxy_logging::testing::stub_callback;
 use betterlite_server_ops::prometheus_hooks::budget::BudgetLookupPort;
 use betterlite_server_ops::prometheus_hooks::gauges::budget_gauges;
 use betterlite_server_ops::prometheus_hooks::hooks::{PrometheusHookPorts, PrometheusHooks};
@@ -396,49 +397,6 @@ fn a_threshold_update_with_stored_alerting_starts_the_deprecation_check() {
     assert_eq!(schedule.deprecation.load(Ordering::SeqCst), 1);
 }
 
-struct StubCallback {
-    name: String,
-}
-
-impl StubCallback {
-    fn new(name: &str) -> Self {
-        Self {
-            name: name.to_owned(),
-        }
-    }
-}
-
-#[async_trait]
-impl ProxyCallback for StubCallback {
-    fn overrides(&self) -> HookOverrides {
-        HookOverrides::default()
-    }
-
-    fn class_name(&self) -> &str {
-        &self.name
-    }
-
-    fn is_base_logger(&self) -> bool {
-        false
-    }
-
-    fn enforces_request_content(&self) -> bool {
-        false
-    }
-
-    fn use_native_lifecycle_hooks(&self) -> bool {
-        false
-    }
-
-    fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
-        None
-    }
-}
-
-fn stub_callback(name: &str) -> Arc<dyn ProxyCallback> {
-    Arc::new(StubCallback::new(name))
-}
-
 fn stub_builtin_entries() -> BTreeMap<String, BuiltinProxyHook> {
     PROXY_HOOKS
         .iter()
@@ -513,6 +471,34 @@ async fn init_callbacks_replaces_configured_callbacks_in_place() {
         Some("parallel_request_limiter")
     );
     assert!(!names.iter().any(|name| name == "otel"));
+}
+
+#[tokio::test]
+async fn init_callbacks_appends_unplaced_hooks() {
+    let mut parts = default_parts();
+    parts.configured_callbacks = vec!["guard".to_owned()];
+    let logging = build_with_builtins(parts);
+    let hooks = vec![
+        ("guard".to_owned(), stub_callback("guard_placed")),
+        ("legacy".to_owned(), stub_callback("legacy_appended")),
+        ("guard".to_owned(), stub_callback("guard_appended")),
+    ];
+    startup::init_callbacks(&logging, hooks).expect("the callbacks initialize");
+    let names: Vec<String> = callbacks::callbacks(&logging)
+        .await
+        .iter()
+        .map(|callback| callback.class_name().to_owned())
+        .collect();
+    assert_eq!(names.len(), 11);
+    assert_eq!(names.first().map(String::as_str), Some("guard_placed"));
+    assert_eq!(
+        names.get(1).map(String::as_str),
+        Some("parallel_request_limiter")
+    );
+    assert_eq!(
+        names.get(9..),
+        Some(&["legacy_appended".to_owned(), "guard_appended".to_owned()][..])
+    );
 }
 
 #[tokio::test]

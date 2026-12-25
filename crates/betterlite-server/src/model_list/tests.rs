@@ -409,9 +409,9 @@ async fn full_listing_include_metadata_lists_each_rows_fallbacks() {
 
 #[tokio::test]
 async fn full_listing_anthropic_version_names_rows_by_their_display_name() {
-    let named = info(&[("display_name", text("Oracle Azure"))]);
+    let display = info(&[("display_name", text("Oracle Azure"))]);
     let app = router(
-        live_state(CONFIG, vec![JsonObject::new(), named]),
+        live_state(CONFIG, vec![JsonObject::new(), display]),
         Router::new(),
         Router::new(),
     );
@@ -529,14 +529,14 @@ async fn send_unhealthy(settings: &str, uri: &str) -> (u16, String) {
             lookup: BTreeMap::<String, String>::new(),
         };
         let config = loader.load(&format!("{HEALTH}{settings}")).unwrap();
-        let loaded = state_for(&config);
+        let built = state_for(&config);
         let installed =
-            loaded
+            built
                 .shared
                 .router
                 .install_from_config(&config, false, RouterConstruction::default());
         assert!(installed.unwrap());
-        loaded
+        built
     };
     let failed = HealthState {
         is_healthy: false,

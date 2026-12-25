@@ -17,6 +17,7 @@ use betterlite_config::types::{Config, LoadedDocument};
 use betterlite_db::policy_persistence::attachment_list::get_all_attachments_from_db;
 use betterlite_db::policy_persistence::policy_list::get_all_policies_from_db;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_guardrails::guardrail_registry::handler::locked::initialize_guardrail;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
 use betterlite_server_guardrails::guardrails::admin_mutations::review_rows::ReviewRows as _;
@@ -206,15 +207,13 @@ async fn register_configured(state: &ServerState) {
         .first()
         .unwrap()
         .clone();
-    state
-        .shared
-        .guardrails
-        .runtime
-        .handler()
-        .write()
-        .await
-        .initialize_guardrail(entry, GuardrailDefinitionLocation::Config)
-        .unwrap();
+    initialize_guardrail(
+        state.shared.guardrails.runtime.handler(),
+        entry,
+        GuardrailDefinitionLocation::Config,
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
