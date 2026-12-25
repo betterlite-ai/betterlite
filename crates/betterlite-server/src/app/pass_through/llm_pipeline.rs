@@ -12,7 +12,7 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_sdk::router_passthrough::RouterPassthroughCalls;
 use betterlite_server_passthrough::passthrough_processor::LlmPassthroughProcessor;
 
-use self::errors::{PassthroughErrors, PortsError};
+use self::errors::PassthroughErrors;
 use self::hooks::ReplyHooksAdapter;
 use self::pipeline::LlmPipeline;
 use self::pipeline::direct::DirectParts;
@@ -36,7 +36,7 @@ pub struct LlmPipelinePorts {
 }
 
 impl LlmPipelinePorts {
-    pub fn new(state: &Arc<ServerState>) -> Result<Self, PortsError> {
+    pub fn new(state: &Arc<ServerState>) -> Result<Self, RouterCallsError> {
         let calls = router_calls(state)?;
         let shared = &state.shared;
         let hooks = Arc::new(ReplyHooksAdapter {
@@ -55,7 +55,8 @@ impl LlmPipelinePorts {
             exceptions: PassthroughErrors {
                 proxy_logging: Arc::clone(&shared.proxy_logging),
                 notices: Arc::clone(&state.proxy_diagnostics.notices),
-                redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
+                redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
+                    .map_err(RouterCallsError::Redactor)?,
             },
         };
         Ok(Self {

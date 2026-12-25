@@ -35,8 +35,6 @@ use crate::routes::chat::call_hooks::overlay;
 
 const STREAM: &str = "stream";
 
-type Scope<'scope> = ReplyScope<'scope, ReplyHooksAdapter, ProxyPostCallHook>;
-
 // The upstream reply _handle_non_streaming_allm_passthrough_route leaves to the normal path
 pub(super) struct Unbuffered {
     status: u16,
@@ -66,7 +64,7 @@ pub(super) async fn shaped<Router: Sync>(
     let de_anonymize = ProxyPostCallHook {
         logging: Arc::clone(&shared.proxy_logging),
     };
-    let scope = Scope {
+    let scope = ReplyScope {
         data: &held.data,
         key: call.key,
         request_headers: &request_headers,
@@ -81,7 +79,7 @@ pub(super) async fn shaped<Router: Sync>(
 
 // A stream, or any reply to a streaming request, takes the streaming branch; a full reply tries the buffered rewrite first
 async fn branched(
-    scope: &Scope<'_>,
+    scope: &ReplyScope<'_, ReplyHooksAdapter, ProxyPostCallHook>,
     custom: HeaderMap,
     reply: PassthroughReply,
     streaming: bool,
@@ -120,7 +118,7 @@ async fn branched(
 
 // The streaming branch: the response headers hook's answer over the custom headers, then the relay or the rewrite
 async fn streamed(
-    scope: &Scope<'_>,
+    scope: &ReplyScope<'_, ReplyHooksAdapter, ProxyPostCallHook>,
     mut custom: HeaderMap,
     upstream: StreamedReply,
 ) -> Result<Shaped, LlmApiFailure> {

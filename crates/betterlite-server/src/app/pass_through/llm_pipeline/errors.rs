@@ -8,7 +8,6 @@ use betterlite_core::dispatch::llm_passthrough::error::{LlmPassthroughError, Mod
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_openai::error::ProviderError;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::Redactor;
 use betterlite_server_guardrails::guardrails::bedrock_passthrough::event_stream::hook::EventStreamError;
 use betterlite_server_passthrough::passthrough_processor::ExceptionMapper;
@@ -23,7 +22,6 @@ use crate::api::llm_api_exception::{
 };
 use crate::api::proxy_diagnostics::BugReportNotices;
 use crate::app::callbacks::post_call::PostCallHookError;
-use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::custom_headers::input::CustomHeadersError;
 use crate::proxy_logging::state::ProxyLogging;
 
@@ -179,13 +177,4 @@ impl From<PipelineError> for LlmApiFailure {
         };
         Self::from(raised)
     }
-}
-
-// What stops LlmPipelinePorts at startup
-#[derive(Debug, thiserror::Error)]
-pub enum PortsError {
-    #[error(transparent)]
-    Calls(#[from] RouterCallsError),
-    #[error("the pass-through failure redactor could not be built: {0}")]
-    Redactor(#[from] RedactionError),
 }
