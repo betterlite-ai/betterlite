@@ -5,7 +5,7 @@ use std::sync::Arc;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::server::inputs::{ServerInputs, StartupOutputs};
-use betterlite_server::state::shared::SharedModelSync;
+use betterlite_server::state::shared::{SharedGuardrails, SharedModelSync};
 
 use crate::deployment_sync::DeploymentSync;
 use crate::lifespan::ports::{ServeAddress, ServeApp};
@@ -28,16 +28,27 @@ impl From<&ModelSync> for SharedModelSync {
     }
 }
 
+// the server reads the guardrail values start loaded, each a clone of start's Arc
+impl From<&Started> for SharedGuardrails {
+    fn from(started: &Started) -> Self {
+        Self {
+            runtime: Arc::clone(&started.guardrail_runtime),
+            router_list: Arc::clone(&started.router_guardrails),
+            classes: Arc::clone(&started.guardrail_classes),
+        }
+    }
+}
+
 impl Started {
     // the server clones each instance start made, so stop still holds its own after run returns
     #[must_use]
-    #[expect(clippy::too_many_lines, reason = "one line per StartupOutputs field")]
     pub fn outputs(&self) -> StartupOutputs {
         StartupOutputs {
             db: self.database.as_ref().map(|db| Arc::clone(&db.store)),
             routed_db: self.database.as_ref().map(RoutedStores::from),
             redis: self.redis.as_ref().clone(),
             model_sync: SharedModelSync::from(&self.model_sync),
+            cli: self.cli.clone(),
             auth_cache: Arc::clone(&self.auth_cache.cache),
             response_cache: Arc::clone(&self.cache.slot),
             cache_reinit: Arc::clone(&self.cache.reinit),
@@ -49,9 +60,7 @@ impl Started {
             jwt_signer: Arc::clone(&self.jwt_signer),
             proxy_logging: Arc::clone(&self.proxy_logging),
             callbacks: Arc::clone(&self.callbacks),
-            guardrail_runtime: Arc::clone(&self.guardrail_runtime),
-            router_guardrails: Arc::clone(&self.router_guardrails),
-            guardrail_classes: Arc::clone(&self.guardrail_classes),
+            guardrails: SharedGuardrails::from(self),
             policies: Arc::clone(&self.policies),
             policy_registry: Arc::clone(&self.policy_registry),
             attachment_registry: Arc::clone(&self.attachment_registry),
