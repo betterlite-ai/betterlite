@@ -210,6 +210,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         gateway_requests: values.startup.gateway_requests,
         vantage_loggers: values.startup.vantage_loggers,
         spend_producer: values.startup.spend_producer,
+        spend_runtime: values.startup.spend_runtime,
         failure_alerts: values.startup.failure_alerts,
         spend_counter_cache: values.startup.spend_counter_cache,
         proxy_config: values.startup.proxy_config,

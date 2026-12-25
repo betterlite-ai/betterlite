@@ -20,7 +20,7 @@ use super::models::{MCPGatewaySessionsResponse, SessionsTerminateResponse};
 
 // toolset_db.py's five calls, boxed so the routes run over a fake in tests and over the MCPToolsetRepository in production
 #[async_trait]
-pub(crate) trait McpToolsetStore: Send + Sync {
+pub trait McpToolsetStore: Send + Sync {
     async fn create(
         &self,
         data: &NewMCPToolsetRequest,
@@ -41,13 +41,13 @@ pub(crate) trait McpToolsetStore: Send + Sync {
 }
 
 // the manager's invalidate_toolset_cache: None clears every entry after a create, Some(id) that toolset's after an update or a delete
-pub(crate) trait ToolsetCacheInvalidator: Send + Sync {
+pub trait ToolsetCacheInvalidator: Send + Sync {
     fn invalidate(&self, toolset_id: Option<&str>);
 }
 
 // B4672's granted_toolset_ids: the toolsets the caller's key and its inherited grants allow
 #[async_trait]
-pub(crate) trait GrantedToolsetIds: Send + Sync {
+pub trait GrantedToolsetIds: Send + Sync {
     async fn granted_toolset_ids(&self, auth: &UserAPIKeyAuth) -> BTreeSet<String>;
 }
 
@@ -68,14 +68,14 @@ pub(crate) trait SessionTermination: Send + Sync {
 
 // Which of LiteLLM's two management span hooks the configured logger ran
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum SpanHookKind {
+pub enum SpanHookKind {
     Success,
     Failure,
 }
 
 // The configured management span logger; B8701 and B9950 implement record, and the logging hooks cannot fail
 #[async_trait]
-pub(crate) trait ManagementSpanHooks: Send + Sync {
+pub trait ManagementSpanHooks: Send + Sync {
     async fn record(
         &self,
         kind: SpanHookKind,
