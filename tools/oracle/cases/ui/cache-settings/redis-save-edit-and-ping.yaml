@@ -4,7 +4,7 @@
 # form leaves the password blank, so the next save omits it: for the same host and port the stored password stays
 # (the response still shows it redacted), while an edit that moves the port drops it, so a stored secret never
 # follows the caller to another server. Nothing listens on 127.0.0.1 ports 1 and 2, so the health tab's ping on the
-# saved cache fails with the cache_ping_error envelope. A ping that reaches a live server is not covered here.
+# saved cache fails with the cache_ping_error envelope. live-redis-ping-and-coordination-source pings a live one.
 name: ui-cache-settings-redis-save-edit-and-ping
 config: |
   general_settings: {master_key: oracle-master, store_model_in_db: true}
