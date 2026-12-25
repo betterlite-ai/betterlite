@@ -225,20 +225,19 @@ fn prometheus_scrapes_proxy() {
         .flat_map(|job| job.static_configs.iter().flat_map(|config| &config.targets))
         .collect::<Vec<_>>();
     assert!(!targets.is_empty(), "prometheus.yml: no scrape targets");
-    for target in &targets {
-        let (name, port) = target
-            .split_once(':')
-            .expect("prometheus.yml: target must be service:port");
-        let service = compose
-            .services
-            .get(name)
-            .expect("prometheus.yml: missing target service");
-        assert_eq!(
-            port.parse::<u16>().unwrap(),
-            service.port(&repo),
-            "prometheus.yml: {target}"
-        );
-    }
+    assert!(
+        targets.iter().all(|target| {
+            let (name, port) = target
+                .split_once(':')
+                .expect("prometheus.yml: target must be service:port");
+            let service = compose
+                .services
+                .get(name)
+                .expect("prometheus.yml: missing target service");
+            port.parse::<u16>().unwrap() == service.port(&repo)
+        }),
+        "prometheus.yml: target port differs from service port: {targets:?}"
+    );
 }
 
 #[rstest]
