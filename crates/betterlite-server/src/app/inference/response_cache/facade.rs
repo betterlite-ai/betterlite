@@ -25,8 +25,8 @@ pub(crate) type StepCache = ResponseCache<ErrorLogger, SilentConsole>;
 const REPLACE_EXISTING: bool = false;
 
 // litellm.cache.cache, whichever backend the slot holds, behind the storage contract the envelope reads
-struct SlotBackend {
-    cache: Arc<Cache>,
+pub(crate) struct SlotBackend {
+    pub(crate) cache: Arc<Cache>,
 }
 
 // the Redis cache answers its decoder's values and its own errors, so the contract reads it through this

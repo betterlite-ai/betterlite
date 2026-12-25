@@ -53,7 +53,7 @@ pub(crate) struct AttemptInput<'input> {
     pub(crate) logging: Option<Arc<Mutex<LoggingState>>>,
 }
 
-fn epoch_now() -> f64 {
+pub(crate) fn epoch_now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -151,6 +151,8 @@ impl ResponseCacheStep {
             in_memory_cache: Arc::clone(&self.memory),
             dual_settings: DUAL_SETTINGS,
         };
+        // batch_redis_requests replaced the read on one cache object, so a later /cache/settings cache reads unreplaced
+        let replaced_read = self.slot.replaced_read(&cache);
         Ok(Some(Box::new(CacheAttempt {
             handler: CachingHandler::new(dependencies, kwargs.clone()),
             cache,
@@ -162,6 +164,7 @@ impl ResponseCacheStep {
             writes: Arc::clone(&self.writes),
             counter: Arc::clone(&self.counter),
             logging: input.logging,
+            replaced_read,
         })))
     }
 }
