@@ -317,9 +317,9 @@ fn transport_reports_a_bad_openai_body() {
 
 #[test]
 fn transport_reports_a_bad_xai_timeout() {
-    let mut call = openai_call();
-    call.timeout = -1.0_f64;
-    let call = BatchProviderCreateCall::Xai(call);
+    let mut xai = openai_call();
+    xai.timeout = -1.0_f64;
+    let call = BatchProviderCreateCall::Xai(xai);
     let outcome = get_runtime().block_on(transport().create(&call));
     assert!(matches!(
         outcome,

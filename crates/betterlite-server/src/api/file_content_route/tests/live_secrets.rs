@@ -55,7 +55,7 @@ async fn upstream_key(state: &Arc<ServerState>) -> String {
     );
     let app = router(Arc::clone(state), Router::new(), Router::new());
     let (status, _, body) = support::read(app.oneshot(request).await.unwrap()).await;
-    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(status, StatusCode::OK, "{body:?}");
     let seen = serving.finish().unwrap();
     seen.head
         .lines()
