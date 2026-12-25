@@ -9,6 +9,8 @@ use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
@@ -25,6 +27,7 @@ use crate::server::chat_setup::entry::RowInputs;
 use crate::state::ServerState;
 
 const ANSWER: &str = r#"{"id":"answer","model":"gpt-4o","object":"chat.completion","created":1,"choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}]}"#;
+const FAILURE: &str = r#"{"error":{"message":"upstream exploded","type":"server_error"}}"#;
 
 fn config(address: SocketAddr) -> String {
     format!(
@@ -109,21 +112,64 @@ async fn a_config_row_keeps_its_startup_deployment_and_the_one_chat_calls() {
     assert_bearer(upstream, "startup-key");
 }
 
+// the database sync's upsert publishes its next catalog under the live router's lock; its HandleRouter sits above this crate
+fn upsert(state: &ServerState, spec: DeploymentSpec) {
+    let router = state.shared.router.get().unwrap();
+    let mut catalog = (*router.catalog_snapshot()).clone();
+    catalog.index_patterns(&spec).unwrap();
+    catalog.model_names.insert(spec.model_name.clone());
+    catalog.push(spec);
+    *router.catalog.write().unwrap() = Arc::new(catalog);
+}
+
 #[tokio::test]
 async fn a_row_the_router_gained_after_startup_is_called() {
     let upstream = answering();
     let state = installed(upstream.address);
-    let row = format!(
-        r#","model_info":{{"id":"dep-new"}},"api_base":"http://{}/v1","api_key":"row-key""#,
+    let litellm_params = format!(
+        r#"{{"model":"openai/gpt-4o","api_base":"http://{}/v1","api_key":"row-key"}}"#,
         upstream.address
     );
-    let request = attempt(&row);
-    let picked = target(&state).pick(&request).unwrap();
-    assert_eq!(picked.model_id, "dep-new");
-    assert_eq!(picked.model_group, "chat");
-    let outcome = target(&state).call(request, None).await.unwrap();
-    assert!(matches!(outcome, CallOutcome::Response(_)));
+    upsert(
+        &state,
+        DeploymentSpec {
+            model_name: String::from("fresh"),
+            litellm_params: serde_json::from_str(&litellm_params).unwrap(),
+            model_info: serde_json::from_str(r#"{"id":"dep-new"}"#).unwrap(),
+            extra: JsonObject::new(),
+        },
+    );
+    let router = router_completion(&state).unwrap().completion;
+    let request: RequestMap =
+        serde_json::from_str(r#"{"model":"fresh","messages":[{"role":"user","content":"hi"}]}"#)
+            .unwrap();
+    router.acompletion(request, None, None).await.unwrap();
     assert_bearer(upstream, "row-key");
+}
+
+#[tokio::test]
+async fn provider_headers_of_a_failed_attempt_stay_on_the_router_error() {
+    let headers = [
+        ("content-type", "application/json"),
+        ("x-request-id", "req-7"),
+        ("retry-after", "2"),
+    ];
+    let failure = reply("500 Internal Server Error", &headers, FAILURE);
+    let upstream = serve(failure, Duration::ZERO).unwrap();
+    let state = installed(upstream.address);
+    let router = router_completion(&state).unwrap().completion;
+    let request: RequestMap =
+        serde_json::from_str(r#"{"model":"chat","messages":[{"role":"user","content":"hi"}]}"#)
+            .unwrap();
+    let error = router
+        .acompletion(request, None, None)
+        .await
+        .err()
+        .expect("the upstream answers 500");
+    let kept = error.response_headers.expect("the provider's headers");
+    assert_eq!(kept.get("x-request-id"), Some("req-7"));
+    assert_eq!(kept.get("retry-after"), Some("2"));
+    assert_bearer(upstream, "startup-key");
 }
 
 #[tokio::test]
