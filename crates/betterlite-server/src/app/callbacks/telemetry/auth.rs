@@ -55,7 +55,7 @@ impl AuthScope for PhaseScope<'_> {
         outer.with_remote_span_context(phase.span.context.clone())
     }
 
-    // start_phase_span stamps the exception that leaves the phase; a rendered stage answer keeps only its status
+    // start_phase_span stamps the exception that leaves the phase; a denial without one keeps only its status
     fn fail(&self, raised: Option<&ProxyException>, status: StatusCode) {
         self.spend.fail(raised, status);
         let Some(phase) = self.phase.as_ref() else {
