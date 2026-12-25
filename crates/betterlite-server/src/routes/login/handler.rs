@@ -1,5 +1,5 @@
+use super::admin;
 use super::state::{BuildError, LoginState};
-use super::{admin, redis};
 use crate::state::auth_key_lookup::Slot;
 use axum::body::to_bytes;
 use axum::extract::{ConnectInfo, Request, State};
@@ -130,7 +130,7 @@ async fn respond(
     let reader = rows.as_ref().map(|row| -> &dyn LoginRows { row });
     let login = login_settings(state);
     let auth = service(state, &login, &effects, reader);
-    let (remote, throttle) = login_runtime(state, &context.network).await?;
+    let (remote, throttle) = login_runtime(state, &context.network);
     let local = Slot::composed(&state.server.auth_key_lookup).map_or_else(
         || Arc::clone(&state.cache),
         |composed| Arc::clone(&composed.cache),
@@ -146,27 +146,22 @@ async fn respond(
     Ok(flow.handle(context, bytes, &auth, &throttle).await)
 }
 
-async fn login_runtime<'state>(
+// LiteLLM's login throttle and /v3/login codes use redis_usage_cache, the coordination Redis the lifespan handed over
+fn login_runtime<'state>(
     state: &'state LoginState,
     network: &NetworkRequest<'_>,
-) -> Result<(Option<&'state RedisCache>, LoginThrottle), RouteError> {
-    let remote = state
-        .redis
-        .get_or_try_init(|| redis::build(&state.server))
-        .await
-        .map_err(|_error| {
-            RouteError::Proxy(Box::new(rejection(500, "None", "Login cache unavailable.")))
-        })?;
+) -> (Option<&'state RedisCache>, LoginThrottle) {
+    let usage = &state.server.shared.redis.usage;
     let mut runtime = state.throttle.clone();
-    runtime.redis = remote
-        .as_ref()
-        .map(|cache| -> Arc<dyn LoginRedis> { Arc::new(RedisLogin::new(Arc::clone(cache))) });
+    runtime.redis = usage
+        .clone()
+        .map(|cache| -> Arc<dyn LoginRedis> { Arc::new(RedisLogin::new(cache)) });
     let throttle = LoginThrottle::from_request(
         network,
         &state.server.config.sections.login_throttle,
         &runtime,
     );
-    Ok((remote.as_deref(), throttle))
+    (usage.as_deref(), throttle)
 }
 
 fn service<'state>(

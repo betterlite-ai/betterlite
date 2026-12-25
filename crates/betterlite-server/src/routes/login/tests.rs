@@ -2,7 +2,8 @@
 use std::str::from_utf8;
 mod urls;
 use super::{admin, state::LoginState};
-use crate::routes::tests::{empty_config, router, state_for};
+use crate::budget_services::tests::support::redis_cache;
+use crate::routes::tests::{empty_config, executor_and_shared, router, state_for};
 use crate::state::ServerState;
 use crate::state::audit_sink::Slot as AuditSinkSlot;
 use crate::state::auth_key_lookup::tests::shared_config;
@@ -13,7 +14,9 @@ use axum::{
     response::Response,
 };
 use betterlite_db::key_user_writes::hash::hash_token;
+use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis_fixture::server::RedisFixture;
+use betterlite_server_management::login_routes::cache::ExchangeCache as _;
 use std::sync::Arc;
 use tokio::task::JoinSet;
 use tokio_util::task::TaskTracker;
@@ -89,7 +92,7 @@ struct PersistedKey {
 
 #[tokio::test]
 async fn password_login_routes_database() {
-    let (fixture, state) = login_database("").await;
+    let (fixture, state) = login_database("", &[], None).await;
     let application = router(state, Router::new(), Router::new());
     let claims = admin_login(application.clone()).await;
     assert_return_redirect(application).await;
@@ -102,7 +105,8 @@ async fn password_login_routes_database() {
 // login_utils reads litellm.max_ui_session_budget on every login, so a stored budget caps the next session key
 #[tokio::test]
 async fn db_override_max_ui_session_budget() {
-    let (fixture, state) = login_database("litellm_settings:\n  max_ui_session_budget: 3\n").await;
+    let (fixture, state) =
+        login_database("litellm_settings:\n  max_ui_session_budget: 3\n", &[], None).await;
     let overrides = Arc::clone(&state.shared.config_sync.runtime_overrides);
     let application = router(state, Router::new(), Router::new());
     let configured = admin_login(application.clone()).await;
@@ -115,7 +119,12 @@ async fn db_override_max_ui_session_budget() {
     fixture.close_async().await.unwrap();
 }
 
-async fn login_database(litellm_settings: &str) -> (PostgresFixture, Arc<ServerState>) {
+// a server over a fixture database whose lifespan handed over the given coordination Redis, if any
+async fn login_database(
+    litellm_settings: &str,
+    environment: &[(&str, &str)],
+    usage: Option<Arc<RedisCache>>,
+) -> (PostgresFixture, Arc<ServerState>) {
     let configured = Environment::parse_from(["login-routes-tests"])
         .url
         .map(SecretString::from);
@@ -129,12 +138,17 @@ async fn login_database(litellm_settings: &str) -> (PostgresFixture, Arc<ServerS
         "general_settings:\n  master_key: master\n  database_url: '{}'\n  password_policy_check_breached_passwords: false\n  control_plane_url: https://cp.example\n{litellm_settings}",
         fixture.options.url.expose_secret()
     );
-    let config = ConfigLoader {
-        lookup: BTreeMap::from([("UI_PASSWORD".to_owned(), "password".to_owned())]),
-    }
-    .load(&yaml)
-    .unwrap();
-    (fixture, state_for(&config))
+    let mut lookup = BTreeMap::from([("UI_PASSWORD".to_owned(), "password".to_owned())]);
+    lookup.extend(
+        environment
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
+    );
+    let config = ConfigLoader { lookup }.load(&yaml).unwrap();
+    let (executor, mut memory) = executor_and_shared(&config);
+    memory.redis.usage = usage;
+    let state = ServerState::new(&config, Arc::new(executor), Arc::new(memory));
+    (fixture, Arc::new(state))
 }
 
 async fn admin_login(application: Router) -> Claims {
@@ -229,44 +243,6 @@ fn session_failures_preserve_http_status() {
 }
 
 #[tokio::test]
-async fn redis_configuration_is_used() {
-    use betterlite_server_management::login_return::cache::{LoginCode, LoginCodeCache as _};
-    use betterlite_server_management::login_routes::cache::ExchangeCache as _;
-    let fixture = RedisFixture::start().await.unwrap();
-    let yaml = format!(
-        "general_settings:\n  coordination_redis:\n    url: {}\n",
-        fixture.as_ref()
-    );
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(&yaml)
-    .unwrap();
-    let state = state_for(&config);
-    let remote = super::redis::build(&state).await.unwrap().unwrap();
-    remote
-        .store(
-            "login_code:configured",
-            &LoginCode {
-                token: SecretString::from("signed"),
-                redirect_url: "/ui".to_owned(),
-            },
-            60.0_f64,
-        )
-        .await
-        .unwrap();
-    let payload = remote
-        .read("login_code:configured")
-        .await
-        .unwrap()
-        .unwrap()
-        .fields()
-        .unwrap();
-    assert_eq!(payload.token.expose_secret(), "signed");
-    assert_eq!(payload.redirect_url, "/ui");
-}
-
-#[tokio::test]
 async fn enabled_v3_authenticates() {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
@@ -288,36 +264,77 @@ async fn enabled_v3_authenticates() {
     assert!(from_utf8(&bytes).unwrap().contains("master_key"));
 }
 
-#[rstest::rstest]
-#[case::form("/login", 500, "master_key")]
-#[case::v2("/v2/login", 500, "master_key")]
-#[case::v3("/v3/login", 500, "master_key")]
-#[case::exchange("/v3/login/exchange", 400, "code")]
-#[tokio::test]
-async fn redis_env_does_not_block_login(
-    #[case] path: &str,
-    #[case] status: u16,
-    #[case] param: &str,
-) {
-    let config = ConfigLoader {
-        lookup: BTreeMap::from([
-            ("REDIS_HOST".to_owned(), String::new()),
-            ("REDIS_CLUSTER_NODES".to_owned(), "false".to_owned()),
-        ]),
-    }
-    .load("general_settings: {control_plane_url: 'https://cp.example'}")
-    .unwrap();
-    let application = router(state_for(&config), Router::new(), Router::new());
+#[derive(Deserialize)]
+struct CodePayload {
+    code: String,
+    expires_in: u64,
+}
+
+// the admin's /v3/login answers a one-time code for the control plane instead of the session
+async fn v3_code(application: Router) -> String {
     let response = application
         .oneshot(
-            Request::post(path)
+            Request::post("/v3/login")
+                .header("host", "proxy.example")
                 .header("content-type", "application/json")
-                .body(Body::from("{}"))
+                .body(Body::from(r#"{"username":"admin","password":"password"}"#))
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(response.status().as_u16(), status);
+    assert_eq!(response.status(), 200);
     let bytes = to_bytes(response.into_body(), 10000).await.unwrap();
-    assert!(from_utf8(&bytes).unwrap().contains(param));
+    let payload: CodePayload = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(payload.expires_in, 60);
+    payload.code
+}
+
+async fn exchange(application: Router, code: &str) -> Response {
+    let body = serde_json::json!({ "code": code }).to_string();
+    application
+        .oneshot(
+            Request::post("/v3/login/exchange")
+                .header("host", "proxy.example")
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+// proxy_server.py keeps the /v3/login code in redis_usage_cache, so the code lives in the coordination Redis
+#[tokio::test]
+async fn login_uses_the_coordination_redis() {
+    let redis = RedisFixture::start().await.unwrap();
+    let usage = redis_cache(&redis).await;
+    let (fixture, state) = login_database("", &[], Some(Arc::clone(&usage))).await;
+    let application = router(state, Router::new(), Router::new());
+    let code = v3_code(application.clone()).await;
+    let key = format!("login_code:{code}");
+    let stored = usage.read(&key).await.unwrap().unwrap().fields().unwrap();
+    assert_eq!(stored.redirect_url, "http://proxy.example/ui?login=success");
+    let redeemed = exchange(application, &code).await;
+    assert_eq!(redeemed.status(), 200);
+    let bytes = to_bytes(redeemed.into_body(), 10000).await.unwrap();
+    let payload: LoginPayload = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(payload.token.expose_secret(), stored.token.expose_secret());
+    assert!(usage.read(&key).await.unwrap().is_none());
+    fixture.close_async().await.unwrap();
+}
+
+// REDIS_HOST alone builds no login client: without a coordination Redis the code stays in the local cache
+#[tokio::test]
+async fn login_without_a_coordination_redis_stays_local() {
+    let environment = [("REDIS_HOST", "127.0.0.1"), ("REDIS_PORT", "1")];
+    let (fixture, state) = login_database("", &environment, None).await;
+    assert!(state.shared.redis.usage.is_none());
+    let application = router(state, Router::new(), Router::new());
+    let code = v3_code(application.clone()).await;
+    let redeemed = exchange(application.clone(), &code).await;
+    assert_eq!(redeemed.status(), 200);
+    session_claims(redeemed).await;
+    let replayed = exchange(application, &code).await;
+    assert_eq!(replayed.status(), 401);
+    fixture.close_async().await.unwrap();
 }

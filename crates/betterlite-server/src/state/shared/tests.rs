@@ -1,6 +1,8 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::fs::read_to_string;
+use std::io::Error;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -14,16 +16,21 @@ use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_context::local_ttl_cache::dual::Ttl;
 use betterlite_core::api::responses_tool_results::caller_store::ToolCallCaller;
 use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
+use betterlite_redis::redis_client_reuse::service_event::ServiceEvent;
+use betterlite_redis::redis_client_reuse::service_hooks::ServiceHooks as _;
 use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use rstest::rstest;
+use tempfile::NamedTempFile;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout};
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
+use tracing::subscriber::with_default;
 
-use super::{Shared, offline};
+use super::{CacheEvents, Shared, offline};
 use crate::proxy_logging::state::callbacks::callbacks;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::guarded;
@@ -392,4 +399,28 @@ async fn shared_classes_offline_ports() {
     let before = SystemTime::now();
     let at = ports.clock.now();
     assert!((before..=SystemTime::now()).contains(&at));
+}
+
+#[rstest]
+#[case::routing_budgets("routing budget Redis operation failed")]
+#[case::memory_response_cache("the in-memory response cache's Redis call failed")]
+fn redis_failure_logs_without_credentials(#[case] message: &'static str) {
+    let captured = NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .without_time()
+        .with_writer(Arc::new(captured.reopen().unwrap()))
+        .finish();
+    with_default(subscriber, || {
+        let event = ServiceEvent {
+            call_type: "get",
+            duration: Duration::ZERO,
+            key: Some("secret-code".to_owned()),
+        };
+        CacheEvents(message).failure(&event, &Error::other("secret-password"));
+    });
+    let text = read_to_string(captured.path()).unwrap();
+    assert!(text.contains(message));
+    assert!(!text.contains("secret-code"));
+    assert!(!text.contains("secret-password"));
 }

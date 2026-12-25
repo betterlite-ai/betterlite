@@ -266,7 +266,6 @@ pub mod local_ttl_cache;
 pub mod logging_privacy;
 pub mod login_form;
 pub mod login_return;
-pub mod login_routes;
 pub mod login_throttle;
 pub mod management_rbac;
 pub mod mcp_access_requirements;
@@ -638,7 +637,7 @@ sections! {
     key_management_settings, key_persistence, key_policy_fields, key_rotation, key_rotation_write, lakera_callback,
     langfuse_settings, langsmith_settings, lar1_routing, lasso_classification, latency_observations, latency_routing, least_busy, legacy_guardrails,
     lemonade_model_metadata, llm_classifier, local_ttl_cache, logging_privacy, login_form,
-    login_return, login_routes, login_throttle, management_rbac, mcp_access_requirements,
+    login_return, login_throttle, management_rbac, mcp_access_requirements,
     mcp_allow_all_scope, mcp_bearer_credentials, mcp_client_side_auth, mcp_env_values,
     mcp_gateway_env, mcp_management_mode, mcp_redirect_trust, mcp_registry, mcp_required_fields, mcp_sso_assertion_cache, mcp_tool_helpers, mcp_tools, mcp_toolset_storage, member_row_write, messages_advisor, messages_dispatch, messages_mcp,
     messages_native_call, messages_native_stream, messages_response_call,
