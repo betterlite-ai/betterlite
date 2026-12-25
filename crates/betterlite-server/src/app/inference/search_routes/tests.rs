@@ -3,6 +3,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode, header};
+use axum::{Extension, Router};
 use betterlite_auth::auth_team_lookup::error::TeamLookupError;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
@@ -21,11 +24,15 @@ use betterlite_websearch::search_tool_access::search_metadata::{
 };
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
+use tower::ServiceExt as _;
 
 use super::access::{
     CachedTeamLookup, KeySearchGrants, KeySearchMetadata, SearchGrantChecks, SearchGrantError,
 };
 use super::tools::RouterSearchTools;
+use crate::app::inference;
+use crate::app::inference::router_calls::router_calls;
+use crate::auth_context::testing::master_caller;
 use crate::proxy_router::handle::RouterHandle;
 use crate::routes::tests::{empty_config, state_for};
 
@@ -228,4 +235,27 @@ fn the_metadata_keeps_the_team_and_the_spend() {
         raw_entry(&entries, "user_api_key_auth_metadata"),
         Some("{}")
     );
+}
+
+// inference::mount serves B8276's four paths to the caller the key check sets, so a list body gets _invalid_request's 400 on each
+#[rstest::rstest]
+#[case::systemone("/systemone")]
+#[case::v1_systemone("/v1/systemone")]
+#[case::decisions("/decisions")]
+#[case::v1_decisions("/v1/decisions")]
+#[tokio::test]
+async fn the_inference_mount_answers_the_decisions_paths(#[case] path: &str) {
+    let state = state_for(&empty_config());
+    let calls = router_calls(&state).unwrap();
+    let application =
+        inference::mount(Router::new(), &state, &calls).layer(Extension(master_caller()));
+    let request = Request::post(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"[{"model":"decider","input":"hello"}]"#))
+        .unwrap();
+    let response = application.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(text.contains("Invalid Decisions request"), "{text}");
 }
