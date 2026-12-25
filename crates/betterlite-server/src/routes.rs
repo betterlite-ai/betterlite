@@ -88,7 +88,7 @@ mod prompts;
 mod realtime;
 mod realtime_secret;
 mod realtime_websocket;
-mod rerank;
+pub(crate) mod rerank;
 mod responses;
 mod responses_input_tokens;
 mod responses_read;

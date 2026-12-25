@@ -16,8 +16,7 @@ use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_server_base::auth_context::testing::master_caller;
 use tower::ServiceExt as _;
 
-use super::rerank_router;
-use crate::api::rerank_routes::routes;
+use crate::routes::rerank::routes;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
@@ -66,7 +65,7 @@ async fn rerank_retries_the_next_deployment() {
         .header("content-type", "application/json")
         .body(Body::from(RERANK_BODY))
         .unwrap();
-    let response = routes(&state, Some(rerank_router(&state)))
+    let response = routes(&state)
         .layer(Extension(master_caller()))
         .oneshot(request)
         .await
