@@ -52,19 +52,24 @@ pub(crate) fn seeded() -> Result<FixtureGuard, ModelInsightsHttpError> {
         &mut RandomDatabaseName,
     )
     .map_err(|source| ModelInsightsHttpError::Provision(Box::new(source)))?;
-    match prepare(&guard) {
-        Ok(()) => Ok(guard),
-        Err(error) => Err(closed(guard, error)),
-    }
+    let prepared = prepare(&guard);
+    kept(guard, prepared).map(|(guard, ())| guard)
 }
 
-fn closed(guard: FixtureGuard, error: ModelInsightsHttpError) -> ModelInsightsHttpError {
-    match guard.close() {
-        Ok(()) => error,
-        Err(cleanup) => ModelInsightsHttpError::SetupCleanup {
-            setup: Box::new(error),
-            cleanup: Box::new(cleanup),
-        },
+// a failed setup step still drops its databases before its error surfaces
+fn kept<T>(
+    guard: FixtureGuard,
+    step: Result<T, ModelInsightsHttpError>,
+) -> Result<(FixtureGuard, T), ModelInsightsHttpError> {
+    match step {
+        Ok(value) => Ok((guard, value)),
+        Err(setup) => Err(match guard.close() {
+            Ok(()) => setup,
+            Err(cleanup) => ModelInsightsHttpError::SetupCleanup {
+                setup: Box::new(setup),
+                cleanup: Box::new(cleanup),
+            },
+        }),
     }
 }
 
@@ -111,15 +116,13 @@ impl InsightsPeers {
                 .map(|client| (pair, client, configs))
                 .map_err(|source| ModelInsightsHttpError::Request(Box::new(source)))
         });
-        match booted {
-            Ok((pair, client, configs)) => Ok(Self {
-                pair,
-                client,
-                configs,
-                databases,
-            }),
-            Err(error) => Err(closed(databases, error)),
-        }
+        let (databases, (pair, client, configs)) = kept(databases, booted)?;
+        Ok(Self {
+            pair,
+            client,
+            configs,
+            databases,
+        })
     }
 
     pub(crate) fn get(&self, path: &str, key: &str) -> Result<Exchange, ModelInsightsHttpError> {

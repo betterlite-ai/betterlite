@@ -83,29 +83,16 @@ enum History {
     Offsets,
 }
 
-fn expected(ids: &[&str]) -> Vec<(String, bool, u64, u64, Decimal)> {
-    ROWS.iter()
-        .filter(|row| ids.contains(&row.0))
-        .map(|&(id, injected, reads, writes, spend)| {
-            let spent = Decimal::from_str(spend).unwrap();
-            (id.to_owned(), injected, reads, writes, spent)
-        })
-        .collect()
-}
-
-fn observed(page: &Page) -> Vec<(String, bool, u64, u64, Decimal)> {
-    page.requests
-        .iter()
-        .map(|row| {
-            (
-                row.request_id.clone(),
-                row.gateway_injected,
-                row.cache_read_tokens,
-                row.cache_creation_tokens,
-                row.spend,
-            )
-        })
-        .collect()
+// every row reads back as the fixture seeds it, in the order of ids
+fn check_rows(page: &Page, ids: &[&str]) {
+    assert_eq!(page.requests.len(), ids.len());
+    let seeded = ROWS.iter().filter(|row| ids.contains(&row.0));
+    for (row, &(id, injected, reads, writes, spend)) in page.requests.iter().zip(seeded) {
+        let tokens = (row.cache_read_tokens, row.cache_creation_tokens);
+        let found = (row.request_id.as_str(), row.gateway_injected, tokens);
+        assert_eq!(found, (id, injected, (reads, writes)));
+        assert_eq!(row.spend, Decimal::from_str(spend).unwrap());
+    }
 }
 
 fn page_at(peers: &InsightsPeers, query: &str, evidence: &str) -> Page {
@@ -126,7 +113,7 @@ fn filtered(peers: InsightsPeers, filter: &str, ids: &[&str]) {
         &format!("history{filter}"),
     );
     peers.close().unwrap();
-    assert_eq!(observed(&page), expected(ids));
+    check_rows(&page, ids);
     assert_eq!((page.page_size, page.has_more), (50, false));
     assert_eq!(page.next_cursor, None);
     let savings: BTreeMap<&str, Option<Decimal>> = page
@@ -208,9 +195,9 @@ fn offsets(peers: InsightsPeers) {
         "history-offsets",
     );
     peers.close().unwrap();
-    assert_eq!(observed(&utc), expected(&ALL));
-    assert_eq!(observed(&naive), observed(&utc));
-    assert_eq!(observed(&shifted), observed(&utc));
+    for page in [&utc, &naive, &shifted] {
+        check_rows(page, &ALL);
+    }
 }
 
 #[rstest]
