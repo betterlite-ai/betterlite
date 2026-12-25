@@ -57,10 +57,11 @@ async fn scoped_permission_id(
         return Ok(None);
     }
     // the owner rows come through the routed VerificationTokenRepository and TeamRepository, so both finds read the reader
-    let Some(stored) = find_permission(stores.read_target(), find_sql, scope_key).await? else {
+    let Some(row_permission) = find_permission(stores.read_target(), find_sql, scope_key).await?
+    else {
         return Ok(None);
     };
-    if let Some(existing) = stored.filter(|text| !text.is_empty()) {
+    if let Some(existing) = row_permission.filter(|text| !text.is_empty()) {
         return Ok(Some(existing));
     }
     if let Some(created) = attach_permission(stores, attach_sql, scope_key).await? {
