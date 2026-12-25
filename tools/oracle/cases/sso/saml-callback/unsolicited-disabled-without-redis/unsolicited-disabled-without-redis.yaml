@@ -1,0 +1,34 @@
+# With SAML_ALLOW_UNSOLICITED on but no shared Redis, an IdP-initiated response is refused; after a login the browser carries a request cookie, so the same kind of response is refused as unbound instead.
+name: sso-saml-callback-unsolicited-disabled-without-redis
+config: |
+  general_settings:
+    master_key: sk-b1626-unsolicited
+env:
+  PROXY_BASE_URL: https://proxy.example
+  SAML_IDP_METADATA_XML: "{{saml_idp_metadata}}"
+  SAML_ALLOW_UNSOLICITED: "true"
+database:
+  seed: {}
+upstream: []
+steps:
+  # No request_id_capture, so the response answers no AuthnRequest and the browser holds no cookie yet.
+  - request: {method: POST, path: /sso/saml/callback, headers: {}, body: null}
+    saml_assertion:
+      subject: hana@example.org
+      attributes:
+        email: [hana@example.org]
+      audience: https://proxy.example/sso/saml/metadata
+      destination: https://proxy.example/sso/saml/callback
+      assertion_id: _b1626_unsolicited_without_cookie
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /sso/saml/login, headers: {}, body: null}
+    compare: {headers: [], headers_present: [location, set-cookie], upstream_headers: [], ignore: []}
+  - request: {method: POST, path: /sso/saml/callback, headers: {}, body: null}
+    saml_assertion:
+      subject: hana@example.org
+      attributes:
+        email: [hana@example.org]
+      audience: https://proxy.example/sso/saml/metadata
+      destination: https://proxy.example/sso/saml/callback
+      assertion_id: _b1626_unsolicited_with_cookie
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

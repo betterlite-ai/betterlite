@@ -3,11 +3,10 @@ use std::sync::Arc;
 use betterlite_core::api::api_boundaries::ApiLimits;
 
 use crate::api::file_content_route::catalog::{ConfigCatalog, ContentGrants};
-use crate::api::file_content_route::key::ContentKey;
 use crate::api::file_content_route::open::ProductionOpener;
 use crate::api::file_content_route::ports::{CatalogSlot, SilentHooks};
 use crate::api::file_content_route::state::FileContentState;
-use crate::pre_call_step::{PreCallSettings, PreCallStep};
+use crate::app::inference::pre_call::pre_call_step;
 use crate::proxy_router::handle::RouterHandle;
 use crate::state::ServerState;
 
@@ -37,9 +36,7 @@ pub(crate) fn state(
         }),
         opener: Arc::new(ProductionOpener::new(state)),
         hooks: Arc::new(SilentHooks),
-        pre_call: Arc::new(PreCallStep::<ContentKey>::standalone(
-            PreCallSettings::default(),
-        )),
+        pre_call: pre_call_step(state),
         managed_files: None,
         require_managed_files: state
             .config

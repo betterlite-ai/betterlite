@@ -8,6 +8,8 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -28,7 +30,16 @@ async fn host_capabilities_follow_the_catalog(#[case] supported: bool) {
         r#"{{"deepseek/fixture":{{"litellm_provider":"deepseek","mode":"chat","supports_function_calling":{supported},"supports_reasoning":{supported},"supports_vision":{supported}}}}}"#
     );
     let catalog = ModelCatalog::parse(source.as_bytes(), UnknownFields::Reject).unwrap();
-    let runtime = RegionalRuntime::new(&config, &client, Arc::new(catalog)).unwrap();
+    let runtime = RegionalRuntime::new(
+        &config,
+        &client,
+        Arc::new(catalog),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
+    )
+    .unwrap();
     let mut selected =
         Deployment::from_params(serde_json::from_str(r#"{"model":"fixture"}"#).unwrap()).unwrap();
     selected.regional = Some(Arc::new(runtime));

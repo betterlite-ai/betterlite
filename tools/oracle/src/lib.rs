@@ -62,6 +62,7 @@ use betterlite_oracle_runner::multipart_oracle::error::MultipartError;
 use betterlite_postgres_fixture::error::FixtureError;
 use case::browser_flow::PlaceholderError;
 use http::browser_flow::BrowserFlowError;
+use http::saml_idp::SamlIdpError;
 use sdk_http::error::SdkHttpError;
 use thiserror::Error;
 use websocket_driver::DriverError;
@@ -118,6 +119,8 @@ pub enum OracleError {
     HttpRequest(#[source] reqwest::Error),
     #[error("{0}")]
     BrowserFlow(#[source] BrowserFlowError),
+    #[error("the SAML IdP metadata for the case environment is unavailable: {0}")]
+    SamlIdpMetadata(#[source] SamlIdpError),
     #[error("HTTP I/O failed: {0}")]
     HttpIo(#[source] io::Error),
     #[error("HTTP response exceeded 16 MiB")]
