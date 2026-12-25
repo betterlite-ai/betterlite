@@ -13,6 +13,7 @@ use betterlite_server::health_shared::background::DeploymentSource;
 use betterlite_server::health_shared::results::HealthResultsCache;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::cache::CacheAttachTargets;
+use betterlite_server::spend::runtime::SpendRuntimeSlot;
 use jiff::tz::TimeZoneDatabase;
 use rand::rngs::SysError;
 use secrecy::SecretString;
@@ -111,6 +112,7 @@ pub struct ProductionStartup {
     detectors: RwLock<Arc<PromptDetectors>>,
     zones: Mutex<TimeZoneDatabase>,
     live: Mutex<SettingsStore>,
+    spend_runtime: SpendRuntimeSlot,
 }
 impl ProductionStartup {
     #[must_use]
@@ -134,7 +136,14 @@ impl ProductionStartup {
             detectors: RwLock::default(),
             zones: Mutex::new(TimeZoneDatabase::bundled()),
             live: Mutex::new(SettingsStore::from(Section::GeneralSettings)),
+            spend_runtime: SpendRuntimeSlot::default(),
         }
+    }
+    // the slot production_parts also hands to stop's spend ports, so stop drains the runtime start installs
+    #[must_use]
+    pub fn with_spend_runtime(mut self, slot: SpendRuntimeSlot) -> Self {
+        self.spend_runtime = slot;
+        self
     }
     pub fn install_resources(&self, incoming: StartupResources) {
         let mut held = self

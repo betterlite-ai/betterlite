@@ -222,10 +222,14 @@ where
     }
 
     // Router.set_model_list: the whole list is built apart and replaces the published catalog only when it was built.
-    pub async fn set_model_list(&mut self, entries: &[ModelEntry]) -> Result<(), Failure<Fetcher>> {
+    pub async fn set_model_list(
+        &mut self,
+        entries: &[ModelEntry],
+        generated_ids: &[Option<String>],
+    ) -> Result<(), Failure<Fetcher>> {
         warn_unattributed_ptu(entries, self.construction.pricing.ptu_cost_attribution);
         let mut working = DeploymentCatalog::default();
-        for input in deployment_inputs(entries) {
+        for input in deployment_inputs(entries, generated_ids) {
             let created = create_deployment(&mut self.construction, &input).await?;
             let unresolved = match created.deployment {
                 Some(spec) => self.add_created(&mut working, spec)?,
