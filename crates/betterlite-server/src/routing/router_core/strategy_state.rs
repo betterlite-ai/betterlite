@@ -192,7 +192,7 @@ impl DeploymentPreCallCheck for UsageV2PreCall {
     }
 }
 
-// model_info.id, litellm_params.model, the rpm limits and the deployment's own num_retries
+// model_info.id, litellm_params.model, the rpm limits (pre_call_check reads the deployment's own model_info) and its num_retries
 fn facts(deployment: &DeploymentSpec) -> DeploymentFacts<'_> {
     let model = match deployment.litellm_params.get("model") {
         Some(Json::Text(model)) => model.as_str(),
@@ -207,7 +207,7 @@ fn facts(deployment: &DeploymentSpec) -> DeploymentFacts<'_> {
     DeploymentFacts {
         model_id: deployment.id().unwrap_or_default(),
         model,
-        limits: deployment_usage(deployment),
+        limits: deployment_usage(deployment, &deployment.model_info),
         num_retries,
     }
 }
