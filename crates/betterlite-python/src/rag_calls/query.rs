@@ -1,11 +1,12 @@
 use super::convert::{QueryAnswerWire, QueryWire, SessionWire};
-use super::cost::RagPricing;
+use super::cost::price_lookup;
 use super::error::{BuildFailure, class_error};
 use crate::completion::RagCompletion;
 use crate::rerank::RagRerank;
 use crate::vector_search::{RagSearcher, SessionCore, SystemClock, SystemIds};
 use async_trait::async_trait;
 use betterlite_context::call_context::{CallContext, CallInputs};
+use betterlite_core::cost::completion::lookup::CatalogLookup;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -15,6 +16,7 @@ use betterlite_sdk::call_setup::correlation::ChatStream;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::rag_query_call::chunks::ModelAnswer;
 use betterlite_sdk::rag_query_call::entry::{QueryCall, aquery};
+use betterlite_sdk::rag_query_call::pipeline::native::pricing::RagPricing;
 use betterlite_sdk::rag_query_call::pipeline::native::{NativeQuerySteps, VectorStoreRerank};
 use betterlite_sdk::rag_query_call::pipeline::{QueryAnswer, QueryRequest, RerankStepCall};
 use pyo3::PyErr;
@@ -22,13 +24,12 @@ use std::sync::Arc;
 use std::time::SystemTime;
 use uuid::Uuid;
 const EMPTY: &str = "{}";
-const RESPONSE_COST: &str = "response_cost";
 // litellm.aquery over the wheel's own completion, vector store search and rerank sessions.
 pub(crate) struct QuerySession {
     completion: RagCompletion,
     searcher: RagSearcher,
     rerank: RagRerank,
-    pricing: RagPricing,
+    lookup: CatalogLookup,
     redactor: Redactor,
 }
 impl QuerySession {
@@ -49,7 +50,7 @@ impl QuerySession {
                 )?,
             },
             rerank: RagRerank::build(&rerank_settings, EMPTY)?,
-            pricing: RagPricing::build(&cost)?,
+            lookup: price_lookup(&cost)?,
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
         })
     }
@@ -63,14 +64,17 @@ impl QuerySession {
             privacy: false,
         });
         let request = query_request(wire);
+        let pricing = RagPricing {
+            lookup: &self.lookup,
+        };
         let rerank = PricedRerank {
             rerank: &self.rerank,
-            pricing: &self.pricing,
+            pricing: &pricing,
         };
         let steps = NativeQuerySteps {
             search: &self.searcher,
             rerank: &rerank,
-            pricing: &self.pricing,
+            pricing: &pricing,
             completion: &self.completion,
         };
         let call = QueryCall {
@@ -92,23 +96,15 @@ impl QuerySession {
 // arerank, with LiteLLM's rerank_cost written into _hidden_params as arerank leaves it
 struct PricedRerank<'session> {
     rerank: &'session RagRerank,
-    pricing: &'session RagPricing,
+    pricing: &'session RagPricing<'session>,
 }
 #[async_trait]
 impl VectorStoreRerank for PricedRerank<'_> {
     #[cfg_attr(test, mutants::skip)]
     async fn rerank(&self, call: &RerankStepCall<'_>) -> Result<RerankResponse, ErrorClass> {
         let (mut response, provider) = self.rerank.rerank(call).await?;
-        let units = response
-            .meta
-            .as_ref()
-            .and_then(|meta| meta.billed_units.as_ref())
-            .and_then(Option::as_ref);
-        if let Some(cost) = self.pricing.rerank_cost(call.model, &provider, units) {
-            response
-                .hidden_params
-                .insert(String::from(RESPONSE_COST), cost);
-        }
+        self.pricing
+            .price_rerank(&mut response, call.model, &provider);
         Ok(response)
     }
 }

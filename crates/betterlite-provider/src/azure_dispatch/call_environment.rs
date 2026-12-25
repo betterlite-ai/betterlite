@@ -64,24 +64,27 @@ async fn read_chain(
 
 // the workspace denies multiple_inherent_impl and provider.rs holds Provider's one inherent impl, so the live prepare lives on this trait
 pub trait PrepareWithSecrets {
-    fn prepare_with_secrets(
-        &self,
-        request: &OperationRequest,
-        deployment: &Deployment,
-        catalog: &CatalogCapabilities,
-    ) -> Pin<Box<dyn Future<Output = Result<PreparedRequest, OperationError>> + Send + '_>>;
+    fn prepare_with_secrets<'call>(
+        &'call self,
+        request: &'call OperationRequest,
+        deployment: &'call mut Deployment,
+        catalog: &'call CatalogCapabilities,
+    ) -> Pin<Box<dyn Future<Output = Result<PreparedRequest, OperationError>> + Send + 'call>>;
 }
 
 impl PrepareWithSecrets for Provider {
-    // an Azure call reads its environment through the live reader first; every other provider prepares as before and reads nothing
-    fn prepare_with_secrets(
-        &self,
-        request: &OperationRequest,
-        deployment: &Deployment,
-        catalog: &CatalogCapabilities,
-    ) -> Pin<Box<dyn Future<Output = Result<PreparedRequest, OperationError>> + Send + '_>> {
+    // an Azure call reads its environment through the live reader first; every other provider runs its credential stage over the caller's deployment, then the plain prepare
+    fn prepare_with_secrets<'call>(
+        &'call self,
+        request: &'call OperationRequest,
+        deployment: &'call mut Deployment,
+        catalog: &'call CatalogCapabilities,
+    ) -> Pin<Box<dyn Future<Output = Result<PreparedRequest, OperationError>> + Send + 'call>> {
         let Self::Azure(azure) = self else {
-            return Box::pin(ready(self.prepare(request, deployment, catalog)));
+            return Box::pin(async move {
+                self.credentials(request, deployment).await?;
+                self.prepare(request, deployment, catalog)
+            });
         };
         let call = match call_request(request, deployment) {
             Ok(call) => call,

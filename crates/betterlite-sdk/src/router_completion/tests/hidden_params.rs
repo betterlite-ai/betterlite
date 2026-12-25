@@ -4,7 +4,8 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use rstest::rstest;
 
-use super::support::{Harness, answer_hidden, chat_stream, deployment, json, lock, settings, text};
+use super::answer_hidden;
+use super::support::{Harness, chat_stream, deployment, json, lock, settings, text};
 use crate::call_setup::correlation::CallOutcome;
 use crate::router_completion::ports::ApiBaseLookup;
 

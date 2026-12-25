@@ -80,6 +80,7 @@ pub struct StartupOutputs {
     pub plugins: Arc<PluginRegistry>,
     pub jwt_signer: Arc<JwtSignerSlot>,
     pub proxy_logging: Arc<ProxyLogging>,
+    pub callbacks: Arc<RwLock<CallbackRegistry>>,
     pub guardrails: SharedGuardrails,
     pub callbacks: Arc<RwLock<CallbackRegistry>>,
     pub policy_registry: Arc<Mutex<PolicyRegistry>>,

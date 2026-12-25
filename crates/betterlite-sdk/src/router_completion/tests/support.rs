@@ -31,9 +31,9 @@ use crate::router_completion::ports::{
     ReasoningSteps, RouterMetrics, Routing, Schedulers, StreamWrappers,
 };
 use crate::router_completion::types::{
-    AsyncAnswer, AsyncAttempt, CallCounts, Deployment, DeploymentSlot, FallbackRun, PromptCalls,
-    RouterChains, RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer,
-    SyncAttempt, SyncBridge, SyncChunkStream,
+    AsyncAnswer, AsyncAttempt, AttemptScope, CallCounts, Deployment, DeploymentSlot, FallbackRun,
+    PromptCalls, RouterChains, RouterError, RouterService, RouterStream, Selection, StreamTakeover,
+    SyncAnswer, SyncAttempt, SyncBridge, SyncChunkStream,
 };
 use crate::router_completion::{RouterCompletion, RouterCompletionParts, RouterSettings};
 use crate::silent_experiment::SilentExperiments;
@@ -190,37 +190,6 @@ pub(super) fn hidden_param(body: &Json, name: &str) -> Option<Json> {
     hidden.get(name).cloned()
 }
 
-// one chat call over the sync or async target, answering the body's or the stream's hidden params
-pub(super) async fn answer_hidden(
-    harness: &Harness,
-    outcome: CallOutcome,
-    blocking: bool,
-) -> JsonObject {
-    let streaming = matches!(outcome, CallOutcome::ChatStream(_));
-    let mut call = chat_request("group");
-    call.insert(String::from("stream"), Json::Bool(streaming));
-    let body = if blocking {
-        lock(&harness.sync_target.queue).push_back(Ok(outcome));
-        match harness.router.completion(call).await.unwrap() {
-            SyncAnswer::Response(body) => body,
-            SyncAnswer::Stream(stream) => return stream.hidden_params(),
-        }
-    } else {
-        lock(&harness.async_target.queue).push_back(Ok(outcome));
-        match harness.router.acompletion(call).await.unwrap() {
-            AsyncAnswer::Response(body) => body,
-            AsyncAnswer::Stream(stream) => return stream.hidden_params(),
-        }
-    };
-    let Json::Object(fields) = body.as_ref() else {
-        panic!("the answer is not an object")
-    };
-    let Some(Json::Object(hidden)) = fields.get("_hidden_params") else {
-        panic!("the answer carries no hidden params")
-    };
-    hidden.clone()
-}
-
 pub(super) async fn settle() {
     for _ in 0_u32..8_u32 {
         yield_now().await;
@@ -249,6 +218,7 @@ pub(super) struct FakeRouting {
     pub model_names: Mutex<Vec<String>>,
     pub model_ids: Mutex<Vec<String>>,
     pub selections: Mutex<Vec<String>>,
+    pub callers: Mutex<Vec<Option<UserAPIKeyAuth>>>,
     pub checks: Mutex<Vec<String>>,
     pub sync_checks: Mutex<Vec<String>>,
 }
@@ -269,6 +239,7 @@ impl FakeRouting {
 
     fn record(&self, selection: &Selection<'_>) {
         lock(&self.selections).push(selection.0.to_owned());
+        lock(&self.callers).push(selection.4.cloned());
     }
 }
 
@@ -643,6 +614,7 @@ pub(super) struct ScriptTarget {
     pub name: &'static str,
     pub body: Json,
     pub seen: Mutex<Vec<RequestMap>>,
+    pub handles: Mutex<Vec<Option<LoggingHandle>>>,
     pub queue: Mutex<VecDeque<Result<CallOutcome, CallError>>>,
     pub failures: Mutex<BTreeSet<String>>,
     pub streams: Mutex<BTreeMap<String, Vec<Json>>>,
@@ -655,6 +627,7 @@ impl ScriptTarget {
             name,
             body: Json::Object(object(&[("ok", Json::Bool(true))])),
             seen: Mutex::new(Vec::new()),
+            handles: Mutex::new(Vec::new()),
             queue: Mutex::new(VecDeque::new()),
             failures: Mutex::new(BTreeSet::new()),
             streams: Mutex::new(BTreeMap::new()),
@@ -693,9 +666,10 @@ impl CallTarget for ScriptTarget {
     async fn call(
         &self,
         request: RequestMap,
-        _logging: Option<&LoggingHandle>,
+        logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
         lock(&self.seen).push(request.clone());
+        lock(&self.handles).push(logging.cloned());
         if model_of(&request).is_some_and(|name| lock(&self.hanging).contains(name)) {
             pending::<()>().await;
         }
@@ -864,6 +838,7 @@ fn fake_routing(deployment: Deployment) -> Arc<FakeRouting> {
         model_names: Mutex::new(Vec::new()),
         model_ids: Mutex::new(Vec::new()),
         selections: Mutex::new(Vec::new()),
+        callers: Mutex::new(Vec::new()),
         checks: Mutex::new(Vec::new()),
         sync_checks: Mutex::new(Vec::new()),
     })
@@ -969,7 +944,9 @@ impl Harness {
     // one attempt over a fresh compaction handle, as with_fallbacks begins one per call
     pub(super) async fn attempt(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
         let compaction = self.router.parts.compaction.begin("chat");
-        self.router.acompletion_attempt(request, &compaction).await
+        self.router
+            .acompletion_attempt(request, &compaction, &AttemptScope::default())
+            .await
     }
 
     pub(super) fn new(settings: RouterSettings, deployment: Deployment) -> Self {

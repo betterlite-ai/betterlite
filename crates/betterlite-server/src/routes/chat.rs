@@ -25,6 +25,7 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::chat::{ChatRequest, RequestError};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_tokenizer::count::Counter;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::OnceCell;
@@ -53,6 +54,7 @@ pub(crate) fn chat_routes_with_call_id(
 ) -> Result<Router, EnvelopeError> {
     let errors = Arc::new(ErrorLayer::new()?);
     let executor = Arc::clone(&calls.executor);
+    let counter = Arc::clone(&calls.counter);
     let call_port: Arc<dyn ChatCall> = calls;
     let router = Router::new()
         .route("/chat/completions", post(chat_completion))
@@ -64,6 +66,7 @@ pub(crate) fn chat_routes_with_call_id(
         );
     Ok(router.with_state(ChatRouteState {
         executor,
+        counter,
         calls: call_port,
         include_call_id,
         errors,
@@ -118,8 +121,10 @@ impl ErrorLayer {
 }
 
 #[derive(Clone)]
-struct ChatRouteState {
+pub(crate) struct ChatRouteState {
     executor: Arc<ChatExecutor>,
+    // the ChatCalls token counter, so a parked stream's failure row can be priced
+    counter: Arc<Counter>,
     calls: Arc<dyn ChatCall>,
     include_call_id: bool,
     errors: Arc<ErrorLayer>,
@@ -244,7 +249,7 @@ async fn execute_chat(
             Box::pin(completion_response(answer, deployment, call, prepared)).await
         }
         Ok(CallResult::Chat(ChatResult::Stream(answer))) => {
-            let rendered = render_stream(answer, deployment, call, &state.executor, prepared);
+            let rendered = render_stream(answer, deployment, call, state, prepared);
             Box::pin(rendered).await
         }
         Ok(_) => dispatch_failure(

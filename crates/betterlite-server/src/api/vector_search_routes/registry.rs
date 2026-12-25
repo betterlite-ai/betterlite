@@ -64,7 +64,7 @@ pub(crate) struct Stores {
     pub(crate) credentials: Arc<ConfigCredentials>,
     pub(crate) next_id: fn() -> Uuid,
     pub(crate) deadline: Duration,
-    pub(crate) teams: TeamLookup,
+    pub(crate) teams: Arc<TeamLookup>,
     pub(crate) users: Arc<UserLookup>,
     pub(crate) cache: Arc<GatewayCache>,
     reads: ReadContext,
@@ -103,7 +103,7 @@ impl Stores {
             credentials: Arc::clone(&credentials),
             next_id: state.executor.next_id,
             deadline: Duration::try_from_secs_f64(state.config.sections.database_failures.deadline_seconds).unwrap_or(Duration::MAX),
-            teams,
+            teams: Arc::new(teams),
             users,
             cache,
             reads: ReadContext { default_deadline_seconds: settings.deadline_seconds, tracker: Arc::new(tracker()), tasks: tasks.clone() },
@@ -132,7 +132,7 @@ impl Stores {
         if let Some(key) = auth {
             let access = VectorStoreAccess {
                 permissions: self,
-                teams: &self.teams,
+                teams: self.teams.as_ref(),
                 session_teams: self.users.as_ref(),
             };
             let assertion = assert_can_access_vector_store(&access, &store, key, None);
@@ -147,7 +147,7 @@ impl Stores {
 }
 
 #[rustfmt::skip]
-fn load_registry(state: &ServerState) -> Result<(VectorStoreRegistry, Arc<ConfigCredentials>), VectorStoreRegistryError> {
+pub(crate) fn load_registry(state: &ServerState) -> Result<(VectorStoreRegistry, Arc<ConfigCredentials>), VectorStoreRegistryError> {
     let credentials = Arc::new(ConfigCredentials(state.config.sections.credential_list.credentials.clone()));
     let clock = Arc::clone(&state.virtual_key_auth.clock);
     let stored: Arc<dyn VectorStoreCredentials> = Arc::<ConfigCredentials>::clone(&credentials);

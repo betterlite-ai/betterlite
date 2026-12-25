@@ -137,7 +137,7 @@ fn booted(source: &str, environment: &BTreeMap<String, String>) -> Router {
     };
     let config = loader.load(source).unwrap();
     let executor = chat_executor(&config, environment, StdRng::seed_from_u64(3)).unwrap();
-    let calls = anthropic::calls(&config, executor);
+    let calls = anthropic::calls(&config, executor, environment);
     chat_routes_with_call_id(Arc::new(calls), false).unwrap()
 }
 
@@ -215,7 +215,7 @@ async fn mock_calls_behavior_tests_behavior() {
     .load(&source)
     .unwrap();
     let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(3)).unwrap();
-    let calls = anthropic::calls(&config, executor);
+    let calls = anthropic::calls(&config, executor, &BTreeMap::new());
     let request = Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
         .header("x-litellm-call-id", "mock-call")
@@ -256,7 +256,7 @@ async fn mock_reply(source: &str, path: &str, body: &str) -> (StatusCode, Vec<u8
         .load(source)
         .unwrap();
         let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(3)).unwrap();
-        anthropic::calls(&config, executor)
+        anthropic::calls(&config, executor, &BTreeMap::new())
     };
     let request = Request::post(path)
         .header("content-type", "application/json")
@@ -668,6 +668,7 @@ mod anthropic;
 mod call_hooks;
 mod controls;
 mod failure_log;
+mod parking;
 mod pre_call;
 mod regional;
 mod self_hosted;

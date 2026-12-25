@@ -1,6 +1,7 @@
 mod assembly;
 pub(crate) mod end_of_stream;
 pub(crate) mod logging;
+mod parking;
 pub(crate) mod snapshot;
 mod tests;
 
@@ -23,6 +24,7 @@ use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::files::stream::flatten_headers;
+use betterlite_tokenizer::count::Counter;
 use bytes::Bytes;
 use futures_util::stream::BoxStream;
 use serde::Serialize;
@@ -30,6 +32,7 @@ use tokio_util::task::TaskTracker;
 
 use self::end_of_stream::StreamEnd;
 use self::logging::{ChatRequestLogging, LoggedRequest};
+use self::parking::chat_parking;
 use self::snapshot::ChunkLog;
 use super::failure_logging::FailureExit;
 use super::response_cache::attempt::CacheAttempt;
@@ -38,6 +41,7 @@ use crate::api::proxy_endpoint_support::release_parallel_slot;
 use crate::api::request_intake::IntakeCaller;
 use crate::data_generator_select::{AsyncDataGenerator as _, GeneratorInput};
 use crate::management_effects::wrapper::default_management_auth;
+use crate::proxy_logging::deferred_stream::RequestParking;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::routes::chat::streaming::items::{UpstreamItems, upstream_items};
 use crate::server::ServerError;
@@ -92,6 +96,8 @@ pub(crate) struct ChatStreamInput<'input> {
     pub(crate) executor: Arc<ChatExecutor>,
     pub(crate) call_id: &'input str,
     pub(crate) now: fn() -> SystemTime,
+    // the ChatCalls token counter, so a parked stream's failure row can be priced
+    pub(crate) counter: Arc<Counter>,
 }
 
 // _arelease_max_parallel_requests_on_disconnect over the v3 limiter, which finds this request's stash by its call id
@@ -157,7 +163,8 @@ pub(crate) async fn chat_stream(
     let request_data = serde_json::to_vec(&input.caller.data)
         .and_then(|encoded| serde_json::from_slice(&encoded))
         .map_err(|source| ChatStreamError::RequestData { source })?;
-    let logged = logged_request(&server, input.caller.logging.as_ref())?;
+    let parking = chat_parking(&input.caller, &input.counter, &key).await?;
+    let logged = logged_request(&server, input.caller.logging.as_ref(), parking.as_ref())?;
     let tracker = server.shared.http.tracker.clone();
     let logging = Arc::new(ChatRequestLogging {
         logged,
@@ -175,7 +182,7 @@ pub(crate) async fn chat_stream(
         disable_streaming_logging: server.config.sections.streaming_logging.disable,
     };
     let (source, parts) = stream_source(input, logging, tracker);
-    let generator = stream_generator(&server, Arc::new(cleanup), None).await;
+    let generator = stream_generator(&server, Arc::new(cleanup), parking).await;
     Ok(generator.generate(GeneratorInput {
         response: source,
         key,
@@ -189,6 +196,7 @@ pub(crate) async fn chat_stream(
 fn logged_request(
     server: &Arc<ServerState>,
     logging: Option<&Arc<Mutex<LoggingState>>>,
+    parking: Option<&Arc<RequestParking>>,
 ) -> Result<Option<LoggedRequest>, ChatStreamError> {
     let Some(state) = logging else {
         return Ok(None);
@@ -198,7 +206,7 @@ fn logged_request(
     })?;
     Ok(Some(LoggedRequest {
         state: Arc::clone(state),
-        parking: None,
+        parking: parking.map(Arc::clone),
         success: Arc::clone(&wiring.success),
     }))
 }

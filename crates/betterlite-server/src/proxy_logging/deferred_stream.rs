@@ -1,6 +1,6 @@
 pub mod arming;
 pub mod guardrail_run;
-mod tests;
+pub(crate) mod tests;
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -143,6 +143,8 @@ pub struct RequestParking {
     pub state: Arc<Mutex<LoggingState>>,
     pub parked_job: Mutex<Option<StreamLoggingJob>>,
     pub costs: Arc<dyn ResponseCostService>,
+    // the request data the stream guardrails write into; the armed closure reads it when it fires
+    pub request_data: SharedRequestData,
     // LiteLLM's create_task: the fired work runs on the server's tracker, so shutdown drains it
     pub tasks: TaskTracker,
 }

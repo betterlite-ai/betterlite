@@ -1,7 +1,7 @@
 id: B091
 milestone: M5 api families
 title: Search API
-status: todo
+status: done
 depends_on: [B048, B9942, B8634, B8673]
 file: tasks/B091-search-http-parity.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/search/__init__.py"
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4530
