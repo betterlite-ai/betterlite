@@ -180,7 +180,10 @@ impl StreamAssembler for FixedAssembler {
         }
         match result {
             SuccessResult::Chunk(_) => self.complete.clone(),
-            SuccessResult::Chat(_) | SuccessResult::Embeddings(_) | SuccessResult::Other(_) => {
+            SuccessResult::Chat(_)
+            | SuccessResult::Embeddings(_)
+            | SuccessResult::Typed(_)
+            | SuccessResult::Other(_) => {
                 (!self.declines_results).then(|| result.response().clone())
             }
         }

@@ -31,6 +31,7 @@ pub(crate) struct Logged {
     pub(crate) upstream: Option<(String, u16)>,
     pub(crate) call_type: String,
     pub(crate) key_hash: Option<String>,
+    pub(crate) litellm_metadata: IndexMap<String, Json>,
 }
 
 #[derive(Default)]
@@ -65,6 +66,7 @@ impl SeenSuccesses {
                 upstream,
                 call_type: payload.call_type.clone(),
                 key_hash: payload.metadata.user_api_key_hash.clone(),
+                litellm_metadata: IndexMap::clone(&event.litellm_metadata),
             });
     }
 }
