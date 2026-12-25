@@ -1,4 +1,5 @@
 use crate::auth_errors::conversion::AuthFailure;
+use crate::auth_identity::errors::AuthError as IdentityError;
 use crate::auth_key_lookup::error::KeyLookupError;
 use crate::resolved_key::auth::AuthError;
 
@@ -28,6 +29,33 @@ impl IdentityStoreError {
                 message: self.to_string(),
                 param: None,
             },
+        }
+    }
+}
+
+// store.py's own errors keep their names for callers that branch on them, such as Lens's validate_key
+impl From<IdentityStoreError> for IdentityError {
+    fn from(error: IdentityStoreError) -> Self {
+        match error {
+            IdentityStoreError::KeyLookup(KeyLookupError::NoDatabase) => Self::NoDatabaseConnection,
+            IdentityStoreError::KeyLookup(KeyLookupError::NotInCache { key }) => {
+                Self::KeyNotInCache { hashed_token: key }
+            }
+            IdentityStoreError::KeyLookup(KeyLookupError::MissingKey { key }) => {
+                Self::KeyNotFound { hashed_token: key }
+            }
+            IdentityStoreError::PrincipalMissingSourceKey => Self::PrincipalMissingSourceKey,
+            failure @ (IdentityStoreError::KeyLookup(
+                KeyLookupError::Read(_)
+                | KeyLookupError::Lookup(_)
+                | KeyLookupError::Row(_)
+                | KeyLookupError::NotAnObject
+                | KeyLookupError::Json(_)
+                | KeyLookupError::Permission(_)
+                | KeyLookupError::CacheWrite(_),
+            )
+            | IdentityStoreError::Cache(_)
+            | IdentityStoreError::MissingPorts { .. }) => Self::Resolution(Box::new(failure)),
         }
     }
 }

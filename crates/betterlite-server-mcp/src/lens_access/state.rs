@@ -12,18 +12,18 @@ use chrono::{DateTime, Utc};
 use crate::lens_billing::key_validation::KeyResolver;
 
 // where the routes read the current time: the system clock in production, a fixed instant in tests
-pub(crate) trait Clock: Send + Sync {
+pub trait Clock: Send + Sync {
     fn now(&self) -> DateTime<Utc>;
 }
 
 // uuid v4 text for new ids, and the operating system's random bytes for the worker token
-pub(crate) trait IdSource: Send + Sync {
+pub trait IdSource: Send + Sync {
     fn new_id(&self) -> String;
     fn random_bytes(&self, count: usize) -> Vec<u8>;
 }
 
 // B844's get_model_names over the configured router, absent from the state when none is configured
-pub(crate) trait ModelNames: Send + Sync {
+pub trait ModelNames: Send + Sync {
     fn get_model_names(&self, team_id: Option<&str>) -> Vec<String>;
 }
 
@@ -36,12 +36,12 @@ impl<T: Storage + Clone + Send + Sync + 'static> LensStorage for T {}
 
 // the ports the administration routes and the worker routes read, built once by the mount
 pub struct LensRoutesState<Db, Store = NoStorage> {
-    pub(crate) repository: Option<Arc<LensRepository<Db>>>,
-    pub(crate) storage: Option<Store>,
-    pub(crate) models: Option<Arc<dyn ModelNames>>,
-    pub(crate) keys: Arc<dyn KeyResolver>,
-    pub(crate) clock: Arc<dyn Clock>,
-    pub(crate) ids: Arc<dyn IdSource>,
+    pub repository: Option<Arc<LensRepository<Db>>>,
+    pub storage: Option<Store>,
+    pub models: Option<Arc<dyn ModelNames>>,
+    pub keys: Arc<dyn KeyResolver>,
+    pub clock: Arc<dyn Clock>,
+    pub ids: Arc<dyn IdSource>,
 }
 
 impl<Db, Store: Clone> Clone for LensRoutesState<Db, Store> {

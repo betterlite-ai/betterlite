@@ -207,6 +207,7 @@ fn key_identity() -> KeyIdentity {
         team_alias: None,
         user_role: None,
         is_session_token: false,
+        blocked: false,
     }
 }
 

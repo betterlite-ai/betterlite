@@ -1,0 +1,24 @@
+name: lens-admin-routes-preview-without-tracing-501
+# The preview builds the source reader before the role check, so a missing tracing store is the 501.
+config: |
+  general_settings:
+    master_key: lens-admin-master
+  model_list:
+    - model_name: lens-review
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /lens/preview/sample
+  headers: {authorization: Bearer lens-admin-master, content-type: application/json}
+  body: {settings: {name: Nightly, model: lens-review, context: Watch the checkout flow.}}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /detail, why: betterlite words its own HTTPException detail}

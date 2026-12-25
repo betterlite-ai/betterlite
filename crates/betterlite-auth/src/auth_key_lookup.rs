@@ -32,6 +32,7 @@ pub struct KeyIdentity {
     pub team_alias: Option<String>,
     pub user_role: Option<UserRole>,
     pub is_session_token: bool,
+    pub blocked: bool,
 }
 
 #[must_use]
@@ -43,6 +44,7 @@ pub fn key_identity(auth: &UserAPIKeyAuth) -> KeyIdentity {
         team_alias: auth.view.team_alias.clone(),
         user_role: auth.extra.user_role,
         is_session_token: auth.extra.is_session_token,
+        blocked: auth.view.token.blocked.is_some_and(|flag| flag.0),
     }
 }
 

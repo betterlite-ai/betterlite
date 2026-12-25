@@ -1,0 +1,24 @@
+name: lens-admin-routes-evidence-without-database-503
+# get_lens runs before the execution id is parsed, so without a database even a bad id answers 503.
+config: |
+  general_settings:
+    master_key: lens-admin-master
+  model_list:
+    - model_name: lens-review
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: GET
+  path: /lens/lens-missing/executions/not-an-execution
+  headers: {authorization: Bearer lens-admin-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /detail, why: betterlite words its own HTTPException detail}

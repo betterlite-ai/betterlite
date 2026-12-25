@@ -1,10 +1,14 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use deadpool_postgres::Client;
 
-use super::{Database, DatabaseError, WriterDatabase};
+use super::{Database, DatabaseError, StoreDatabase, WriterDatabase};
 use crate::daily_spend_sql::bind::SqlBind;
 use crate::lens_repository::support::database;
+use crate::postgres_store::errors::DbError;
+use crate::postgres_store::session::PostgresStore;
 
 #[test]
 fn writer_database_implements_the_database_protocol() {
@@ -102,4 +106,49 @@ async fn writer_database_returns_the_affected_row_count() {
         .unwrap();
     assert_eq!((inserted, deleted), (2, 1));
     db.close().await;
+}
+
+#[tokio::test]
+async fn store_database_answers_through_a_pooled_client() {
+    let db = database().await;
+    let store = StoreDatabase {
+        store: Arc::new(PostgresStore {
+            pool: Some(db.pool.clone()),
+        }),
+    };
+    store
+        .execute_raw("CREATE TABLE pooled_rows (id TEXT)", &[])
+        .await
+        .unwrap();
+    let inserted = store
+        .execute_raw(
+            "INSERT INTO pooled_rows (id) VALUES ($1)",
+            &[SqlBind::Text(Some("lens-a".to_owned()))],
+        )
+        .await
+        .unwrap();
+    let rows = store
+        .query_raw("SELECT id AS data FROM pooled_rows", &[])
+        .await
+        .unwrap();
+    assert_eq!(inserted, 1);
+    assert_eq!(rows.first().unwrap().data, "lens-a");
+    db.close().await;
+}
+
+#[tokio::test]
+async fn store_database_without_a_pool_names_the_missing_connection() {
+    let store = StoreDatabase {
+        store: Arc::new(PostgresStore { pool: None }),
+    };
+    let queried = store.query_raw("SELECT 1", &[]).await;
+    let executed = store.execute_raw("SELECT 1", &[]).await;
+    assert!(matches!(
+        queried,
+        Err(DatabaseError::Session(DbError::NoDbConnected))
+    ));
+    assert!(matches!(
+        executed,
+        Err(DatabaseError::Session(DbError::NoDbConnected))
+    ));
 }

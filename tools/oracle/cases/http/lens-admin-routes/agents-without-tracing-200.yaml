@@ -1,0 +1,23 @@
+name: lens-admin-routes-agents-without-tracing-200
+# Without a tracing store the agents route answers an empty list.
+config: |
+  general_settings:
+    master_key: lens-admin-master
+  model_list:
+    - model_name: lens-review
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: GET
+  path: /lens/agents
+  headers: {authorization: Bearer lens-admin-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

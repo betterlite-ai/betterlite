@@ -1,0 +1,6 @@
+task: B8682
+deviations:
+  - what: With CLICKHOUSE_URL and general_settings.tracing set, the Lens routes still behave as if tracing were off, so availability answers both flags false, agents answers an empty list, and the preview and evidence routes answer 501.
+    why: No task builds the ClickHouse trace storage or its Lens queries yet (LiteLLM's litellm-rust traces crate), so the Lens state is mounted with no storage.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/tracing_runtime.py#L30-L32
+kept_bugs: []

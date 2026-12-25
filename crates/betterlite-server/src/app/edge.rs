@@ -27,7 +27,7 @@ use crate::state::ServerState;
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     let directory = route_directory::router();
     let guarded = route_directory::with_public_auth(directory, state);
-    router.merge(guarded)
+    lens::mount(router.merge(guarded), state)
 }
 
 fn docs_urls(environment: &BTreeMap<String, String>) -> DocsUrls {

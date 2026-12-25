@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use deadpool_postgres::GenericClient;
 use thiserror::Error;
@@ -7,6 +8,8 @@ use tokio_postgres::Statement;
 use tokio_postgres::types::ToSql;
 
 use crate::daily_spend_sql::bind::SqlBind;
+use crate::postgres_store::errors::DbError;
+use crate::postgres_store::session::PostgresStore;
 
 pub struct Row {
     pub data: String,
@@ -26,6 +29,8 @@ pub enum DatabaseError {
     Query(#[source] tokio_postgres::Error),
     #[error("a result row carries no text data column")]
     Row(#[source] tokio_postgres::Error),
+    #[error("the database pool gave no connection")]
+    Session(#[from] DbError),
 }
 
 pub trait Database: Send + Sync {
@@ -64,6 +69,29 @@ where
         args: &'database [SqlBind],
     ) -> ExecuteFuture<'database> {
         Box::pin(execute_prepared(&self.writer, query, args))
+    }
+}
+
+// prisma_client.db for the proxy's own store: each call checks a pooled client out and returns it when it ends
+pub struct StoreDatabase {
+    pub store: Arc<PostgresStore>,
+}
+
+impl Database for StoreDatabase {
+    fn query_raw<'database>(
+        &'database self,
+        query: &'database str,
+        args: &'database [SqlBind],
+    ) -> QueryFuture<'database> {
+        Box::pin(async move { query_rows(&self.store.session().await?, query, args).await })
+    }
+
+    fn execute_raw<'database>(
+        &'database self,
+        query: &'database str,
+        args: &'database [SqlBind],
+    ) -> ExecuteFuture<'database> {
+        Box::pin(async move { execute_prepared(&self.store.session().await?, query, args).await })
     }
 }
 

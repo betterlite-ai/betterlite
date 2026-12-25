@@ -656,6 +656,11 @@ fn identity_and_roles_from_auth() {
     assert_eq!(identity.team_id.as_deref(), Some("t1"));
     assert!(identity.team_alias.is_none());
     assert!(!identity.is_session_token);
+    assert!(!identity.blocked);
+    let blocked = key_identity(&auth_from_fields(
+        r#"{"token":"hashed-key","blocked":true}"#,
+    ));
+    assert!(blocked.blocked);
     let session = key_identity(&team_session_auth());
     assert_eq!(session.user_role, Some(UserRole::InternalUser));
     assert!(session.is_session_token);

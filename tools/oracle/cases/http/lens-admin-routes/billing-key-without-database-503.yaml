@@ -1,0 +1,24 @@
+name: lens-admin-routes-billing-key-without-database-503
+# The billing key update reads the workers from the repository, so it answers 503 without a database.
+config: |
+  general_settings:
+    master_key: lens-admin-master
+  model_list:
+    - model_name: lens-review
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: PUT
+  path: /lens/workers/worker-missing/billing-key
+  headers: {authorization: Bearer lens-admin-master, content-type: application/json}
+  body: {analysis_key_id: "bf9b1001d8019ef0f696bb567a46e2b1fa8f2dd1db85054c951cf8185444afb5"}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /detail, why: betterlite words its own HTTPException detail}

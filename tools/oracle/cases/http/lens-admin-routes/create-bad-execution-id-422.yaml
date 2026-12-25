@@ -1,0 +1,24 @@
+name: lens-admin-routes-create-bad-execution-id-422
+# validate_selection runs before the model check, so an execution id parse_execution refuses is the 422.
+config: |
+  general_settings:
+    master_key: lens-admin-master
+  model_list:
+    - model_name: lens-review
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /lens
+  headers: {authorization: Bearer lens-admin-master, content-type: application/json}
+  body: {name: Nightly, model: lens-review, context: Watch the checkout flow., execution_ids: [not-an-execution]}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /detail, why: betterlite words its own HTTPException detail}

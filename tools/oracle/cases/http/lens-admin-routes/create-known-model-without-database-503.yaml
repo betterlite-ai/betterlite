@@ -1,0 +1,24 @@
+name: lens-admin-routes-create-known-model-without-database-503
+# A configured model passes validate_model, and then the missing database answers 503.
+config: |
+  general_settings:
+    master_key: lens-admin-master
+  model_list:
+    - model_name: lens-review
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /lens
+  headers: {authorization: Bearer lens-admin-master, content-type: application/json}
+  body: {name: Nightly, model: lens-review, context: Watch the checkout flow.}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /detail, why: betterlite words its own HTTPException detail}

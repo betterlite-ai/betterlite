@@ -1,0 +1,24 @@
+name: lens-admin-routes-runs-negative-offset-422
+# The offset query is validated with ge=0 before the handler, so -1 is the 422 even without a database.
+config: |
+  general_settings:
+    master_key: lens-admin-master
+  model_list:
+    - model_name: lens-review
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: GET
+  path: /lens/lens-missing/runs?offset=-1
+  headers: {authorization: Bearer lens-admin-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /detail, why: betterlite lists its own request validation issues}

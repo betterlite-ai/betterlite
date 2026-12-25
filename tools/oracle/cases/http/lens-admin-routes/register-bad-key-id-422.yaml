@@ -1,0 +1,24 @@
+name: lens-admin-routes-register-bad-key-id-422
+# analysis_key_id must match ^[a-f0-9]{64}$, so a short id fails body validation.
+config: |
+  general_settings:
+    master_key: lens-admin-master
+  model_list:
+    - model_name: lens-review
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /lens/workers/register
+  headers: {authorization: Bearer lens-admin-master, content-type: application/json}
+  body: {analysis_key_id: not-a-sha256}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /detail, why: betterlite lists its own request validation issues}

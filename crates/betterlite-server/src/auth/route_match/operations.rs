@@ -1,6 +1,7 @@
 use betterlite_auth::auxiliary_routes;
 use betterlite_auth::route_match::templates::check_route_access;
 
+use crate::app::edge::lens::ADMIN_PATHS as LENS_PATHS;
 use crate::app::edge::route_directory;
 use crate::tracing_routes::router::ROUTE_PATTERNS as TRACE_ROUTES;
 
@@ -24,4 +25,5 @@ pub(super) fn admits(route: &str) -> bool {
         || route == super::CALLBACK_LOGS_PATH
         // LiteLLM's native-route table lists the trace paths exactly, so a trace or span id needs its pattern
         || check_route_access(route, &TRACE_ROUTES)
+        || check_route_access(route, &LENS_PATHS)
 }

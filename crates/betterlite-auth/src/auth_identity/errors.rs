@@ -1,5 +1,7 @@
 use thiserror::Error;
 
+use crate::identity_store::error::IdentityStoreError;
+
 #[derive(Debug, Error)]
 pub enum AuthError {
     #[error("no database connection is configured for identity resolution")]
@@ -12,6 +14,9 @@ pub enum AuthError {
     PrincipalMissingSourceKey,
     #[error("user {user_id} does not exist")]
     UserNotFound { user_id: String },
+    // the store's other failures, which LiteLLM's resolver lets propagate as they are
+    #[error("the key could not be resolved")]
+    Resolution(#[source] Box<IdentityStoreError>),
 }
 
 pub struct TokenNotFoundInDb {
@@ -31,6 +36,7 @@ impl AuthError {
             Self::KeyNotFound { .. } => "key_not_found",
             Self::PrincipalMissingSourceKey => "principal_missing_source_key",
             Self::UserNotFound { .. } => "user_not_found",
+            Self::Resolution(_) => "resolution_failed",
         }
     }
 
@@ -47,7 +53,8 @@ impl AuthError {
             Self::NoDatabaseConnection
             | Self::KeyNotInCache { .. }
             | Self::PrincipalMissingSourceKey
-            | Self::UserNotFound { .. } => None,
+            | Self::UserNotFound { .. }
+            | Self::Resolution(_) => None,
         }
     }
 }
