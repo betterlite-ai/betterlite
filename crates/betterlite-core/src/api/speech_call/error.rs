@@ -148,15 +148,12 @@ pub fn exception(
             failure: SpeechFailure::Class { class },
             message: message.clone(),
         },
-        SpeechCallError::Unmapped { message, .. } | SpeechCallError::Internal { message } => {
-            SpeechException {
-                failure: SpeechFailure::Class { class: "Exception" },
-                message: message.clone(),
-            }
-        }
-        SpeechCallError::Secret(source) => SpeechException {
+        // each of these displays as its own message, a Secret one as its lookup failure
+        SpeechCallError::Unmapped { .. }
+        | SpeechCallError::Internal { .. }
+        | SpeechCallError::Secret(_) => SpeechException {
             failure: SpeechFailure::Class { class: "Exception" },
-            message: source.to_string(),
+            message: error.to_string(),
         },
     }
 }
