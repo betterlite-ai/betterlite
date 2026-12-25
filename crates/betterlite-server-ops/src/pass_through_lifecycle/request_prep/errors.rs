@@ -6,7 +6,6 @@ use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_logging::private_json::error::PrivateJsonError;
-use betterlite_redact::error::RedactionError;
 use http::header::{InvalidHeaderName, InvalidHeaderValue};
 use thiserror::Error;
 use url::ParseError;
@@ -90,8 +89,6 @@ pub enum LoggingFailure {
     State { source: LoggingStateError },
     #[error("the pre-call log could not be recorded")]
     PreCall { source: PrePostError },
-    #[error("the logging redactor could not be built")]
-    Redactor { source: RedactionError },
 }
 
 // the context is boxed to keep the error under result_large_err's 128-byte limit

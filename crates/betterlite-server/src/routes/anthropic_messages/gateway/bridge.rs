@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use self::failure::chat_failure;
 use super::chat::{ChatCallContext, GatewayChatCompletion};
@@ -31,24 +31,28 @@ use betterlite_core::api::messages_native_execute::entry::{
 use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_core::api::messages_reasoning_route::AutoSummary;
 use betterlite_core::api::summary_execution::completion::{ExecutorCompletion, SummaryCompletion};
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
 
 mod failure;
+// logging is the /v1/messages pre-call state; a router call that holds none passes None
 pub(super) async fn chat_entry(
     parts: &GatewayParts,
     host: &GatewayHost,
     call: MessagesForwardCall,
+    logging: Option<Arc<Mutex<LoggingState>>>,
 ) -> Result<MessagesEntryResult, MessagesCallError> {
     let (shared_chat, polyfill) = ports(parts)?;
     let chat = GatewayChatCompletion {
         calls: Arc::clone(&shared_chat.calls),
         context: Some(ChatCallContext {
             api_key: call.api_key.clone(),
+            logging,
         }),
     };
-    let context = failure_context(parts, &call)?;
+    let context = failure_context(parts, &call);
     let metadata = call.metadata.as_ref().map(AnthropicMetadata::to_json);
     let mut message_call = message_call(&call, metadata.as_ref());
     let parameters = GatewayParameters { host };
@@ -112,16 +116,12 @@ fn ports(
 fn failure_context<'call>(
     parts: &'call GatewayParts,
     call: &'call MessagesForwardCall,
-) -> Result<FailureContext<'call>, MessagesCallError> {
-    let redactor = parts
-        .redactor
-        .as_ref()
-        .map_err(|error| render::plain(error.to_string()))?;
-    Ok(FailureContext {
+) -> FailureContext<'call> {
+    FailureContext {
         model: &call.model,
         provider: Some(&call.custom_llm_provider),
-        redactor,
-    })
+        redactor: &parts.redactor,
+    }
 }
 
 fn message_call<'call>(

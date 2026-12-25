@@ -13,7 +13,6 @@ use betterlite_error::proxy_exception::{
 };
 use betterlite_openai::evals::error::EvalsError;
 use betterlite_openai::openai_base_config::{Headers, Object};
-use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::Redactor;
 use thiserror::Error;
 
@@ -47,8 +46,6 @@ pub(super) enum Failure {
     #[error(transparent)]
     Replacement(HttpException),
     #[error(transparent)]
-    Redaction(#[from] RedactionError),
-    #[error(transparent)]
     Routing(#[from] EvalRouteError),
     #[error(transparent)]
     Argument(#[from] serde_path_to_error::Error<serde_json::Error>),
@@ -73,7 +70,6 @@ impl Failure {
                 return rate_limited_exception(&error);
             }
             Self::Replacement(error) => (error.status, JsonValue::String(error.detail), None),
-            Self::Redaction(_) => (500, JsonValue::from("redaction is unavailable"), None),
             Self::Routing(error) => {
                 let detail = error
                     .http_detail()

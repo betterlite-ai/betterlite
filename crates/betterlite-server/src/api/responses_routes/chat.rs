@@ -176,6 +176,7 @@ impl CompletionClient for Provider {
         let input = ChatCallInput {
             deployment: self.deployment.clone(),
             request: &request,
+            logging: None,
         };
         if request.stream {
             let answer = calls.stream(input, control).await?;

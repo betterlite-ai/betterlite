@@ -71,10 +71,18 @@ pub(super) async fn resolve_live(
         let base = named.map(|text| text.expose_secret().to_owned());
         Some(base.unwrap_or_else(|| chain.default_base.to_owned()))
     };
-    let api_key = if passed.api_key.is_some() {
-        None
+    // xAI's chat order puts the loaded litellm.xai_key before XAI_API_KEY; Python's `or` skips an empty one
+    let module_key = if slug == "xai" {
+        loaded_identity(deployment)
+            .xai_key
+            .filter(|key| !key.expose_secret().is_empty())
     } else {
-        chain.key.value(secrets).await?
+        None
+    };
+    let api_key = match (passed.api_key, module_key) {
+        (Some(_), _) => None,
+        (None, Some(key)) => Some(key),
+        (None, None) => chain.key.value(secrets).await?,
     };
     if let Some(base) = api_base {
         fill_base(deployment, base)?;
@@ -130,14 +138,7 @@ use betterlite_openai::xai_identity::models_request;
 use http::{HeaderMap, HeaderValue, Method, header::AUTHORIZATION};
 
 pub(super) fn models(target: &Deployment) -> Result<PreparedRequest, OperationError> {
-    let empty = BTreeMap::new();
-    let environment = target
-        .self_hosted
-        .as_deref()
-        .map_or(&empty, |state| &state.environment);
-    let settings = xai_identity::Raw::default()
-        .convert(environment)
-        .map_err(|error| failed(error.to_string()))?;
+    let settings = loaded_identity(target);
     // discovery appends /v1/models literally, so only the deployment's own base belongs here
     let base = Some(target.api_base.as_str()).filter(|base| !base.is_empty());
     let plan = models_request(target.api_key.as_ref(), base, &settings)
@@ -174,7 +175,6 @@ pub(super) fn models(target: &Deployment) -> Result<PreparedRequest, OperationEr
 
 use super::{ChatOperation, ProxiedClient};
 use crate::prepared::body::headers as body_headers;
-use betterlite_core::xai_mistral::oauth::Account;
 use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::openai_base_config::Headers;
 use std::borrow::Cow;
@@ -229,18 +229,13 @@ async fn oauth_target(
     deployment: &Deployment,
     client: &ProxiedClient,
 ) -> Result<(Url, HeaderValue), OperationError> {
-    let empty = BTreeMap::new();
-    let env = deployment
-        .self_hosted
-        .as_deref()
-        .map_or(&empty, |state| &state.environment);
-    // the runtime's lock serializes this refresh with the Responses path's
+    // the runtime's account is the one the Responses path refreshes under the same lock
     let runtime = deployment.subscription.as_deref().ok_or_else(|| {
         failed(String::from(
             "the xAI OAuth call has no shared subscription runtime",
         ))
     })?;
-    let account = Account::from_env(env, runtime).map_err(|error| failed(error.to_string()))?;
+    let account = &runtime.xai_account;
     let mut tokens = account.tokens(client, deployment.timeout);
     let headers = xai_chat::validate_environment(xai_chat::Environment {
         headers: Headers::new(),
@@ -264,4 +259,13 @@ async fn oauth_target(
     });
     let url = Url::parse(&base).map_err(|error| failed(error.to_string()))?;
     Ok((url, authorization_value(credential)?))
+}
+
+// the xAI keys and base the config loaded; a call without the shared runtime has only its deployment's own
+fn loaded_identity(target: &Deployment) -> xai_identity::Settings {
+    target
+        .subscription
+        .as_deref()
+        .map(|runtime| runtime.xai_account.identity.clone())
+        .unwrap_or_default()
 }

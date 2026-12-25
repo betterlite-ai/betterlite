@@ -216,6 +216,8 @@ pub(crate) struct FakeDispatch {
     reply: DispatchReply,
     events: Events,
     calls: Mutex<Vec<JsonMap>>,
+    // the litellm_call_id of the state each call was handed, None for a call that got no state
+    states: Mutex<Vec<Option<String>>>,
 }
 
 impl FakeDispatch {
@@ -224,11 +226,19 @@ impl FakeDispatch {
             reply,
             events,
             calls: Mutex::new(Vec::new()),
+            states: Mutex::new(Vec::new()),
         })
     }
 
     pub(crate) fn calls(&self) -> Vec<JsonMap> {
         self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn states(&self) -> Vec<Option<String>> {
+        self.states
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -261,8 +271,20 @@ fn delayed_source(item: StreamItem, delay: Duration) -> SharedSource {
 
 #[async_trait]
 impl MessagesDispatch for FakeDispatch {
-    async fn dispatch(&self, data: JsonMap) -> Result<MessagesOutcome, MessagesCallError> {
+    async fn dispatch(
+        &self,
+        data: JsonMap,
+        logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
         record(&self.events, "dispatch".to_owned());
+        let state = logging.map(|shared| {
+            let held = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            held.litellm_call_id.clone()
+        });
+        self.states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(state);
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -459,6 +481,7 @@ impl MessagesRouting for FakeRouting {
         &self,
         _data: JsonMap,
         _specific_deployment: bool,
+        _logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
         Err(MessagesCallError::MissingModel)
     }

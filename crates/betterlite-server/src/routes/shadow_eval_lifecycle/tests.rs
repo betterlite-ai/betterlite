@@ -75,6 +75,7 @@ fn state() -> Arc<LifecycleState> {
         store: None,
         globals: GlobalCredentials::default(),
         anthropic: AnthropicSettings::default(),
+        catalog: BundledCatalog::default().get(),
     })
 }
 
@@ -158,6 +159,15 @@ fn lifecycle_response_maps_every_error_code() {
 async fn store_from_state_builds_a_store_from_the_configured_url() {
     let state = state_for(&configured_config(BTreeMap::new()));
     assert!(store_from_state(&state).is_some());
+}
+
+#[test]
+fn the_lifecycle_state_holds_the_server_catalog() {
+    let server = state_for(&configured_config(BTreeMap::new()));
+    assert!(Arc::ptr_eq(
+        &lifecycle_state(&server).catalog,
+        &server.shared.bundled_catalog
+    ));
 }
 
 #[rstest]

@@ -1,7 +1,11 @@
 #![cfg(test)]
+mod account;
 mod bindings;
 mod contract;
+mod failure_logging;
 mod live_target;
+mod reasoning;
+
 use super::*;
 use crate::{operation::EmbeddingOperation, xai_mistral::contract::XaiMistralAuth};
 use betterlite_http::proxy::UpstreamResponse;
@@ -723,53 +727,6 @@ fn rejects_an_invalid_dispatched_name() {
     assert!(!plan.chat.http.headers.contains_key("authorization"));
 }
 
-#[rstest]
-#[case::text(b"quota", "quota")]
-#[case::binary(&[0xff], "the provider answered with status 429")]
-fn xai_failure_records_supplied_headers_and_original_input(
-    #[case] body: &[u8],
-    #[case] expected: &str,
-) {
-    let deployment = listed("xai/grok");
-    let chat = ChatOperation {
-        model: deployment.model.clone(),
-        control: ControlOptions::default(),
-        request: ChatRequest::parse(br#"{"model":"alias","messages":[{"role":"user","content":"original"}],"headers":{"x-id":"supplied"}}"#).unwrap(),
-    };
-    let messages = convert(&chat.request.messages).unwrap();
-    let op = OperationRequest::Chat(Box::new(chat));
-    let prepared = XaiMistral.prepare(&op, &deployment, &catalog()).unwrap();
-    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = &prepared else {
-        panic!("missing xai")
-    };
-    let raw = UpstreamResponse {
-        status: 429,
-        headers: HeaderMap::new(),
-        body: body.to_vec(),
-    };
-    let Err(OperationError::Provider { response }) =
-        XaiMistral.decode(&prepared, Upstream::Buffered(raw))
-    else {
-        panic!("lost upstream error")
-    };
-    assert_eq!(response.body, body);
-    let debug = format!("{:?}", plan.failure.as_ref().unwrap());
-    assert!(debug.contains("grok"));
-    assert_eq!(plan.chat.http.headers.get("x-id").unwrap(), "supplied");
-    assert!(!debug.contains("original"));
-    assert!(!debug.contains("supplied"));
-    let details = plan.failure.as_ref().unwrap().recorded.get().unwrap();
-    assert_eq!(details.get("input"), Some(&messages));
-    assert_eq!(
-        details.get("original_response"),
-        Some(&convert(expected).unwrap())
-    );
-    let args: Object = convert(details.get("additional_args").unwrap()).unwrap();
-    let headers = args.get("headers").unwrap().as_object().unwrap();
-    assert_eq!(headers.len(), 1);
-    assert_eq!(headers.get("x-id").unwrap(), "supplied");
-}
-
 #[test]
 fn xai_model_discovery() {
     let op = OperationRequest::XaiMistral(XaiMistralRequest::Models);
@@ -951,36 +908,6 @@ fn missing_credential_does_not_enable_oauth(#[case] slug: &str) {
     };
     assert_eq!(plan.auth, XaiMistralAuth::ApiKey);
     assert!(!plan.chat.http.headers.contains_key("authorization"));
-}
-
-#[test]
-fn invalid_response_records_original_exception() {
-    let deployment = listed("xai/up");
-    let operation = OperationRequest::Chat(Box::new(ChatOperation {
-        model: deployment.model.clone(),
-        control: ControlOptions::default(),
-        request: ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hello"}]}"#)
-            .unwrap(),
-    }));
-    let prepared = XaiMistral
-        .prepare(&operation, &deployment, &catalog())
-        .unwrap();
-    let raw = UpstreamResponse {
-        status: 200,
-        headers: HeaderMap::new(),
-        body: b"invalid".to_vec(),
-    };
-    let Err(error) = XaiMistral.decode(&prepared, Upstream::Buffered(raw)) else {
-        panic!("expected a decode failure")
-    };
-    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = &prepared else {
-        panic!("wrong deployment")
-    };
-    let details = plan.failure.as_ref().unwrap().recorded.get().unwrap();
-    assert_eq!(
-        details.get("original_response"),
-        Some(&convert(error.to_string()).unwrap())
-    );
 }
 
 #[test]

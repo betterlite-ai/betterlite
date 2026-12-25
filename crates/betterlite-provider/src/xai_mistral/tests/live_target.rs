@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_secret_managers::secret_lookup::live::fake::RecordingReader;
@@ -19,7 +20,7 @@ use crate::regional_host_dispatch::gateway::tests::live_gigachat::{asked, live_r
 use crate::xai_mistral::XaiMistral;
 use crate::xai_mistral::contract::XaiMistralPrepared;
 
-use super::{catalog, listed};
+use super::{catalog, listed, shared_environment};
 
 const XAI: &str = "xai/grok-4";
 const CODESTRAL: &str = "codestral/codestral-latest";
@@ -96,6 +97,41 @@ async fn live_xai_sends_the_manager_key_and_a_rotated_answer_reaches_the_next_ca
     assert_eq!(first, "Bearer vault-xai-one");
     assert_eq!(second, "Bearer vault-xai-two");
     assert_eq!(asked(&reader), ["XAI_API_KEY", "XAI_API_KEY"]);
+}
+
+// the chat order reads the loaded litellm.xai_key before XAI_API_KEY and never the generic litellm.api_key
+#[rstest]
+#[case::module_key(
+    "litellm_settings:\n  api_key: generic\n  xai_key: module\n",
+    "Bearer module",
+    &[]
+)]
+#[case::generic_only(
+    "litellm_settings:\n  api_key: generic\n",
+    "Bearer vault-xai",
+    &["XAI_API_KEY"]
+)]
+#[tokio::test]
+async fn live_xai_a_loaded_xai_key_leaves_the_variable_unasked(
+    #[case] yaml: &str,
+    #[case] expected: &str,
+    #[case] reads: &[&str],
+) {
+    let reader = manager(&[("XAI_API_KEY", "vault-xai")]);
+    let runtime = regional(&reader, &["XAI_API_KEY"], &[]);
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(yaml)
+    .expect("the config");
+    let (_, client, _) = shared_environment(BTreeMap::new());
+    let mut entry = bare(XAI, &runtime);
+    entry.subscription = Some(Arc::new(SubscriptionRuntime::new(&config, &client)));
+
+    let (_, authorization) = sent(entry).await.expect("the xai call");
+
+    assert_eq!(authorization, expected);
+    assert_eq!(asked(&reader), reads);
 }
 
 // XAI_API_BASE sits outside hosted_keys, so get_secret_str answers it from the process map without asking the manager

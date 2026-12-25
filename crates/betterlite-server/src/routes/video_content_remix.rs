@@ -13,7 +13,7 @@ use betterlite_core::api::video_content_call::{
     VideoContentCaller, handler::ContentTransportHandler,
 };
 use betterlite_core::operation::video_content::VideoContentRequest;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use secrecy::SecretString;
 use tokio::sync::OnceCell;
 
@@ -89,13 +89,10 @@ fn caller(server: &ServerState) -> Option<Arc<Caller>> {
         Duration::try_from_secs_f64(server.config.sections.routing_timeouts.global.seconds)
             .inspect_err(|error| tracing::error!(%error,"invalid video timeout"))
             .ok()?;
-    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
-        .inspect_err(|error| tracing::error!(%error,"video redaction unavailable"))
-        .ok()?;
     Some(Arc::new(VideoContentCaller {
         providers,
         handler: ContentTransportHandler,
-        redactor,
+        redactor: Redactor::clone(&server.redactor),
         request_timeout,
     }))
 }

@@ -27,6 +27,7 @@ async fn fim_ignores_request_extra_headers_and_uses_the_configured_key() {
     let call = TextCompletionCallInput {
         deployment: target,
         request: &input,
+        logging: None,
     };
     default_fim(&call, "codestral-latest").await.unwrap();
     let sent = finish_server(server).await;
@@ -48,6 +49,7 @@ async fn fim_uses_the_request_timeout_over_the_deployment() {
     let call = TextCompletionCallInput {
         deployment: target,
         request: &input,
+        logging: None,
     };
     let Err(error) = default_fim(&call, "codestral-latest").await else {
         panic!("expected a timeout")
@@ -69,6 +71,7 @@ async fn fim_request_timeout_can_extend_the_deployment_timeout() {
     let call = TextCompletionCallInput {
         deployment: target,
         request: &input,
+        logging: None,
     };
     default_fim(&call, "codestral-latest").await.unwrap();
     finish_server(server).await;
@@ -84,6 +87,7 @@ async fn fim_rejects_timeouts_outside_duration_range(#[case] timeout: &str) {
     let call = TextCompletionCallInput {
         deployment: deployment("id", Duration::from_secs(8)),
         request: &input,
+        logging: None,
     };
     let Err(error) = default_fim(&call, "codestral-latest").await else {
         panic!("expected invalid timeout")
