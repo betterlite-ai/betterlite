@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use betterlite_core::api::video_remix_list_transport::config::VideoRemixListConfig;
 use betterlite_core::api::video_remix_list_transport::records::VideoRequestContext;
 use betterlite_core::api::video_status_transport::config::VideoStatusConfig as _;
+use betterlite_core::api::video_status_transport::error::check_response;
 use betterlite_core::api::video_status_transport::records::VideoRequestContext as StatusContext;
 use betterlite_core::api::videos_http_transport::video_config::{
     VideoHttpConfig as _, VideoLogging,
@@ -117,7 +118,7 @@ fn response_status_keeps_facts(#[case] status: u16, #[case] body: &[u8], #[case]
         headers,
         body: body.to_vec(),
     };
-    let failure = super::support::check_response(&response).unwrap_err();
+    let failure = check_response(&response).unwrap_err();
     assert_eq!(failure.status_code, Some(status));
     assert_eq!(failure.message, text);
     assert_eq!(failure.headers.unwrap().get("x-request-id").unwrap(), text);
@@ -140,7 +141,7 @@ fn response_success_is_kept(#[case] status: u16) {
         headers: HeaderMap::new(),
         body: b"content".to_vec(),
     };
-    super::support::check_response(&response).unwrap();
+    check_response(&response).unwrap();
     assert_eq!(
         config()
             .transform_video_content_response(&response, &mut VideoLogging::default())

@@ -1,0 +1,155 @@
+# A team's model_rpm_limit charges the key that inherits it on its own counter and on the team's shared one, a key with its own model_rpm_limit skips the team counter, and a tag repeated in one request is charged once.
+name: proxy-rate-limits-v3-model-team-tags
+config: |
+  general_settings:
+    master_key: oracle-master
+    disable_auto_add_proxy_admin_to_teams: true
+  model_list:
+    - model_name: limited-chat
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+env: {}
+database:
+  seed:
+    users: [{user_id: limits-owner}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: chatcmpl-inherited-first, object: chat.completion, created: 1700000000, model: gpt-4o-mini-2024-07-18, system_fingerprint: fp_oracle, choices: [{index: 0, message: {role: assistant, content: Inherited first., refusal: null, annotations: []}, logprobs: null, finish_reason: stop}], usage: {prompt_tokens: 9, completion_tokens: 3, total_tokens: 12}}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: chatcmpl-own-first, object: chat.completion, created: 1700000001, model: gpt-4o-mini-2024-07-18, system_fingerprint: fp_oracle, choices: [{index: 0, message: {role: assistant, content: Own first., refusal: null, annotations: []}, logprobs: null, finish_reason: stop}], usage: {prompt_tokens: 9, completion_tokens: 3, total_tokens: 12}}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: chatcmpl-own-second, object: chat.completion, created: 1700000002, model: gpt-4o-mini-2024-07-18, system_fingerprint: fp_oracle, choices: [{index: 0, message: {role: assistant, content: Own second., refusal: null, annotations: []}, logprobs: null, finish_reason: stop}], usage: {prompt_tokens: 9, completion_tokens: 3, total_tokens: 12}}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: chatcmpl-inherited-second, object: chat.completion, created: 1700000003, model: gpt-4o-mini-2024-07-18, system_fingerprint: fp_oracle, choices: [{index: 0, message: {role: assistant, content: Inherited second., refusal: null, annotations: []}, logprobs: null, finish_reason: stop}], usage: {prompt_tokens: 9, completion_tokens: 3, total_tokens: 12}}
+steps:
+  - request:
+      method: POST
+      path: /team/new
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {team_id: limits-team, metadata: {model_rpm_limit: {limited-chat: 2}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+      expected_difference:
+        - pointer: /spend
+          reference: 0.0
+          rust: 0
+          why: Exact zero from float and decimal serializers
+          link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L191"
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {team_id: limits-team}
+    captures:
+      - {name: inherited-key, source: {body: {pointer: /key}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {team_id: limits-team, metadata: {model_rpm_limit: {limited-chat: 5}, tag_rpm_limit: {batch: 2}}}
+    captures:
+      - {name: own-key, source: {body: {pointer: /key}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+  # the inheriting key carries the team's 2 on its own model counter and on the team's shared counter
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: "Bearer {{capture:inherited-key:raw}}"}
+      body: {model: limited-chat, messages: [{role: user, content: Inherited one.}], stream: false}
+    compare:
+      headers: [content-type, x-ratelimit-model_per_key-limit-requests, x-ratelimit-model_per_key-remaining-requests, x-ratelimit-model_per_team-limit-requests, x-ratelimit-model_per_team-remaining-requests]
+      headers_present: [x-ratelimit-model_per_key-remaining-requests, x-ratelimit-model_per_team-remaining-requests]
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  # the own-limit key skips the team counter, and dict.fromkeys charges the repeated tag once
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: "Bearer {{capture:own-key:raw}}"}
+      body: {model: limited-chat, messages: [{role: user, content: Own one.}], metadata: {tags: [batch, batch]}, stream: false}
+    compare:
+      headers: [content-type, x-ratelimit-model_per_key-limit-requests, x-ratelimit-model_per_key-remaining-requests, x-ratelimit-model_per_team-limit-requests, x-ratelimit-model_per_team-remaining-requests, x-ratelimit-tag_per_key-limit-requests, x-ratelimit-tag_per_key-remaining-requests]
+      headers_present: [x-ratelimit-model_per_key-remaining-requests, x-ratelimit-tag_per_key-remaining-requests]
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: "Bearer {{capture:own-key:raw}}"}
+      body: {model: limited-chat, messages: [{role: user, content: Own two.}], metadata: {tags: [batch]}, stream: false}
+    compare:
+      headers: [content-type, x-ratelimit-model_per_key-remaining-requests, x-ratelimit-tag_per_key-limit-requests, x-ratelimit-tag_per_key-remaining-requests]
+      headers_present: [x-ratelimit-tag_per_key-remaining-requests]
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  # the tag's two calls are used, while the key's own model counter still has room
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: "Bearer {{capture:own-key:raw}}"}
+      body: {model: limited-chat, messages: [{role: user, content: Own three.}], metadata: {tags: [batch]}, stream: false}
+    compare:
+      headers: [content-type, rate_limit_type, retry-after]
+      headers_present: [rate_limit_type, retry-after, reset_at]
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message, and LiteLLM's repeats the wall-clock reset time
+  # the own-limit key's calls left the team counter alone, so the inheriting key still has its second call
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: "Bearer {{capture:inherited-key:raw}}"}
+      body: {model: limited-chat, messages: [{role: user, content: Inherited two.}], stream: false}
+    compare:
+      headers: [content-type, x-ratelimit-model_per_key-remaining-requests, x-ratelimit-model_per_team-remaining-requests]
+      headers_present: [x-ratelimit-model_per_team-remaining-requests]
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: "Bearer {{capture:inherited-key:raw}}"}
+      body: {model: limited-chat, messages: [{role: user, content: Inherited three.}], stream: false}
+    compare:
+      headers: [content-type, rate_limit_type, retry-after]
+      headers_present: [rate_limit_type, retry-after, reset_at]
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message, and LiteLLM's repeats the wall-clock reset time
