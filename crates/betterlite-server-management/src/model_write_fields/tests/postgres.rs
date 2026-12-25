@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_replica::stores::RoutedStores;
@@ -100,7 +101,7 @@ pub(super) async fn writer_team_rows_read_stored_teams() {
 const REPLICA_ROWS: &str = r#"UPDATE "LiteLLM_TeamTable" SET team_alias = 'replica' WHERE team_id = 'team-1';
 INSERT INTO "LiteLLM_TeamTable" (team_id, team_alias) VALUES ('replica-only', 'replica');"#;
 
-// _repo_team_table wraps prisma_client.db in WriterPinnedClient, so a configured replica never answers it
+// _repo_team_table wraps prisma_client.db in WriterPinnedClient: a configured replica answers only once the writer is marked down
 #[tokio::test]
 async fn team_read_stays_on_the_writer() {
     let (writer_fixture, writer_pool) = provision().await;
@@ -126,6 +127,13 @@ async fn team_read_stays_on_the_writer() {
     let stored = rows.find_team("team-1").await.unwrap().unwrap();
     assert_eq!(stored.fields.base.team_alias.as_deref(), Some("alpha"));
     assert!(rows.find_team("replica-only").await.unwrap().is_none());
+    rows.stores
+        .availability
+        .writer_unavailable
+        .store(true, Ordering::SeqCst);
+    let routed = rows.find_team("team-1").await.unwrap().unwrap();
+    assert_eq!(routed.fields.base.team_alias.as_deref(), Some("replica"));
+    assert!(rows.find_team("replica-only").await.unwrap().is_some());
     drop(rows);
     writer_pool.close();
     reader_pool.close();

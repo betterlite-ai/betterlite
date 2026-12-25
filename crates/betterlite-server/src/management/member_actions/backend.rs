@@ -32,6 +32,7 @@ use betterlite_server_management::team_request_contracts::bulk_members::{
 };
 use betterlite_server_spend::team_budget_source::team_default_budget_id;
 use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use tokio_util::task::TaskTracker;
 
@@ -189,7 +190,11 @@ impl MemberBudgetTeamSource for Backend<'_> {
                 db: self.stores.read_target(),
                 writer_db: &self.stores.writer,
             },
-            use_writer: true,
+            use_writer: !self
+                .stores
+                .availability
+                .writer_unavailable
+                .load(Ordering::SeqCst),
         }
         .find_by_id(team_id)
         .await
