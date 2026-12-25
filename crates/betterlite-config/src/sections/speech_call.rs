@@ -72,31 +72,35 @@ impl Section for Raw {
         L: EnvironmentLookup,
     {
         let settings = self.settings;
-        let mut resolved = Settings::default();
-        resolved.request_timeout_seconds =
-            RequestTimeout::resolve_configured(settings.request_timeout, lookup)?.seconds;
-        resolved.num_retries = resolve_number(
-            settings.num_retries,
-            "litellm_settings.num_retries",
-            lookup,
-            parse_integer,
-        )?;
-        resolved.api_base = resolved_text(settings.api_base, "litellm_settings.api_base", lookup)?;
-        resolved.api_key = resolve_secret(settings.api_key, "litellm_settings.api_key", lookup)?;
-        resolved.openai_key =
-            resolve_secret(settings.openai_key, "litellm_settings.openai_key", lookup)?;
-        resolved.organization = resolved_text(
-            settings.organization,
-            "litellm_settings.organization",
-            lookup,
-        )?;
-        resolved.project = resolved_text(settings.project, "litellm_settings.project", lookup)?;
-        resolved.azure_key =
-            resolve_secret(settings.azure_key, "litellm_settings.azure_key", lookup)?;
-        resolved.api_version =
-            resolved_text(settings.api_version, "litellm_settings.api_version", lookup)?;
-        resolved.headers = settings.headers;
-        Ok(resolved)
+        Ok(Settings {
+            request_timeout_seconds: RequestTimeout::resolve_configured(
+                settings.request_timeout,
+                lookup,
+            )?
+            .seconds,
+            num_retries: resolve_number(
+                settings.num_retries,
+                "litellm_settings.num_retries",
+                lookup,
+                parse_integer,
+            )?,
+            api_base: resolved_text(settings.api_base, "litellm_settings.api_base", lookup)?,
+            api_key: resolve_secret(settings.api_key, "litellm_settings.api_key", lookup)?,
+            openai_key: resolve_secret(settings.openai_key, "litellm_settings.openai_key", lookup)?,
+            organization: resolved_text(
+                settings.organization,
+                "litellm_settings.organization",
+                lookup,
+            )?,
+            project: resolved_text(settings.project, "litellm_settings.project", lookup)?,
+            azure_key: resolve_secret(settings.azure_key, "litellm_settings.azure_key", lookup)?,
+            api_version: resolved_text(
+                settings.api_version,
+                "litellm_settings.api_version",
+                lookup,
+            )?,
+            headers: settings.headers,
+        })
     }
 }
 
