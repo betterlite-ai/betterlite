@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::settings::JsonValue;
@@ -64,7 +63,6 @@ impl ResponsesTranslationError {
 pub struct ResponsesTranslation<S> {
     pub(crate) stamps: S,
     pub(crate) limits: ApiLimits,
-    pub(crate) cache: Arc<DualLocalCache>,
 }
 
 impl<S> BaseTranslation for ResponsesTranslation<S>
@@ -94,7 +92,7 @@ where
             .skip_system_message,
             guardrail_name: guardrail.guardrail_name.as_deref(),
             limits: self.limits,
-            cache: self.cache.as_ref(),
+            cache: guardrail.tool_calls.as_ref(),
         };
         request_rewrite::process_input_messages(
             data,
@@ -212,12 +210,13 @@ where
     fn get_structured_messages(
         &self,
         data: &BTreeMap<String, GuardrailValue>,
+        tool_calls: &DualLocalCache,
     ) -> Option<Vec<GuardrailMessage>> {
         let context = RequestContext {
             skip_system_message: false,
             guardrail_name: None,
             limits: self.limits,
-            cache: self.cache.as_ref(),
+            cache: tool_calls,
         };
         let messages = request_rewrite::get_structured_messages(data, &context).ok()??;
         messages

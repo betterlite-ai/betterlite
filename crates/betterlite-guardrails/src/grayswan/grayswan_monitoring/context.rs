@@ -1,4 +1,5 @@
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::catalog::RouteCatalog;
 use serde::Deserialize as _;
@@ -16,12 +17,20 @@ use super::helpers::{MessageRow, as_plain_dict};
 // LiteLLM's guardrail translation handlers: the structured messages one call type exposes
 pub trait StructuredMessageSource {
     #[must_use]
-    fn structured_messages(&self, request_data: &Object) -> Option<Vec<GuardrailValue>>;
+    fn structured_messages(
+        &self,
+        request_data: &Object,
+        tool_calls: &DualLocalCache,
+    ) -> Option<Vec<GuardrailValue>>;
 }
 
 impl<T: BaseTranslation> StructuredMessageSource for T {
-    fn structured_messages(&self, request_data: &Object) -> Option<Vec<GuardrailValue>> {
-        let messages = self.get_structured_messages(request_data)?;
+    fn structured_messages(
+        &self,
+        request_data: &Object,
+        tool_calls: &DualLocalCache,
+    ) -> Option<Vec<GuardrailValue>> {
+        let messages = self.get_structured_messages(request_data, tool_calls)?;
         Some(
             messages
                 .iter()
@@ -38,6 +47,8 @@ pub struct PostCallContextRequest<'call> {
     pub scope: ScopeFlags,
     pub translations: &'call TranslationRegistry<&'call dyn StructuredMessageSource>,
     pub routes: &'call RouteCatalog,
+    // the caller's view of the tool-call store, which the Responses handler's structured messages read
+    pub tool_calls: &'call DualLocalCache,
 }
 
 // LiteLLM's _post_call_context: the scoped conversation and the request tools, or nothing when the call type is unknown
@@ -51,6 +62,7 @@ pub fn post_call_context(
         scope,
         translations,
         routes,
+        tool_calls,
     } = request;
     let Some(call_type) = resolve_call_type(request_data, logging_call_type, routes) else {
         return (Vec::new(), None);
@@ -59,7 +71,7 @@ pub fn post_call_context(
         return (Vec::new(), None);
     };
     let structured = translation
-        .structured_messages(request_data)
+        .structured_messages(request_data, tool_calls)
         .unwrap_or_default();
     let indices = scoped_message_indices(&structured, &scope);
     if indices.is_empty() {

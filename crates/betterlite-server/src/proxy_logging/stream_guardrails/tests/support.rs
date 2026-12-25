@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, StreamItem};
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
@@ -49,6 +50,7 @@ use crate::guardrails::unified_guardrail::recorder::MetadataGuardrailRecorder;
 use crate::guardrails::unified_stream::StreamOutput;
 use crate::guardrails::unified_stream::error::StreamLoopError;
 use crate::guardrails::unified_stream_hook::error::StreamHookError;
+use crate::proxy_logging::session_hooks::fields::CallerToolCallStore;
 
 pub(super) const ROUTE: &str = "/v1/chat/completions";
 
@@ -417,6 +419,10 @@ fn pipeline_execution() -> PipelineExecution {
     PipelineExecution {
         executor: Arc::new(executor),
         hooks: Arc::new(hooks),
+        tool_calls: Arc::new(CallerToolCallStore {
+            store: Arc::new(ToolCallStore::new(Arc::new(|| 0.0_f64)).unwrap()),
+            master_key: false,
+        }),
     }
 }
 

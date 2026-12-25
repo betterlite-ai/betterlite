@@ -15,6 +15,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use secrecy::ExposeSecret as _;
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use crate::api::anthropic_messages_routes::errors::diagnostics::TracingDiagnostics;
@@ -28,9 +29,9 @@ use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::route_pre_call::MessagesStep;
 use crate::app::inference::route_pre_call::messages_hooks::ProxyMessagesHooks;
-use crate::app::inference::router_calls::router_calls;
-use crate::app::inference::router_routing::router_routing;
+use crate::messages_call::cached::MessagesCache;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
+use crate::messages_call::standalone::standalone_routing;
 use crate::messages_call::{MessagesCallError, MessagesCallParts};
 use crate::shared_stream::generator::SharedStreamGenerator;
 use crate::shared_stream::passthrough::PassThroughHooks as StreamPassThroughHooks;
@@ -98,26 +99,29 @@ fn dispatch_and_routing(
     let dispatch: Arc<dyn MessagesDispatch> =
         Arc::new(GatewayMessagesDispatch::new(state, interceptors, clock));
     install(&dispatch_slot, Arc::downgrade(&dispatch));
-    let routing = messages_routing(state);
+    let routing = if state.config.model_list.is_empty() {
+        None
+    } else {
+        Some(cached_routing(state, &dispatch))
+    };
     if let Some(active) = &routing {
         install(&routing_slot, Arc::downgrade(active));
     }
     (dispatch, routing)
 }
 
-// B6021 sends the router's anthropic_messages call to B312's entry, which refreshes the headers of an adopted fallback
-fn messages_routing(state: &Arc<ServerState>) -> Option<Arc<dyn MessagesRouting>> {
-    match router_calls(state) {
-        Ok(calls) => Some(router_routing(
-            "anthropic_messages",
-            Arc::clone(&state.shared.router),
-            calls.generic,
-        )),
-        Err(error) => {
-            tracing::warn!(%error, "the router calls did not build, so /v1/messages has no router");
-            None
-        }
-    }
+// the router over the response cache step that every routed call looks up first
+fn cached_routing(
+    state: &Arc<ServerState>,
+    dispatch: &Arc<dyn MessagesDispatch>,
+) -> Arc<dyn MessagesRouting> {
+    let cache = MessagesCache {
+        slot: Arc::new(OnceCell::new()),
+        server: Arc::clone(state),
+    };
+    let executor = Arc::clone(&state.executor);
+    let shared = Arc::clone(dispatch);
+    standalone_routing("anthropic_messages", executor, shared, Some(cache))
 }
 
 type DispatchSlot = Arc<Mutex<Option<Weak<dyn MessagesDispatch>>>>;

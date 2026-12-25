@@ -39,7 +39,6 @@ fn translation() -> Responses {
     ResponsesTranslation {
         stamps: stamp(),
         limits: ApiLimits::default(),
-        cache: Arc::new(cache()),
     }
 }
 
@@ -130,7 +129,7 @@ async fn adapter_responses_output_rewrites_text() {
 #[test]
 fn adapter_responses_structured_messages_read_the_input() {
     let messages = translation()
-        .get_structured_messages(&object(REQUEST))
+        .get_structured_messages(&object(REQUEST), &cache())
         .unwrap();
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[0].role, "system");
@@ -139,7 +138,8 @@ fn adapter_responses_structured_messages_read_the_input() {
 
 #[test]
 fn adapter_responses_structured_messages_absent_is_none() {
-    let messages = translation().get_structured_messages(&object(r#"{"model":"gpt-4o"}"#));
+    let messages =
+        translation().get_structured_messages(&object(r#"{"model":"gpt-4o"}"#), &cache());
     assert!(messages.is_none());
 }
 
@@ -263,7 +263,6 @@ fn stamp_responses_block_chunks_use_the_injected_stamp() {
     let other: Responses = ResponsesTranslation {
         stamps: other_stamp(),
         limits: ApiLimits::default(),
-        cache: Arc::new(cache()),
     };
     let other_frames = other.build_block_sse_chunks(&failure, false, None).unwrap();
     let other_text = String::from_utf8(other_frames.concat()).unwrap();
