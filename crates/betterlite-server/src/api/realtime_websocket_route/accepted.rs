@@ -1,12 +1,15 @@
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::realtime_backend_transport::protocol::ClientSlot;
 use betterlite_core::api::realtime_contracts::close::close_after_handshake_refusal;
 use betterlite_core::api::realtime_websocket_route::session_end::release_after_session;
 use betterlite_core::api::realtime_websocket_route::{
     Rejection, close_after_internal_failure, pre_call_or_cancelled, reject_session,
 };
+use betterlite_logging::analytics::python;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::Redactor;
+use http::StatusCode;
 use indexmap::IndexMap;
 use serde::Serialize;
 use thiserror::Error;
@@ -43,8 +46,26 @@ impl PreCallStop {
             Self::Step(error) => match &error.failure {
                 PreCallFailure::Proxy(exception) => exception.message.clone(),
                 PreCallFailure::RateLimited(limited) => limited.message.clone(),
-                PreCallFailure::Http { status, detail } => format!("{status}: {detail}"),
+                PreCallFailure::Http { status, detail } => {
+                    format!("{status}: {}", detail_text(*status, detail))
+                }
             },
+        }
+    }
+}
+
+// HTTPException.__str__ writes a str detail bare, puts the status phrase in place of None and prints any other value as Python does
+fn detail_text(status: u16, detail: &JsonValue) -> String {
+    match detail {
+        JsonValue::String(text) => text.clone(),
+        JsonValue::Null => StatusCode::from_u16(status)
+            .ok()
+            .and_then(|code| code.canonical_reason())
+            .unwrap_or_default()
+            .to_owned(),
+        // the formatter writes into a Vec, so its io error branch is unreachable
+        JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_) => {
+            python::repr(detail).unwrap_or_default()
         }
     }
 }

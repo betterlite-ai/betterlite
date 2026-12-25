@@ -6,11 +6,10 @@ use betterlite_bedrock::agentcore_stream::UuidV4;
 use betterlite_core::api::realtime_backend_relay::relay::FAILURE_LOGGED_KEY;
 use betterlite_core::api::realtime_backend_transport::error::DialError;
 use betterlite_core::api::realtime_backend_transport::protocol::{ClientHandle, client_wants_beta};
-use betterlite_core::api::realtime_connect::declared::{DeclaredError, declared_params};
 use betterlite_core::api::realtime_connect::dispatch::arealtime as connect_realtime;
 use betterlite_core::api::realtime_connect::token::VertexTokenError;
 use betterlite_core::api::realtime_connect::{
-    RealtimeConnectCall, RealtimeConnectError, RealtimeConnectParams, RealtimeConnection,
+    RealtimeConnectCall, RealtimeConnectError, RealtimeConnection,
 };
 use betterlite_core::api::realtime_guardrails::callback::RealtimeGuardrail;
 use betterlite_core::api::realtime_http_calls::logging::params as logged_params;
@@ -25,19 +24,16 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::CorrelationContext;
 use betterlite_logging::worker::{LoggingWorker, WorkerSettings};
 use betterlite_models::decisions::Json;
-use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::api::realtime_provider_configs::ProviderRealtimeConfigs;
 use betterlite_provider::api::realtime_websocket_session::dispatch::ProviderRealtimeDispatch;
 use betterlite_provider::api::realtime_websocket_session::error::RealtimeSessionError;
 use betterlite_provider::api::realtime_websocket_session::{
     RealtimeConfigs, RealtimeLoggingPorts, RealtimeSessionDeps, run_realtime_session,
 };
-use indexmap::IndexMap;
-use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
+use super::connect_params::connect_params;
 use super::runtime::SessionRuntime;
-use crate::api::realtime_routes::{RealtimeCallsRouting as _, RoutedCalls};
 use crate::api::realtime_websocket_route::{
     RealtimeSessions, SessionCall, SessionEnd, SessionFailure,
 };
@@ -46,14 +42,6 @@ use crate::state::ServerState;
 
 // B10214's configs name their provider config only through the trait
 type Connection = RealtimeConnection<<ProviderRealtimeConfigs as RealtimeConfigs>::Config>;
-
-#[derive(Debug, Error)]
-enum ParamsError {
-    #[error("the realtime call data is not JSON: {0}")]
-    Json(#[source] serde_json::Error),
-    #[error(transparent)]
-    Declared(DeclaredError),
-}
 
 // route_request over the router, B1011's connect and B10213's relay, on the server's shared session runtime
 pub(super) struct ServerSessions {
@@ -67,19 +55,18 @@ impl RealtimeSessions for ServerSessions {
     // the oracle cases reach this server wiring; the route tests swap in their own sessions
     #[cfg_attr(test, mutants::skip)]
     async fn run(&self, call: SessionCall) -> SessionEnd {
-        let routed = match self.routing.route(&call.model).await {
-            Ok(routed) => routed,
+        let deployment = match self.routing.pick(&call.model) {
+            Ok(deployment) => deployment,
             Err(failure) => return internal(failure.message),
         };
-        let litellm_model = routed.litellm_model.clone();
-        let params = match connect_params(&call.data, routed) {
+        let params = match connect_params(&call.data, deployment) {
             Ok(params) => params,
             Err(error) => return internal(error.to_string()),
         };
         let api_base = params.api_base.clone().map_or(Json::Null, Json::Text);
         let litellm_params = logged_params([("api_base", api_base)]);
         let connect = RealtimeConnectCall {
-            model: &litellm_model,
+            model: &deployment.litellm_model,
             params: &params,
             query_params: Some(&call.query_params),
             client: None,
@@ -195,23 +182,6 @@ impl ServerSessions {
             failure: relayed.err().map(|error| session_failure(&error)),
         }
     }
-}
-
-// the kwargs route_request hands _arealtime: the pre-call data's declared keys, then the picked deployment's credentials
-fn connect_params(
-    data: &JsonMap,
-    routed: RoutedCalls,
-) -> Result<RealtimeConnectParams, ParamsError> {
-    let document = serde_json::to_value(data).map_err(ParamsError::Json)?;
-    let mut kwargs =
-        serde_json::from_value::<IndexMap<String, Json>>(document).map_err(ParamsError::Json)?;
-    let mut params = declared_params(&mut kwargs, RealtimeConnectParams::default())
-        .map_err(ParamsError::Declared)?;
-    params.api_base = routed.api_base;
-    params.api_key = routed.api_key;
-    params.api_version = routed.api_version;
-    params.timeout = Some(routed.timeout_seconds);
-    Ok(params)
 }
 
 // InvalidStatus reaches the endpoint's own except branch; every other failure is its str(e)

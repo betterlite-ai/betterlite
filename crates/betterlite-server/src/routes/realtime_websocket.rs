@@ -1,4 +1,5 @@
 mod access;
+mod connect_params;
 mod releases;
 mod runtime;
 mod sessions;
