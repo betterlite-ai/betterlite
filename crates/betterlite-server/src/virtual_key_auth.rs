@@ -75,7 +75,7 @@ pub(crate) async fn authorize(
     }
     let (parts, bytes, received, mut parsed) = receive_request(&state, request).await?;
     let route = request_route(&parts);
-    let scope = state.virtual_key_auth.scopes.enter();
+    let scope = state.virtual_key_auth.scopes.enter(&route);
     let builder = Builder {
         state: &state,
         route: &route,

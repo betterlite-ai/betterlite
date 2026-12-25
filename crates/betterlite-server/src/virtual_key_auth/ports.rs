@@ -72,13 +72,13 @@ pub(crate) trait IdentitySeal: Send + Sync {
 pub(crate) struct NoIdentitySeal;
 impl IdentitySeal for NoIdentitySeal {}
 pub(crate) trait AuthScopes: Send + Sync {
-    fn enter(&self) -> Box<dyn Send + '_>;
+    fn enter(&self, route: &str) -> Box<dyn Send + '_>;
 }
 pub(crate) struct SpendScopes {
     pub(crate) scope: Arc<SpendCounterScope>,
 }
 impl AuthScopes for SpendScopes {
-    fn enter(&self) -> Box<dyn Send + '_> {
+    fn enter(&self, _route: &str) -> Box<dyn Send + '_> {
         Box::new(self.scope.enter(None, &BTreeSet::new()))
     }
 }

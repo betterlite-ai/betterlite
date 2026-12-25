@@ -1,19 +1,16 @@
-use std::collections::BTreeMap;
-
 use betterlite_auth::auth_admission::ports::TenantDestinations as _;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::loader::ConfigLoader;
 use betterlite_logging::otel::proxy_runtime::slot::request_slot_scope;
 use betterlite_models::decisions::Json;
 use betterlite_server_management::team_callbacks::cipher::CallbackVarsCipher as _;
 use betterlite_server_ops::cache_settings_read::route::stored_cipher;
 use opentelemetry_sdk::trace::SpanData;
 
+use super::state_from;
 use crate::app::callbacks::tenant_destinations::tests::support::{
     RecordingSinks, TENANT_A, attach, basic, build_key, build_provider, end_span, flush,
     langfuse_endpoint, langfuse_entry, logging, no_headers,
 };
-use crate::routes::tests::state_in;
 use crate::state::ServerState;
 
 const CONFIG: &str = "general_settings:\n  master_key: sk-tenant-master\nlitellm_settings:\n  provider_url_destination_allowed_hosts:\n    - tenant-a.example\n";
@@ -29,16 +26,7 @@ fn sealed_key(state: &ServerState) -> UserAPIKeyAuth {
 
 // B8870's sequence over the slots ServerState::new built: the sinks sit on the catalog's runtime, the seed on the admission slot
 async fn tenant_export(environment: &[(&str, &str)]) -> (Vec<SpanData>, Option<String>) {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(CONFIG)
-    .unwrap();
-    let variables = environment
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-        .collect();
-    let state = state_in(&config, variables);
+    let state = state_from(CONFIG, environment);
     let runtime = state.callback_loggers.runtime.as_ref().unwrap();
     let sinks = RecordingSinks::new();
     let fan_out = attach(runtime, &sinks);

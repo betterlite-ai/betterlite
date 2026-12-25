@@ -298,7 +298,7 @@ impl Drop for ScopeGuard {
 }
 
 impl ports::AuthScopes for RecordingScopes {
-    fn enter(&self) -> Box<dyn Send + '_> {
+    fn enter(&self, _route: &str) -> Box<dyn Send + '_> {
         self.order
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

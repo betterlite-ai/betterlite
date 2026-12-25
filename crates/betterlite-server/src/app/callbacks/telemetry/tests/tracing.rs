@@ -1,10 +1,9 @@
 use std::collections::BTreeMap;
 
-use betterlite_config::loader::ConfigLoader;
 use betterlite_logging::callback_logger::resolver::LoggerResolver as _;
 
+use super::state_from;
 use crate::app::callbacks::start;
-use crate::routes::tests::state_in;
 
 const OTEL_CALLBACK: &str = "litellm_settings:\n  callbacks: [\"otel\"]\n";
 const V2: [(&str, &str); 2] = [("LITELLM_OTEL_V2", "true"), ("OTEL_EXPORTER", "in_memory")];
@@ -16,16 +15,7 @@ struct Publication {
 
 // build_logging's fill_registry resolves the configured names through the catalog before app::start runs callbacks::start
 async fn after_start(source: &str, environment: &[(&str, &str)], configured: bool) -> Publication {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(source)
-    .unwrap();
-    let variables = environment
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-        .collect();
-    let state = state_in(&config, variables);
+    let state = state_from(source, environment);
     if configured {
         let otel = state.callback_loggers.resolve("otel", &BTreeMap::new());
         assert!(otel.unwrap().is_some());

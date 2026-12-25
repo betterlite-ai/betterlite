@@ -1,3 +1,4 @@
+pub(crate) mod auth;
 pub mod runtime;
 pub mod stream_output;
 mod tests;
@@ -80,26 +81,21 @@ trait ManagementHooks: Send + Sync {
     async fn failure(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>);
 }
 
-// the exporter build_lifecycle makes never leaves it, so a test cannot read the span these bodies emit
 #[async_trait]
 impl ManagementHooks for ManagementTelemetry {
-    #[cfg_attr(test, mutants::skip)]
     async fn success(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>) {
         async_management_success_hook(&self.lifecycle, payload, parent);
     }
 
-    #[cfg_attr(test, mutants::skip)]
     async fn failure(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>) {
         async_management_failure_hook(&self.lifecycle, payload, parent, &self.error_info);
     }
 }
 
-// same exporter, and the port's error is Infallible, so every body here has the one observable shape
 #[async_trait]
 impl ManagementSpanTransport for ManagementTelemetry {
     type Error = Infallible;
 
-    #[cfg_attr(test, mutants::skip)]
     async fn success_hook(
         &self,
         payload: &ManagementPayload,
@@ -108,7 +104,6 @@ impl ManagementSpanTransport for ManagementTelemetry {
         self.success(payload, parent_otel_span).map(Ok).await
     }
 
-    #[cfg_attr(test, mutants::skip)]
     async fn failure_hook(
         &self,
         payload: &ManagementPayload,
@@ -168,7 +163,7 @@ pub fn management_transport(
         redactor: None,
         log_client_error_tracebacks: false,
     };
-    let lifecycle = build_lifecycle(config, environment, policy)?;
+    let lifecycle = build_lifecycle(config, environment, policy, InMemorySpanExporter::default())?;
     Ok(Some(Arc::new(ManagementTelemetry {
         lifecycle: Arc::new(lifecycle),
         error_info,
@@ -185,10 +180,12 @@ fn otel_listed(config: &Config) -> bool {
         .any(|name| name == "otel")
 }
 
+// OTEL_EXPORTER=in_memory writes B3858's spans into shared_exporter, which the adapter tests read
 fn build_lifecycle(
     config: &Config,
     environment: &BTreeMap<String, String>,
     policy: &Arc<ProxyPolicy>,
+    shared_exporter: InMemorySpanExporter,
 ) -> Result<LegacyLifecycle, TelemetryError> {
     let mut otel_config = OpenTelemetryConfig::from_env(environment);
     otel_config.normalize(environment);
@@ -198,7 +195,7 @@ fn build_lifecycle(
     let otel_environment = LegacyOtelEnvironment {
         env: environment,
         clients: http_clients(config, environment, policy)?,
-        shared_exporter: InMemorySpanExporter::default(),
+        shared_exporter,
         globals: &globals,
         proxy: Some(&proxy),
     };

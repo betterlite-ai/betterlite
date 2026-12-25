@@ -174,6 +174,8 @@ impl ServerState {
     pub fn new(config: &Config, executor: Arc<ChatExecutor>, shared: Arc<Shared>) -> Self {
         let anthropic_runtime = bedrock_runtime::install(config, &shared, &executor);
         let callback_loggers = callback_loggers::Slot::new(config, &shared);
+        let runtime = callback_loggers.runtime.as_ref().ok();
+        let virtual_key_auth = virtual_key_auth::Slot::new(config, &shared, runtime);
         Self {
             config: config.clone(),
             responses_polling: polling::store(config),
@@ -190,11 +192,7 @@ impl ServerState {
             adaptive_persistence: adaptive_persistence::Slot::new(config, &shared),
             anthropic_runtime,
             audit_sink: audit_sink::Slot::new(config, &shared),
-            auth_admission: auth_admission::Slot::new(
-                config,
-                &shared,
-                callback_loggers.runtime.as_ref().ok(),
-            ),
+            auth_admission: auth_admission::Slot::new(config, &shared, runtime),
             auth_backend_dispatch: auth_backend_dispatch::Slot::new(config, &shared),
             auth_cached_sessions: auth_cached_sessions::Slot::new(config, &shared),
             auth_common_checks: auth_common_checks::Slot::new(config, &shared),
@@ -259,7 +257,7 @@ impl ServerState {
             subscription_runtime: Arc::new(SubscriptionRuntime::new(config, &shared.client)),
             team_budget_admission: team_budget_admission::Slot::new(config, &shared),
             trusted_network: trusted_network::Slot::new(config, &shared),
-            virtual_key_auth: virtual_key_auth::Slot::new(config, &shared),
+            virtual_key_auth,
             virtual_key_routes: virtual_key_routes::Slot::new(config, &shared),
             shared,
         }
