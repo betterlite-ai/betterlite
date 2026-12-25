@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 
@@ -23,11 +22,12 @@ impl GenericCallExecutor for AttemptExecutor {
         let started = self.attempts.stamp(&handle, &request.args)?;
         let answer = self.inner.call(request).await;
         // the class and headers are read before the await, since an outcome may hold a stream that is Send but not Sync
-        let failed = answer.as_ref().err().map(|error| match error {
-            GenericError::UnknownCallType(_) => (plain_error(&error.to_string()), None),
-            GenericError::Failed(failure) => {
-                (failure.cause.class(), failure.response_headers.clone())
-            }
+        let failed = answer.as_ref().err().map(|error| {
+            let headers = match error {
+                GenericError::Failed(failure) => failure.response_headers.clone(),
+                GenericError::UnknownCallType(_) => None,
+            };
+            (error.class(), headers)
         });
         if let Some((class, headers)) = failed {
             self.attempts
