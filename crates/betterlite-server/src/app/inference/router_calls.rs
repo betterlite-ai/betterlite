@@ -1,6 +1,7 @@
 mod batch_calls;
 pub mod batch_create;
 pub mod batch_retrieve;
+pub mod classifier;
 pub mod decisions;
 pub mod embedder;
 pub mod error;
