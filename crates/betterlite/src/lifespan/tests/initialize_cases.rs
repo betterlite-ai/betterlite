@@ -188,11 +188,11 @@ async fn cli_max_budget_wins_over_the_config_file() {
     let worker = format!(r#"{{"config": "{path}", "max_budget": 25}}"#);
     let config = initialized(&worker).await;
     let budget = config.sections.auth_key_validation.max_budget;
-    assert_eq!(budget, Decimal::from(25));
+    assert_eq!(budget, Decimal::from(25_i32));
     let unset = format!(r#"{{"config": "{path}"}}"#);
     let from_file = initialized(&unset).await;
     let file_budget = from_file.sections.auth_key_validation.max_budget;
-    assert_eq!(file_budget, Decimal::from(10));
+    assert_eq!(file_budget, Decimal::from(10_i32));
 }
 
 #[tokio::test]
