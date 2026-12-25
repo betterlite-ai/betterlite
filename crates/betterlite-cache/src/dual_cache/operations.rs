@@ -69,7 +69,8 @@ impl<Memory: MemoryCacheOps> DualCache<Memory> {
         }
     }
 
-    pub(crate) fn redis(&self) -> Option<Arc<RedisCache>> {
+    #[must_use]
+    pub fn redis(&self) -> Option<Arc<RedisCache>> {
         match self.redis_cache.read() {
             Ok(guard) => guard.clone(),
             Err(poisoned) => poisoned.into_inner().clone(),

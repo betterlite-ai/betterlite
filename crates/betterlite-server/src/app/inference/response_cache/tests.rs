@@ -92,6 +92,7 @@ fn kwargs_keep_the_router_order_for_the_key() {
     let body = data(r#"{"model":"cached-group","temperature":0.5,"messages":[],"stream":true}"#);
     let kwargs = call_kwargs(&deployment(), &body, Some("messages"), false).unwrap();
     let names: Vec<&str> = kwargs.keys().map(String::as_str).collect();
+    // the route holds the request in serde_json's Map and that map sorts its keys, so the request's own fields come in name order (docs/deviations/B9560.yaml)
     assert_eq!(
         names,
         [
@@ -99,8 +100,8 @@ fn kwargs_keep_the_router_order_for_the_key() {
             "api_base",
             "messages",
             "caching",
-            "temperature",
             "stream",
+            "temperature",
             "metadata"
         ]
     );
