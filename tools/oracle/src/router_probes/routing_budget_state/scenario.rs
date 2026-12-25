@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::str::FromStr as _;
 use std::sync::{Arc, Mutex};
 
+use arc_swap::ArcSwap;
 use betterlite_config::sections::budget_windows as config;
 use betterlite_context::local_ttl_cache::{CacheError, LocalTtlCache};
 use betterlite_router::budget_increment::dual::DualWindowCache;
@@ -186,7 +187,7 @@ pub(super) async fn run_scenario(input: &ScenarioInput) -> Result<ScenarioOutput
             queue: Arc::default(),
             flush_lock: Arc::default(),
         },
-        windows,
+        windows: ArcSwap::from_pointee(windows),
         sync: Mutex::new(JoinSet::new()),
         flushes: TaskTracker::new(),
     });
