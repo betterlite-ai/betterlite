@@ -11,6 +11,7 @@ env: {}
 upstream: []
 database:
   seed:
+    dashboard: {logs: []}
     users: [{user_id: ui-admin}]
     keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
 steps:
