@@ -102,7 +102,7 @@ pub(crate) async fn started_state(config: &Config) -> Arc<ServerState> {
 async fn application_state(config: &Config) -> Result<Arc<ServerState>, ServerError> {
     let chat = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let values = shared(
-        Arc::clone(&chat.bundled_catalog),
+        Arc::clone(&chat.model_cost),
         chat.client.clone(),
         BTreeMap::new(),
     )?;

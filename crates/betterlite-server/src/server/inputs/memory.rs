@@ -17,7 +17,7 @@ use betterlite_env::EnvError;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::source::CatalogProvenance;
+use betterlite_models::source::{CatalogProvenance, CatalogStore};
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_redact::error::RedactionError;
 use betterlite_redis::redis_client_reuse::store::RedisClientStore;
@@ -101,57 +101,65 @@ struct ClientServices {
 }
 
 impl StartupOutputs {
-    // what start makes, built without a database, Redis or config, so a test builds a ServerState without the lifespan
-    pub fn in_memory() -> Result<Self, InMemoryError> {
-        let values = memory_values()?;
-        Ok(Self {
-            db: None,
-            routed_db: None,
-            redis: values.redis,
-            model_sync: values.services.model_sync,
-            config_sync: SharedConfigSync::offline(),
-            auth_cache: values.auth_cache,
-            response_cache: values.cache.slot,
-            cache_reinit: values.cache.reinit,
-            cache_settings: values.cache.settings,
-            cache_writes: values.cache_writes,
-            secrets: Arc::clone(&values.services.live_secrets.lookup),
-            plugins: Arc::default(),
-            jwt_signer: values.services.jwt_signer,
-            guardrail_runtime: values.services.guards.runtime,
-            guardrail_classes: values.services.guards.classes,
-            router_guardrails: values.services.guards.router_list,
-            policy_registry: Arc::clone(&values.services.policies.policies),
-            attachment_registry: Arc::clone(&values.services.policies.attachments),
-            policies: values.services.policies,
-            proxy_logging: values.services.proxy_logging,
-            router: values.router,
-            credentials: Arc::default(),
-            periodic_reloads: values.periodic_reloads,
-            model_reconcile_lock: ModelReconcileLock::default(),
-            gateway_requests: Arc::default(),
-            vantage_loggers: Arc::default(),
-            spend_producer: Arc::default(),
-            failure_alerts: Arc::default(),
-            spend_counter_cache: values.spend_counter_cache,
-            proxy_config: Arc::new(ProxyConfigState::new(PathBuf::new(), false)),
-            prompts: Arc::default(),
-            agents: Arc::default(),
-            vector_stores: Arc::default(),
-            python_hooks: Arc::new(PythonHooks::new(None)),
-            prometheus_registry: values.prometheus_registry,
-            in_flight: values.in_flight,
-            shutdown: values.shutdown,
-            environment: Arc::clone(&values.services.live_secrets.environment),
-            live_secrets: values.services.live_secrets,
-            tool_calls: values.services.tool_calls,
-        })
+    // what start makes, built without a database, Redis or config, over the store of the executor it serves
+    pub fn in_memory(model_cost: &Arc<CatalogStore>) -> Result<Self, InMemoryError> {
+        let auth_cache =
+            production_cache(&AuthCacheSettings::default()).ok_or(InMemoryError::AuthCache)?;
+        let services = client_services(&auth_cache, model_cost)?;
+        let values = memory_values(auth_cache, services)?;
+        Ok(memory_outputs(values))
     }
 }
 
-fn memory_values() -> Result<MemoryValues, InMemoryError> {
-    let auth_cache =
-        production_cache(&AuthCacheSettings::default()).ok_or(InMemoryError::AuthCache)?;
+// one line per StartupOutputs field, over the values memory_values built
+fn memory_outputs(values: MemoryValues) -> StartupOutputs {
+    StartupOutputs {
+        db: None,
+        routed_db: None,
+        redis: values.redis,
+        model_sync: values.services.model_sync,
+        config_sync: SharedConfigSync::offline(),
+        auth_cache: values.auth_cache,
+        response_cache: values.cache.slot,
+        cache_reinit: values.cache.reinit,
+        cache_settings: values.cache.settings,
+        cache_writes: values.cache_writes,
+        secrets: Arc::clone(&values.services.live_secrets.lookup),
+        plugins: Arc::default(),
+        jwt_signer: values.services.jwt_signer,
+        guardrail_runtime: values.services.guards.runtime,
+        guardrail_classes: values.services.guards.classes,
+        router_guardrails: values.services.guards.router_list,
+        policy_registry: Arc::clone(&values.services.policies.policies),
+        attachment_registry: Arc::clone(&values.services.policies.attachments),
+        policies: values.services.policies,
+        proxy_logging: values.services.proxy_logging,
+        router: values.router,
+        credentials: Arc::default(),
+        periodic_reloads: values.periodic_reloads,
+        model_reconcile_lock: ModelReconcileLock::default(),
+        gateway_requests: Arc::default(),
+        vantage_loggers: Arc::default(),
+        spend_producer: Arc::default(),
+        failure_alerts: Arc::default(),
+        spend_counter_cache: values.spend_counter_cache,
+        proxy_config: Arc::new(ProxyConfigState::new(PathBuf::new(), false)),
+        prompts: Arc::default(),
+        agents: Arc::default(),
+        vector_stores: Arc::default(),
+        python_hooks: Arc::new(PythonHooks::new(None)),
+        prometheus_registry: values.prometheus_registry,
+        in_flight: values.in_flight,
+        shutdown: values.shutdown,
+        live_secrets: values.services.live_secrets,
+        tool_calls: values.services.tool_calls,
+    }
+}
+
+fn memory_values(
+    auth_cache: MemoryAuthCache,
+    services: ClientServices,
+) -> Result<MemoryValues, InMemoryError> {
     let spend_counter_cache = counter_cache(wall_clock())?;
     let router = Arc::new(RouterHandle::new(None));
     let factory = Arc::new(LiveClientFactory::new(None));
@@ -167,7 +175,7 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
             usage: None,
             buffer: None,
         },
-        services: client_services(&auth_cache)?,
+        services,
         auth_cache,
         spend_counter_cache,
         router,
@@ -183,7 +191,10 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
     })
 }
 
-fn client_services(auth_cache: &MemoryAuthCache) -> Result<ClientServices, InMemoryError> {
+fn client_services(
+    auth_cache: &MemoryAuthCache,
+    model_cost: &Arc<CatalogStore>,
+) -> Result<ClientServices, InMemoryError> {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())?;
     let client = ProxiedClient::outbound(&Arc::new(policy))?;
     let proxy_logging = Arc::new(memory_logging(auth_cache, client.clone())?);
@@ -192,7 +203,7 @@ fn client_services(auth_cache: &MemoryAuthCache) -> Result<ClientServices, InMem
     let (tool_calls, guards) =
         memory_guardrails(client.clone(), &proxy_logging, &secrets, &jwt_signer)?;
     Ok(ClientServices {
-        model_sync: SharedModelSync::offline(&client)?,
+        model_sync: SharedModelSync::offline(&client, model_cost)?,
         policies: Arc::new(PolicyRuntime::new(Arc::clone(&guards.runtime), None)),
         live_secrets: LiveSecrets {
             lookup: secrets,

@@ -18,7 +18,7 @@ pub(super) async fn load(
     resolved: &Resolved,
 ) -> Result<LoadedNonLlm, LifespanError> {
     let (clock, executor) = credential_parts(config, &resolved.chat.client, &resolved.aws);
-    let tables = CatalogTables::new(Arc::clone(&resolved.chat.bundled_catalog));
+    let tables = CatalogTables::new(Arc::clone(&resolved.chat.model_cost.load().catalog));
     let secrets = LiveSecrets {
         lookup: Arc::clone(&resolved.secrets),
         environment: Arc::clone(&resolved.environment),

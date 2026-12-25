@@ -260,7 +260,7 @@ async fn from_outputs(outputs: StartupOutputs) -> Arc<Shared> {
 
 #[tokio::test]
 async fn shared_classes_keep_outputs() {
-    let outputs = StartupOutputs::in_memory().unwrap();
+    let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     let runtime = Arc::clone(&outputs.guardrail_runtime);
     let list = Arc::clone(&outputs.router_guardrails);
     let classes = Arc::clone(&outputs.guardrail_classes);
@@ -289,7 +289,7 @@ async fn shared_classes_keep_outputs() {
 
 #[tokio::test]
 async fn shared_tool_calls_keep_the_startup_store() {
-    let outputs = StartupOutputs::in_memory().unwrap();
+    let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     let store = Arc::clone(&outputs.tool_calls);
     let shared = from_outputs(outputs).await;
     assert!(Arc::ptr_eq(&store, &shared.tool_calls));
@@ -297,7 +297,7 @@ async fn shared_tool_calls_keep_the_startup_store() {
 
 #[tokio::test]
 async fn shared_vector_stores_keep_the_startup_registries() {
-    let outputs = StartupOutputs::in_memory().unwrap();
+    let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     let vector_stores = Arc::clone(&outputs.vector_stores);
     let shared = from_outputs(outputs).await;
     assert!(Arc::ptr_eq(&vector_stores, &shared.vector_stores));
@@ -307,7 +307,7 @@ async fn shared_vector_stores_keep_the_startup_registries() {
 
 #[tokio::test]
 async fn shared_tool_calls_offline_ports_read_the_startup_store() {
-    let outputs = StartupOutputs::in_memory().unwrap();
+    let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     let chat = chat_executor(
         &config_for("{}"),
         &BTreeMap::new(),
@@ -331,7 +331,7 @@ async fn shared_tool_calls_offline_ports_read_the_startup_store() {
 
 #[tokio::test]
 async fn shared_policies_live_updates() {
-    let outputs = StartupOutputs::in_memory().unwrap();
+    let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     let started = Arc::clone(&outputs.policies);
     let shared = from_outputs(outputs).await;
     assert!(Arc::ptr_eq(&started, &shared.policies));
@@ -355,8 +355,8 @@ async fn shared_policies_live_updates() {
 
 #[tokio::test]
 async fn shared_classes_offline_ports() {
-    let outputs = StartupOutputs::in_memory().unwrap();
-    assert!(outputs.environment.lock().await.is_empty());
+    let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
+    assert!(outputs.live_secrets.environment.lock().await.is_empty());
     let config = config_for("{}");
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(3)).unwrap();
     let logging = &outputs.proxy_logging;

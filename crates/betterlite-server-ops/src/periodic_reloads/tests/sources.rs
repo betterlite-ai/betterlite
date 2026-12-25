@@ -146,7 +146,7 @@ fn service() -> Arc<TestService> {
         }),
         clock: Arc::new(|| moment(1)),
         registrations: Arc::new(NoRuntimeRegistrations),
-        current: CatalogStore::default(),
+        current: Arc::default(),
     })
 }
 
@@ -200,5 +200,8 @@ fn catalog_service_follows_the_source_settings(
         local,
         url: URL.to_owned(),
     };
-    assert_eq!(catalog_service(&settings).source, expected);
+    let store = Arc::new(CatalogStore::default());
+    let service = catalog_service(&settings, Arc::clone(&store));
+    assert_eq!(service.source, expected);
+    assert!(Arc::ptr_eq(&service.current, &store));
 }

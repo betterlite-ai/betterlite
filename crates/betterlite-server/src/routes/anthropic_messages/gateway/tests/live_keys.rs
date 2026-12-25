@@ -35,8 +35,8 @@ fn gateway(answers: &[(&str, &str)], hosted: &[&str]) -> LiveGateway {
     let map: LiveMap = Arc::default();
     let config = load("");
     let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let catalog = Arc::clone(&executor.bundled_catalog);
-    let mut values = shared(catalog, executor.client.clone(), BTreeMap::new()).unwrap();
+    let model_cost = Arc::clone(&executor.model_cost);
+    let mut values = shared(model_cost, executor.client.clone(), BTreeMap::new()).unwrap();
     values.live_secrets = live_with_reader(
         Arc::clone(&recording),
         Some(hosted.iter().map(|name| (*name).to_owned()).collect()),

@@ -1,7 +1,6 @@
 use super::call::{GenericParams, RerankCall};
 use super::dispatch::{Headers, Params, RerankOperations, SendRequest};
 use betterlite_config::api::rerank_provider_plan::RerankSettings;
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_state::LoggingState;
@@ -11,6 +10,7 @@ use betterlite_models::resolution::{
 };
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_redact::secret::Redactor;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
 use stages::{credentials, log, map_options, prepare};
 mod stages;
@@ -36,7 +36,8 @@ pub struct RerankPlan<'plan, Identity, Operations> {
     pub identity: &'plan Identity,
     pub operations: &'plan Operations,
     pub settings: &'plan RerankSettings,
-    pub environment: &'plan dyn EnvironmentLookup,
+    // every get_secret and get_secret_str the dispatcher makes reads through this at the call
+    pub secrets: &'plan LiveSecrets,
     pub redactor: &'plan Redactor,
 }
 pub async fn rerank<Identity, Operations>(
@@ -57,7 +58,8 @@ where
         &call,
     )?;
     log(plan.redactor, logging, &prepared, &mapped)?;
-    let auth = credentials(plan.settings, plan.environment, &prepared, &mut mapped)
+    let auth = credentials(plan.settings, plan.secrets, &prepared, &mut mapped)
+        .await
         .map_err(|failure| raise(plan.redactor, *failure))?;
     let request = SendRequest {
         config: mapped.config,

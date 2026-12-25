@@ -153,7 +153,8 @@ async fn port_inputs_carry_the_server_catalog() {
     let config = config_over(BTreeMap::new());
     let (state, calls) = bare_state(&config, true);
     let inputs = port_inputs(&state, &calls.counter).unwrap();
-    assert!(Arc::ptr_eq(&inputs.catalog, &state.shared.bundled_catalog));
+    let snapshot = state.shared.model_cost.load();
+    assert!(Arc::ptr_eq(&inputs.catalog, &snapshot.catalog));
 }
 
 #[tokio::test]

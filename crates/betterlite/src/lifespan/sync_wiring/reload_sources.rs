@@ -1,16 +1,15 @@
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::types::Config;
 use betterlite_core::api::anthropic_beta_config::BetaConfigLoader;
-use betterlite_core::model_catalog_fetch::{FetchError, HttpFetch, TokioSleep};
+use betterlite_core::model_catalog_fetch::{HttpFetch, TokioSleep};
 use betterlite_db::gateway_request_tracking::SystemClock;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::fetch_policy::retry::JitterSource;
 use betterlite_models::reload::{CatalogService, FetchLimits};
 use betterlite_provider::anthropic_dispatch::gateway::runtime::beta_config;
 use betterlite_server_ops::periodic_reloads::sources::{
-    CatalogServiceSource, JitterFactory, ReloadSources, catalog_service,
+    CatalogServiceSource, JitterFactory, ReloadSources,
 };
 use rand::rngs::{StdRng, SysError, SysRng};
 use rand::{RngExt as _, SeedableRng as _};
@@ -21,8 +20,10 @@ const JITTER_STEPS: u32 = 1_000_000;
 #[derive(Clone, Copy)]
 pub struct ReloadSourceInputs<'inputs> {
     pub config: &'inputs Config,
-    pub environment: &'inputs BTreeMap<String, String>,
     pub client: &'inputs ProxiedClient,
+    // the service start seeded and the fetch it seeded through, so the periodic check swaps the store the requests read
+    pub cost_map: &'inputs Arc<CatalogService>,
+    pub fetch: &'inputs Arc<HttpFetch>,
 }
 
 pub struct ReloadBuild {
@@ -33,11 +34,6 @@ pub struct ReloadBuild {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReloadSourcesError {
-    #[error("the catalog fetch client could not be built: {source}")]
-    Fetch {
-        #[source]
-        source: FetchError,
-    },
     #[error("the catalog retry jitter could not be seeded: {source}")]
     Jitter {
         #[source]
@@ -84,15 +80,9 @@ impl JitterFactory for CatalogJitter {
 }
 
 pub fn reload_sources(inputs: ReloadSourceInputs<'_>) -> Result<ReloadBuild, ReloadSourcesError> {
-    let cost_map = catalog_service(&inputs.config.sections.catalog_source);
+    let cost_map = Arc::clone(inputs.cost_map);
     let beta_headers = Arc::new(beta_config(inputs.config, inputs.client));
-    let client = Arc::new(
-        HttpFetch::new(
-            inputs.config.litellm_settings.proxy_trust,
-            inputs.environment,
-        )
-        .map_err(|source| ReloadSourcesError::Fetch { source })?,
-    );
+    let client = Arc::clone(inputs.fetch);
     let sleeper = Arc::new(TokioSleep);
     let jitter = CatalogJitter::try_new()?;
     let cost_map_source = CatalogServiceSource {

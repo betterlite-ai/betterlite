@@ -33,7 +33,7 @@ fn server_state(config: &Config) -> Arc<ServerState> {
         .expect("the chat executor");
     let shared = Arc::new(
         shared(
-            Arc::clone(&executor.bundled_catalog),
+            Arc::clone(&executor.model_cost),
             executor.client.clone(),
             BTreeMap::new(),
         )

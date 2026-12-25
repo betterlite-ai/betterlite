@@ -81,7 +81,7 @@ struct ErrorFields {
 // the booted chat router over one config; the loaded Config drops here, not across the exchange's awaits
 pub(super) fn calls(config: &Config, executor: ChatExecutor) -> ChatCalls {
     let shared = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )

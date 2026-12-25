@@ -12,8 +12,11 @@ use axum::response::Response;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
 use indexmap::IndexMap;
 use serde_json::Number;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -815,4 +818,49 @@ async fn token_counter_runs_the_anthropic_fallback_for_a_registry_only_provider(
     assert_eq!(answer.tokenizer_type, "openai_tokenizer");
     assert!(answer.total_tokens > 0);
     assert!(!answer.error);
+}
+
+const SWAPPED_MODEL: &str = "betterlite-swapped-model";
+const SWAPPED_MAP: &str = r#"{"betterlite-swapped-model":{"litellm_provider":"openai","mode":"chat","max_tokens":77,"input_cost_per_token":0.5,"output_cost_per_token":1.5}}"#;
+
+// a reload's swap: the catalog and its raw map from the same bytes, with a model the bundled map lacks
+fn swap_cost_map(state: &ServerState) {
+    let bytes = SWAPPED_MAP.as_bytes();
+    let snapshot = CatalogSnapshot {
+        catalog: Arc::new(ModelCatalog::parse(bytes, UnknownFields::Warn).expect("the catalog")),
+        cost_map: Arc::new(ModelCostMap::parse(bytes).expect("the raw map")),
+        provenance: CatalogProvenance::default(),
+    };
+    state.executor.model_cost.store(Arc::new(snapshot));
+}
+
+#[tokio::test]
+async fn model_info_follows_a_swapped_cost_map() {
+    let state = state_for(&empty_config());
+    let before = model_info::lookup(&state, SWAPPED_MODEL, Some("openai")).await;
+    assert!(before.is_err());
+    swap_cost_map(&state);
+    let answer = model_info::lookup(&state, SWAPPED_MODEL, Some("openai"))
+        .await
+        .expect("the swapped map has the model");
+    assert_eq!(answer.custom_llm_provider, "openai");
+    let Json::Object(fields) = &answer.model_info else {
+        panic!("model_info is an object");
+    };
+    assert_eq!(
+        fields.get("max_tokens"),
+        Some(&Json::Number(Number::from(77_u8)))
+    );
+}
+
+#[tokio::test]
+async fn supported_params_follow_a_swapped_cost_map() {
+    let state = state_for(&empty_config());
+    let before = supported_params::lookup(&state, SWAPPED_MODEL);
+    assert!(before.is_err());
+    swap_cost_map(&state);
+    let params = supported_params::lookup(&state, SWAPPED_MODEL)
+        .expect("the swapped map resolves the model to openai")
+        .expect("an openai model supports OpenAI parameters");
+    assert!(params.iter().any(|name| name == "temperature"));
 }

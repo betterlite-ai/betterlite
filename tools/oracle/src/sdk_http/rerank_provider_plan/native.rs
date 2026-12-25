@@ -18,11 +18,14 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::DateTime;
 use operations::Operations;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
+use tokio::sync::Mutex as AsyncMutex;
 use tracing::subscriber::set_default;
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::registry;
@@ -59,7 +62,7 @@ pub(super) async fn execute(
     let identity = CatalogIdentity {
         context: &resolution,
     };
-    let plan = build_plan(&identity, &operations, &settings, &environment);
+    let plan = build_plan(&identity, &operations, &settings);
     let mut state = logging_state(&operations.redactor)?;
     let diagnostics = Diagnostics::default();
     let subscription = set_default(registry().with(diagnostics.clone()));
@@ -84,7 +87,10 @@ fn build_operations<'settings>(
     config: &'settings Config,
 ) -> Result<Operations<'settings>, SdkHttpError> {
     Ok(Operations {
-        environment,
+        secrets: LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(environment.clone())),
+        },
         config,
         source: direct(environment)?,
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(SdkHttpError::Redactor)?,
@@ -96,13 +102,12 @@ fn build_plan<'borrow, Identity>(
     identity: &'borrow Identity,
     operations: &'borrow Operations<'borrow>,
     settings: &'borrow RerankSettings,
-    environment: &'borrow BTreeMap<String, String>,
 ) -> RerankPlan<'borrow, Identity, Operations<'borrow>> {
     RerankPlan {
         identity,
         operations,
         settings,
-        environment,
+        secrets: &operations.secrets,
         redactor: &operations.redactor,
     }
 }

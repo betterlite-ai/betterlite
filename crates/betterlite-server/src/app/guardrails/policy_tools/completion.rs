@@ -105,7 +105,7 @@ impl RouterGuardCompletion {
                     handle: Arc::clone(&state.shared.router),
                     completion: router_completion(state).map_err(Arc::new),
                 },
-                tables: CatalogTables::new(Arc::clone(&state.shared.bundled_catalog)),
+                tables: CatalogTables::new(Arc::clone(&state.shared.model_cost.load().catalog)),
             },
             sdk: SdkJudge(sdk),
         }

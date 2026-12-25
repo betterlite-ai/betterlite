@@ -171,7 +171,7 @@ fn anthropic_host(state: &ServerState) -> Result<AnthropicMessagesHost, GatewayS
     Ok(AnthropicMessagesHost {
         client: state.executor.client.clone(),
         redactor: Redactor::clone(&state.redactor),
-        catalog: Arc::clone(&state.shared.bundled_catalog),
+        catalog: Arc::clone(&state.shared.model_cost.load().catalog),
         map,
         source,
         patterns,
