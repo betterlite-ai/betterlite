@@ -17,6 +17,7 @@ use crate::exporter_options::failure_counter::CallbackFailureCounter;
 use crate::exporter_options::redaction::ResponseStamp;
 use crate::fields::payload::StandardLoggingPayload;
 use crate::logging_failure::callbacks::FailureCallbacks;
+use crate::logging_failure::deployment::DeploymentFailureListener;
 use crate::logging_failure::handlers::async_failure_handler;
 use crate::logging_failure::handlers::failure_handler;
 use crate::logging_failure::handlers::{SyncFailureJob, run_sync_failure};
@@ -417,6 +418,7 @@ pub(crate) struct Harness {
     pub(crate) flush: RecordingFlush,
     pub(crate) counter: CountingFailureCounter,
     pub(crate) listeners: Vec<Arc<dyn RateLimitFailureListener>>,
+    pub(crate) deployment_listeners: Vec<Arc<dyn DeploymentFailureListener>>,
     pub(crate) privacy: Settings,
 }
 
@@ -439,6 +441,7 @@ impl Harness {
             flush: RecordingFlush::new(),
             counter: CountingFailureCounter::new(),
             listeners: Vec::new(),
+            deployment_listeners: Vec::new(),
             privacy: Settings::default(),
         }
     }
@@ -453,6 +456,7 @@ impl Harness {
             baseline: Some(&self.baseline),
             flush: Some(&self.flush),
             special_listeners: &self.listeners,
+            deployment_listeners: &self.deployment_listeners,
             counters: vec![counter],
             excluded_fields: &[],
             stamp: stamp(),

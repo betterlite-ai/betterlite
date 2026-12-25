@@ -115,41 +115,7 @@ impl<Memory: MemoryCacheOps> ConfigReloadRows<Memory> {
         let rows_view: &dyn RowsView = &bounded;
         operation(rows_view).await
     }
-}
 
-impl<Memory: MemoryCacheOps> ReloadConfigRows for ConfigReloadRows<Memory> {
-    type Error = BetaRowError;
-
-    async fn read_schedule(&self) -> Result<Option<ReloadSchedule>, BetaRowError> {
-        self.with_rows(|rows| rows.read_schedule()).await
-    }
-
-    async fn record_run(&self, ran_at: DateTime<Utc>) -> Result<(), BetaRowError> {
-        self.with_rows(|rows| rows.record_run(ran_at)).await
-    }
-
-    async fn read_beta_headers(&self) -> Result<Option<ConfigParamRow>, BetaRowError> {
-        self.with_rows(|rows| rows.read_beta_headers()).await
-    }
-
-    async fn write_beta_headers(&self, value: JsonData) -> Result<(), BetaRowError> {
-        self.with_rows(|rows| rows.write_beta_headers(value)).await
-    }
-
-    async fn evict_beta_headers(&self) -> Result<(), BetaRowError> {
-        self.with_rows(|rows| rows.evict_beta_headers()).await
-    }
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum BetaRowError {
-    #[error(transparent)]
-    Read(#[from] ConfigRowsError<Infallible>),
-    #[error("the beta-header reload request could not be cleared: {0}")]
-    Write(#[from] TableOpsError<Infallible>),
-}
-
-impl<Memory: MemoryCacheOps> ConfigReloadRows<Memory> {
     // the schedule helpers evict through the same cache view the timer's rows read
     async fn with_evictor<ResultValue, Operation>(
         &self,
@@ -184,6 +150,38 @@ impl<Memory: MemoryCacheOps> ConfigReloadRows<Memory> {
             .map_err(ConfigError::Table)?;
         Ok(())
     }
+}
+
+impl<Memory: MemoryCacheOps> ReloadConfigRows for ConfigReloadRows<Memory> {
+    type Error = BetaRowError;
+
+    async fn read_schedule(&self) -> Result<Option<ReloadSchedule>, BetaRowError> {
+        self.with_rows(|rows| rows.read_schedule()).await
+    }
+
+    async fn record_run(&self, ran_at: DateTime<Utc>) -> Result<(), BetaRowError> {
+        self.with_rows(|rows| rows.record_run(ran_at)).await
+    }
+
+    async fn read_beta_headers(&self) -> Result<Option<ConfigParamRow>, BetaRowError> {
+        self.with_rows(|rows| rows.read_beta_headers()).await
+    }
+
+    async fn write_beta_headers(&self, value: JsonData) -> Result<(), BetaRowError> {
+        self.with_rows(|rows| rows.write_beta_headers(value)).await
+    }
+
+    async fn evict_beta_headers(&self) -> Result<(), BetaRowError> {
+        self.with_rows(|rows| rows.evict_beta_headers()).await
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum BetaRowError {
+    #[error(transparent)]
+    Read(#[from] ConfigRowsError<Infallible>),
+    #[error("the beta-header reload request could not be cleared: {0}")]
+    Write(#[from] TableOpsError<Infallible>),
 }
 
 // the reload routes write the same LiteLLM_Config rows, through the same cache, as the timer's checks
