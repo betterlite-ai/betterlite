@@ -1,0 +1,63 @@
+# ImportMCPServers posts the pasted config as parseConnectorConfig returns it: the Claude Desktop {mcpServers: {name:
+# config}} mapping as is, or the Messages API {mcp_servers: [...]} array. The outer request succeeds while each entry
+# lands in imported, skipped or errors, and the page reads imported[].name/server_id/alias, skipped[].name/reason and
+# errors[].name/error. An imported Authorization header becomes a stored bearer token that the list never shows.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/mcp-servers/_components/importConnectorConfig.ts#L27-L70
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_connector_import.py#L82-L183
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L1888-L2008
+name: ui-mcp-catalog-import-config-results
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-mcp-catalog-import-config-results}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: support-agent, user_email: agent@example.com}]
+    keys: [{token: sk-support, user_id: support-agent, role: internal_user}]
+steps:
+  # the mapping form: one good entry, a second name that sanitizes to the same alias, an unsupported type and an
+  # entry with neither url nor command
+  - request:
+      method: POST
+      path: /v1/mcp/server/import
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        mcpServers:
+          github-tools: {type: http, url: "http://127.0.0.1:9/github", headers: {Authorization: Bearer github-secret, X-Org: acme}}
+          github tools: {type: http, url: "http://127.0.0.1:9/github-copy"}
+          chat-socket: {type: websocket, url: "ws://127.0.0.1:9/socket"}
+          empty-entry: {}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /imported/0/server_id, why: &id each peer generates its own server uuid4}]}
+  # the array form: an existing alias is skipped, an unnamed entry fails, an SSE entry with a token is imported
+  - request:
+      method: POST
+      path: /v1/mcp/server/import
+      headers: *admin
+      body:
+        mcp_servers:
+          - {name: github-tools, type: url, url: "http://127.0.0.1:9/github"}
+          - {type: url, url: "http://127.0.0.1:9/nameless"}
+          - {name: docs search, type: sse, url: "http://127.0.0.1:9/docs/sse", authorization_token: docs-secret, description: Docs search}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /imported/0/server_id, why: *id}]}
+  # the page's refetch: both imported rows, ordered by name, with both stored tokens redacted
+  - request: {method: GET, path: /v1/mcp/server, headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /0/server_id, why: *id}, {pointer: /0/created_at, why: &clock each peer stamps the row with its own database clock},
+      {pointer: /0/updated_at, why: *clock},
+      {pointer: /1/server_id, why: *id}, {pointer: /1/created_at, why: *clock}, {pointer: /1/updated_at, why: *clock}],
+      expected_difference: [
+        {pointer: /0/credentials, reference: null, rust: null, why: &redacted an imported token never leaves the proxy,
+          link: &redaction "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L639-L702"},
+        {pointer: /1/credentials, reference: null, rust: null, why: *redacted, link: *redaction}]}
+  # an internal user may not import
+  - request:
+      method: POST
+      path: /v1/mcp/server/import
+      headers: {authorization: Bearer sk-support, content-type: application/json}
+      body:
+        mcpServers:
+          team-wiki: {type: http, url: "http://127.0.0.1:9/wiki"}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

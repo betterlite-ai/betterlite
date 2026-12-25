@@ -1,0 +1,98 @@
+# The servers page polls GET /v1/mcp/server/health?include_reachability=true, first without server_ids and then on
+# refresh with the ids repeated, and reads server_id and status per result. The create form reads the curated catalog
+# from GET /v1/mcp/discover with no filter (categories[] and servers[]) and the OpenAPI picker reads apis[] from GET
+# /v1/mcp/openapi-registry. Both catalogs are admin-view reads, so an internal user gets the 403 envelope.
+# Both servers point at a closed local port, so every health check ends unhealthy on either peer.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L4707-L4782
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L1306-L1371
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L3185-L3270
+name: ui-mcp-catalog-health-and-discovery
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-mcp-catalog-health-and-discovery}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: support-agent, user_email: agent@example.com}]
+    keys: [{token: sk-support, user_id: support-agent, role: internal_user}]
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        server_name: billing_tools
+        alias: billing_tools
+        description: Invoice lookups
+        url: http://127.0.0.1:9/billing
+        transport: http
+        auth_type: none
+        mcp_info: {server_name: billing_tools, description: Invoice lookups, mcp_server_cost_info: null, tool_allowlist_enforced: false}
+        mcp_access_groups: []
+        allowed_tools: []
+        tool_name_to_display_name: {}
+        tool_name_to_description: {}
+        allow_all_keys: false
+        available_on_public_internet: true
+        delegate_auth_to_upstream: false
+        oauth_passthrough: false
+        dcr_bridge: false
+        static_headers: {}
+        env_vars: []
+    captures: [{name: billing-id, source: {body: {pointer: /server_id}}}]
+    compare: &created {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /server_id, why: &id each peer generates its own server uuid4},
+      {pointer: /created_at, why: &clock each peer stamps the row with its own database clock},
+      {pointer: /updated_at, why: *clock}]}
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: *admin
+      body:
+        server_name: refunds_tools
+        alias: refunds_tools
+        description: Refund approvals
+        url: http://127.0.0.1:9/refunds
+        transport: http
+        auth_type: none
+        mcp_info: {server_name: refunds_tools, description: Refund approvals, mcp_server_cost_info: null, tool_allowlist_enforced: false}
+        mcp_access_groups: []
+        allowed_tools: []
+        tool_name_to_display_name: {}
+        tool_name_to_description: {}
+        allow_all_keys: false
+        available_on_public_internet: true
+        delegate_auth_to_upstream: false
+        oauth_passthrough: false
+        dcr_bridge: false
+        static_headers: {}
+        env_vars: []
+    captures: [{name: refunds-id, source: {body: {pointer: /server_id}}}]
+    compare: *created
+  # the first poll checks every server the caller can see
+  - request: {method: GET, path: "/v1/mcp/server/health?include_reachability=true", headers: *admin, body: null}
+    compare: &health {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /0/server_id, why: *id}, {pointer: /1/server_id, why: *id}]}
+  # the refresh repeats server_ids, one per server
+  - request:
+      method: GET
+      path: "/v1/mcp/server/health?include_reachability=true&server_ids={{capture:billing-id:query}}&server_ids={{capture:refunds-id:query}}"
+      headers: *admin
+      body: null
+    compare: *health
+  # a refresh for one server returns only that server
+  - request:
+      method: GET
+      path: "/v1/mcp/server/health?include_reachability=true&server_ids={{capture:refunds-id:query}}"
+      headers: *admin
+      body: null
+    compare: *health
+  - request: {method: GET, path: /v1/mcp/discover, headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /v1/mcp/openapi-registry, headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /v1/mcp/discover, headers: &member {authorization: Bearer sk-support, content-type: application/json}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /v1/mcp/openapi-registry, headers: *member, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
