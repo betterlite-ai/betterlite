@@ -22,7 +22,7 @@ use serde_json::Number;
 
 use super::{
     ANSWER_JSON, assemble_with_targets, environment, json, json_request, model_of, object_fields,
-    response_body, state_from,
+    proxy_seam, response_body, state_from,
 };
 use crate::state::ServerState;
 
@@ -139,12 +139,12 @@ impl CallTarget for Compacting {
 }
 
 fn assembled(state: &Arc<ServerState>, target: &Arc<Compacting>) -> RouterCompletion {
-    let runtime = state.token_limits.as_ref().unwrap();
+    let seam = proxy_seam(state).unwrap();
     let async_stand_in = Arc::clone(target);
     let sync_stand_in = Arc::clone(target);
     let async_target: Arc<dyn CallTarget> = async_stand_in;
     let sync_target: Arc<dyn CallTarget> = sync_stand_in;
-    assemble_with_targets(state, runtime, async_target, sync_target)
+    assemble_with_targets(state, &seam, async_target, sync_target)
         .unwrap()
         .completion
 }

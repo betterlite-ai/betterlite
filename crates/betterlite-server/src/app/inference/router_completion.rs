@@ -9,6 +9,7 @@ mod tool_calls;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use betterlite_config::types::Config;
 use betterlite_router::router_compaction::armings::ArmingsError;
 use betterlite_router_ports::completion_ports::compaction::summary::RouterSummary;
 use betterlite_sdk::call_wrapper::target::CallTarget;
@@ -20,8 +21,11 @@ use self::chat_target::{ChatTarget, Leg};
 use self::settings::router_settings;
 use crate::app::inference::completion_target::{Client, SetupError};
 use crate::app::inference::router_calls::slot::chat_calls;
+use crate::proxy_router::handle::RouterHandle;
+use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
 use crate::routing::router_core::startup::StartupServicesError;
+use crate::routing::routing_budgets::Installed as RoutingBudgets;
 use crate::routing::routing_timeouts::RoutingTimeoutError;
 use crate::server::chat_setup::entry::RowInputs;
 use crate::server::error::ChatCallsError;
@@ -56,25 +60,48 @@ pub struct AssembledCompletion {
     pub summary: Arc<RouterSummary>,
 }
 
+// the values one router's assembly owns: the proxy's come from ServerState, a user_config router's from its own load
+pub(crate) struct RouterSeam<'seam> {
+    pub(crate) router: Arc<RouterHandle>,
+    pub(crate) config: &'seam Config,
+    // None only where the routing counter cache did not start, and then nothing cools
+    pub(crate) runtime: Option<&'seam RoutingRuntime>,
+    pub(crate) calls: Arc<ChatCalls>,
+    // the proxy's provider budget runtime; a per-request router keeps no spend between requests, so it has none
+    pub(crate) budgets: Option<Arc<RoutingBudgets>>,
+}
+
+// the proxy router's seam: the startup router, config.yaml, the routing Runtime and the process's one ChatCalls
+pub(crate) fn proxy_seam(state: &ServerState) -> Result<RouterSeam<'_>, RouterPortError> {
+    Ok(RouterSeam {
+        router: Arc::clone(&state.shared.router),
+        config: &state.config,
+        runtime: state.token_limits.as_ref(),
+        calls: chat_calls(state).map_err(|source| RouterPortError::Calls(Box::new(source)))?,
+        budgets: state.routing_budgets.get().cloned().flatten(),
+    })
+}
+
 pub fn router_completion(state: &Arc<ServerState>) -> Result<AssembledCompletion, RouterPortError> {
     let slot = &state.shared.router_completion;
     if let Some(kept) = slot.get() {
         return Ok(kept.clone());
     }
-    let built = build(state)?;
+    let built = assemble_completion(state, &proxy_seam(state)?)?;
     Ok(slot.get_or_init(|| built).clone())
 }
 
-// one ChatTarget type serves both legs, over the process's ChatCalls and the startup inputs a later row resolves with
-fn build(state: &Arc<ServerState>) -> Result<AssembledCompletion, RouterPortError> {
-    let runtime = routing_runtime(state)?;
-    let calls = chat_calls(state).map_err(|source| RouterPortError::Calls(Box::new(source)))?;
+// one ChatTarget type serves both legs, over the seam's ChatCalls and the config a later row resolves with
+pub(crate) fn assemble_completion(
+    state: &Arc<ServerState>,
+    seam: &RouterSeam<'_>,
+) -> Result<AssembledCompletion, RouterPortError> {
     let client = Arc::new(
-        Client::over_calls(state, calls)
+        Client::over_calls(state, Arc::clone(&seam.calls))
             .map_err(|source| RouterPortError::Target(Box::new(TargetSetupError(source))))?,
     );
     let rows = Arc::new(RowInputs::new(
-        &state.config,
+        seam.config,
         state.shared.environment.clone(),
         Arc::clone(&state.executor.bundled_catalog),
         Arc::clone(&state.azure_runtime.composition),
@@ -89,25 +116,18 @@ fn build(state: &Arc<ServerState>) -> Result<AssembledCompletion, RouterPortErro
         rows,
         leg: Leg::Blocking,
     });
-    assemble_with_targets(state, runtime, async_target, sync_target)
-}
-
-fn routing_runtime(state: &ServerState) -> Result<&RoutingRuntime, RouterPortError> {
-    state
-        .token_limits
-        .as_ref()
-        .ok_or(RouterPortError::MissingTokenLimits)
+    assemble_with_targets(state, seam, async_target, sync_target)
 }
 
 fn assemble_with_targets(
     state: &Arc<ServerState>,
-    runtime: &RoutingRuntime,
+    seam: &RouterSeam<'_>,
     async_target: Arc<dyn CallTarget>,
     sync_target: Arc<dyn CallTarget>,
 ) -> Result<AssembledCompletion, RouterPortError> {
-    let settings = Arc::new(router_settings(state)?);
+    let settings = Arc::new(router_settings(seam)?);
     let summary = Arc::new(RouterSummary::default());
-    let built_parts = parts(state, runtime, async_target, sync_target, &summary)?;
+    let built_parts = parts(state, seam, async_target, sync_target, &summary)?;
     let completion = RouterCompletion {
         parts: Arc::new(built_parts),
         settings,

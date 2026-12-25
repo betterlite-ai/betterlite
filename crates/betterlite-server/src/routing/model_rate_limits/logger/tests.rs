@@ -57,7 +57,8 @@ const PAYLOAD: &str = r#"{
 fn started() -> Arc<RouterServices> {
     let lookup: BTreeMap<String, String> = BTreeMap::new();
     let config = ConfigLoader { lookup }.load(SOURCE).unwrap();
-    Arc::new(startup_services(&state_for(&config)).unwrap())
+    let state = state_for(&config);
+    Arc::new(startup_services(&state, &state.config, state.token_limits.as_ref()).unwrap())
 }
 
 fn logger(services: &Arc<RouterServices>) -> ModelRateLimitLogger {

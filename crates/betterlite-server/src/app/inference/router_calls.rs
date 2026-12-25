@@ -28,7 +28,7 @@ use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::app::inference::google_sdk_call::executors::genai_executors;
 // The batch builders also need the settings and counters kept alongside the shared parts.
 use crate::app::inference::router_completion::{
-    AssembledCompletion, router_completion as completion_parts,
+    AssembledCompletion, RouterSeam, proxy_seam, router_completion as completion_parts,
 };
 use crate::state::ServerState;
 
@@ -54,22 +54,27 @@ pub fn router_calls(state: &Arc<ServerState>) -> Result<RouterCalls, RouterCalls
     if let Some(kept) = slot.get() {
         return Ok(kept.clone());
     }
-    let built = build(state)?;
+    let built = calls_over(state, &proxy_seam(state)?, completion_parts(state)?)?;
     Ok(slot.get_or_init(|| built).clone())
 }
 
-fn build(state: &Arc<ServerState>) -> Result<RouterCalls, RouterCallsError> {
+// one router's calls over its seam: the slot passes config.yaml's router and its shared completion, a user_config build its own
+pub(crate) fn calls_over(
+    state: &Arc<ServerState>,
+    seam: &RouterSeam<'_>,
+    assembled: AssembledCompletion,
+) -> Result<RouterCalls, RouterCallsError> {
     let genai =
         GoogleSdkCall::new(state, &state.shared.environment).map_err(RouterCallsError::Genai)?;
     let sdk_call = Arc::new(genai);
     let mut executors = genai_executors(&sdk_call);
     executors.extend(passthrough(state)?);
-    let assembled = completion_parts(state)?;
-    assemble(state, assembled, executors, sdk_call)
+    assemble(state, seam, assembled, executors, sdk_call)
 }
 
 fn assemble(
     state: &Arc<ServerState>,
+    seam: &RouterSeam<'_>,
     assembled: AssembledCompletion,
     executors: CallExecutors,
     genai: Arc<GoogleSdkCall>,
@@ -78,12 +83,12 @@ fn assemble(
         completion,
         summary,
     } = assembled;
-    let ports = call_ports(state, &completion)?;
+    let ports = call_ports(state, seam, &completion)?;
     // built once: RouterCalls hands the client out, and its two executors lead the call type list
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
     let mut listed = decisions_executors(&decisions);
     listed.extend(executors);
-    let batch = batch_calls(state, ports.generic.clone(), listed.clone())?;
+    let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
     let generic = Arc::new(
         RouterGeneric::new(ports.generic, listed.clone()).map_err(RouterCallsError::Executors)?,
     );

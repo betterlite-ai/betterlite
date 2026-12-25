@@ -9,8 +9,8 @@ use betterlite_sdk::router_batch_retrieve::{
 };
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 
-use super::completion_parts;
-use crate::app::inference::router_completion::RouterPortError;
+use super::{completion_parts, proxy_seam};
+use crate::app::inference::router_completion::{RouterPortError, RouterSeam};
 use crate::routing::router_core::startup::startup_services;
 use crate::state::ServerState;
 
@@ -25,7 +25,7 @@ pub fn batch_retrieve(
     executor: Arc<dyn GenericCallExecutor>,
 ) -> Result<RouterBatchRetrieve, RouterPortError> {
     let completion = completion_parts(state)?.completion;
-    let lists = batch_lists(state)?;
+    let lists = batch_lists(state, &proxy_seam(state)?)?;
     Ok(RouterBatchRetrieve::new(
         &completion.parts,
         lists.models,
@@ -34,16 +34,16 @@ pub fn batch_retrieve(
     ))
 }
 
-pub(super) fn batch_lists(state: &Arc<ServerState>) -> Result<BatchLists, RouterPortError> {
-    let runtime = state
-        .token_limits
-        .as_ref()
-        .ok_or(RouterPortError::MissingTokenLimits)?;
-    let handle = Arc::clone(&state.shared.router);
-    let services = startup_services(state)
+pub(super) fn batch_lists(
+    state: &ServerState,
+    seam: &RouterSeam<'_>,
+) -> Result<BatchLists, RouterPortError> {
+    let runtime = seam.runtime.ok_or(RouterPortError::MissingTokenLimits)?;
+    let handle = Arc::clone(&seam.router);
+    let services = startup_services(state, seam.config, seam.runtime)
         .map_err(|error| RouterPortError::Services(Box::new(error)))?
         .with_cooldowns(Arc::clone(&runtime.cooldowns), Arc::clone(&handle))
-        .with_health(Arc::clone(&runtime.health), &state.config);
+        .with_health(Arc::clone(&runtime.health), seam.config);
     let source: Arc<dyn RouterSource> = handle;
     let models = ModelListAdapter {
         source: Arc::clone(&source),

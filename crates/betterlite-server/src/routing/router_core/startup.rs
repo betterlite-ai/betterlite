@@ -3,6 +3,7 @@ use std::time::SystemTime;
 
 use async_trait::async_trait;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_config::types::Config;
 use betterlite_core::message_utilities::prompt_cache_checks::PromptCacheSettings;
 use betterlite_router::io_token_limits::{Outcome, settle};
 use betterlite_router::io_token_reservations::error::IoPreCallError;
@@ -27,6 +28,7 @@ use tokio_util::task::TaskTracker;
 
 use super::RouterServices;
 use super::rpm::windows::CacheWindows;
+use crate::routing::io_token_limits::Runtime as RoutingRuntime;
 use crate::routing::model_rate_limits::{ModelRateLimitInputs, ModelRateLimitStores};
 use crate::routing::prompt_affinity::facts::{self, CatalogFactsError};
 use crate::routing::prompt_affinity::{PromptAffinityError, PromptAffinityInputs};
@@ -45,43 +47,44 @@ pub enum StartupServicesError {
 }
 
 // Router.__init__ registers the optional pre-call checks the config names, over the server's shared cache and routing Runtime
-pub fn startup_services(state: &ServerState) -> Result<RouterServices, StartupServicesError> {
+pub fn startup_services(
+    state: &ServerState,
+    config: &Config,
+    runtime: Option<&RoutingRuntime>,
+) -> Result<RouterServices, StartupServicesError> {
     let client = Arc::new(state.shared.client.clone());
     let counter = Arc::new(runtime_counter(
-        &state.config,
+        config,
         &client,
         &state.shared.bundled_catalog,
     )?);
-    let inputs = prompt_affinity_inputs(state, Arc::clone(&counter))?;
-    let started = RouterServices::from_config(&state.config, inputs)?;
+    let inputs = prompt_affinity_inputs(state, config, Arc::clone(&counter))?;
+    let started = RouterServices::from_config(config, inputs)?;
     let services = started
-        .with_model_rate_limits(model_rate_limits_inputs(state, counter))
+        .with_model_rate_limits(model_rate_limits_inputs(state, runtime, counter))
         .with_usage_windows(Arc::new(CacheWindows {
             cache: Arc::clone(&state.shared.cache),
         }))
         .with_credentials(Arc::clone(&state.shared.credentials));
-    let Some(runtime) = &state.token_limits else {
+    let Some(routing) = runtime else {
         return Ok(services);
     };
     Ok(
         services.with_rpm_counters(Arc::<RouterCounters<RoutingStateStore>>::clone(
-            &runtime.counters,
+            &routing.counters,
         )),
     )
 }
 
 fn prompt_affinity_inputs(
     state: &ServerState,
+    config: &Config,
     counter: Arc<Counter>,
 ) -> Result<PromptAffinityInputs<LocalMemoryOps>, StartupServicesError> {
     let settings = PromptCacheSettings {
-        minimum_token_override: state
-            .config
-            .sections
-            .gemini_cache_create
-            .minimum_token_override,
+        minimum_token_override: config.sections.gemini_cache_create.minimum_token_override,
     };
-    let policy = facts::cache_policy(&state.config, &state.shared.environment);
+    let policy = facts::cache_policy(config, &state.shared.environment);
     let catalog = Arc::clone(&state.shared.bundled_catalog);
     Ok(PromptAffinityInputs {
         cache: Arc::clone(&state.shared.cache),
@@ -96,7 +99,7 @@ fn prompt_affinity_inputs(
         defaults: InjectionDefaults {
             global_enabled: policy.global_enabled,
             ttl: policy.ttl.map(String::from),
-            alias_map: state.config.sections.pre_call.model_alias_map.clone(),
+            alias_map: config.sections.pre_call.model_alias_map.clone(),
         },
     })
 }
@@ -104,9 +107,10 @@ fn prompt_affinity_inputs(
 // what ModelRateLimitingCheck is built from; a server without a routing runtime has no stores to count in
 fn model_rate_limits_inputs(
     state: &ServerState,
+    routing: Option<&RoutingRuntime>,
     counter: Arc<Counter>,
 ) -> Option<ModelRateLimitInputs> {
-    let runtime = state.token_limits.as_ref()?;
+    let runtime = routing?;
     let pool = Arc::clone(&runtime.pool);
     let io = Arc::clone(&runtime.io);
     let reservations = IoTokenReservations {

@@ -19,8 +19,8 @@ use crate::app::inference::completion_target::Client;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::router_calls::slot::chat_calls;
 use crate::app::inference::router_completion::inputs::Inputs;
-use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::state_from;
+use crate::app::inference::router_completion::{proxy_seam, router_completion};
 use crate::server::chat_setup::entry::RowInputs;
 use crate::state::ServerState;
 
@@ -179,7 +179,7 @@ async fn acompletion_through_the_assembled_router_reaches_the_mock() {
 #[tokio::test]
 async fn the_metadata_step_counts_with_the_slot_chat_calls_counter() {
     let state = installed(SocketAddr::from(([127, 0, 0, 1], 1)));
-    let inputs = Inputs::load(&state).unwrap();
+    let inputs = Inputs::load(&state, &proxy_seam(&state).unwrap()).unwrap();
     let calls = chat_calls(&state).unwrap();
     assert!(Arc::ptr_eq(&inputs.counter, &calls.counter));
 }

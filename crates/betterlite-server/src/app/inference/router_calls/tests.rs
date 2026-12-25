@@ -47,7 +47,7 @@ use super::error::RouterCallsError;
 use super::ports::deployments_config;
 use super::slot::chat_calls;
 use super::stream_facts::StreamFacts;
-use super::{CallExecutors, RouterCalls, assemble, completion_parts, router_calls};
+use super::{CallExecutors, RouterCalls, assemble, completion_parts, proxy_seam, router_calls};
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
@@ -264,6 +264,7 @@ async fn embed_with(script: Script, failure: Option<ErrorClass>) -> EmbedRun {
     let registered: Arc<dyn GenericCallExecutor> = shared_executor;
     let calls = assemble(
         &state,
+        &proxy_seam(&state).unwrap(),
         completion_parts(&state).unwrap(),
         vec![(String::from("aembedding"), registered)],
         Arc::new(GoogleSdkCall::new(&state, &state.shared.environment).unwrap()),
@@ -383,6 +384,7 @@ async fn duplicate_call_type_fails_the_assembly(#[case] names: &[&str], #[case] 
         .collect();
     let Err(RouterCallsError::Executors(DuplicateCallType(name))) = assemble(
         &state,
+        &proxy_seam(&state).unwrap(),
         completion_parts(&state).unwrap(),
         executors,
         Arc::new(GoogleSdkCall::new(&state, &state.shared.environment).unwrap()),
@@ -651,7 +653,7 @@ async fn router_error_is_an_embedding_failure() {
 #[case::pass_through("general_settings:\n  pass_through_request_timeout: 45.5\n", [Some(6000.0_f64), None, None, None, None, Some(45.5_f64)])]
 fn deployments_config_follows_router_init(#[case] extra: &str, #[case] expected: [Option<f64>; 6]) {
     let state = state_from(&format!("{DEPLOYMENT_ONLY}{extra}"));
-    let config = deployments_config(&state);
+    let config = deployments_config(&state.config);
     let read: Vec<Option<u64>> = [
         config.timeout,
         config.explicit_timeout,

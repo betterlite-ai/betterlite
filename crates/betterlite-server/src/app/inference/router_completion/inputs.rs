@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use betterlite_config::sections::fallback_plans::chains::FallbackChainEntry;
+use betterlite_config::types::Config;
 use betterlite_router::cooldown_decisions::failure::Seconds;
 use betterlite_router::cooldown_policy::direct::SetCooldown;
 use betterlite_router::deployment_clients::clients::{CachedClients, ClientClock};
@@ -24,10 +25,9 @@ use betterlite_router_ports::proxy_router::pre_call_inputs::{
 use betterlite_router_ports::router_source::RouterSource;
 use betterlite_tokenizer::count::Counter;
 
-use super::RouterPortError;
 use super::settings::chains_json;
 use super::tool_calls::CallerToolCalls;
-use crate::app::inference::router_calls::slot::chat_calls;
+use super::{RouterPortError, RouterSeam};
 use crate::routing::fallback_attempts::{FallbackAccess, FallbackBudget};
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
 use crate::routing::retry_policy;
@@ -54,21 +54,22 @@ pub(super) struct Inputs {
     pub(super) enable_pre_call_checks: bool,
 }
 
-fn resolve_timeouts(state: &ServerState) -> Result<RouterTimeouts, RouterPortError> {
-    let resolved = timeouts::resolve(&state.config.sections.routing_timeouts)
+fn resolve_timeouts(config: &Config) -> Result<RouterTimeouts, RouterPortError> {
+    let resolved = timeouts::resolve(&config.sections.routing_timeouts)
         .map_err(|source| RouterPortError::Timeouts(Box::new(source)))?;
     Ok(resolved.router)
 }
 
 impl Inputs {
-    pub(super) fn load(state: &Arc<ServerState>) -> Result<Self, RouterPortError> {
-        let router_handle = Arc::clone(&state.shared.router);
+    pub(super) fn load(
+        state: &ServerState,
+        seam: &RouterSeam<'_>,
+    ) -> Result<Self, RouterPortError> {
+        let router_handle = Arc::clone(&seam.router);
         let router_source: Arc<dyn RouterSource> = router_handle;
         // the chat routes' one tokenizer, so the router, its cost step and the v3 limiter count alike
-        let calls = chat_calls(state).map_err(|source| RouterPortError::Calls(Box::new(source)))?;
-        let counter = Arc::clone(&calls.counter);
-        let services = Arc::new(started_services(state)?);
-        let scheduler = services.scheduler();
+        let counter = Arc::clone(&seam.calls.counter);
+        let services = Arc::new(started_services(state, seam)?);
         let route_services: Arc<dyn RouteServices> = Arc::<RouterServices>::clone(&services);
         let limits: Arc<dyn TokenLimits + Send + Sync> = Arc::new(RouterTokenLimits {
             source: Arc::clone(&router_source),
@@ -80,17 +81,17 @@ impl Inputs {
             store: Arc::clone(&state.shared.tool_calls),
             master_key: state.config.general_settings.master_key.is_some(),
         });
-        let timeouts = resolve_timeouts(state)?;
-        let armings = Armings::from_config(&state.config)
+        let timeouts = resolve_timeouts(seam.config)?;
+        let armings = Armings::from_config(seam.config)
             .map_err(|source| RouterPortError::Armings(Box::new(source)))?;
-        let sections = &state.config.sections;
+        let sections = &seam.config.sections;
         Ok(Self {
             armings: Arc::new(armings),
             turn_off_message_logging: sections.logging_privacy.turn_off_message_logging,
             enable_pre_call_checks: sections.static_eligibility.enable_pre_call_checks,
             services: route_services,
+            scheduler: services.scheduler(),
             router_services: services,
-            scheduler,
             limits,
             params,
             tokens: Arc::new(RouterTokenCounter {
@@ -122,26 +123,22 @@ impl Inputs {
 
     pub(super) fn routing_config(
         &self,
-        state: &ServerState,
+        config: &Config,
         runtime: &RoutingRuntime,
     ) -> Result<RoutingConfig, RouterPortError> {
-        let plans = &state.config.sections.fallback_plans;
+        let plans = &config.sections.fallback_plans;
         let cooldown_policy = Arc::clone(&runtime.cooldowns);
         let cooldown: Arc<dyn SetCooldown> = cooldown_policy;
         Ok(RoutingConfig {
             services: Arc::clone(&self.services),
             limits: Arc::clone(&self.limits),
             params: Arc::clone(&self.params),
-            strategy: strategy_from_config(state.config.router_settings.routing_strategy),
-            enable_pre_call_checks: state
-                .config
-                .sections
-                .static_eligibility
-                .enable_pre_call_checks,
-            drop_params: state.config.sections.drop_params.policy.global_drop_params,
+            strategy: strategy_from_config(config.router_settings.routing_strategy),
+            enable_pre_call_checks: config.sections.static_eligibility.enable_pre_call_checks,
+            drop_params: config.sections.drop_params.policy.global_drop_params,
             checks: Vec::new(),
             cooldown,
-            cooldown_time: Seconds(state.config.sections.cooldown_decisions.cooldown_time),
+            cooldown_time: Seconds(config.sections.cooldown_decisions.cooldown_time),
             content_policy_fallbacks: chains_json(&plans.content_policy_fallbacks)?,
             fallback_groups: fallback_groups(&plans.fallbacks),
             tool_calls: Arc::clone(&self.tool_calls),
@@ -150,9 +147,13 @@ impl Inputs {
     }
 
     #[must_use]
-    pub(super) fn fallbacks_config(&self, state: &Arc<ServerState>) -> FallbacksConfig {
-        let retries = retry_policy::resolve(&state.config.sections.retry_policy);
-        let plans = &state.config.sections.fallback_plans;
+    pub(super) fn fallbacks_config(
+        &self,
+        state: &Arc<ServerState>,
+        config: &Config,
+    ) -> FallbacksConfig {
+        let retries = retry_policy::resolve(&config.sections.retry_policy);
+        let plans = &config.sections.fallback_plans;
         let access: Option<Arc<dyn FallbackAccessCheck>> = Some(Arc::new(FallbackAccess {
             state: Arc::downgrade(state),
         }));
@@ -172,8 +173,8 @@ impl Inputs {
     }
 
     #[must_use]
-    pub(super) fn clients_config(state: &ServerState) -> ClientsConfig {
-        let settings = &state.config.sections.deployment_clients;
+    pub(super) fn clients_config(config: &Config) -> ClientsConfig {
+        let settings = &config.sections.deployment_clients;
         let clock: ClientClock = Arc::new(SystemTime::now);
         ClientsConfig {
             clients: Arc::new(CachedClients::new(
@@ -194,22 +195,19 @@ impl Inputs {
 }
 
 // Router.__init__ hands the cooldown service to the route's cooldown stage, and with no routing Runtime nothing cools
-fn started_services(state: &ServerState) -> Result<RouterServices, RouterPortError> {
-    let started = startup_services(state)
+fn started_services(
+    state: &ServerState,
+    seam: &RouterSeam<'_>,
+) -> Result<RouterServices, RouterPortError> {
+    let started = startup_services(state, seam.config, seam.runtime)
         .map_err(|source| RouterPortError::Services(Box::new(source)))?
-        .with_routing_budgets(
-            state.routing_budgets.get().cloned().flatten(),
-            &state.config,
-        );
-    let Some(runtime) = &state.token_limits else {
+        .with_routing_budgets(seam.budgets.as_ref().map(Arc::clone), seam.config);
+    let Some(runtime) = seam.runtime else {
         return Ok(started);
     };
     Ok(started
-        .with_cooldowns(
-            Arc::clone(&runtime.cooldowns),
-            Arc::clone(&state.shared.router),
-        )
-        .with_health(Arc::clone(&runtime.health), &state.config))
+        .with_cooldowns(Arc::clone(&runtime.cooldowns), Arc::clone(&seam.router))
+        .with_health(Arc::clone(&runtime.health), seam.config))
 }
 
 fn fallback_groups(entries: &[FallbackChainEntry]) -> Vec<String> {
