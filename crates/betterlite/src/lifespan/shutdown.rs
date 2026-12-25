@@ -103,7 +103,7 @@ impl Runner<'_> {
         self.started.tasks.wait().await;
     }
 
-    async fn finish_steps(&mut self, database: bool) -> Result<(), LifespanError> {
+    async fn finish_steps(&self, database: bool) -> Result<(), LifespanError> {
         let steps = self.inputs.steps;
         step!(DrainSpendProducer => steps.drain_spend_producer(self.started.spend_producer.get()));
         if database {

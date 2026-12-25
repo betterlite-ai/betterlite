@@ -235,12 +235,11 @@ async fn in_flight_job_takes_the_scheduler_lock() {
     });
     let mut spec = immediate_spec("locking_job", run);
     spec.trigger = Box::new(IntervalTrigger { seconds: 3600 });
-    {
-        let mut scheduler_guard = locked.lock().await;
-        scheduler_guard.add_job(spec).unwrap();
-        scheduler_guard.start();
-        assert!(wait_for_in_flight(&mut scheduler_guard, 1).await >= 1)
-    };
+    let mut scheduler_guard = locked.lock().await;
+    scheduler_guard.add_job(spec).unwrap();
+    scheduler_guard.start();
+    assert!(wait_for_in_flight(&mut scheduler_guard, 1).await >= 1);
+    drop(scheduler_guard);
     let (logs, _guard) = capture_logs();
     stop_in_flight_jobs(&locked, Duration::from_secs(5), Duration::from_secs(1)).await;
     assert_eq!(finished.load(Ordering::SeqCst), 1);
