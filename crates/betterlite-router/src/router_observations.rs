@@ -1,11 +1,12 @@
 pub mod counter;
 pub mod failure;
 pub mod keys;
+pub mod logged;
 pub mod success;
 pub mod track;
 pub mod usage;
 
-mod tests;
+pub(crate) mod tests;
 
 use self::counter::CounterSink;
 

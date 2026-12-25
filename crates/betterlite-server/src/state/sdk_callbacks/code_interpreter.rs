@@ -1,4 +1,3 @@
-use std::fmt::Display;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -115,15 +114,15 @@ impl DeploymentHook for CodeInterpreterCallback {
         });
         let mut kwargs = serde_json::to_value(&*request)
             .and_then(serde_json::from_value)
-            .map_err(|error| hook_error(&error))?;
+            .map_err(|error| hook_error(error.to_string()))?;
         let logger = self.logger.lock().await;
         let rewritten = pre_call_deployment_hook(&*logger, &mut kwargs, intercepted)
-            .map_err(|error| hook_error(&error))?;
+            .map_err(|error| hook_error(error.to_string()))?;
         drop(logger);
         // a root request loses the interception markers even when the hook leaves the call alone
         let modified: RequestMap = serde_json::to_value(kwargs)
             .and_then(serde_json::from_value)
-            .map_err(|error| hook_error(&error))?;
+            .map_err(|error| hook_error(error.to_string()))?;
         if rewritten {
             return Ok(Some(modified));
         }
@@ -152,11 +151,11 @@ impl AgenticCallback for CodeInterpreterCallback {
         &self,
         call: &AgenticCall<'_>,
     ) -> Result<AgenticGate, AgenticHookError> {
-        let response =
-            serde_json::from_str(call.response.get()).map_err(|error| agentic_error(&error))?;
+        let response = serde_json::from_str(call.response.get())
+            .map_err(|error| agentic_error(error.to_string()))?;
         let kwargs = serde_json::to_value(call.kwargs)
             .and_then(serde_json::from_value)
-            .map_err(|error| agentic_error(&error))?;
+            .map_err(|error| agentic_error(error.to_string()))?;
         let request = GateRequest {
             response: &response,
             custom_llm_provider: call.custom_llm_provider,
@@ -168,7 +167,8 @@ impl AgenticCallback for CodeInterpreterCallback {
         let Some(CodeExecutionToolCalls { tool_calls }) = detected else {
             return Ok(AgenticGate::default());
         };
-        let encoded = to_raw_value(&tool_calls).map_err(|error| agentic_error(&error))?;
+        let encoded =
+            to_raw_value(&tool_calls).map_err(|error| agentic_error(error.to_string()))?;
         let mut tools = JsonMap::new();
         tools.insert(TOOL_CALLS_KEY.to_owned(), encoded);
         Ok(AgenticGate { run: true, tools })
@@ -183,16 +183,16 @@ impl AgenticCallback for CodeInterpreterCallback {
             .get(TOOL_CALLS_KEY)
             .map(|raw| serde_json::from_str(raw.get()))
             .transpose()
-            .map_err(|error| agentic_error(&error))?
+            .map_err(|error| agentic_error(error.to_string()))?
             .unwrap_or_default();
-        let messages =
-            serde_json::to_value(call.messages).map_err(|error| agentic_error(&error))?;
+        let messages = serde_json::to_value(call.messages)
+            .map_err(|error| agentic_error(error.to_string()))?;
         let optional_params = serde_json::to_value(call.optional_params)
             .and_then(serde_json::from_value)
-            .map_err(|error| agentic_error(&error))?;
+            .map_err(|error| agentic_error(error.to_string()))?;
         let kwargs = serde_json::to_value(call.kwargs)
             .and_then(serde_json::from_value)
-            .map_err(|error| agentic_error(&error))?;
+            .map_err(|error| agentic_error(error.to_string()))?;
         let request = PlanRequest {
             model: call.model,
             messages: &messages,
@@ -209,7 +209,7 @@ impl AgenticCallback for CodeInterpreterCallback {
             &request,
         )
         .await
-        .map_err(|error| agentic_error(&error))
+        .map_err(|error| agentic_error(error.to_string()))
     }
 
     async fn post_agentic_loop_response(
@@ -219,12 +219,13 @@ impl AgenticCallback for CodeInterpreterCallback {
         _kwargs: &JsonMap,
     ) -> Result<Box<RawValue>, AgenticHookError> {
         let metadata = plan_metadata(plan)?;
-        let parsed = serde_json::from_str(response.get()).map_err(|error| agentic_error(&error))?;
+        let parsed = serde_json::from_str(response.get())
+            .map_err(|error| agentic_error(error.to_string()))?;
         let mut logger = self.logger.lock().await;
         let (provider, cache) = self.sandbox(&mut logger);
         let merged = provider.post_response_hook(cache, &metadata, parsed).await;
         drop(logger);
-        to_raw_value(&merged).map_err(|error| agentic_error(&error))
+        to_raw_value(&merged).map_err(|error| agentic_error(error.to_string()))
     }
 
     async fn agentic_loop_cleanup(
@@ -243,25 +244,19 @@ impl AgenticCallback for CodeInterpreterCallback {
 fn plan_metadata(plan: &AgenticLoopPlan) -> Result<PlanMetadata, AgenticHookError> {
     serde_json::to_value(&plan.metadata)
         .and_then(serde_json::from_value)
-        .map_err(|error| agentic_error(&error))
+        .map_err(|error| agentic_error(error.to_string()))
 }
 
-fn hook_error<Failure>(error: &Failure) -> HookError
-where
-    Failure: Display,
-{
+fn hook_error(message: String) -> HookError {
     HookError::Failed {
         hook: CALLBACK_NAME.to_owned(),
-        message: error.to_string(),
+        message,
     }
 }
 
-fn agentic_error<Failure>(error: &Failure) -> AgenticHookError
-where
-    Failure: Display,
-{
+fn agentic_error(message: String) -> AgenticHookError {
     AgenticHookError::Failed {
         callback: CALLBACK_NAME.to_owned(),
-        message: error.to_string(),
+        message,
     }
 }

@@ -38,10 +38,10 @@ pub(super) fn reader_store(
     serving: &NativePools,
     writer: &Arc<PostgresStore>,
 ) -> Arc<PostgresStore> {
-    match &serving.reader {
-        Some(replica) => Arc::new(replica.pool.store()),
-        None => Arc::clone(writer),
-    }
+    serving.reader.as_ref().map_or_else(
+        || Arc::clone(writer),
+        |replica| Arc::new(replica.pool.store()),
+    )
 }
 
 pub(super) struct LifecycleReader {
