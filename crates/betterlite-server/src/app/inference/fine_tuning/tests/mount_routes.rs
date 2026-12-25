@@ -1,8 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -21,6 +20,7 @@ use tower::ServiceExt as _;
 use super::{JOB, JSON_HEADERS, NOT_FOUND, PAGE};
 use crate::auth::route_match::admit;
 use crate::failure_hook::hook::FailureHookInput;
+use crate::failure_hook::proxy_only::is_proxy_only_error;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
 use crate::proxy_logging::ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall};
@@ -84,10 +84,10 @@ fn text<'body>(body: &'body JsonMap, key: &str) -> Option<&'body str> {
     body.get(key).and_then(JsonValue::as_str)
 }
 
-// a hooks service whose success hook answers one fixed body and whose failure hook counts its calls
+// a hooks service whose success hook answers one fixed body and whose failure hook keeps the error and route of each call
 struct FixedHooks {
     answer: JsonValue,
-    failures: AtomicUsize,
+    failures: Mutex<Vec<(ProxyHookError, Option<String>)>>,
 }
 
 impl ProxyHooks for FixedHooks {
@@ -115,9 +115,10 @@ impl ProxyHooks for FixedHooks {
 
     fn post_call_failure_hook<'call>(
         &'call self,
-        _input: FailureHookInput<'call>,
+        input: FailureHookInput<'call>,
     ) -> BoxFuture<'call, Option<HttpException>> {
-        self.failures.fetch_add(1, Ordering::SeqCst);
+        let seen = (input.error.clone(), input.key.request_route);
+        self.failures.lock().unwrap().push(seen);
         Box::pin(async { None })
     }
 
@@ -262,7 +263,7 @@ async fn mount_success_hook_replaces_the_job_only_with_a_job(
     let state = server(&upstream.address.to_string());
     let hooks = FixedHooks {
         answer: serde_json::from_str(answer).unwrap(),
-        failures: AtomicUsize::new(0),
+        failures: Mutex::new(Vec::new()),
     };
     install_hooks_service(&state.shared.proxy_logging, Arc::new(hooks));
     let created =
@@ -277,12 +278,36 @@ async fn mount_failure_hook_sees_a_provider_failure() {
     let state = server(&upstream.address.to_string());
     let hooks = Arc::new(FixedHooks {
         answer: JsonValue::Null,
-        failures: AtomicUsize::new(0),
+        failures: Mutex::new(Vec::new()),
     });
     let installed: Arc<FixedHooks> = Arc::clone(&hooks);
     install_hooks_service(&state.shared.proxy_logging, installed);
     let response = send(&gateway(&state), MASTER, Method::GET, RETRIEVE, None).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    assert_eq!(hooks.failures.load(Ordering::SeqCst), 1);
+    assert_eq!(hooks.failures.lock().unwrap().len(), 1);
     upstream.finish().unwrap();
+}
+
+// an HTTPException on an llm api route reaches the proxy-only failure logging, since the hook gets the key's request_route
+#[tokio::test]
+async fn mount_http_failure_reaches_the_proxy_only_failure_logging() {
+    let state = server(UNUSED);
+    let hooks = Arc::new(FixedHooks {
+        answer: JsonValue::Null,
+        failures: Mutex::new(Vec::new()),
+    });
+    let installed: Arc<FixedHooks> = Arc::clone(&hooks);
+    install_hooks_service(&state.shared.proxy_logging, installed);
+    let response = send(&gateway(&state), MASTER, Method::GET, JOBS, None).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let seen = hooks.failures.lock().unwrap().clone();
+    let [(error, request_route)] = seen.as_slice() else {
+        panic!("the failure hook saw {} calls", seen.len());
+    };
+    assert!(
+        matches!(error, ProxyHookError::Http { status: 400, .. }),
+        "{error:?}"
+    );
+    assert_eq!(request_route.as_deref(), Some(JOBS));
+    assert!(is_proxy_only_error(error, None, request_route.as_deref()));
 }

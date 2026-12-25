@@ -3,6 +3,7 @@ mod cancel;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_auth::auth_key_validation::request_identity::request_identity;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_openai::fine_tuning::job::FineTuneJob;
@@ -41,12 +42,14 @@ impl RouteHooks {
             CaughtException::Failure(facts) => ProxyHookError::Other(facts.message.to_owned()),
         };
         let mut request_data = data.clone();
+        // user_api_key_dict.request_route: an HTTPException or ProxyException reaches the proxy-only failure logging only on an llm api route
+        let request_route = request_identity(&mut auth.clone()).route.take();
         let call = FailureCall {
             request_data: &mut request_data,
             error: &error,
             auth,
             key: FailureKey {
-                request_route: None,
+                request_route,
                 team_id: team_id(auth).map(str::to_owned),
                 logged_key_metadata: JsonMap::new(),
             },
