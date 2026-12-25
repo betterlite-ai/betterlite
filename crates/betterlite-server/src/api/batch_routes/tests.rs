@@ -26,6 +26,12 @@ use crate::api::batch_read_routes::{PROVIDER_BATCHES_PATH, V1_BATCHES_PATH};
 use crate::app::inference::router_calls::batch_cancel::batch_cancel;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth_context::testing::{caller_through_key_stage, master_caller};
+use crate::failure_hook::ports::RequestStatus;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::proxy_logging::state::callbacks::{
+    install_hooks_service, install_request_status_writer,
+};
+use crate::proxy_logging::testing::{RecordingProxyHooks, RecordingStatusWriter};
 use crate::routes;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
@@ -91,6 +97,16 @@ async fn post_as(
     let headers = response.headers().clone();
     let (status, body) = answer_of(response).await;
     (status, headers, body)
+}
+
+// recorders in place of the server's hooks service and request status writer, so a test reads which ran
+fn recorded(server: &ServerState) -> (Arc<RecordingProxyHooks>, Arc<RecordingStatusWriter>) {
+    let logging = &server.shared.proxy_logging;
+    let hooks = Arc::new(RecordingProxyHooks::default());
+    install_hooks_service(logging, Arc::<RecordingProxyHooks>::clone(&hooks));
+    let statuses = Arc::new(RecordingStatusWriter::default());
+    install_request_status_writer(logging, Arc::<RecordingStatusWriter>::clone(&statuses));
+    (hooks, statuses)
 }
 
 #[rstest]
@@ -180,6 +196,21 @@ async fn cancellation_without_a_key_is_not_found() {
         error_text(&answer, "message"),
         "No batch found with id 'batch_a'."
     );
+}
+
+// a requested provider skips the unservable-fallback 404 and fails on its own missing key, before any request
+#[tokio::test]
+async fn cancellation_provider_precedence_explicit_provider_skips_the_404() {
+    let (api_base, seen, _tasks) = upstream(StatusCode::OK, CANCELLING).await;
+    let keyless = format!("litellm_settings:\n  api_base: {api_base}\n");
+    let server = state_for(&config(&keyless));
+    let path = "/v1/batches/batch_a/cancel?custom_llm_provider=openai";
+    let (status, _headers, answer) = post_to(server, path, Some(MASTER), None).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{answer}");
+    assert_eq!(error_text(&answer, "type"), "internal_server_error");
+    let message = error_text(&answer, "message");
+    assert!(message.contains("OPENAI_API_KEY"), "{answer}");
+    assert!(seen_lines(&seen).is_empty());
 }
 
 #[tokio::test]
@@ -363,6 +394,54 @@ async fn cancellation_effect_order_headers() {
         "https://mock.test/v1"
     );
     assert!(answer.get("_hidden_params").is_none(), "{answer}");
+}
+
+// the success hook's answer is the body even when it is null, and the success status follows it under the call id the headers carry
+#[rstest]
+#[case::replaced(JsonValue::String(String::from("hooked")))]
+#[case::null(JsonValue::Null)]
+#[tokio::test]
+async fn cancellation_effect_order_hook_answer_is_the_body(#[case] hooked: JsonValue) {
+    let (api_base, seen, _tasks) = upstream(StatusCode::OK, CANCELLING).await;
+    let server = state_for(&config(&openai_fallback(&api_base)));
+    let (hooks, statuses) = recorded(&server);
+    hooks.set_success(Ok(hooked.clone()));
+    let (status, headers, answer) =
+        post_to(server, "/v1/batches/batch_a/cancel", Some(MASTER), None).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer, hooked);
+    assert_eq!(hooks.calls().successes, 1);
+    let call_id = header_text(&headers, "x-litellm-call-id").to_owned();
+    assert!(!call_id.is_empty());
+    assert_eq!(statuses.statuses(), vec![(call_id, RequestStatus::Success)]);
+    assert_eq!(
+        seen_lines(&seen),
+        vec![format!("{UPSTREAM_CANCEL} Bearer sk-env")]
+    );
+}
+
+// a failing success hook leaves the provider's cancel in effect: no success status, the failure hook, a 500 and no second call
+#[tokio::test]
+async fn cancellation_effect_order_hook_failure_after_the_cancel() {
+    let (api_base, seen, _tasks) = upstream(StatusCode::OK, CANCELLING).await;
+    let server = state_for(&config(&openai_fallback(&api_base)));
+    let (hooks, statuses) = recorded(&server);
+    hooks.set_success(Err(ProxyHookError::Other(String::from("hook broke"))));
+    let (status, _headers, answer) =
+        post_to(server, "/v1/batches/batch_a/cancel", Some(MASTER), None).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{answer}");
+    assert_eq!(error_text(&answer, "type"), "internal_server_error");
+    assert!(
+        error_text(&answer, "message").contains("hook broke"),
+        "{answer}"
+    );
+    let calls = hooks.calls();
+    assert_eq!((calls.successes, calls.failures), (1, 1));
+    assert!(statuses.statuses().is_empty());
+    assert_eq!(
+        seen_lines(&seen),
+        vec![format!("{UPSTREAM_CANCEL} Bearer sk-env")]
+    );
 }
 
 #[tokio::test]

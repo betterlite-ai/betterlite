@@ -1,5 +1,5 @@
 name: batch-cancellation-provider-precedence
-# the path provider (or the provider query on the routes without one) beats the custom-llm-provider header, the header beats the query, an empty header falls through, and with no provider and no OpenAI key anywhere the route answers 404
+# the path provider (or the provider query on the routes without one) beats the custom-llm-provider header, the header beats the query, an empty header falls through, and with no provider anywhere the cancel goes to openai with the configured key
 config: |
   general_settings:
     master_key: oracle-master
