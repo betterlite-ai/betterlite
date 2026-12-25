@@ -140,8 +140,8 @@ async fn routing_budgets_behaviors(
     };
     let policy = Filter {
         windows: Arc::new(windows(Some(limit))),
-        cache: &read,
-        providers: &ById,
+        cache: Arc::new(read),
+        providers: Arc::new(ById),
         observer: Some(observer),
     };
     let mut pool = candidates();
@@ -202,15 +202,14 @@ impl SpendRedis for Pending {
 async fn routing_budgets_boundaries() {
     let mut policy = Filter {
         windows: Arc::new(windows(None)),
-        cache: &Pending,
-        providers: &ById,
+        cache: Arc::new(Pending),
+        providers: Arc::new(ById),
         observer: None,
     };
     let empty = CandidateSet::default();
     assert_eq!(policy.filter(empty.clone(), &[]).await.unwrap(), empty);
     assert!(policy.filter(candidates(), &[]).now_or_never().is_none());
-    let failed = Read(SpendRead::Failed);
-    policy.cache = &failed;
+    policy.cache = Arc::new(Read(SpendRead::Failed));
     assert_eq!(
         ids(&policy
             .filter(candidates(), &["paid".to_owned()])
@@ -259,8 +258,8 @@ async fn budget_precedes_affinity() {
     let database = TimeZoneDatabase::none();
     let mut policy = Filter {
         windows: Arc::default(),
-        cache: &read,
-        providers: &ById,
+        cache: Arc::new(read),
+        providers: Arc::new(ById),
         observer: None,
     };
     let pinned = policy

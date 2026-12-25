@@ -4,8 +4,13 @@ use async_trait::async_trait;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
 use betterlite_router::routing_budget_state::event::{CallType, SuccessEvent};
+use indexmap::IndexMap;
 
 use super::Runtime;
 
@@ -15,6 +20,20 @@ pub const CALLBACK_NAME: &str = "RouterBudgetLimiting";
 // RouterBudgetLimiting's logging half; the class overrides no failure hook, so failures keep the trait's no-op
 pub struct BudgetLogger {
     pub runtime: Arc<Runtime>,
+}
+
+// RouterBudgetLimiting.__init__ adds itself to litellm.callbacks, at the end of the list
+pub fn register(runtime: &Arc<Runtime>, registry: &mut CallbackRegistry) {
+    let identity = CallbackIdentity {
+        class_name: CALLBACK_NAME.to_owned(),
+        attributes: IndexMap::new(),
+    };
+    let logger = BudgetLogger {
+        runtime: Arc::clone(runtime),
+    };
+    let sink = CallbackSink::Logger(Arc::new(logger));
+    let registration = registry.register(identity, sink, CallbackList::Callbacks);
+    tracing::debug!(?registration, "router budget limiter registration");
 }
 
 #[async_trait]

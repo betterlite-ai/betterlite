@@ -36,15 +36,15 @@ pub struct Observation<'call> {
     pub record: &'call (dyn Fn(&str, Decimal, Decimal) + Sync),
 }
 
-pub trait ProviderLookup: Sync {
+pub trait ProviderLookup: Send + Sync {
     fn lookup(&self, deployments: &[DeploymentSpec]) -> Vec<Option<String>>;
 }
 
 pub struct Filter<'call> {
     // the snapshot loaded for this selection, so a deployment sync mid-call changes nothing here
     pub windows: Arc<BudgetWindows>,
-    pub cache: &'call dyn SpendRedis,
-    pub providers: &'call dyn ProviderLookup,
+    pub cache: Arc<dyn SpendRedis>,
+    pub providers: Arc<dyn ProviderLookup>,
     pub observer: Option<Observation<'call>>,
 }
 

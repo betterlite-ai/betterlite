@@ -112,11 +112,10 @@ pub(crate) fn run(
             extra: IndexMap::new(),
         })
         .collect();
-    let providers = Providers::default();
     let policy = Filter {
         windows: Arc::new(configured(input)),
-        cache: input,
-        providers: &providers,
+        cache: Arc::new(input.clone()),
+        providers: Arc::new(Providers::default()),
         observer: None,
     };
     let selected = match block_on(policy.filter(CandidateSet { deployments }, &input.tags)) {

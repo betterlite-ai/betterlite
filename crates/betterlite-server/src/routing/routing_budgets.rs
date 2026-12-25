@@ -1,22 +1,21 @@
+mod later;
+mod limits;
 pub mod logger;
 mod shared;
+pub mod slot;
+mod start;
 mod tests;
 mod view;
 
-use arc_swap::ArcSwap;
 use betterlite_config::provider_budget_view::ProviderBudgetConfig;
-use betterlite_context::local_ttl_cache::LocalTtlCache;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_provider::identity::spend_proxy::{
     DeploymentIdentity, ProxySelection, deployment_provider,
 };
-use betterlite_router::budget_increment::dual::DualWindowCache;
-use betterlite_router::budget_increment::increment::BudgetIncrement;
 use betterlite_router::budget_increment::redis_cache_window::RedisCacheWindow;
 use betterlite_router::budget_windows::service::{BudgetWindows, should_init_budget_limiter};
-use betterlite_router::budget_windows::window::init_provider_budget_in_cache;
 use betterlite_router::catalog_updates::catalog::{CatalogHandle, DeploymentCatalog};
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::provider_budget_view::cache::SpendCache;
@@ -24,27 +23,25 @@ use betterlite_router::provider_budget_view::view::{ProviderBudgetReads, Provide
 use betterlite_router::routing_budget_state::service::RoutingBudgetState;
 use betterlite_router::routing_budgets::{Filter, Observation, ProviderLookup};
 use betterlite_router::routing_value_store::Clock;
+use indexmap::IndexMap;
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use tokio::sync::OnceCell;
-use tokio::time::sleep;
+use std::sync::{Arc, PoisonError};
 use tokio_util::task::TaskTracker;
 
 use super::budget_windows::{PeriodParser, budget_windows};
-use super::routing_budget_state::routing_budget_state;
 use crate::spend::activity::deployments::{
     DeploymentProviders as _, LiveDeployments, ProviderResolution,
 };
 use crate::state::ServerState;
+use slot::Context;
+use start::{finish, launch};
 use view::{MemorySpend, RedisSpend};
 
 pub type Runtime = RoutingBudgetState<RedisCacheWindow>;
-pub type Slot = OnceCell<Option<Arc<Installed>>>;
 
 pub struct Installed {
     pub runtime: Arc<Runtime>,
-    pub providers: Providers,
+    pub providers: Arc<Providers>,
 }
 
 #[derive(Default)]
@@ -53,16 +50,19 @@ pub struct Providers {
     selection: ProxySelection,
 }
 
+// RouterBudgetLimiting.async_filter_deployments over the limiter installed when the selection starts
 #[must_use]
 pub fn filter<'call>(
-    state: &'call ServerState,
+    state: &ServerState,
     observer: Option<Observation<'call>>,
 ) -> Option<Filter<'call>> {
-    let installed = state.routing_budgets.get()?.as_ref()?;
+    let installed = state.routing_budgets.current.load_full()?;
+    let cache = Arc::clone(&installed.runtime.increments.cache);
+    let providers = Arc::clone(&installed.providers);
     Some(Filter {
         windows: installed.runtime.windows.load_full(),
-        cache: installed.runtime.increments.cache.as_ref(),
-        providers: &installed.providers,
+        cache,
+        providers,
         observer,
     })
 }
@@ -70,7 +70,7 @@ pub fn filter<'call>(
 // _get_current_provider_spend and _get_current_provider_budget_reset_at over the windows BudgetLogger spends
 #[must_use]
 pub fn provider_reads(state: &ServerState) -> Option<Arc<dyn ProviderBudgetReads>> {
-    let installed = state.routing_budgets.get()?.as_ref()?;
+    let installed = state.routing_budgets.current.load_full()?;
     let runtime = &installed.runtime;
     let cache = &runtime.increments.cache;
     let windows = runtime.windows.load_full();
@@ -102,44 +102,32 @@ pub fn provider_reads(state: &ServerState) -> Option<Arc<dyn ProviderBudgetReads
     }))
 }
 
+// Router.__init__ over the config's budgets; it records what a deployment added later needs to start the limiter
 pub(crate) async fn install(
     state: &Arc<ServerState>,
     tasks: &TaskTracker,
     parser: PeriodParser<'_>,
     clock: Clock,
 ) {
-    state
-        .routing_budgets
-        .get_or_init(|| async {
-            let runtime = build(state, parser, clock).await?;
-            let windows = runtime.windows.load_full();
-            for (provider, budget) in windows.provider.iter().flatten() {
-                init_provider_budget_in_cache(
-                    runtime.increments.cache.as_ref(),
-                    provider,
-                    budget,
-                    (runtime.increments.clock)(),
-                )
-                .await;
-            }
-            runtime.start();
-            let server = tasks.clone();
-            let owner = Arc::downgrade(state);
-            let pending = Arc::clone(&runtime);
-            let _shutdown = tasks.spawn(async move {
-                while !server.is_closed() && owner.upgrade().is_some() {
-                    sleep(Duration::from_millis(50)).await;
-                }
-                if let Err(error) = pending.shutdown().await {
-                    tracing::warn!(%error, "final budget flush failed");
-                }
-            });
-            Some(Arc::new(Installed {
-                runtime,
-                providers: providers(state),
-            }))
-        })
-        .await;
+    let slot = &state.routing_budgets;
+    let mut later = slot.later.lock().unwrap_or_else(PoisonError::into_inner);
+    if later.context.is_some() {
+        return;
+    }
+    later.context = Some(Arc::new(Context {
+        owner: Arc::downgrade(state),
+        tasks: tasks.clone(),
+        clock: Arc::clone(&clock),
+        wall: state.executor.clock,
+        database: parser.database.clone(),
+    }));
+    later.queued = Some(IndexMap::new());
+    drop(later);
+    let built = match configured(state, parser) {
+        Some(windows) => launch(state, tasks, windows, clock).await,
+        None => None,
+    };
+    let _stored = finish(slot, built);
 }
 
 fn providers(state: &ServerState) -> Providers {
@@ -222,41 +210,4 @@ fn configured(state: &ServerState, parser: PeriodParser<'_>) -> Option<BudgetWin
         return None;
     }
     Some(BudgetWindows::new(providers, tags, limits))
-}
-
-async fn build(
-    state: &ServerState,
-    parser: PeriodParser<'_>,
-    clock: Clock,
-) -> Option<Arc<Runtime>> {
-    let windows = configured(state, parser)?;
-    let local = &state.config.sections.local_ttl_cache;
-    let local_cache = LocalTtlCache::with_clock(
-        None,
-        local.global_ttl,
-        None,
-        local.global_max_item_kib,
-        Arc::clone(&clock),
-    )
-    .inspect_err(|error| tracing::warn!(%error, "budget cache unavailable"))
-    .ok()?;
-    let memory = Arc::new(Mutex::new(local_cache));
-    if let Some(redis) = shared::connect(state).await {
-        return Some(routing_budget_state(windows, memory, redis, clock));
-    }
-    let cache = Arc::new(DualWindowCache {
-        memory,
-        redis: None,
-    });
-    Some(Arc::new(Runtime {
-        increments: BudgetIncrement {
-            cache,
-            clock,
-            queue: Arc::default(),
-            flush_lock: Arc::default(),
-        },
-        windows: ArcSwap::from_pointee(windows),
-        sync: Mutex::default(),
-        flushes: TaskTracker::new(),
-    }))
 }
