@@ -7,6 +7,7 @@ use super::decode::{ModelInfo, decode_ptu_model_info, model_info_scalars};
 use super::pricing::PtuModel;
 use crate::budget_permission_rows::JsonData;
 
+#[derive(Clone)]
 pub struct RouterEntry {
     pub model_name: String,
     pub model_info: JsonData,
