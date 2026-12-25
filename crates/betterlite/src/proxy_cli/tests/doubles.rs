@@ -18,6 +18,7 @@ use betterlite_db::migration_recovery::RecoveryError;
 use betterlite_http::health_probe::{HealthTransport, TransportError};
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server::server::inputs::StartupOutputs;
@@ -400,7 +401,7 @@ impl StartupSteps for RecordingStartup {
         build_buffer_redis,
         _usage_redis: Option<&'run Arc<RedisCache>>,
         _config: &'run Config,
-        _environment: &'run BTreeMap<String, String>,
+        _secrets: &'run LiveSecrets,
         _factory: &'run Arc<LiveClientFactory>
     );
 

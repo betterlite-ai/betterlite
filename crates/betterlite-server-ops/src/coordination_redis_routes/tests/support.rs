@@ -13,9 +13,12 @@ use betterlite_auth::auth_identity::roles::Role;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::sleep;
 use tower::ServiceExt as _;
 
@@ -210,25 +213,26 @@ impl CoordinationSettings for FakeSettings {
         scrubbed
     }
 
-    fn source(
+    async fn source(
         &self,
         settings: Option<&JsonValue>,
         cache_is_redis: bool,
-        environment: &BTreeMap<String, String>,
-    ) -> Option<&'static str> {
+        secrets: &LiveSecrets,
+    ) -> Result<Option<&'static str>, SettingsFailure> {
         if settings
             .and_then(JsonValue::as_object)
             .is_some_and(|members| !members.is_empty())
         {
-            return Some("coordination_redis");
+            return Ok(Some("coordination_redis"));
         }
         if cache_is_redis {
-            return Some("cache_backend");
+            return Ok(Some("cache_backend"));
         }
+        let environment = secrets.environment.lock().await.clone();
         if environment.contains_key("REDIS_HOST") || environment.contains_key("REDIS_URL") {
-            return Some("environment");
+            return Ok(Some("environment"));
         }
-        None
+        Ok(None)
     }
 }
 
@@ -440,7 +444,7 @@ pub(crate) struct Harness {
     pub(crate) audit: Arc<RecordingAudit>,
     pub(crate) config: Arc<ProxyConfigState>,
     pub(crate) cache_is_redis: bool,
-    pub(crate) environment: Arc<BTreeMap<String, String>>,
+    pub(crate) secrets: LiveSecrets,
     pub(crate) timeline: Arc<Mutex<Vec<&'static str>>>,
 }
 
@@ -516,7 +520,10 @@ impl Harness {
             audit,
             config,
             cache_is_redis: parts.cache_is_redis.0,
-            environment: Arc::new(parts.environment),
+            secrets: LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(AsyncMutex::new(parts.environment)),
+            },
             timeline,
         }
     }
@@ -565,7 +572,7 @@ impl Harness {
             audit,
             config: Arc::clone(&self.config),
             cache_is_redis: self.cache_is_redis,
-            environment: Arc::clone(&self.environment),
+            secrets: self.secrets.clone(),
         }
     }
 }

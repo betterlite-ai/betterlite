@@ -22,6 +22,7 @@ use betterlite_redis::redis_client_reuse::store::RedisClientStore;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::redis_failure_policy::Settings as RedisFailureSettings;
 use betterlite_router::routing_state_store::BreakerClock;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secrets::secret_codec::OsNonces;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_server_management::password_policy::hashing::{OsSalts, PasswordHasher};
@@ -29,7 +30,6 @@ use betterlite_server_management::password_policy::migration::{
     MigrationError as PasswordError, migrate_passwords_to_scrypt,
 };
 use betterlite_server_ops::coord_redis_boot::attach::UsageAttach;
-use betterlite_server_ops::coord_redis_boot::env_refs::ResolveContext;
 use betterlite_server_ops::coord_redis_boot::error::CoordRedisError;
 use betterlite_server_ops::coord_redis_boot::init::{buffer_redis, init_from_db};
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationRedisBlock;
@@ -224,7 +224,7 @@ async fn redis_block(database: Option<PrismaClient<'_>>) -> Option<CoordinationR
 pub async fn select_usage_redis(
     database: Option<PrismaClient<'_>>,
     config: &Config,
-    context: &ResolveContext<'_>,
+    secrets: &LiveSecrets,
     wiring: &RedisCacheWiring,
     attach: &UsageAttach<'_>,
 ) -> Result<Option<Arc<RedisCache>>, DatabaseStepError> {
@@ -232,18 +232,18 @@ pub async fn select_usage_redis(
         return Ok(None);
     };
     let section = settings::coordination_settings(config)?.litellm_settings;
-    init_from_db(Some(&block), &section, context, wiring, attach)
+    init_from_db(Some(&block), &section, secrets, wiring, attach)
         .await
         .map_err(|error| DatabaseStepError::Redis(Box::new(error)))
 }
 pub async fn build_buffer_redis(
     config: &Config,
     usage_redis: Option<&Arc<RedisCache>>,
-    environment: &BTreeMap<String, String>,
+    secrets: &LiveSecrets,
     wiring: &RedisCacheWiring,
 ) -> Result<Option<Arc<RedisCache>>, DatabaseStepError> {
     let settings = settings::coordination_settings(config)?;
-    buffer_redis(&settings.general_settings, usage_redis, wiring, environment)
+    buffer_redis(&settings.general_settings, usage_redis, wiring, secrets)
         .await
         .map_err(|error| DatabaseStepError::Redis(Box::new(error)))
 }

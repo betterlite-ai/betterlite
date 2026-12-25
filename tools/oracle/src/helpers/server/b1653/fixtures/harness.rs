@@ -10,6 +10,8 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::coordination_redis_routes::audit::CoordinationRedisAudit;
@@ -21,6 +23,7 @@ use betterlite_server_ops::coordination_redis_routes::settings::{
 };
 use betterlite_server_ops::coordination_redis_routes::state::CoordinationRedisRoutesState;
 use serde_json::{Value, json};
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::super::{Call, Role};
 use super::connections::{CaseProbe, ProbeCounters};
@@ -34,7 +37,7 @@ pub(crate) struct World {
     pub(crate) probe: Arc<CaseProbe>,
     pub(crate) audit: Arc<RecordingAudit>,
     config: Arc<ProxyConfigState>,
-    environment: Arc<BTreeMap<String, String>>,
+    secrets: LiveSecrets,
 }
 
 impl World {
@@ -49,11 +52,14 @@ impl World {
         config
             .general_settings
             .load_yaml(call.file_general_settings.clone());
-        let environment = Arc::new(call.environment.clone());
+        let secrets = LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(call.environment.clone())),
+        };
         Self {
             settings: Arc::new(CaseSettings {
                 current,
-                environment: Arc::clone(&environment),
+                secrets: secrets.clone(),
             }),
             database: db.then(|| Arc::new(CaseDatabase::new(persisted))),
             invalidation: Arc::new(CountInvalidation {
@@ -69,7 +75,7 @@ impl World {
                 records: Mutex::new(Vec::new()),
             }),
             config: Arc::new(config),
-            environment,
+            secrets,
         }
     }
 
@@ -105,7 +111,7 @@ impl World {
             audit,
             config: Arc::clone(&self.config),
             cache_is_redis: false,
-            environment: Arc::clone(&self.environment),
+            secrets: self.secrets.clone(),
         }
     }
 }

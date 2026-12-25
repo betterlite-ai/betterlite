@@ -9,6 +9,7 @@ use betterlite_core::model_catalog_fetch::{HttpFetch, TokioSleep};
 use betterlite_models::reload::CatalogService;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::spend::runtime::SpendRuntimeSlot;
 use betterlite_server_ops::coord_redis_boot::settings::{
     CoordinationGeneralSettings, CoordinationRedisSettings,
@@ -153,13 +154,13 @@ impl StartupSteps for ProductionStartup {
         &'run self,
         usage_redis: Option<&'run Arc<RedisCache>>,
         cfg: &'run Config,
-        env: &'run Env,
+        secrets: &'run LiveSecrets,
         factory: &'run Arc<LiveClientFactory>,
     ) -> StepFuture<'run, Option<Arc<RedisCache>>> {
         Box::pin(super::redis::build_buffer(
             usage_redis,
             cfg,
-            env,
+            secrets,
             Arc::clone(factory),
         ))
     }

@@ -9,8 +9,9 @@ use crate::coordination_redis_routes::{
 };
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 #[async_trait]
 impl CoordinationSettings for Ports {
@@ -41,13 +42,13 @@ impl CoordinationSettings for Ports {
     fn scrub(&self, message: &str, _settings: &JsonValue) -> String {
         message.to_owned()
     }
-    fn source(
+    async fn source(
         &self,
         _settings: Option<&JsonValue>,
         _cache: bool,
-        _environment: &BTreeMap<String, String>,
-    ) -> Option<&'static str> {
-        None
+        _secrets: &LiveSecrets,
+    ) -> Result<Option<&'static str>, SettingsFailure> {
+        Ok(None)
     }
 }
 #[async_trait]

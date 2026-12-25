@@ -17,10 +17,10 @@ use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_router::routing_state_store::BreakerClock;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_ops::coord_redis_boot::attach::{
     CLI_SSO_SESSION_TTL_SECONDS, ConfigCacheTarget, UsageAttach, UsageCacheTarget, UsageCaches,
 };
-use betterlite_server_ops::coord_redis_boot::env_refs::{CoordSecretLookup, ResolveContext};
 use betterlite_server_ops::coord_redis_boot::error::CoordRedisError;
 use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
 use betterlite_server_ops::redis_cache_wiring::hooks::CallIdGenerator;
@@ -28,6 +28,7 @@ use betterlite_test_ports::refused_port::RefusedPort;
 use chrono::{DateTime, FixedOffset, TimeDelta};
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::{Instant, sleep};
 
 use super::super::{
@@ -307,12 +308,11 @@ fn port_environment(port: u16) -> BTreeMap<String, String> {
     ])
 }
 
-fn resolve_context<'sources>(
-    lookup: &'sources Arc<SecretLookup>,
-    env: &'sources BTreeMap<String, String>,
-) -> ResolveContext<'sources> {
-    let secrets: &dyn CoordSecretLookup = lookup;
-    ResolveContext { secrets, env }
+fn live_environment(env: &BTreeMap<String, String>) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(env.clone())),
+    }
 }
 
 fn assert_core_attach(caches: &RecordingCaches, ttl: f64) {
@@ -356,9 +356,8 @@ async fn select_saved(
     config: &Config,
     wiring: &RedisCacheWiring,
 ) -> (RecordingCaches, Arc<RedisCache>) {
-    let lookup = Arc::new(SecretLookup::environment_only());
     let env = BTreeMap::new();
-    let resolve = resolve_context(&lookup, &env);
+    let secrets = live_environment(&env);
     let caches = RecordingCaches::default();
     let selected = {
         let attach = UsageAttach {
@@ -368,7 +367,7 @@ async fn select_saved(
         select_usage_redis(
             Some(database.handle.client()),
             config,
-            &resolve,
+            &secrets,
             wiring,
             &attach,
         )
@@ -385,8 +384,7 @@ async fn build_pair(
     wiring: &RedisCacheWiring,
     env: &BTreeMap<String, String>,
 ) -> (Arc<RedisCache>, Arc<RedisCache>) {
-    let lookup = Arc::new(SecretLookup::environment_only());
-    let resolve = resolve_context(&lookup, env);
+    let secrets = live_environment(env);
     let caches = RecordingCaches::default();
     let attach = UsageAttach {
         caches: caches.usage(),
@@ -395,14 +393,14 @@ async fn build_pair(
     let usage = select_usage_redis(
         Some(database.handle.client()),
         config,
-        &resolve,
+        &secrets,
         wiring,
         &attach,
     )
     .await
     .unwrap()
     .expect("usage redis builds");
-    let buffer = build_buffer_redis(config, None, env, wiring)
+    let buffer = build_buffer_redis(config, None, &secrets, wiring)
         .await
         .unwrap()
         .expect("buffer redis builds");
@@ -415,7 +413,7 @@ async fn assert_buffer_skipped(
     wiring: &RedisCacheWiring,
 ) {
     let config = buffer_config(flag);
-    let outcome = build_buffer_redis(&config, None, env, wiring)
+    let outcome = build_buffer_redis(&config, None, &live_environment(env), wiring)
         .await
         .unwrap();
     assert!(outcome.is_none());
@@ -483,15 +481,14 @@ async fn build_redis_wiring_delivers_events_to_the_injected_sink() {
 async fn select_usage_redis_without_database_returns_none() {
     let config = select_config(Some(true));
     let wiring = wiring_for(&config);
-    let lookup = Arc::new(SecretLookup::environment_only());
     let env = BTreeMap::new();
-    let resolve = resolve_context(&lookup, &env);
+    let secrets = live_environment(&env);
     let caches = RecordingCaches::default();
     let attach = UsageAttach {
         caches: caches.usage(),
         default_redis_ttl: Some(75.5_f64),
     };
-    let selected = select_usage_redis(None, &config, &resolve, &wiring, &attach)
+    let selected = select_usage_redis(None, &config, &secrets, &wiring, &attach)
         .await
         .unwrap();
     assert!(selected.is_none());
@@ -503,9 +500,8 @@ async fn select_usage_redis_skips_absent_blocks() {
     let database = ConfigDatabase::open(vec![CONFIG_TABLE.to_owned()]).await;
     let config = select_config(Some(false));
     let wiring = wiring_for(&config);
-    let lookup = Arc::new(SecretLookup::environment_only());
     let env = BTreeMap::new();
-    let resolve = resolve_context(&lookup, &env);
+    let secrets = live_environment(&env);
     let caches = RecordingCaches::default();
     let attach = UsageAttach {
         caches: caches.usage(),
@@ -514,7 +510,7 @@ async fn select_usage_redis_skips_absent_blocks() {
     let selected = select_usage_redis(
         Some(database.handle.client()),
         &config,
-        &resolve,
+        &secrets,
         &wiring,
         &attach,
     )
@@ -528,7 +524,7 @@ async fn select_usage_redis_skips_absent_blocks() {
     let null_selected = select_usage_redis(
         Some(null_database.handle.client()),
         &config,
-        &resolve,
+        &secrets,
         &wiring,
         &attach,
     )
@@ -544,9 +540,8 @@ async fn select_usage_redis_ignores_a_saved_block_without_a_target() {
     let database = config_database(r#"{"coordination_redis": {"port": 6380}}"#).await;
     let config = select_config(Some(false));
     let wiring = wiring_for(&config);
-    let lookup = Arc::new(SecretLookup::environment_only());
     let env = BTreeMap::new();
-    let resolve = resolve_context(&lookup, &env);
+    let secrets = live_environment(&env);
     let caches = RecordingCaches::default();
     let attach = UsageAttach {
         caches: caches.usage(),
@@ -556,7 +551,7 @@ async fn select_usage_redis_ignores_a_saved_block_without_a_target() {
     let selected = select_usage_redis(
         Some(database.handle.client()),
         &config,
-        &resolve,
+        &secrets,
         &wiring,
         &attach,
     )
@@ -575,9 +570,8 @@ async fn select_usage_redis_warns_on_an_unreadable_saved_row() {
     let database = config_database("[]").await;
     let config = select_config(Some(false));
     let wiring = wiring_for(&config);
-    let lookup = Arc::new(SecretLookup::environment_only());
     let env = BTreeMap::new();
-    let resolve = resolve_context(&lookup, &env);
+    let secrets = live_environment(&env);
     let caches = RecordingCaches::default();
     let attach = UsageAttach {
         caches: caches.usage(),
@@ -587,7 +581,7 @@ async fn select_usage_redis_warns_on_an_unreadable_saved_row() {
     let selected = select_usage_redis(
         Some(database.handle.client()),
         &config,
-        &resolve,
+        &secrets,
         &wiring,
         &attach,
     )
@@ -655,12 +649,11 @@ async fn select_usage_redis_resolves_secrets_through_the_injected_lookup() {
     let database = config_database(&row).await;
     let config = select_config(Some(false));
     let wiring = wiring_for(&config);
-    let lookup = Arc::new(SecretLookup::environment_only());
     let env = BTreeMap::from([
         ("REDIS_TOKEN".to_owned(), "real-token".to_owned()),
         ("oidc/env/REDIS_TOKEN".to_owned(), "decoy-token".to_owned()),
     ]);
-    let resolve = resolve_context(&lookup, &env);
+    let secrets = live_environment(&env);
     let caches = RecordingCaches::default();
     let attach = UsageAttach {
         caches: caches.usage(),
@@ -669,7 +662,7 @@ async fn select_usage_redis_resolves_secrets_through_the_injected_lookup() {
     let selected = select_usage_redis(
         Some(database.handle.client()),
         &config,
-        &resolve,
+        &secrets,
         &wiring,
         &attach,
     )
@@ -693,9 +686,8 @@ async fn select_usage_redis_reports_an_invalid_saved_secret() {
     let database = config_database(&row).await;
     let config = select_config(Some(false));
     let wiring = wiring_for(&config);
-    let lookup = Arc::new(SecretLookup::environment_only());
     let env = BTreeMap::from([("REDIS_FLAG".to_owned(), "true".to_owned())]);
-    let resolve = resolve_context(&lookup, &env);
+    let secrets = live_environment(&env);
     let caches = RecordingCaches::default();
     let attach = UsageAttach {
         caches: caches.usage(),
@@ -704,7 +696,7 @@ async fn select_usage_redis_reports_an_invalid_saved_secret() {
     let error = select_usage_redis(
         Some(database.handle.client()),
         &config,
-        &resolve,
+        &secrets,
         &wiring,
         &attach,
     )
@@ -726,9 +718,8 @@ async fn select_usage_redis_reports_invalid_document_settings() {
     let database = config_database(&block_json(refused.address.port())).await;
     let config = invalid_settings_config();
     let wiring = wiring_for(&select_config(None));
-    let lookup = Arc::new(SecretLookup::environment_only());
     let env = BTreeMap::new();
-    let resolve = resolve_context(&lookup, &env);
+    let secrets = live_environment(&env);
     let caches = RecordingCaches::default();
     let attach = UsageAttach {
         caches: caches.usage(),
@@ -737,7 +728,7 @@ async fn select_usage_redis_reports_invalid_document_settings() {
     let error = select_usage_redis(
         Some(database.handle.client()),
         &config,
-        &resolve,
+        &secrets,
         &wiring,
         &attach,
     )
@@ -822,7 +813,7 @@ async fn build_buffer_redis_builds_from_environment() {
         Arc::new(RecordingSink::default()),
         Arc::clone(&factory),
     );
-    let cache = build_buffer_redis(&config, None, &env, &wiring)
+    let cache = build_buffer_redis(&config, None, &live_environment(&env), &wiring)
         .await
         .unwrap()
         .expect("the buffer redis builds");
@@ -834,7 +825,7 @@ async fn build_buffer_redis_builds_from_environment() {
     assert_eq!(cache.redis_major_version, MAJOR_VERSION);
     assert_wiring_shared(&cache, &wiring, &factory);
     let text_config = buffer_config(Some(ConfigValue::Text(String::from("true"))));
-    let text_cache = build_buffer_redis(&text_config, None, &env, &wiring)
+    let text_cache = build_buffer_redis(&text_config, None, &live_environment(&env), &wiring)
         .await
         .unwrap()
         .expect("a text true enables the buffer");
@@ -862,16 +853,21 @@ async fn build_buffer_redis_reuses_the_usage_cache() {
     let env = port_environment(refused.address.port());
     let config = buffer_config(Some(ConfigValue::Bool(true)));
     let wiring = wiring_for(&config);
-    let first = build_buffer_redis(&config, None, &env, &wiring)
+    let first = build_buffer_redis(&config, None, &live_environment(&env), &wiring)
         .await
         .unwrap()
         .expect("the buffer redis builds");
     let reuse_config = buffer_config(None);
     let malformed = BTreeMap::from([("REDIS_CLUSTER_NODES".to_owned(), String::from("not json"))]);
-    let selected = build_buffer_redis(&reuse_config, Some(&first), &malformed, &wiring)
-        .await
-        .unwrap()
-        .expect("the usage cache is reused");
+    let selected = build_buffer_redis(
+        &reuse_config,
+        Some(&first),
+        &live_environment(&malformed),
+        &wiring,
+    )
+    .await
+    .unwrap()
+    .expect("the usage cache is reused");
     assert!(Arc::ptr_eq(&first, &selected));
 }
 
@@ -880,7 +876,7 @@ async fn build_buffer_redis_reports_malformed_cluster_nodes() {
     let config = buffer_config(Some(ConfigValue::Bool(true)));
     let wiring = wiring_for(&config);
     let env = BTreeMap::from([("REDIS_CLUSTER_NODES".to_owned(), String::from("not json"))]);
-    let error = build_buffer_redis(&config, None, &env, &wiring)
+    let error = build_buffer_redis(&config, None, &live_environment(&env), &wiring)
         .await
         .err()
         .expect("a malformed node list fails");
@@ -922,21 +918,20 @@ async fn persisted_redis_reads_the_replica_when_the_writer_refuses_connections(#
     assert!(same_store(client.reader, reader.handle.store.as_ref()));
     assert!(same_store(client.writer, opened.handle.store.as_ref()));
     let wiring = wiring_for(&config);
-    let lookup = Arc::new(SecretLookup::environment_only());
-    let resolve = resolve_context(&lookup, &environment);
+    let secrets = live_environment(&environment);
     let caches = RecordingCaches::default();
     let attach = UsageAttach {
         caches: caches.usage(),
         default_redis_ttl: None,
     };
-    let selected = select_usage_redis(Some(client), &config, &resolve, &wiring, &attach)
+    let selected = select_usage_redis(Some(client), &config, &secrets, &wiring, &attach)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(selected.transport.settings.port, Some(i64::from(port)));
     flags.writer_unavailable.store(down, Ordering::SeqCst);
     flags.reader_unavailable.store(down, Ordering::SeqCst);
-    let picked = select_usage_redis(Some(client), &config, &resolve, &wiring, &attach).await;
+    let picked = select_usage_redis(Some(client), &config, &secrets, &wiring, &attach).await;
     let port_seen = picked.unwrap().map(|redis| redis.transport.settings.port);
     assert_eq!(port_seen, (!down).then_some(Some(i64::from(port))));
     opened.lifecycle.stop().await;

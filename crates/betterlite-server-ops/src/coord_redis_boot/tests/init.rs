@@ -9,11 +9,10 @@ use betterlite_test_ports::refused_port::RefusedPort;
 use tracing::Level;
 
 use super::support::{
-    AttachCall, FakeSecrets, LogLine, PingOutcome, RecordingCaches, RecordingProbe, block,
-    capture_async_logs, environment, messages, no_environment, settings, standalone_cache, wiring,
+    AttachCall, LogLine, PingOutcome, RecordingCaches, RecordingProbe, block, capture_async_logs,
+    environment, live_environment, messages, no_environment, settings, standalone_cache, wiring,
 };
 use crate::coord_redis_boot::attach::{CLI_SSO_SESSION_TTL_SECONDS, UsageAttach};
-use crate::coord_redis_boot::env_refs::ResolveContext;
 use crate::coord_redis_boot::error::CoordRedisError;
 use crate::coord_redis_boot::init::{
     AdminPing, PING_TIMEOUT, UsageRedisProbe as _, buffer_redis, init_env_fallback,
@@ -102,14 +101,9 @@ fn port_environment(port: u16) -> BTreeMap<String, String> {
 }
 
 async fn config_without_a_block(config: &CoordinationRedisSettings) -> bool {
-    let secrets = FakeSecrets::new(&[]);
-    let env = no_environment();
-    let context = ResolveContext {
-        secrets: &secrets,
-        env: &env,
-    };
+    let secrets = live_environment(no_environment());
     let caches = RecordingCaches::default();
-    let cache = init_from_config(config, &context, &wiring(), &attach_of(&caches))
+    let cache = init_from_config(config, &secrets, &wiring(), &attach_of(&caches))
         .await
         .expect("an absent block is not an error");
     assert!(caches.calls().is_empty());
@@ -131,15 +125,10 @@ async fn init_from_config_returns_none_without_a_block() {
 
 #[tokio::test]
 async fn init_from_config_rejects_a_block_that_is_not_a_mapping() {
-    let secrets = FakeSecrets::new(&[]);
-    let env = no_environment();
-    let context = ResolveContext {
-        secrets: &secrets,
-        env: &env,
-    };
+    let secrets = live_environment(no_environment());
     let config = config_with_block(r#""redis://localhost:6379""#);
     let caches = RecordingCaches::default();
-    let error = init_from_config(&config, &context, &wiring(), &attach_of(&caches))
+    let error = init_from_config(&config, &secrets, &wiring(), &attach_of(&caches))
         .await
         .err()
         .expect("a non-mapping block stops startup");
@@ -153,15 +142,10 @@ async fn init_from_config_rejects_a_block_that_is_not_a_mapping() {
 
 #[tokio::test]
 async fn init_from_config_rejects_a_block_without_a_target() {
-    let secrets = FakeSecrets::new(&[]);
-    let env = no_environment();
-    let context = ResolveContext {
-        secrets: &secrets,
-        env: &env,
-    };
+    let secrets = live_environment(no_environment());
     let config = config_with_block(r#"{"port": 6379, "ssl": true}"#);
     let caches = RecordingCaches::default();
-    let error = init_from_config(&config, &context, &wiring(), &attach_of(&caches))
+    let error = init_from_config(&config, &secrets, &wiring(), &attach_of(&caches))
         .await
         .err()
         .expect("a block without a target stops startup");
@@ -172,7 +156,7 @@ async fn init_from_config_rejects_a_block_without_a_target() {
     );
     assert!(caches.calls().is_empty());
     let empty = config_with_block("{}");
-    let empty_error = init_from_config(&empty, &context, &wiring(), &attach_of(&caches))
+    let empty_error = init_from_config(&empty, &secrets, &wiring(), &attach_of(&caches))
         .await
         .err()
         .expect("an empty block names no target");
@@ -185,16 +169,11 @@ async fn init_from_config_builds_and_attaches() {
     let refused = RefusedPort::bind().unwrap();
     let port = refused.address.port();
     let config = config_with_block(&format!(r#"{{"host": "127.0.0.1", "port": {port}}}"#));
-    let secrets = FakeSecrets::new(&[]);
-    let env = no_environment();
-    let context = ResolveContext {
-        secrets: &secrets,
-        env: &env,
-    };
+    let secrets = live_environment(no_environment());
     let caches = RecordingCaches::default();
     let (result, lines) = capture_async_logs(init_from_config(
         &config,
-        &context,
+        &secrets,
         &wiring(),
         &attach_of(&caches),
     ))
@@ -215,17 +194,12 @@ async fn init_from_config_resolves_environment_references() {
     let port = refused.address.port();
     let config =
         config_with_block(r#"{"host": "os.environ/COORD_HOST", "port": "os.environ/COORD_PORT"}"#);
-    let secrets = FakeSecrets::new(&[]);
-    let env = environment(&[
+    let secrets = live_environment(environment(&[
         ("COORD_HOST", "127.0.0.1"),
         ("COORD_PORT", &port.to_string()),
-    ]);
-    let context = ResolveContext {
-        secrets: &secrets,
-        env: &env,
-    };
+    ]));
     let caches = RecordingCaches::default();
-    let cache = init_from_config(&config, &context, &wiring(), &attach_of(&caches))
+    let cache = init_from_config(&config, &secrets, &wiring(), &attach_of(&caches))
         .await
         .expect("the references resolve")
         .expect("the block names a target");
@@ -238,26 +212,21 @@ async fn init_from_config_reads_the_auth_flag_from_litellm_settings() {
     let refused = RefusedPort::bind().unwrap();
     let port = refused.address.port();
     let block_text = format!(r#"{{"host": "127.0.0.1", "port": {port}}}"#);
-    let secrets = FakeSecrets::new(&[]);
-    let env = no_environment();
-    let context = ResolveContext {
-        secrets: &secrets,
-        env: &env,
-    };
+    let secrets = live_environment(no_environment());
     let enabled = RecordingCaches::default();
     let config = config_with_block_and(&block_text, r#""enable_redis_auth_cache": true"#);
-    init_from_config(&config, &context, &wiring(), &attach_of(&enabled))
+    init_from_config(&config, &secrets, &wiring(), &attach_of(&enabled))
         .await
         .expect("the block builds");
     let disabled = RecordingCaches::default();
     let off = config_with_block_and(&block_text, r#""enable_redis_auth_cache": false"#);
-    init_from_config(&off, &context, &wiring(), &attach_of(&disabled))
+    init_from_config(&off, &secrets, &wiring(), &attach_of(&disabled))
         .await
         .expect("a false flag leaves the auth cache alone");
     let absent = RecordingCaches::default();
     init_from_config(
         &config_with_block(&block_text),
-        &context,
+        &secrets,
         &wiring(),
         &attach_of(&absent),
     )
@@ -273,14 +242,9 @@ async fn init_from_config_reports_a_malformed_node_list() {
     let refused = RefusedPort::bind().unwrap();
     let port = refused.address.port();
     let config = config_with_block(&format!(r#"{{"host": "127.0.0.1", "port": {port}}}"#));
-    let secrets = FakeSecrets::new(&[]);
-    let env = environment(&[("REDIS_CLUSTER_NODES", "not json")]);
-    let context = ResolveContext {
-        secrets: &secrets,
-        env: &env,
-    };
+    let secrets = live_environment(environment(&[("REDIS_CLUSTER_NODES", "not json")]));
     let caches = RecordingCaches::default();
-    let error = init_from_config(&config, &context, &wiring(), &attach_of(&caches))
+    let error = init_from_config(&config, &secrets, &wiring(), &attach_of(&caches))
         .await
         .err()
         .expect("a malformed node list stops an explicit block");
@@ -290,14 +254,9 @@ async fn init_from_config_reports_a_malformed_node_list() {
 #[tokio::test]
 async fn init_from_config_reports_invalid_params() {
     let config = config_with_block(r#"{"host": 5}"#);
-    let secrets = FakeSecrets::new(&[]);
-    let env = no_environment();
-    let context = ResolveContext {
-        secrets: &secrets,
-        env: &env,
-    };
+    let secrets = live_environment(no_environment());
     let caches = RecordingCaches::default();
-    let error = init_from_config(&config, &context, &wiring(), &attach_of(&caches))
+    let error = init_from_config(&config, &secrets, &wiring(), &attach_of(&caches))
         .await
         .err()
         .expect("a host that is not text stops startup");
@@ -306,18 +265,13 @@ async fn init_from_config_reports_invalid_params() {
 
 #[tokio::test]
 async fn init_from_db_returns_none_without_a_block() {
-    let secrets = FakeSecrets::new(&[]);
-    let env = no_environment();
-    let context = ResolveContext {
-        secrets: &secrets,
-        env: &env,
-    };
+    let secrets = live_environment(no_environment());
     let caches = RecordingCaches::default();
     let litellm_settings = CoordinationLitellmSettings::default();
     let (result, lines) = capture_async_logs(init_from_db(
         None,
         &litellm_settings,
-        &context,
+        &secrets,
         &wiring(),
         &attach_of(&caches),
     ))
@@ -330,18 +284,13 @@ async fn init_from_db_returns_none_without_a_block() {
 #[tokio::test]
 async fn init_from_db_warns_without_a_target() {
     let persisted = block(r#"{"port": 6379}"#);
-    let secrets = FakeSecrets::new(&[]);
-    let env = no_environment();
-    let context = ResolveContext {
-        secrets: &secrets,
-        env: &env,
-    };
+    let secrets = live_environment(no_environment());
     let caches = RecordingCaches::default();
     let litellm_settings = CoordinationLitellmSettings::default();
     let (result, lines) = capture_async_logs(init_from_db(
         Some(&persisted),
         &litellm_settings,
-        &context,
+        &secrets,
         &wiring(),
         &attach_of(&caches),
     ))
@@ -358,17 +307,12 @@ async fn init_from_db_builds_and_attaches() {
     let persisted = block(&format!(r#"{{"host": "127.0.0.1", "port": {port}}}"#));
     let litellm_settings =
         settings(r#"{"litellm_settings": {"enable_redis_auth_cache": true}}"#).litellm_settings;
-    let secrets = FakeSecrets::new(&[]);
-    let env = no_environment();
-    let context = ResolveContext {
-        secrets: &secrets,
-        env: &env,
-    };
+    let secrets = live_environment(no_environment());
     let caches = RecordingCaches::default();
     let (result, lines) = capture_async_logs(init_from_db(
         Some(&persisted),
         &litellm_settings,
-        &context,
+        &secrets,
         &wiring(),
         &attach_of(&caches),
     ))
@@ -385,18 +329,13 @@ async fn init_from_db_builds_and_attaches() {
 #[tokio::test]
 async fn init_from_db_rejects_a_block_that_is_not_a_mapping() {
     let persisted = block(r#"["host", 6379]"#);
-    let secrets = FakeSecrets::new(&[]);
-    let env = no_environment();
-    let context = ResolveContext {
-        secrets: &secrets,
-        env: &env,
-    };
+    let secrets = live_environment(no_environment());
     let caches = RecordingCaches::default();
     let litellm_settings = CoordinationLitellmSettings::default();
     let error = init_from_db(
         Some(&persisted),
         &litellm_settings,
-        &context,
+        &secrets,
         &wiring(),
         &attach_of(&caches),
     )
@@ -423,7 +362,7 @@ async fn init_env_fallback_returns_none_without_a_target() {
     let (result, lines) = capture_async_logs(init_env_fallback(
         &litellm_settings,
         &wiring(),
-        &no_environment(),
+        &live_environment(no_environment()),
         &probe,
         &attach_of(&caches),
     ))
@@ -435,7 +374,7 @@ async fn init_env_fallback_returns_none_without_a_target() {
 
 #[tokio::test]
 async fn init_env_fallback_warns_when_the_build_fails() {
-    let env = environment(&[("REDIS_CLUSTER_NODES", "not json")]);
+    let secrets = live_environment(environment(&[("REDIS_CLUSTER_NODES", "not json")]));
     let caches = RecordingCaches::default();
     let probe = RecordingProbe {
         outcome: PingOutcome::Reachable,
@@ -444,7 +383,7 @@ async fn init_env_fallback_warns_when_the_build_fails() {
     let (result, lines) = capture_async_logs(init_env_fallback(
         &litellm_settings,
         &wiring(),
-        &env,
+        &secrets,
         &probe,
         &attach_of(&caches),
     ))
@@ -463,7 +402,7 @@ async fn init_env_fallback_warns_when_the_build_fails() {
 #[tokio::test]
 async fn init_env_fallback_warns_when_the_ping_fails() {
     let refused = RefusedPort::bind().unwrap();
-    let env = port_environment(refused.address.port());
+    let secrets = live_environment(port_environment(refused.address.port()));
     let caches = RecordingCaches::default();
     let probe = RecordingProbe {
         outcome: PingOutcome::Fails,
@@ -472,7 +411,7 @@ async fn init_env_fallback_warns_when_the_ping_fails() {
     let (result, lines) = capture_async_logs(init_env_fallback(
         &litellm_settings,
         &wiring(),
-        &env,
+        &secrets,
         &probe,
         &attach_of(&caches),
     ))
@@ -496,7 +435,7 @@ fn ping_timeout_is_two_seconds() {
 #[tokio::test(start_paused = true)]
 async fn init_env_fallback_warns_when_the_ping_times_out() {
     let refused = RefusedPort::bind().unwrap();
-    let env = port_environment(refused.address.port());
+    let secrets = live_environment(port_environment(refused.address.port()));
     let caches = RecordingCaches::default();
     let probe = RecordingProbe {
         outcome: PingOutcome::Hangs,
@@ -505,7 +444,7 @@ async fn init_env_fallback_warns_when_the_ping_times_out() {
     let (result, lines) = capture_async_logs(init_env_fallback(
         &litellm_settings,
         &wiring(),
-        &env,
+        &secrets,
         &probe,
         &attach_of(&caches),
     ))
@@ -521,7 +460,7 @@ async fn init_env_fallback_warns_when_the_ping_times_out() {
 #[tokio::test]
 async fn init_env_fallback_stays_silent_on_a_false_ping() {
     let refused = RefusedPort::bind().unwrap();
-    let env = port_environment(refused.address.port());
+    let secrets = live_environment(port_environment(refused.address.port()));
     let caches = RecordingCaches::default();
     let probe = RecordingProbe {
         outcome: PingOutcome::Unreachable,
@@ -530,7 +469,7 @@ async fn init_env_fallback_stays_silent_on_a_false_ping() {
     let (result, lines) = capture_async_logs(init_env_fallback(
         &litellm_settings,
         &wiring(),
-        &env,
+        &secrets,
         &probe,
         &attach_of(&caches),
     ))
@@ -545,7 +484,7 @@ async fn init_env_fallback_stays_silent_on_a_false_ping() {
 async fn init_env_fallback_attaches_when_reachable() {
     let refused = RefusedPort::bind().unwrap();
     let port = refused.address.port();
-    let env = port_environment(port);
+    let secrets = live_environment(port_environment(port));
     let caches = RecordingCaches::default();
     let probe = RecordingProbe {
         outcome: PingOutcome::Reachable,
@@ -555,7 +494,7 @@ async fn init_env_fallback_attaches_when_reachable() {
     let (result, lines) = capture_async_logs(init_env_fallback(
         &litellm_settings,
         &wiring(),
-        &env,
+        &secrets,
         &probe,
         &attach_of(&caches),
     ))
@@ -571,9 +510,12 @@ async fn init_env_fallback_attaches_when_reachable() {
 #[tokio::test]
 async fn buffer_redis_returns_the_usage_cache_first() {
     let (usage, _refused) = standalone_cache().await;
-    let env = environment(&[("REDIS_HOST", "127.0.0.1"), ("REDIS_PORT", "6379")]);
+    let secrets = live_environment(environment(&[
+        ("REDIS_HOST", "127.0.0.1"),
+        ("REDIS_PORT", "6379"),
+    ]));
     let settings = buffer_settings("true");
-    let redis = buffer_redis(&settings, Some(&usage), &wiring(), &env)
+    let redis = buffer_redis(&settings, Some(&usage), &wiring(), &secrets)
         .await
         .expect("the usage cache wins");
     assert!(Arc::ptr_eq(&redis.expect("a buffer client"), &usage));
@@ -583,15 +525,15 @@ async fn buffer_redis_returns_the_usage_cache_first() {
 async fn buffer_redis_builds_from_the_environment_when_wanted() {
     let refused = RefusedPort::bind().unwrap();
     let port = refused.address.port();
-    let env = port_environment(port);
+    let secrets = live_environment(port_environment(port));
     let bool_flag = buffer_settings("true");
-    let redis = buffer_redis(&bool_flag, None, &wiring(), &env)
+    let redis = buffer_redis(&bool_flag, None, &wiring(), &secrets)
         .await
         .expect("the flag builds a client")
         .expect("the environment names a target");
     assert_eq!(redis.transport.settings.port, Some(i64::from(port)));
     let text_flag = buffer_settings(r#""TRUE""#);
-    let from_text = buffer_redis(&text_flag, None, &wiring(), &env)
+    let from_text = buffer_redis(&text_flag, None, &wiring(), &secrets)
         .await
         .expect("a true text builds a client");
     assert!(from_text.is_some());
@@ -599,29 +541,32 @@ async fn buffer_redis_builds_from_the_environment_when_wanted() {
 
 #[tokio::test]
 async fn buffer_redis_returns_none_when_the_flag_is_off() {
-    let env = environment(&[("REDIS_HOST", "127.0.0.1"), ("REDIS_PORT", "6379")]);
+    let secrets = live_environment(environment(&[
+        ("REDIS_HOST", "127.0.0.1"),
+        ("REDIS_PORT", "6379"),
+    ]));
     let off = buffer_settings("false");
-    let bool_off = buffer_redis(&off, None, &wiring(), &env)
+    let bool_off = buffer_redis(&off, None, &wiring(), &secrets)
         .await
         .expect("a disabled buffer is not an error");
     assert!(bool_off.is_none());
     let text_off = buffer_settings(r#""false""#);
-    let from_text = buffer_redis(&text_off, None, &wiring(), &env)
+    let from_text = buffer_redis(&text_off, None, &wiring(), &secrets)
         .await
         .expect("a false text is not an error");
     assert!(from_text.is_none());
     let unrecognized = buffer_settings(r#""no""#);
-    let from_word = buffer_redis(&unrecognized, None, &wiring(), &env)
+    let from_word = buffer_redis(&unrecognized, None, &wiring(), &secrets)
         .await
         .expect("an unknown word is off");
     assert!(from_word.is_none());
     let null = buffer_settings("null");
-    let from_null = buffer_redis(&null, None, &wiring(), &env)
+    let from_null = buffer_redis(&null, None, &wiring(), &secrets)
         .await
         .expect("null takes the default");
     assert!(from_null.is_none());
     let absent = CoordinationGeneralSettings::default();
-    let from_absent = buffer_redis(&absent, None, &wiring(), &env)
+    let from_absent = buffer_redis(&absent, None, &wiring(), &secrets)
         .await
         .expect("an absent flag takes the default");
     assert!(from_absent.is_none());
@@ -630,17 +575,22 @@ async fn buffer_redis_returns_none_when_the_flag_is_off() {
 #[tokio::test]
 async fn buffer_redis_without_a_target_returns_none() {
     let settings = buffer_settings("true");
-    let redis = buffer_redis(&settings, None, &wiring(), &no_environment())
-        .await
-        .expect("no target is not an error");
+    let redis = buffer_redis(
+        &settings,
+        None,
+        &wiring(),
+        &live_environment(no_environment()),
+    )
+    .await
+    .expect("no target is not an error");
     assert!(redis.is_none());
 }
 
 #[tokio::test]
 async fn buffer_redis_reports_a_build_error() {
     let settings = buffer_settings("true");
-    let env = environment(&[("REDIS_CLUSTER_NODES", "not json")]);
-    let error = buffer_redis(&settings, None, &wiring(), &env)
+    let secrets = live_environment(environment(&[("REDIS_CLUSTER_NODES", "not json")]));
+    let error = buffer_redis(&settings, None, &wiring(), &secrets)
         .await
         .err()
         .expect("the node list does not parse");
