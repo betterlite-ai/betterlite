@@ -15,13 +15,14 @@ use betterlite_models::fetch_policy::client::{
 use betterlite_models::fetch_policy::response::FetchResponse;
 use betterlite_models::reload::CatalogService;
 use betterlite_models::source::SourceKind;
-use betterlite_server_ops::periodic_reloads::sources::{JitterFactory as _, catalog_service};
+use betterlite_server_ops::periodic_reloads::sources::{
+    CatalogJitter, CatalogJitterSource, JitterFactory as _, catalog_service,
+};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::{CostMapSeed, seed_cost_map};
-use crate::lifespan::sync_wiring::reload_sources::{CatalogJitter, CatalogJitterSource};
 
 const URL: &str = "https://catalog.test/model_prices.json";
 

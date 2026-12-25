@@ -2,6 +2,9 @@ use super::convert::{ConvertError, OPENAI_PROVIDER, SessionWire, SettingsWire, T
 use super::error::{CallFailure, Raised, SessionError, raised, resolution_failure};
 use crate::completion::setup::{ModuleCredentials, openai_defaults, outbound_client};
 use betterlite_config::loader::startup::process_environment;
+use betterlite_config::sections::Section as _;
+use betterlite_config::sections::agent_host_settings::Settings;
+use betterlite_config::sections::compatible_provider_settings;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_core::mock::chat::response as mock_chat;
@@ -47,6 +50,8 @@ pub(crate) struct TextSession {
     pub(crate) capabilities: CatalogCapabilities,
     pub(crate) redactor: Redactor,
     pub(crate) executor: CompletionExecutor,
+    // the INCEPTION_API_KEY and INCEPTION_API_BASE values main.py's inception branch reads
+    pub(crate) agent_hosts: Settings,
 }
 
 impl TextSession {
@@ -59,6 +64,11 @@ impl TextSession {
         let catalog = Arc::clone(&model_cost.load().catalog);
         let completion = CompletionCatalog::new(&catalog);
         let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?;
+        let providers = compatible_provider_settings::Raw::default()
+            .convert(&environment)
+            .map_err(|source| SessionError::Config {
+                source: Box::new(source),
+            })?;
         let executor = CompletionExecutor::new(client.clone(), Arc::clone(&model_cost));
         Ok(Self {
             defaults: openai_defaults(&environment),
@@ -75,6 +85,7 @@ impl TextSession {
             },
             redactor,
             executor,
+            agent_hosts: providers.agent_hosts,
         })
     }
 

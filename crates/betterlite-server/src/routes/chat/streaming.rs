@@ -56,6 +56,8 @@ pub(crate) struct ChatCalls {
     // the one text executor bridged chat calls send through, so its completion sets are built once per map
     pub(crate) completion: CompletionExecutor,
     pub(crate) legacy: Arc<LegacyProviders>,
+    // litellm_settings.openai_system_messages_first, the value every call through this port reads
+    pub(crate) system_messages_first: bool,
 }
 
 impl ChatCalls {
@@ -81,6 +83,10 @@ impl ChatCalls {
             azure: Arc::clone(&state.azure_runtime.composition),
             completion,
             legacy: Arc::clone(&state.shared.legacy_providers),
+            system_messages_first: config
+                .sections
+                .openai_chat_content
+                .openai_system_messages_first,
         })
     }
 
@@ -93,6 +99,7 @@ impl ChatCalls {
             subscription: Some(&self.subscription),
             azure: &self.azure,
             legacy: Some(&self.legacy),
+            system_messages_first: self.system_messages_first,
         }
     }
 }

@@ -8,7 +8,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 use super::execution::DEFAULT_OPENAI_BASE;
 use crate::compatible_embedding_call::credentials as shared_arm;
-use crate::operation::{OperationError, OperationRequest, RequestKind};
+use crate::compatible_providers_m_z::credentials as m_z;
+use crate::operation::{OperationError, OperationRequest};
 use crate::prepared::deployment::Deployment;
 use crate::provider::credentials::{Passed, Purpose, Resolved, read_failure};
 
@@ -17,7 +18,10 @@ use crate::provider::credentials::{Passed, Purpose, Resolved, read_failure};
 pub(crate) enum Link<'call> {
     Key(Option<&'call SecretString>),
     Text(Option<&'call str>),
+    // get_secret_str, which reads a boolean answer as unset
     Variable(&'static str),
+    // get_secret into a str slot, where a boolean answer is an error naming the variable
+    Secret(&'static str),
 }
 
 const GDC_API_KEY: Link<'static> = Link::Variable("GDC_API_KEY");
@@ -27,10 +31,10 @@ const COMETAPI_KEY: Link<'static> = Link::Variable("COMETAPI_KEY");
 const COMETAPI_API_BASE: Link<'static> = Link::Variable("COMETAPI_API_BASE");
 const COMPACTIFAI_API_KEY: Link<'static> = Link::Variable("COMPACTIFAI_API_KEY");
 
-// one arm's key chain and base chain, read in that order; an empty base chain leaves the base as passed
-struct Chains<'call> {
-    key: Vec<Link<'call>>,
-    base: Vec<Link<'call>>,
+// one arm's key chain and base chain, read in that order; an empty chain leaves its value as passed
+pub(crate) struct Chains<'call> {
+    pub(crate) key: Vec<Link<'call>>,
+    pub(crate) base: Vec<Link<'call>>,
 }
 
 // the stage over the deployment's gateway runtime; a call without one, or a host these chains do not own, keeps its deployment
@@ -39,10 +43,8 @@ pub(super) async fn stage(
     request: &OperationRequest,
     deployment: &mut Deployment,
 ) -> Result<(), OperationError> {
-    let purpose = match request.kind() {
-        RequestKind::Chat(_) | RequestKind::Stream(_) => Purpose::Chat,
-        RequestKind::Embedding(_) => Purpose::Embedding,
-        RequestKind::Other => return Ok(()),
+    let Some(purpose) = Purpose::of(request) else {
+        return Ok(());
     };
     if provider == ProviderId::OpenaiLike && purpose == Purpose::Embedding {
         // a deployment that names no base carries the OpenAI one, which the openai_like arm reads as unset
@@ -57,37 +59,14 @@ pub(super) async fn stage(
     let mut passed = Passed::from(&*deployment);
     // a deployment that names no base carries the OpenAI one, which these arms never receive
     passed.api_base = passed.api_base.filter(|base| *base != DEFAULT_OPENAI_BASE);
-    let resolved = resolve(
-        provider,
-        purpose,
-        passed,
-        &runtime.compatible,
-        &runtime.secrets,
-    )
-    .await?;
-    if let Some(answer) = resolved {
-        answer.apply(deployment);
-    }
-    Ok(())
-}
-
-// the provider variables the GDC, Bytez, CometAPI and Compactifai arms fall back to; None for every other host and purpose
-pub(crate) async fn resolve(
-    provider: ProviderId,
-    purpose: Purpose,
-    passed: Passed<'_>,
-    settings: &Settings,
-    secrets: &LiveSecrets,
-) -> Result<Option<Resolved>, OperationError> {
-    let Some(owned) = arm_chains(provider, purpose, passed, settings) else {
-        return Ok(None);
+    let owned = arm_chains(provider, purpose, passed, &runtime.compatible)
+        .or_else(|| m_z::chains(provider, purpose, passed, &runtime.compatible_m_z));
+    let Some(chains) = owned else {
+        return Ok(());
     };
-    let api_key = first_set(&owned.key, secrets).await?;
-    let api_base = first_set(&owned.base, secrets).await?;
-    Ok(Some(Resolved {
-        api_key,
-        api_base: api_base.map(|text| text.expose_secret().to_owned()),
-    }))
+    let answer = read_chains(&chains, &runtime.secrets).await?;
+    answer.apply(deployment);
+    Ok(())
 }
 
 // main.py's chains: each key chain is passed, the host's own litellm key, its variable, then litellm.api_key; GDC's base has no default, Bytez reads no base and Compactifai has no own key and reads no base variable
@@ -131,7 +110,20 @@ fn arm_chains<'call>(
     })
 }
 
-// the first link that holds or answers a non-empty value; get_secret_str reads a manager's "true" as unset
+// the key chain, then the base chain, as every arm these tables hold writes them
+pub(crate) async fn read_chains(
+    chains: &Chains<'_>,
+    secrets: &LiveSecrets,
+) -> Result<Resolved, OperationError> {
+    let api_key = first_set(&chains.key, secrets).await?;
+    let api_base = first_set(&chains.base, secrets).await?;
+    Ok(Resolved {
+        api_key,
+        api_base: api_base.map(|text| text.expose_secret().to_owned()),
+    })
+}
+
+// the first link that holds or answers a non-empty value
 pub(crate) async fn first_set(
     links: &[Link<'_>],
     secrets: &LiveSecrets,
@@ -148,6 +140,7 @@ pub(crate) async fn first_set(
                     source,
                 })
             })?,
+            Link::Secret(name) => secrets.secret_text(name).await.map_err(read_failure)?,
         };
         if found.is_some() {
             return Ok(found);
