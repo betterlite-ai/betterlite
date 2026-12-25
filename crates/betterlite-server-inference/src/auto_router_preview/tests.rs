@@ -1,7 +1,6 @@
 #![cfg(test)]
 
-use super::MAX_BYTES;
-use super::{PreviewError, route_probe};
+use super::{MAX_BYTES, PreviewError, route_probe};
 use betterlite_models::model_registration::JsonObject;
 use rstest::rstest;
 
@@ -79,5 +78,101 @@ mod plugins {
         let body = format!(r#"{{"prompt":"hi","complexity_router_config":{{"{field}":{value}}}}}"#);
         let error = route_probe(body.as_bytes()).unwrap_err();
         assert!(matches!(error, PreviewError::Plugin(name) if name == field));
+    }
+}
+
+mod saved {
+    use super::{route_probe, rstest};
+    use betterlite_auth::entity_model_access::resolved::ResolvedDeps;
+    use betterlite_models::decisions::Json;
+    use betterlite_router::{
+        deployment_identity::spec::DeploymentSpec, model_catalog_lookup::alias::AliasMap,
+        routing_groups::index::RoutingGroupIndex,
+    };
+    use betterlite_server_management::member_router_writes::{
+        dependencies::MemberCatalog,
+        fixtures::{caller, catalog, deployment, wiring::model_context},
+    };
+    use std::collections::BTreeMap;
+
+    const ROUTER: &str = "auto_router/complexity_router";
+    const VALID: &str = r#"{"id":"id","team_id":"t","team_public_model_name":"allowed"}"#;
+    const ADMIN: &str = r#"{"user_role":"proxy_admin"}"#;
+    const USER: &str = r#"{"user_role":"internal_user","models":["allowed"]}"#;
+
+    const CONFIG: &str = r#"{"tiers":{"SIMPLE":"saved"}}"#;
+
+    fn saved_router(info: &str, model: &str) -> DeploymentSpec {
+        let mut row = deployment("stored", model).unwrap();
+        row.model_info = serde_json::from_str(info).unwrap();
+        row.litellm_params.insert(
+            "complexity_router_config".to_owned(),
+            serde_json::from_str(CONFIG).unwrap(),
+        );
+        row.litellm_params.insert(
+            "complexity_router_default_model".to_owned(),
+            Json::Text("backup".to_owned()),
+        );
+        row
+    }
+
+    #[rstest]
+    #[case::inline(None, VALID, ROUTER, USER, 200)]
+    #[case::public_name(Some("id"), VALID, ROUTER, USER, 200)]
+    #[case::missing(Some("other"), VALID, ROUTER, ADMIN, 404)]
+    #[case::blocked(Some("id"), r#"{"id":"id","blocked":true}"#, ROUTER, ADMIN, 404)]
+    #[case::foreign(
+        Some("id"),
+        r#"{"id":"id","team_id":"b","team_public_model_name":"allowed"}"#,
+        ROUTER,
+        USER,
+        403
+    )]
+    #[case::proxy(Some("id"), r#"{"id":"id","team_id":"b"}"#, ROUTER, ADMIN, 200)]
+    #[case::denied(Some("id"), r#"{"id":"id","team_id":"t"}"#, ROUTER, USER, 403)]
+    #[case::no_config(Some("generated-id"), VALID, ROUTER, ADMIN, 400)]
+    #[case::wrong_kind(Some("id"), VALID, "openai/gpt-4o", USER, 400)]
+    #[tokio::test]
+    async fn auto_router_preview_boundaries(
+        #[case] id: Option<&str>,
+        #[case] info: &str,
+        #[case] model: &str,
+        #[case] actor: &str,
+        #[case] status: u16,
+    ) {
+        let key = caller(&serde_json::from_str(actor).unwrap()).unwrap();
+        let source = MemberCatalog {
+            catalog: &catalog(vec![
+                saved_router(info, model),
+                deployment("allowed", ROUTER).unwrap(),
+            ]),
+            model_group_alias: &AliasMap::new(),
+            routing_groups: &RoutingGroupIndex::default(),
+            inferred_provider: &|_| None,
+        };
+        let deps = ResolvedDeps {
+            teams: None,
+            projects: None,
+            admission: None,
+            now: 0.0,
+        };
+        let mut request = route_probe(br#"{"prompt":"q","complexity_router_config":{},"router_name":"draft","team_id":"t","default_model":"new"}"#).unwrap();
+        request.saved_model_id = id.map(str::to_owned);
+        let result =
+            Box::pin(request.resolve(&key, &source, &model_context(&BTreeMap::new()), &deps)).await;
+        if status != 200 {
+            assert_eq!(result.unwrap_err().rejection().status.as_u16(), status);
+            return;
+        }
+        result.unwrap();
+        if id.is_some() {
+            assert_eq!(request.router_name, "stored");
+            assert_eq!(request.default_model.as_deref(), Some("backup"));
+            assert_eq!(serde_json::to_string(&request.config).unwrap(), CONFIG);
+        } else {
+            assert_eq!(request.router_name, "draft");
+            assert_eq!(request.default_model.as_deref(), Some("new"));
+            assert!(request.config.is_empty());
+        }
     }
 }
