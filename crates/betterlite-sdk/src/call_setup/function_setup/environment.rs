@@ -6,12 +6,26 @@ use indexmap::IndexMap;
 use super::CallSetupError;
 use crate::call_setup::RequestMap;
 
+// function_setup's update_environment_variables arguments: the litellm_params it writes and the call's update
+pub struct SetupEnvironment {
+    pub litellm_params: IndexMap<String, Json>,
+    pub update: CallUpdate,
+}
+
 pub(super) fn apply_environment(
     state: &mut LoggingState,
     request: &RequestMap,
 ) -> Result<(), CallSetupError> {
+    let environment = setup_environment(state.model.clone(), request);
+    update_environment_variables(state, &environment.litellm_params, environment.update)?;
+    Ok(())
+}
+
+// the api_base, metadata and litellm_metadata function_setup hands the logging object, with the stream options
+#[must_use]
+pub fn setup_environment(model: String, request: &RequestMap) -> SetupEnvironment {
     let update = CallUpdate {
-        model: Some(state.model.clone()),
+        model: Some(model),
         user: Some(String::new()),
         optional_params: IndexMap::new(),
         additional_params: stream_options(request),
@@ -33,8 +47,10 @@ pub(super) fn apply_environment(
             );
         }
     }
-    update_environment_variables(state, &params, update)?;
-    Ok(())
+    SetupEnvironment {
+        litellm_params: params,
+        update,
+    }
 }
 
 fn stream_options(request: &RequestMap) -> IndexMap<String, Json> {

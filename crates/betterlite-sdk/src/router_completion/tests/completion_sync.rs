@@ -2,6 +2,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use betterlite_error::error::ErrorClass;
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use tokio::time::sleep;
 
@@ -222,6 +223,7 @@ async fn completion_buffered_source_closes_the_remaining_chunks() {
         model_response: Json::List(vec![chunk("one"), chunk("two")]),
         json_mode: false,
         converted_from_mock: false,
+        additional_headers: AdditionalHeaders::new(),
     };
     let hidden = object(&[("model_id", text("dep-1"))]);
     let mut source = buffered_source(
