@@ -1,0 +1,50 @@
+kind: http_scenario
+name: watsonx-rerank-provider-error
+config: |-
+  model_list:
+    - model_name: cloud-rerank
+      litellm_params:
+        model: watsonx/cross-encoder/ms-marco-minilm-l-12-v2
+        api_base: "{{upstream}}"
+        api_key: sk-watsonx-fixture
+        project_id: project-fixture
+  environment_variables:
+    CLOUD_API_BASE: "{{upstream}}"
+  general_settings:
+    master_key: sk-cloud-test
+  router_settings:
+    num_retries: 0
+env:
+  WATSONX_TOKEN: watsonx-fixture-token
+setup: {}
+steps:
+  - name: upstream-400-keeps-rerank-error-mapping
+    request:
+      method: POST
+      path: /v1/rerank
+      headers:
+        authorization: Bearer sk-cloud-test
+        content-type: application/json
+        x-litellm-call-id: call-rerank-error
+      body:
+        model: cloud-rerank
+        query: q
+        documents: [a, b]
+    upstream:
+      - status: 400
+        headers:
+          content-type: application/json
+        body:
+          errors:
+            - code: invalid_input_argument
+              message: the inputs are not valid
+          trace: rerank-trace-fixed
+          status_code: 400
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, accept, content-type]
+      ignore:
+        - pointer: /error/message
+          why: Error wording differs between implementations.
