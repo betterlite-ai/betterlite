@@ -83,8 +83,8 @@ pub(super) fn not_found() -> Response {
         .into_response()
 }
 
-// Starlette's own answer to a route matched under another method
-pub(super) fn method_not_allowed() -> Response {
+// Starlette's own answer to a route matched under another method, allowing that route's methods
+pub(super) fn method_not_allowed(allow: &'static str) -> Response {
     let mut response = (
         StatusCode::METHOD_NOT_ALLOWED,
         Json(DetailBody {
@@ -94,7 +94,7 @@ pub(super) fn method_not_allowed() -> Response {
         .into_response();
     response
         .headers_mut()
-        .insert(ALLOW, HeaderValue::from_static("POST"));
+        .insert(ALLOW, HeaderValue::from_static(allow));
     response
 }
 

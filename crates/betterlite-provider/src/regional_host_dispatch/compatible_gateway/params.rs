@@ -14,12 +14,12 @@ use crate::prepared::deployment::Deployment;
 use crate::regional_host_dispatch::gateway::runtime::ReasoningFlags;
 use crate::regional_host_dispatch::gateway::{Regional, failure, unavailable};
 
-// The seven arms all run an OpenAI chat config whose supported names and mapper differ per provider.
-pub(super) fn supported_names(
+// The seven arms all run an OpenAI chat config whose supported names and mapper differ per provider; only Tencent reads supports_reasoning.
+pub(crate) fn supported_names(
     regional: Regional,
     model: &str,
-    deployment: &Deployment,
     catalog: &CatalogCapabilities,
+    supports_reasoning: bool,
 ) -> Result<Vec<&'static str>, OperationError> {
     match regional {
         Regional::Dashscope | Regional::Qwencloud | Regional::QwenAiPlatform => {
@@ -31,7 +31,7 @@ pub(super) fn supported_names(
             model,
             &openai_config(),
             catalog,
-            reasoning_flags(deployment, model).supports_reasoning,
+            supports_reasoning,
         )),
         Regional::Volcengine => Ok(volcengine_chat::params::SUPPORTED_OPENAI_PARAMS.to_vec()),
         Regional::Gigachat | Regional::Minimax | Regional::NlpCloud => Err(unavailable(regional)),
@@ -82,7 +82,7 @@ fn openai_config() -> OpenAiConfig {
     }
 }
 
-fn reasoning_flags(deployment: &Deployment, model: &str) -> ReasoningFlags {
+pub(super) fn reasoning_flags(deployment: &Deployment, model: &str) -> ReasoningFlags {
     deployment
         .regional
         .as_deref()

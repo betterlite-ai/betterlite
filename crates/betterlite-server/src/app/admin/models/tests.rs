@@ -144,7 +144,7 @@ fn booted(overrides: &[(&'static str, Option<&'static str>)]) -> Router {
         .copied()
         .collect();
     temp_env::with_vars(variables, || {
-        routes::router(state_for(&config(MASTER)), Router::new(), Router::new())
+        routes::tests::router(state_for(&config(MASTER)), Router::new(), Router::new())
     })
 }
 
@@ -237,7 +237,7 @@ async fn the_adaptive_router_state_needs_the_strategy_slot() {
         .install_from_config(&state.config, false, RouterConstruction::default())
         .unwrap();
     assert!(installed);
-    let app = routes::router(Arc::clone(&state), Router::new(), Router::new());
+    let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
     let reply = call(&app, "GET", ADAPTIVE_ROUTER_STATE_PATH, Some(MASTER_KEY)).await;
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
     assert_eq!(
@@ -250,7 +250,7 @@ async fn the_adaptive_router_state_needs_the_strategy_slot() {
 async fn the_adaptive_router_state_reads_the_router_handle_per_request() {
     let state = state_for(&config(&format!("{MASTER}model_list:{ADAPTIVE}")));
     strategy_registration::start(&state).await.unwrap();
-    let app = routes::router(Arc::clone(&state), Router::new(), Router::new());
+    let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
     let before = call(&app, "GET", ADAPTIVE_ROUTER_STATE_PATH, Some(MASTER_KEY)).await;
     assert_eq!(before.status, StatusCode::NOT_FOUND);
     let installed = state
@@ -278,7 +278,7 @@ async fn the_cost_map_source_counts_the_shared_cost_map() {
         .load()
         .catalog
         .adopted_size;
-    let app = routes::router(Arc::clone(&state), Router::new(), Router::new());
+    let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
     let reply = call(&app, "GET", COST_MAP_SOURCE_PATH, Some(MASTER_KEY)).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.read::<CostMapSource>().model_count, expected);
