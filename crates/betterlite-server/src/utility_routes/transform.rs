@@ -117,7 +117,11 @@ fn error_body(error: &dyn Display) -> Json {
 }
 
 fn capture_chat(state: &ServerState, body: &JsonObject) -> Json {
-    let metadata = MetadataState::build(&state.config, &state.executor.model_cost.load());
+    let metadata = MetadataState::build(
+        &state.config,
+        &state.executor.model_cost.load(),
+        state.shared.router.get().as_deref(),
+    );
     match chat_request(state, &metadata, body) {
         Ok(captured) => captured,
         Err(error) => error_body(&error),

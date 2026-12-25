@@ -53,7 +53,11 @@ pub(super) fn lookup(
         .and_then(|deployment| deployment.litellm_params.model.clone())
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| model.to_owned());
-    let metadata = MetadataState::build(&state.config, &state.executor.model_cost.load());
+    let metadata = MetadataState::build(
+        &state.config,
+        &state.executor.model_cost.load(),
+        state.shared.router.get().as_deref(),
+    );
     let resolution = metadata.resolution();
     let (litellm_model, provider) =
         if let Some(declared) = authenticating_provider(Some(&target), None) {

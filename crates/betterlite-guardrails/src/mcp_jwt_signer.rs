@@ -18,9 +18,9 @@ use crate::mcp_jwt_signer::signer_settings::{SettingsError, SignerOptions, Signe
 use crate::mcp_jwt_signer::signing_key::{SigningKey, SigningKeyError};
 
 pub struct JwtSigner {
-    pub(crate) settings: SignerSettings,
-    pub(crate) key: SigningKey,
-    pub(crate) idp: IdpClient,
+    pub settings: SignerSettings,
+    pub key: SigningKey,
+    pub idp: IdpClient,
 }
 
 #[derive(Debug, Error)]
