@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
@@ -94,6 +95,7 @@ pub(super) fn run_execute_steps(
 ) -> HelperResult {
     let pipeline_executor = executor(documents)?;
     let caller: Principal = serde_json::from_str(CALLER).or_value_error()?;
+    let tool_calls = Arc::new(DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).or_value_error()?);
     let runtime = Builder::new_current_thread().build().or_config_error()?;
     let mut request = data.clone();
     let result = runtime
@@ -103,6 +105,7 @@ pub(super) fn run_execute_steps(
                 mode,
                 data: &mut request,
                 user_api_key_dict: &caller,
+                tool_calls: &tool_calls,
                 call_type: "completion",
                 policy_name: "test-pipeline",
                 raw_request_snapshot: None,

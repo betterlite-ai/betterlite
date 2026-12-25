@@ -1,3 +1,4 @@
+pub mod applied;
 pub mod error;
 pub mod integer;
 pub mod retry_policy_value;
@@ -95,6 +96,17 @@ impl RouterRuntimeSettings {
     }
 
     pub fn update_settings(
+        &mut self,
+        target: &mut dyn RouterSettingsTarget,
+        kwargs: &[(String, JsonValue)],
+    ) -> Result<(), RouterSettingsError> {
+        let outcome = self.apply_pass(target, kwargs);
+        // setattr already ran for every pair before a failing one, so the router reads those values either way
+        let published = target.publish(&self.values);
+        outcome.and(published)
+    }
+
+    fn apply_pass(
         &mut self,
         target: &mut dyn RouterSettingsTarget,
         kwargs: &[(String, JsonValue)],

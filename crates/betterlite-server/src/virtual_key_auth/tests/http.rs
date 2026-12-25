@@ -811,7 +811,7 @@ async fn downstream(Extension(called): Extension<Arc<AtomicBool>>) -> &'static s
 }
 
 fn application(state: Arc<ServerState>, called: Arc<AtomicBool>) -> Router {
-    routes::router(
+    routes::tests::router(
         state,
         Router::new().route("/v1/chat/completions", post(downstream)),
         Router::new(),
@@ -881,7 +881,7 @@ async fn pre_authenticated_request_keeps_its_caller() {
         r#"{"principal_type":"human","subject":"pre-authenticated","auth_method":"api_key"}"#,
     )
     .expect("the pre-authenticated principal");
-    let application = routes::router(
+    let application = routes::tests::router(
         state,
         Router::new().route("/v1/chat/completions", get(echo_caller)),
         Router::new(),

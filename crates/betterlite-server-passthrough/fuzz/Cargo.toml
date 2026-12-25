@@ -17,6 +17,13 @@ betterlite-server-passthrough = { path = "..", features = ["testing"] }
 libfuzzer-sys = "0.4.9"
 
 [[bin]]
+name = "azure_speech_clean_path"
+path = "fuzz_targets/azure_speech_clean_path.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "message_start_field"
 path = "fuzz_targets/message_start_field.rs"
 test = false

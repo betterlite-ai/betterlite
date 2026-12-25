@@ -126,6 +126,29 @@ async fn handoff_outputs_share_the_request_services() {
 }
 
 #[tokio::test]
+async fn handoff_live_secrets_share_the_lookup() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let live = &outputs.live_secrets;
+    assert!(Arc::ptr_eq(&live.lookup, &outputs.secrets));
+    assert!(Arc::ptr_eq(&live.lookup, &started.secrets));
+    assert!(Arc::ptr_eq(&live.environment, &started.environment));
+    let router_secrets = started
+        .config_sync
+        .pass_through
+        .credentials
+        .read()
+        .unwrap()
+        .secrets
+        .clone();
+    assert!(Arc::ptr_eq(&router_secrets.lookup, &live.lookup));
+    assert!(Arc::ptr_eq(&router_secrets.environment, &live.environment));
+    drop(outputs);
+    handoff.stop().await;
+}
+
+#[tokio::test]
 async fn handoff_outputs_share_the_process_runtime() {
     let handoff = start_handoff(PLAIN).await;
     let started = handoff.started();
@@ -156,7 +179,10 @@ async fn handoff_outputs_share_the_process_runtime() {
     ));
     assert!(Arc::ptr_eq(&outputs.in_flight, &started.in_flight));
     assert!(Arc::ptr_eq(&outputs.shutdown, &started.shutdown));
-    assert!(Arc::ptr_eq(&outputs.environment, &started.environment));
+    assert!(Arc::ptr_eq(
+        &outputs.live_secrets.environment,
+        &started.environment
+    ));
     let held = address_of(&*outputs.model_reconcile_lock);
     assert_eq!(held, address_of(&*started.model_reconcile_lock));
     drop(outputs);
