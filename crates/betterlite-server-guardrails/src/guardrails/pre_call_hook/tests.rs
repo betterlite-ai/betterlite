@@ -3,5 +3,5 @@
 mod metadata;
 mod pipelines;
 mod prompt;
-mod support;
+pub(crate) mod support;
 mod walk;
