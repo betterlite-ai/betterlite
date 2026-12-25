@@ -1,14 +1,13 @@
 use async_trait::async_trait;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
-use betterlite_provider::opensandbox::helpers::{
-    OpenSandboxError, SandboxHttp, SandboxRequest, SandboxStream,
-};
 use futures_util::StreamExt as _;
 
-// The OpenSandbox half of the dispatch sends through the session's proxied client, as the e2b half does.
-pub(crate) struct ProxiedOpenSandboxHttp {
-    pub(crate) client: ProxiedClient,
+use super::helpers::{OpenSandboxError, SandboxHttp, SandboxRequest, SandboxStream};
+
+// The OpenSandbox half of the dispatch sends through the caller's proxied client, as the e2b half does.
+pub struct ProxiedOpenSandboxHttp {
+    pub client: ProxiedClient,
 }
 
 impl ProxiedOpenSandboxHttp {

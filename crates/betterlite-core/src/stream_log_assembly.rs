@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 mod anthropic;
 mod chat;
 pub mod gemini;
-mod responses;
+pub mod responses;
 mod served;
 mod tests;
 
