@@ -1,20 +1,26 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Weak};
 
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::response::Response;
 use betterlite_auth::auth_key_validation::request_identity::request_identity;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_server_mcp::mcp::live_admission::AdmissionRequest;
 use betterlite_server_mcp::mcp::request_admission::{AuthFailure, KeyAuthenticator as _};
 use bytes::Bytes;
-use http::{HeaderMap, HeaderValue, Method};
+use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use rstest::rstest;
 use secrecy::SecretString;
+use serde_json::json;
 
-use super::ServerKeys;
+use super::{ServerKeys, key_request, raised};
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
+use crate::virtual_key_auth::Denied;
 
 const ROUTE: &str = "/v1/models";
 const MASTER_ONLY: &str = "general_settings:\n  master_key: sk-master\n";
@@ -116,4 +122,63 @@ async fn a_configured_key_header_is_read_off_the_request() {
     );
     let mut token = keys.authenticate("", &request(headers)).await.unwrap();
     assert_eq!(request_identity(&mut token).route.as_deref(), Some(ROUTE));
+}
+
+fn denied(status: StatusCode, body: &'static str) -> Denied {
+    let response = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::WWW_AUTHENTICATE, "Bearer")
+        .body(Body::from(body))
+        .unwrap();
+    Denied {
+        response: Box::new(response),
+        failure: None,
+    }
+}
+
+// an HTTPException from user_api_key_auth keeps its status, detail and headers for the fallback arms
+#[tokio::test]
+async fn a_401_detail_is_the_http_exception_it_raised() {
+    let failure = raised(denied(
+        StatusCode::UNAUTHORIZED,
+        r#"{"detail":"Invalid proxy server token passed."}"#,
+    ))
+    .await;
+    assert_eq!(
+        failure,
+        AuthFailure::Http {
+            status: 401,
+            detail: json!("Invalid proxy server token passed."),
+            headers: vec![("www-authenticate".to_owned(), "Bearer".to_owned())],
+        }
+    );
+}
+
+// an answer that is neither exception's shape stays out of both fallback arms
+#[tokio::test]
+async fn a_plain_text_500_is_unclassified() {
+    let failure = raised(denied(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Internal Server Error",
+    ))
+    .await;
+    assert_eq!(
+        failure,
+        AuthFailure::Unclassified("Internal Server Error".to_owned())
+    );
+}
+
+// request.client is the direct peer the trusted proxy ranges are matched against
+#[tokio::test]
+async fn the_rebuilt_request_carries_the_direct_peer() {
+    let (state, _keys) = keys_over(MASTER_ONLY);
+    let mut admission = request(HeaderMap::new());
+    admission.client_ip = Some("10.1.2.3".to_owned());
+    let rebuilt = key_request(&state, "Bearer sk-master", &admission).unwrap();
+    let peer = rebuilt
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .unwrap();
+    assert_eq!(peer.0.ip(), IpAddr::V4(Ipv4Addr::new(10, 1, 2, 3)));
 }

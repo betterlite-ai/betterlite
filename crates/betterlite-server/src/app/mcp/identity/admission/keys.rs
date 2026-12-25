@@ -1,8 +1,10 @@
 mod tests;
 
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Weak};
 
 use axum::body::{Body, to_bytes};
+use axum::extract::ConnectInfo;
 use axum::http::{HeaderValue, Request, header};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
@@ -105,6 +107,16 @@ fn key_request(
     headers.insert(header::AUTHORIZATION, credential);
     *rebuilt.headers_mut() = headers;
     rebuilt.extensions_mut().insert(Arc::clone(state));
+    // the stages that trust a proxy read the direct peer; a host that is no IP address matches no range, as no peer does
+    if let Some(ip) = request
+        .client_ip
+        .as_deref()
+        .and_then(|host| host.parse::<IpAddr>().ok())
+    {
+        rebuilt
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::new(ip, 0)));
+    }
     Ok(rebuilt)
 }
 
