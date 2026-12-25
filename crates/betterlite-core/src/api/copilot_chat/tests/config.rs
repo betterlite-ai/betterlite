@@ -3,6 +3,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use uuid::Uuid;
 
 use super::support::{FakeCredentials, FakePredicates, KeyOutcome, config};
+use crate::api::copilot_chat::copilot_params;
 use crate::api::copilot_chat::error::CopilotChatError;
 use crate::api::copilot_chat::messages::CopilotMessage;
 
@@ -285,7 +286,8 @@ async fn supported_params_add_thinking_for_reasoning_claude_names_only(
         predicates,
         settings_with_base(None),
     );
-    let params = copilot.supported_params(model).await;
+    let parent = copilot.base.supported_params(model, &copilot.catalog);
+    let params = copilot_params(parent, model, &mut copilot.predicates).await;
     assert_eq!(params.contains(&"thinking"), added);
     assert_eq!(params.contains(&"reasoning_effort"), added);
     assert!(params.contains(&"temperature"));

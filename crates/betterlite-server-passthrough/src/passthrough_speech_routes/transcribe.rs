@@ -2,12 +2,12 @@ use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::response::Response;
 use betterlite_core::api::request_body::{JsonObject, RequestBodyError};
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_transcribe::operations::transcribe_operations;
 use betterlite_transcribe::records::TranscribeRefusal;
 use secrecy::ExposeSecret as _;
 
-use crate::pass_through_credentials::PassThroughSecrets;
-use crate::pass_through_credentials::error::PassThroughSecretError;
 use crate::passthrough_common_routes::helpers::{RouteResult, detail_response};
 
 use super::ports::SpeechBodyError;
@@ -75,9 +75,7 @@ pub async fn transcribe_route(
 }
 
 // _resolve_aws_passthrough_region: LiteLLM reads all three names, then keeps the first non-empty one
-pub async fn transcribe_region(
-    secrets: &PassThroughSecrets,
-) -> Result<Option<String>, PassThroughSecretError> {
+pub async fn transcribe_region(secrets: &LiveSecrets) -> Result<Option<String>, SecretLookupError> {
     let mut region = None;
     for name in REGION_NAMES {
         let value = secrets.secret_str(name).await?;

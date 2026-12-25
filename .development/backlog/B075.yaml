@@ -1,7 +1,7 @@
 id: B075
 milestone: M4 keys, spend and management
 title: Model insights and prompt caching insights
-status: todo
+status: done
 depends_on: [B066, B860, B8676, B9942, B9280]
 file: tasks/B075-model-insights-http.yaml
 covers:
@@ -11,7 +11,7 @@ covers:
   - "litellm/proxy/model_insights_tasks.json"
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4530
