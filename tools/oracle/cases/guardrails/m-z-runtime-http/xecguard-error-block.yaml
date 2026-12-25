@@ -1,0 +1,40 @@
+# a 500 from the scan endpoint with block_on_error left at its default true blocks the request with 400 before any model call
+name: guardrails-m-z-runtime-http-xecguard-error-block
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: xecguard-scan
+      litellm_params:
+        guardrail: xecguard
+        api_base: "{{upstream}}"
+        api_key: oracle-xecguard-key
+        mode: pre_call
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: chat
+    guardrails: [xecguard-scan]
+    messages:
+      - {role: system, content: You are a support assistant for the billing team.}
+      - {role: user, content: How do I download last month's invoice?}
+upstream:
+  - status: 500
+    headers: {content-type: application/json}
+    body: {error: scanner unavailable}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /error/message, why: the text after the colon is the HTTP client's own message for the failed XecGuard call}
+    - {pointer: /error/provider_specific_fields/error, why: the text after the colon is the HTTP client's own message for the failed XecGuard call}

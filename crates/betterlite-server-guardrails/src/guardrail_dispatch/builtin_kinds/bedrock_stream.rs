@@ -129,6 +129,7 @@ fn applied_guardrail(
         guardrail: Arc::new(runtime.clone()),
         guardrail_name: runtime.base.settings.guardrail_name.clone(),
         principal,
+        tool_calls: Arc::clone(&runtime.tool_cache),
         skip_flags: GuardrailSkipFlags::default(),
         global_flags: GlobalSkipFlags::default(),
     })
@@ -227,7 +228,6 @@ fn runtime_registry(runtime: &ProductionHookRuntime) -> RuntimeRegistry {
         stamps: adapters.clone(),
         assembler: adapters.clone(),
         limits: ApiLimits::default(),
-        cache: Arc::clone(&runtime.tool_cache),
         hook: adapters,
         bedrock_skip: SkipFlags::default(),
         guardrail_name: runtime.base.settings.guardrail_name.clone(),

@@ -1,0 +1,31 @@
+kind: http_scenario
+name: genai-stream-generate-content-raw-sse
+config: |-
+  model_list:
+    - model_name: studio-flash
+      litellm_params:
+        model: gemini/gemini-2.0-flash
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: unversioned-stream-passes-the-provider-events
+    request:
+      method: POST
+      path: /models/studio-flash:streamGenerateContent
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-genai-stream-raw}
+      body:
+        contents: [{role: user, parts: [{text: Say hi.}]}]
+        generationConfig: {temperature: 0.2}
+    upstream:
+      - status: 200
+        headers: {content-type: text/event-stream}
+        events:
+          - '{"candidates":[{"content":{"parts":[{"text":"hi"}],"role":"model"},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":1,"totalTokenCount":4},"modelVersion":"gemini-2.0-flash"}'
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-model-id]
+      upstream_headers: [x-goog-api-key, content-type]

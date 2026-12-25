@@ -20,6 +20,22 @@ pub(crate) use betterlite_server_base::error_body::unauthenticated;
 
 const MS_PER_DAY: i64 = 86_400_000;
 
+pub const TRACES_PATH: &str = "/v1/traces";
+pub const QUERY_PATH: &str = "/v1/traces/query";
+pub const QUERY_HELP_PATH: &str = "/v1/traces/query/help";
+pub const TRACE_PATH: &str = "/v1/traces/{trace_id}";
+pub const SPAN_PATH: &str = "/v1/traces/{trace_id}/spans/{span_id}";
+pub const SPAN_ERROR_PATH: &str = "/v1/traces/{trace_id}/spans/{span_id}/error";
+// every path router serves, so the server's route table can admit exactly these
+pub const ROUTE_PATTERNS: [&str; 6] = [
+    TRACES_PATH,
+    QUERY_PATH,
+    QUERY_HELP_PATH,
+    TRACE_PATH,
+    SPAN_PATH,
+    SPAN_ERROR_PATH,
+];
+
 #[derive(Serialize)]
 pub struct ValidationIssue {
     #[serde(rename = "type")]
@@ -43,18 +59,12 @@ struct ListQuery {
 
 pub fn router(state: TraceRoutesState) -> Router {
     Router::new()
-        .route("/v1/traces", post(ingest_traces).get(list_traces))
-        .route("/v1/traces/query", post(queries::query_traces))
-        .route("/v1/traces/query/help", get(queries::query_help))
-        .route("/v1/traces/{trace_id}", get(reads::get_trace))
-        .route(
-            "/v1/traces/{trace_id}/spans/{span_id}",
-            get(reads::get_span),
-        )
-        .route(
-            "/v1/traces/{trace_id}/spans/{span_id}/error",
-            get(reads::get_span_error),
-        )
+        .route(TRACES_PATH, post(ingest_traces).get(list_traces))
+        .route(QUERY_PATH, post(queries::query_traces))
+        .route(QUERY_HELP_PATH, get(queries::query_help))
+        .route(TRACE_PATH, get(reads::get_trace))
+        .route(SPAN_PATH, get(reads::get_span))
+        .route(SPAN_ERROR_PATH, get(reads::get_span_error))
         .with_state(state)
 }
 

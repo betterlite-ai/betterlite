@@ -20,7 +20,7 @@ use crate::guardrails::callback_caps::traits::{
     ProxyCallbackSource, RequestHooks, StreamingHooks,
 };
 use crate::proxy_logging::state::callbacks::add_proxy_callbacks;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 

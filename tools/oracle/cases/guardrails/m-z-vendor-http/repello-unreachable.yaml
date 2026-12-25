@@ -1,0 +1,29 @@
+# a 503 from the analyzer with unreachable_fallback at its default fail_closed answers 500 "RepelloAI Argus guardrail unreachable"
+name: guardrails-m-z-vendor-http-repello-unreachable
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - {model_name: chat, litellm_params: {model: openai/gpt-oracle, api_base: "{{upstream}}", api_key: oracle-key}}
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: repello-down
+      litellm_params: {guardrail: repelloai, mode: pre_call, api_base: "{{upstream}}", api_key: oracle-repello-key, asset_id: oracle-asset}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: chat
+    guardrails: [repello-down]
+    messages: [{role: user, content: Summarize the incident report.}]
+upstream:
+  - status: 503
+    headers: {content-type: application/json}
+    body: {detail: analyzer overloaded}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [x-api-key, content-type]
+  ignore:
+    - {pointer: /error/provider_specific_fields/error_type, why: "betterlite adds an error_type key to the detail (docs/deviations/B3794.yaml)"}
