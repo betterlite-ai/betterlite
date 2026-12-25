@@ -31,7 +31,7 @@ use serde::Serialize;
 use tokio_util::task::TaskTracker;
 
 use self::end_of_stream::StreamEnd;
-use self::logging::{ChatRequestLogging, LoggedRequest};
+use self::logging::{ChatRequestLogging, LoggedRequest, disconnect_cleanup};
 use self::parking::chat_parking;
 use self::snapshot::ChunkLog;
 use super::response_cache::attempt::CacheAttempt;
@@ -47,7 +47,6 @@ use crate::server::ServerError;
 use crate::sse_data_generator::types::{CollectedStream, StreamSnapshot, StreamSource};
 use crate::state::ServerState;
 use crate::state::logging_wiring::Slot;
-use crate::stream_cleanup::cleanup::DisconnectCleanup;
 use crate::stream_cleanup::ports::{CleanupError, CleanupFuture, RequestLogging, SlotRelease};
 
 // Router._acompletion pops the flag before the provider call, so it never reaches the upstream body
@@ -170,15 +169,7 @@ pub(crate) async fn chat_stream(
         now: input.now,
     });
     let request_logging: Arc<dyn RequestLogging> = Arc::<ChatRequestLogging>::clone(&logging);
-    let cleanup = DisconnectCleanup {
-        logging: request_logging,
-        slots: Arc::new(ProxySlotRelease {
-            logging: Arc::clone(&server.shared.proxy_logging),
-            call_id: input.call_id.to_owned(),
-        }),
-        tracker: tracker.clone(),
-        disable_streaming_logging: server.config.sections.streaming_logging.disable,
-    };
+    let cleanup = disconnect_cleanup(&server, request_logging, input.call_id);
     let (source, parts) = stream_source(input, logging, tracker);
     let generator = stream_generator(&server, Arc::new(cleanup), parking).await;
     Ok(generator.generate(GeneratorInput {
