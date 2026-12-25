@@ -8,7 +8,7 @@ use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as 
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::model_listing::info::{ModelInfoLookupError, ModelInfoSource};
 
-use crate::routes::model_management::ports::RouterListing;
+use crate::state::auth_model_lists::deployments::RouterListing;
 
 // litellm.get_model_info over the live router's cost map, the read create_model_info_response makes per row; a proxy with no router yet has no reader
 pub(super) struct RouterCostMap<'router> {

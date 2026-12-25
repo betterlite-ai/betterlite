@@ -250,7 +250,7 @@ fn listing_has_no_deployment_rows() {
         .expect("a wildcard without deployment rows always lists");
     assert!(
         expanded.is_empty(),
-        "the slot hands the listing no deployment rows, so a row's provider wildcard is never expanded"
+        "with no router installed the slot hands the listing no deployment rows, so a row's provider wildcard is never expanded"
     );
 }
 

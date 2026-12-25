@@ -32,9 +32,9 @@ use crate::management_admins::privileges::user_has_admin_privileges;
 use crate::management_admins::scope::AdminCaller;
 use crate::proxy_logging::state::callbacks::callbacks;
 use crate::routes::model_management::access::RouteAccess;
-use crate::routes::model_management::ports::RouterListing;
 use crate::routing::cooldown_state::listing_health::RouterHealthCache;
 use crate::state::ServerState;
+use crate::state::auth_model_lists::deployments::RouterListing;
 use crate::state::shared::routed_stores;
 use crate::utility_routes::listing::ListingFilters;
 

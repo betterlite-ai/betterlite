@@ -13,7 +13,7 @@ use betterlite_server_management::model_listing::listing_view::{AnthropicView, a
 
 use super::failure::ListingFailure;
 use super::live::LiveListing;
-use crate::routes::model_management::ports::RouterListing;
+use crate::state::auth_model_lists::deployments::RouterListing;
 use crate::state::shared::routed_stores;
 
 // What the Anthropic-shaped answer reads besides the caller: the rows, their entries, the request headers and the listed team.

@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use betterlite_auth::auth_model_lists::complete_list::ListingRequest;
 use betterlite_auth::auth_model_lists::listing::ListingService;
 use betterlite_auth::auth_model_lists::parameters::ModelParameters;
 use betterlite_auth::auth_model_lists::providers::{ProviderModels, provider_list};
-use betterlite_auth::auth_model_lists::wildcard::WildcardError;
+use betterlite_auth::auth_model_lists::wildcard::{DeploymentLookup, WildcardError};
 use betterlite_config::types::Config;
 use betterlite_models::available_models::cache::AvailableModelsCache;
 use betterlite_models::available_models::environment::EnvironmentSnapshot;
@@ -17,10 +18,13 @@ use betterlite_models::source::derived::CatalogDerived;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use secrecy::{ExposeSecret as _, SecretString};
 
+use crate::proxy_router::handle::RouterHandle;
 use crate::state::shared::Shared;
 
+use self::deployments::RouterListing;
 use self::endpoint::{EndpointCall, ProviderEndpointListing, ollama_catalog};
 
+pub(crate) mod deployments;
 mod endpoint;
 mod tests;
 
@@ -30,6 +34,8 @@ pub struct Slot {
     pub(crate) sets: Arc<ProviderSets>,
     // the provider catalogue a wildcard or infer_model_from_keys expands through, which /v1/models lists with
     pub(crate) providers: CatalogModels,
+    // the router whose deployment rows a wildcard expands over, read per listing since a reload swaps it
+    router: Arc<RouterHandle>,
 }
 impl Slot {
     #[must_use]
@@ -42,6 +48,7 @@ impl Slot {
             service: ListingService::from_config(config),
             providers: CatalogModels::from_config(config, shared, Arc::clone(&sets)),
             sets,
+            router: Arc::clone(&shared.router),
         }
     }
 
@@ -49,8 +56,15 @@ impl Slot {
         &self,
         request: &ListingRequest<'_>,
     ) -> Result<Vec<String>, WildcardError> {
+        let router = self.router.get();
+        let listing = router
+            .as_deref()
+            .map(|found| RouterListing { router: found });
+        let deployments = listing
+            .as_ref()
+            .map(|found| -> &dyn DeploymentLookup { found });
         self.service
-            .authorized_models(request, &self.providers, None)
+            .authorized_models(request, &self.providers, deployments)
     }
 }
 
@@ -73,15 +87,21 @@ pub(crate) struct CatalogModels {
     environment: EnvironmentSnapshot,
     check_provider_endpoint: bool,
     endpoint: ProviderEndpointListing,
+    // LiteLLM's module-level _model_cache: each server's list is asked once per entry, across listings
+    cache: Mutex<AvailableModelsCache>,
 }
 impl CatalogModels {
     fn from_config(config: &Config, shared: &Shared, sets: Arc<ProviderSets>) -> Self {
+        let started = Instant::now();
         Self {
             sets,
             provider_list: provider_list(),
             environment: EnvironmentSnapshot::from(&environment_variables(config)),
             check_provider_endpoint: config.sections.available_models.check_provider_endpoint,
             endpoint: ProviderEndpointListing::new(config, shared),
+            cache: Mutex::new(AvailableModelsCache::with_clock(Arc::new(move || {
+                started.elapsed().as_secs_f64()
+            }))),
         }
     }
 }
@@ -131,9 +151,9 @@ impl ProviderModels for CatalogModels {
             endpoint: &self.endpoint,
             ollama_catalog: &listings.ollama,
         };
-        // the cache lives for one enumeration, so the clock never has to advance for an entry to live
-        let mut cache = AvailableModelsCache::with_clock(Arc::new(|| 0.0_f64));
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         let enumeration = get_valid_models(&request, &mut cache, &endpoint);
+        drop(cache);
         Some(enumeration.models)
     }
 }

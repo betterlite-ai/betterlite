@@ -4,9 +4,7 @@ use async_trait::async_trait;
 use betterlite_auth::auth_model_lists::complete_list::{ListingRequest, get_complete_model_list};
 use betterlite_auth::auth_model_lists::parameters::ModelParameters;
 use betterlite_auth::auth_model_lists::providers::ProviderModels;
-use betterlite_auth::auth_model_lists::wildcard::{
-    DeploymentLookup, ExpansionContext, WildcardError,
-};
+use betterlite_auth::auth_model_lists::wildcard::{DeploymentLookup, ExpansionContext};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::model_management::public_model_groups;
 use betterlite_router::deployment_model_info::configured::get_configured_strings;
@@ -14,7 +12,6 @@ use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
 use betterlite_router::deployment_model_info::listing::get_model_listing_info;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::model_group_info::group::ModelGroupInfo;
-use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::model_deprecation::clock::SystemClock;
 use betterlite_server_management::model_deprecation::report::collect_model_deprecations;
 use betterlite_server_management::model_deprecation::resolve::Deployment;
@@ -34,6 +31,7 @@ use indexmap::IndexMap;
 use super::access::RouteAccess;
 use super::state::RouteState;
 use crate::proxy_router::source::model_group_info as router_model_group_info;
+use crate::state::auth_model_lists::deployments::RouterListing;
 
 // The Router, listing, visibility and callback facts the group route reads.
 pub(crate) struct RoutePorts<'state> {
@@ -181,31 +179,6 @@ impl DeprecationSource for RoutePorts<'_> {
             warn_within_days,
             None,
         )
-    }
-}
-
-// B302's router facts over the catalog snapshot, as get_complete_model_list and the listings read them.
-pub(crate) struct RouterListing<'router> {
-    pub(crate) router: &'router ProxyRouter,
-}
-
-impl DeploymentLookup for RouterListing<'_> {
-    fn model_rows(
-        &self,
-        model: &str,
-        team_id: Option<&str>,
-    ) -> Result<Vec<ModelParameters>, WildcardError> {
-        let snapshot = self.router.catalog_snapshot();
-        let queries = self.router.catalog_queries(&snapshot);
-        let specs = queries
-            .lookup
-            .get_model_list(Some(model), team_id)
-            .map_err(|_error| WildcardError::Lookup)?;
-        let mut rows = Vec::with_capacity(specs.len());
-        for spec in &specs {
-            rows.push(ModelParameters::parse(&spec.litellm_params)?);
-        }
-        Ok(rows)
     }
 }
 
