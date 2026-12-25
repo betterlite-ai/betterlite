@@ -53,36 +53,52 @@ where
     ) -> Result<FineTuningCreateTarget, FineTuningCreateError<Dispatch::Error>> {
         let options = ResourceSdkRequestOptions::from(&call.params);
         match call.custom_llm_provider.as_str() {
-            "openai" => Ok(FineTuningCreateTarget::OpenAi(OpenAiCreateCall {
-                is_async: call.is_async,
-                data: job_data(call, &call.hyperparameters, None)?,
-                api_base: self.settings.openai_base(&options),
-                api_key: self.settings.openai_api_key(&options).cloned(),
-                api_version: self
-                    .settings
-                    .openai_api_version(&options)
-                    .map(str::to_owned),
-                organization: self
-                    .settings
-                    .openai_organization(&options)
-                    .map(str::to_owned),
-                timeout,
-                max_retries: call.params.max_retries,
-            })),
-            "azure" => self.azure(call, timeout, &options).await,
-            "vertex_ai" => self.vertex(call, timeout, &options).await,
+            "openai" => self
+                .openai(call, timeout, &options)
+                .map(FineTuningCreateTarget::OpenAi),
+            "azure" => self
+                .azure(call, timeout, &options)
+                .await
+                .map(FineTuningCreateTarget::Azure),
+            "vertex_ai" => self
+                .vertex(call, timeout, &options)
+                .await
+                .map(FineTuningCreateTarget::Vertex),
             provider => Err(FineTuningCreateError::Unsupported {
                 provider: provider.to_owned(),
             }),
         }
     }
+
+    fn openai(
+        &self,
+        call: &CreateFineTuningJobCall,
+        timeout: FineTuningTimeout,
+        options: &ResourceSdkRequestOptions,
+    ) -> Result<OpenAiCreateCall, FineTuningCreateError<Dispatch::Error>> {
+        let data = job_data(call, &call.hyperparameters, None)?;
+        Ok(OpenAiCreateCall {
+            is_async: call.is_async,
+            data,
+            api_base: self.settings.openai_base(options),
+            api_key: self.settings.openai_api_key(options).cloned(),
+            api_version: self.settings.openai_api_version(options).map(str::to_owned),
+            organization: self
+                .settings
+                .openai_organization(options)
+                .map(str::to_owned),
+            timeout,
+            max_retries: call.params.max_retries,
+        })
+    }
+
     // the public extra_body argument is discarded: the helper starts from the params one, which is empty
     async fn azure(
         &self,
         call: &CreateFineTuningJobCall,
         timeout: FineTuningTimeout,
         options: &ResourceSdkRequestOptions,
-    ) -> Result<FineTuningCreateTarget, FineTuningCreateError<Dispatch::Error>> {
+    ) -> Result<AzureCreateCall, FineTuningCreateError<Dispatch::Error>> {
         let (hyperparameters, azure_hyperparameters) = split_hyperparameters(call);
         let mut extra_body = Extra::new();
         prepare_azure_extra_body(
@@ -100,7 +116,7 @@ where
             &hyperparameters,
             (!extra_body.is_empty()).then_some(&extra_body),
         )?;
-        Ok(FineTuningCreateTarget::Azure(AzureCreateCall {
+        Ok(AzureCreateCall {
             is_async: call.is_async,
             data,
             api_base: credentials.api_base,
@@ -109,7 +125,7 @@ where
             organization,
             timeout,
             max_retries: call.params.max_retries,
-        }))
+        })
     }
 
     async fn vertex(
@@ -117,11 +133,11 @@ where
         call: &CreateFineTuningJobCall,
         timeout: FineTuningTimeout,
         options: &ResourceSdkRequestOptions,
-    ) -> Result<FineTuningCreateTarget, FineTuningCreateError<Dispatch::Error>> {
+    ) -> Result<VertexCreateCall, FineTuningCreateError<Dispatch::Error>> {
         let target = self.settings.vertex_target(options, &self.secrets).await?;
         let vertex_credentials =
             ResourceSdkSettings::vertex_credential_text(options, &self.secrets).await?;
-        Ok(FineTuningCreateTarget::Vertex(VertexCreateCall {
+        Ok(VertexCreateCall {
             is_async: call.is_async,
             data: job_data(call, &call.hyperparameters, None)?,
             original_hyperparameters: call.hyperparameters.clone(),
@@ -130,7 +146,7 @@ where
             vertex_location: target.location,
             vertex_credentials,
             timeout,
-        }))
+        })
     }
 }
 // Azure pops prompt_loss_weight from the caller's map before the OpenAI-spec hyperparameters are built
