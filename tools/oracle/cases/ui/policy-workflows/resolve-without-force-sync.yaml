@@ -1,0 +1,102 @@
+# PolicyTestPanel posts only the selected team, key, model and tags with no force_sync query; a config attachment matches by team alias, and a policy and key attachment written over HTTP match at once from the in-memory registry.
+name: ui-policy-workflows-resolve-without-force-sync
+config: |
+  general_settings:
+    master_key: oracle-b9752-resolve
+  model_list:
+    - model_name: care-chat
+      litellm_params: {model: openai/care-chat-upstream}
+  guardrails:
+    - guardrail_name: blocked-words
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        blocked_words:
+          - {keyword: forbidden, action: BLOCK}
+    - guardrail_name: secret-words
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        blocked_words:
+          - {keyword: classified, action: MASK}
+  policies:
+    baseline:
+      description: Parent policy for every care route
+      guardrails: {add: [blocked-words]}
+  policy_attachments:
+    - policy: baseline
+      teams: [care-team]
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {}
+    dashboard_governance: {}
+    users:
+      - {user_id: policy-admin, user_email: admin@example.com}
+      - {user_id: policy-member, user_email: member@example.com}
+    teams:
+      - {team_id: team-care, team_alias: care-team}
+      - {team_id: team-billing, team_alias: billing-team}
+    keys:
+      - {token: sk-pw-member, user_id: policy-member, role: internal_user, team_id: team-care}
+      - {token: sk-pw-admin, user_id: policy-admin, role: proxy_admin}
+    finops:
+      key_metadata:
+        - {token: sk-pw-member, key_alias: care-agent}
+        - {token: sk-pw-admin, key_alias: admin-console}
+steps:
+  - request:
+      method: POST
+      path: /policies/resolve
+      headers: &admin_json {authorization: Bearer sk-pw-admin, content-type: application/json}
+      body: {team_alias: care-team, model: care-chat, tags: [triage]}
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /policies/resolve
+      headers: *admin_json
+      body: {key_alias: care-agent}
+    compare: *plain
+  - request:
+      method: POST
+      path: /policies
+      headers: *admin_json
+      body:
+        policy_name: agent-guard
+        guardrails_add: [secret-words]
+        guardrails_remove: []
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /policy_id, why: each gateway mints its own policy id}
+        - {pointer: /created_at, why: &clock each gateway stamps the row with its own clock}
+        - {pointer: /updated_at, why: *clock}
+        - {pointer: /production_at, why: *clock}
+  - request:
+      method: POST
+      path: /policies/attachments
+      headers: *admin_json
+      body: {policy_name: agent-guard, keys: [care-agent]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /attachment_id, why: each gateway mints its own attachment id}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /updated_at, why: *clock}
+  - request:
+      method: POST
+      path: /policies/resolve
+      headers: *admin_json
+      body: {key_alias: care-agent}
+    compare: *plain
+  - request:
+      method: POST
+      path: /policies/resolve
+      headers: *admin_json
+      body: {team_alias: billing-team, model: care-chat}
+    compare: *plain
