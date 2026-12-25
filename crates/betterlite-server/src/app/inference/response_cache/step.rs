@@ -19,7 +19,7 @@ use chrono::Utc;
 use super::ResponseCacheError;
 use super::attempt::CacheAttempt;
 use super::facade::slot_facade;
-use super::kwargs::call_kwargs;
+use super::kwargs::{call_kwargs, generic_kwargs};
 use crate::proxy_router::handle::RouterHandle;
 use crate::shared_ports::cache::ResponseCacheSlot;
 use crate::state::ServerState;
@@ -66,23 +66,45 @@ pub(super) fn epoch_now() -> f64 {
         .as_secs_f64()
 }
 
-// the argument each router attempt passes ahead of caching; the rerank attempt passes none
-const fn prompt_field(call_type: CachingSupportedCallType) -> Option<&'static str> {
+// how the router hands a call type its kwargs: a deployment attempt names the argument it passes ahead of caching (rerank passes none), the generic attempt forwards the request
+enum KwargsShape {
+    Chat(Option<&'static str>),
+    Generic,
+}
+
+// the argument each router attempt passes ahead of caching; Responses and Messages take the generic attempt
+const fn kwargs_shape(call_type: CachingSupportedCallType) -> KwargsShape {
     match call_type {
-        CachingSupportedCallType::Aembedding | CachingSupportedCallType::Embedding => Some("input"),
+        CachingSupportedCallType::Aembedding | CachingSupportedCallType::Embedding => {
+            KwargsShape::Chat(Some("input"))
+        }
         CachingSupportedCallType::AtextCompletion | CachingSupportedCallType::TextCompletion => {
-            Some("prompt")
+            KwargsShape::Chat(Some("prompt"))
         }
         CachingSupportedCallType::Atranscription | CachingSupportedCallType::Transcription => {
-            Some("file")
+            KwargsShape::Chat(Some("file"))
         }
-        CachingSupportedCallType::Arerank | CachingSupportedCallType::Rerank => None,
-        CachingSupportedCallType::Completion
-        | CachingSupportedCallType::Acompletion
-        | CachingSupportedCallType::Responses
+        CachingSupportedCallType::Arerank | CachingSupportedCallType::Rerank => {
+            KwargsShape::Chat(None)
+        }
+        CachingSupportedCallType::Completion | CachingSupportedCallType::Acompletion => {
+            KwargsShape::Chat(Some("messages"))
+        }
+        CachingSupportedCallType::Responses
         | CachingSupportedCallType::Aresponses
         | CachingSupportedCallType::AnthropicMessages
-        | CachingSupportedCallType::AanthropicMessages => Some("messages"),
+        | CachingSupportedCallType::AanthropicMessages => KwargsShape::Generic,
+    }
+}
+
+fn attempt_kwargs(
+    deployment: &ChatDeployment,
+    input: &AttemptInput<'_>,
+    cache_responses: bool,
+) -> Result<KeyObject, serde_json::Error> {
+    match kwargs_shape(input.call_type) {
+        KwargsShape::Chat(prompt) => call_kwargs(deployment, input.data, prompt, cache_responses),
+        KwargsShape::Generic => generic_kwargs(deployment, input.data, None, cache_responses),
     }
 }
 
@@ -157,8 +179,7 @@ impl ResponseCacheStep {
                     .router
                     .get()
                     .is_some_and(|router| router.cache_responses.load(Ordering::SeqCst));
-                let prompt = prompt_field(input.call_type);
-                let routed = call_kwargs(deployment, input.data, prompt, cache_responses)?;
+                let routed = attempt_kwargs(deployment, input, cache_responses)?;
                 Ok((deployment.litellm_model.clone(), routed))
             }
             // litellm.arerank(**data) without a router: the request data alone, with no caching flag

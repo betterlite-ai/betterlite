@@ -92,6 +92,10 @@ async fn hit_response(
             };
             return streaming::render(stream, deployment, &call).await;
         }
+        // only an Anthropic Messages call replays cached stream events
+        AnswerShape::Events(_) => {
+            return internal_failure("a cached Messages stream", call.id, call.include_call_id);
+        }
     };
     let decoded = serde_json::to_value(Json::Object(body))
         .and_then(serde_json::from_value::<CompletionResponse>);

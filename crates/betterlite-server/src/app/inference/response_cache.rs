@@ -4,6 +4,7 @@ pub(crate) mod embedding;
 pub(crate) mod facade;
 mod family_tests;
 pub(crate) mod kwargs;
+mod native_tests;
 pub(crate) mod replay;
 pub(crate) mod step;
 mod tests;

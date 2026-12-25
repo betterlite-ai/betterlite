@@ -29,6 +29,7 @@ use betterlite_core::caching::lookup::json::{cache_value_json, key_value_json, k
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::embedding::EmbeddingInput;
 use betterlite_server_ops::cache_routes::test_write::{ErrorLogger, SilentConsole};
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
@@ -38,9 +39,28 @@ use uuid::Uuid;
 use super::assembled::CollectedChunks;
 use super::embedding::EmbeddingHits;
 use super::facade::StepCache;
-use super::replay::GatewayReplay;
+use super::replay::{AnswerShape, CachedAnswer, GatewayReplay};
 use super::step::epoch_now;
 use super::{Found, ResponseCacheError};
+
+// the answer a replayed hit sends; B4302 leaves a Messages dict as it was stored, so it is sent as stored
+fn replayed_answer(replayed: Replayed<CachedAnswer>) -> Option<CachedAnswer> {
+    match replayed {
+        Replayed::Response(_, answer)
+        | Replayed::Transcription(answer)
+        | Replayed::Responses(answer)
+        | Replayed::Stream(answer)
+        | Replayed::ResponsesStream(answer)
+        | Replayed::MessagesStream(answer) => Some(answer),
+        Replayed::Unchanged(stored) => match cache_value_json(&stored) {
+            Json::Object(body) => Some(CachedAnswer {
+                shape: AnswerShape::Body(body),
+                hidden: JsonObject::new(),
+            }),
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
+        },
+    }
+}
 
 // one wrapper call's LLMCachingHandler over the cache the slot held when the call began
 pub(crate) struct CacheAttempt {
@@ -117,15 +137,9 @@ impl CacheAttempt {
         let cached_result = cache_value_json(&value);
         let stored = CacheHit::Stored(value);
         let replayed = replay_cached_result(stored, self.call_type, &replay, &GatewayReplay)?;
-        let answer = match replayed {
-            Replayed::Response(_, answer)
-            | Replayed::Transcription(answer)
-            | Replayed::Responses(answer)
-            | Replayed::Stream(answer)
-            | Replayed::ResponsesStream(answer)
-            | Replayed::MessagesStream(answer) => answer,
-            // a cached value that is not a response object is nothing the routes can send, so the call goes upstream
-            Replayed::Unchanged(_) => return Ok(Found::Miss),
+        // a cached value that is not a response object is nothing the routes can send, so the call goes upstream
+        let Some(answer) = replayed_answer(replayed) else {
+            return Ok(Found::Miss);
         };
         self.record_hit(provider, model, read, &cached_result)?;
         Ok(Found::Hit {
@@ -197,19 +211,23 @@ impl CacheAttempt {
 
     // a store that fails is logged; the answer still goes to the client
     pub(crate) fn store(&self, result: &CacheableResult) {
-        if let Err(error) = self.write(result) {
+        if let Err(error) = self.write(result, &self.handler.request_kwargs) {
             tracing::warn!(%error, "the answer was not stored in the response cache");
         }
     }
 
-    // async_set_cache under the kwargs the lookup read: the write runs on the tracker and the call returns at once
-    fn write(&self, result: &CacheableResult) -> Result<(), ResponseCacheError> {
+    // async_set_cache under the given kwargs, the lookup's own or a stream writer's copy: the write runs on the tracker and the call returns at once
+    pub(crate) fn write(
+        &self,
+        result: &CacheableResult,
+        kwargs: &KeyObject,
+    ) -> Result<(), ResponseCacheError> {
         let call = write_call();
         let context = self.write_context(&call);
         let request = StoreRequest {
             result,
             original_function: &self.handler.original_function,
-            kwargs: &self.handler.request_kwargs,
+            kwargs,
             args: &[],
         };
         store_response(&context, self.handler.dual_cache.as_ref(), &request)?;
