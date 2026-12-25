@@ -38,7 +38,7 @@ use betterlite_oracle_runner::compare::compare_helper;
 use betterlite_oracle_runner::compare::helper::{HelperOutput, HelperWarning};
 use betterlite_oracle_runner::helpers::sync_litellm;
 use betterlite_oracle_runner::mock::{MAX_BODY, MockProvider, ProviderRequest};
-use betterlite_oracle_runner::routing_mock_scripts::MockScript;
+use betterlite_oracle_runner::routing_mock_scripts::{MockScript, Wait};
 
 pub(crate) mod case_corpus;
 mod multipart;
@@ -128,6 +128,8 @@ fn comparison_cases(#[case] name: &str) {
 #[case::no_answer("no_answer", "exactly one")]
 #[case::bad_pointer("bad_pointer", "JSON pointers")]
 #[case::no_reason("no_reason", "need a why")]
+#[case::lone_barrier("lone_barrier", "upstream_barrier holds two or more")]
+#[case::short_barrier("short_barrier", "upstream_barrier holds two or more")]
 fn invalid_cases(#[case] name: &str, #[case] message: &str) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("fixtures/{name}.case"));
     let temporary = temporary_case_path(name);
@@ -180,6 +182,24 @@ fn a_case_says_its_kind_wherever_it_lives() {
 fn exit_status_maps_success_and_difference() {
     assert_eq!(runner::exit_status(false), process::ExitCode::SUCCESS);
     assert_eq!(runner::exit_status(true), process::ExitCode::from(1));
+}
+
+#[test]
+fn a_case_barrier_holds_its_first_answers_and_serves_the_rest_at_once() {
+    let mut plain = test_case();
+    plain.upstream = vec![answer()];
+    let mut parallel = test_case();
+    parallel.name = "parallel".to_owned();
+    parallel.upstream = vec![answer(), answer(), answer()];
+    parallel.upstream_barrier = 2;
+    let barrier = Wait::Barrier {
+        name: "parallel-upstream-barrier".to_owned(),
+    };
+    let waits = runner::group_replies(&[plain, parallel])
+        .into_iter()
+        .map(|reply| reply.wait)
+        .collect::<Vec<_>>();
+    assert_eq!(waits, [Wait::None, barrier.clone(), barrier, Wait::None]);
 }
 
 #[test]
