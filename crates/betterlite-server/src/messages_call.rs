@@ -10,7 +10,7 @@ use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use crate::route_read_through::{ModelNotFoundCause, ModelReadThrough};
 
 pub mod batch;
-pub(crate) mod cached;
+pub mod cached;
 pub mod outcome;
 pub mod plan;
 pub mod standalone;

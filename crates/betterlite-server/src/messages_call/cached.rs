@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use betterlite_cache::types::call_type::CachingSupportedCallType;
 use betterlite_cache::write_completion::result::CacheableResult;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
@@ -17,10 +17,24 @@ use crate::app::inference::response_cache::step::AttemptInput;
 use crate::app::inference::response_cache::{CacheStepSlot, Found, cache_step};
 use crate::state::ServerState;
 
+pub(crate) mod routed;
+
 // the route's cache step and the server state it is built from on the first call
-pub(crate) struct MessagesCache {
+pub struct MessagesCache {
     pub(crate) slot: CacheStepSlot,
     pub(crate) server: Arc<ServerState>,
+}
+
+// what a Messages call answers with, whichever caller holds it: a stored answer turns into it, and a fresh one is stored on its way out
+trait CachedOutcome: Sized {
+    // a stored dict goes out as it was sent: it has no _hidden_params, so LiteLLM stamps no key on it
+    fn message(body: JsonObject, hidden: JsonObject) -> Result<Self, ResponseRewriteError>;
+
+    // B980's cached iterator over the stored events, whose hidden params carry the key
+    fn replay(events: Vec<String>, hidden: JsonObject) -> Result<Self, ResponseRewriteError>;
+
+    // the post-call hook and the usage strip run on the route afterwards, so the provider's own answer is stored
+    fn stored(self, attempt: Box<CacheAttempt>) -> Self;
 }
 
 // litellm.anthropic_messages under the client decorator: a stored message or stream answers without the provider, and a miss is stored as it returns or as its stream ends
@@ -30,8 +44,31 @@ pub(super) async fn cached_dispatch(
     data: JsonMap,
     deployment: &ChatDeployment,
 ) -> Result<MessagesOutcome, MessagesCallError> {
-    let Some(mut attempt) = begin(cache, &data, deployment).await else {
-        return dispatch.dispatch(data).await;
+    let step = match cache {
+        Some(held) => cache_step(&held.slot, &held.server).await,
+        None => None,
+    };
+    // the Messages route logs no success yet (B10347, B10348), so a hit is recorded on no logging state; docs/deviations/B125.yaml
+    let attempt = step.and_then(|opened| {
+        opened.begin(AttemptInput {
+            call_type: CachingSupportedCallType::AnthropicMessages,
+            deployment,
+            data: &data,
+            logging: None,
+        })
+    });
+    answered(attempt, dispatch.dispatch(data)).await
+}
+
+// wrapper_async around one call: the lookup first, then the call only on a miss
+async fn answered<O, E, F>(lookup: Option<Box<CacheAttempt>>, call: F) -> Result<O, E>
+where
+    O: CachedOutcome + Send,
+    E: Send,
+    F: Future<Output = Result<O, E>> + Send,
+{
+    let Some(mut attempt) = lookup else {
+        return call.await;
     };
     if let Found::Hit { answer, cache_key } = attempt.found().await {
         match hit_outcome(answer, cache_key) {
@@ -40,62 +77,61 @@ pub(super) async fn cached_dispatch(
             Err(error) => tracing::warn!(%error, "the cached message could not be read"),
         }
     }
-    // the post-call hook and the usage strip run on the route afterwards, so the provider's own message is stored
-    match dispatch.dispatch(data).await? {
-        MessagesOutcome::Message { body, hidden } => {
-            match transcode::<_, Json>(&body) {
-                Ok(stored) => attempt.store(&CacheableResult::Other(stored)),
-                Err(error) => {
-                    tracing::warn!(%error, "the answer was not stored in the response cache");
-                }
-            }
-            Ok(MessagesOutcome::Message { body, hidden })
-        }
-        MessagesOutcome::Stream { source, hidden } => Ok(MessagesOutcome::Stream {
-            source: written(attempt, source),
-            hidden,
-        }),
-    }
+    Ok(call.await?.stored(attempt))
 }
 
-// the Messages route logs no success yet (B10347, B10348), so a hit is recorded on no logging state; docs/deviations/B125.yaml
-async fn begin(
-    cache: Option<&MessagesCache>,
-    data: &JsonMap,
-    deployment: &ChatDeployment,
-) -> Option<Box<CacheAttempt>> {
-    let held = cache?;
-    let step = cache_step(&held.slot, &held.server).await?;
-    step.begin(AttemptInput {
-        call_type: CachingSupportedCallType::AnthropicMessages,
-        deployment,
-        data,
-        logging: None,
-    })
-}
-
-// a stored dict goes out as it was sent: it has no _hidden_params, so LiteLLM stamps no key on it; a replayed stream carries the key in its own
-fn hit_outcome(
+// a replayed stream carries the key in its own hidden params
+fn hit_outcome<O>(
     answer: CachedAnswer,
     cache_key: Option<String>,
-) -> Result<Option<MessagesOutcome>, ResponseRewriteError> {
-    let CachedAnswer { shape, hidden } = answer;
-    let mut stamped: JsonMap = transcode(&hidden)?;
+) -> Result<Option<O>, ResponseRewriteError>
+where
+    O: CachedOutcome,
+{
+    let CachedAnswer { shape, mut hidden } = answer;
     match shape {
-        AnswerShape::Body(body) => Ok(Some(MessagesOutcome::Message {
-            body: transcode(&body)?,
-            hidden: stamped,
-        })),
+        AnswerShape::Body(body) => O::message(body, hidden).map(Some),
         AnswerShape::Events(events) => {
             if let Some(key) = cache_key {
-                stamped.insert("cache_key".to_owned(), JsonValue::String(key));
+                hidden.insert("cache_key".to_owned(), Json::Text(key));
             }
-            Ok(Some(MessagesOutcome::Stream {
-                source: replayed(events),
-                hidden: stamped,
-            }))
+            O::replay(events, hidden).map(Some)
         }
         // chat chunks never come back for a Messages call, so the call goes upstream
         AnswerShape::Chunks(_) => Ok(None),
+    }
+}
+
+impl CachedOutcome for MessagesOutcome {
+    fn message(body: JsonObject, hidden: JsonObject) -> Result<Self, ResponseRewriteError> {
+        Ok(Self::Message {
+            body: transcode(&body)?,
+            hidden: transcode(&hidden)?,
+        })
+    }
+
+    fn replay(events: Vec<String>, hidden: JsonObject) -> Result<Self, ResponseRewriteError> {
+        Ok(Self::Stream {
+            source: replayed(events),
+            hidden: transcode(&hidden)?,
+        })
+    }
+
+    fn stored(self, attempt: Box<CacheAttempt>) -> Self {
+        match self {
+            Self::Message { body, hidden } => {
+                match transcode::<_, Json>(&body) {
+                    Ok(stored) => attempt.store(&CacheableResult::Other(stored)),
+                    Err(error) => {
+                        tracing::warn!(%error, "the answer was not stored in the response cache");
+                    }
+                }
+                Self::Message { body, hidden }
+            }
+            Self::Stream { source, hidden } => Self::Stream {
+                source: written(attempt, source),
+                hidden,
+            },
+        }
     }
 }

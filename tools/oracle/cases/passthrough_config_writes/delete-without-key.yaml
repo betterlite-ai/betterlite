@@ -1,0 +1,17 @@
+name: passthrough-config-writes-delete-without-key
+# The delete route sits behind user_api_key_auth, so a call with no key gets the 401 auth error and not the Not Found fallback.
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: DELETE
+  path: /config/pass_through_endpoint?endpoint_id=writes-delete-no-key
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

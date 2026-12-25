@@ -152,30 +152,35 @@ where
         }
         Ok(headers)
     }
+}
 
-    // thinking and reasoning_effort join the list for a Claude name that the capability data marks as reasoning
-    pub async fn supported_params(&mut self, model: &str) -> Vec<&'static str> {
-        let mut params = self.base.supported_params(model, &self.catalog);
-        let lowered = model.to_lowercase();
-        if !lowered.contains("claude") {
-            return params;
-        }
-        let request = CapabilityRequest {
-            model: &lowered,
-            custom_llm_provider: None,
-        };
-        let reasoning = self
-            .predicates
-            .supports_factory(&request, NamedCapability::Reasoning.key())
-            .await;
-        if !reasoning {
-            return params;
-        }
-        for name in ["thinking", "reasoning_effort"] {
-            if !params.contains(&name) {
-                params.push(name);
-            }
-        }
-        params
+// GithubCopilotConfig's list: thinking and reasoning_effort join the parent list for a Claude name the capability data marks as reasoning
+pub async fn copilot_params<P>(
+    mut params: Vec<&'static str>,
+    model: &str,
+    predicates: &mut P,
+) -> Vec<&'static str>
+where
+    P: CapabilityPredicates + Send,
+{
+    let lowered = model.to_lowercase();
+    if !lowered.contains("claude") {
+        return params;
     }
+    let request = CapabilityRequest {
+        model: &lowered,
+        custom_llm_provider: None,
+    };
+    let reasoning = predicates
+        .supports_factory(&request, NamedCapability::Reasoning.key())
+        .await;
+    if !reasoning {
+        return params;
+    }
+    for name in ["thinking", "reasoning_effort"] {
+        if !params.contains(&name) {
+            params.push(name);
+        }
+    }
+    params
 }
