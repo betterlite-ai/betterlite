@@ -113,7 +113,7 @@ async fn create(
         None,
     ))
     .await?;
-    recompute_scim_member_roles(store, &members, &config.roles).await?;
+    recompute_scim_member_roles(stores, &members, &config.roles).await?;
     response(StatusCode::CREATED, team)
 }
 
@@ -153,7 +153,7 @@ async fn replace(
         .as_ref()
         .ok_or(ProjectionError::NoDatabase)?;
     let store = stores.writer.as_ref();
-    let mut existing = ScimLookups { store }.check_team_exists(&id).await?;
+    let mut existing = ScimLookups { stores }.check_team_exists(&id).await?;
     let members = engine.admit(stores, &group).await?;
     let current: BTreeSet<_> = team_member_user_ids(&existing).into_iter().collect();
     let updated: BTreeSet<_> = members.into_iter().collect();
@@ -174,7 +174,7 @@ async fn replace(
     };
     let ids: Vec<_> = affected.into_iter().collect();
     let config = &engine.server.config.sections.scim_role_settings;
-    recompute_scim_member_roles(store, &ids, &config.roles).await?;
+    recompute_scim_member_roles(stores, &ids, &config.roles).await?;
     response(StatusCode::OK, snapshot)
 }
 
@@ -203,13 +203,13 @@ async fn remove(
     State(engine): State<Arc<Engine>>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, GroupError> {
-    let store = engine
-        .server
-        .shared
-        .db
-        .as_deref()
+    let stores = engine
+        .users
+        .stores
+        .as_ref()
         .ok_or(ProjectionError::NoDatabase)?;
-    let team = ScimLookups { store }.check_team_exists(&id).await?;
+    let store = stores.writer.as_ref();
+    let team = ScimLookups { stores }.check_team_exists(&id).await?;
     let members = team_member_user_ids(&team);
     {
         let session = store.session().await?;
@@ -224,7 +224,7 @@ async fn remove(
         }
     }
     let config = &engine.server.config.sections.scim_role_settings;
-    recompute_scim_member_roles(store, &members, &config.roles).await?;
+    recompute_scim_member_roles(stores, &members, &config.roles).await?;
     store
         .session()
         .await?

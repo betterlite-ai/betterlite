@@ -17,7 +17,7 @@ use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_pubsub::endpoint::RedisAuthPubSub;
 use betterlite_auth::auth_pubsub::publish::PublishTasks;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_server_base::json_body::decode_body;
 use betterlite_server_management::scim_access_reconciliation::cleanup::postgres::PostgresScimUserReferences;
 use betterlite_server_management::scim_access_reconciliation::key_blocks::ports::AuthStoreKeyEviction;
@@ -87,18 +87,17 @@ async fn require_auth(request: Request, next: Next) -> Response {
 
 struct Session<'service> {
     service: &'service Service,
-    store: &'service PostgresStore,
+    stores: &'service RoutedStores,
     invalidation: &'service AuthInvalidation,
     endpoint: Option<Arc<RedisAuthPubSub>>,
 }
 
 impl Service {
     fn session(&self, user_id: Option<&str>) -> Result<Session<'_>, LifecycleError> {
-        let store = self
-            .state
-            .shared
-            .db
-            .as_deref()
+        let stores = self
+            .engine
+            .stores
+            .as_ref()
             .ok_or(ProjectionError::NoDatabase)?;
         let invalidation = self
             .members
@@ -120,7 +119,7 @@ impl Service {
         });
         Ok(Session {
             service: self,
-            store,
+            stores,
             invalidation,
             endpoint,
         })
@@ -170,9 +169,10 @@ async fn delete_user(State(service): State<Arc<Service>>, Path(user_id): Path<St
         Ok(session) => session,
         Err(error) => return error.response(&service.state, StatusCode::NO_CONTENT),
     };
-    let store = session.store;
+    let stores = session.stores;
+    let store = stores.writer.as_ref();
     let deletion = ScimUserDeletion {
-        lookups: ScimLookups { store },
+        lookups: ScimLookups { stores },
         members: &service.members,
         keys: &PostgresScimKeyRows { store },
         key_eviction: &AuthStoreKeyEviction {

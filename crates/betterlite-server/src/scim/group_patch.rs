@@ -91,7 +91,7 @@ async fn apply(
     request: &Patch,
 ) -> Result<Group, PatchError> {
     let store = stores.writer.as_ref();
-    let lookups = ScimLookups { store };
+    let lookups = ScimLookups { stores };
     let existing = lookups.check_team_exists(id).await?;
     let snapshot = team_member_user_ids(&existing).into_iter().collect();
     let base = existing.fields.base;
@@ -118,7 +118,7 @@ async fn apply(
         current.symmetric_difference(&target).cloned().collect()
     };
     let config = &services.users.server.config.sections;
-    recompute_scim_member_roles(store, &affected, &config.scim_role_settings.roles).await?;
+    recompute_scim_member_roles(stores, &affected, &config.scim_role_settings.roles).await?;
     let latest = teams.find_unique(id).await.map_err(ProjectionError::from)?;
     let mut team = decode_team_record(latest.or(updated).as_ref())?.ok_or_else(|| {
         ProjectionError::GroupNotFound {

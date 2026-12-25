@@ -140,7 +140,7 @@ async fn postgres_reads_key_row() {
 #[tokio::test]
 async fn postgres_without_pool_reports_read_failures() {
     let store = PostgresKeyListFiltersStore {
-        store: PostgresStore { pool: None },
+        stores: RoutedStores::writer_only(Arc::new(PostgresStore { pool: None })),
     };
     let user = store.user_row("u1").await;
     assert!(matches!(
