@@ -425,6 +425,7 @@ fn timeout_cause() {
 mod bindings;
 pub(crate) mod execution;
 mod families;
+mod live_environment;
 mod live_platform;
 mod replies;
 mod requests;

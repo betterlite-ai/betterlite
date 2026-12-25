@@ -1,7 +1,8 @@
 use self::failure::mapped_failure;
+pub use self::stream_failure::{StreamFailure, stream_error};
 use super::transform::Inputs;
 use super::{BedrockChat, BedrockChatPrepared, BedrockChatResult, Completion, Frames};
-use super::{environment, frames, nova, platform, reply, request, simulation, wire};
+use super::{credentials, environment, frames, nova, platform, reply, request, simulation, wire};
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::openai_dispatch::OpenAi;
 use crate::operation::{
@@ -14,11 +15,7 @@ use betterlite_bedrock::agentcore_stream::transport::StreamHead;
 use betterlite_bedrock::converse_call::prepare::CallPlan;
 use betterlite_bedrock::invoke_events::fake::FakeStream;
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
-use betterlite_error::{
-    aws_errors::bedrock::{BedrockExceptionInput, map_bedrock_exception},
-    envelope::{ErrorObject, ErrorResponse, WireField},
-    proxy_exception::openai_error_type_for,
-};
+use betterlite_error::{envelope::WireField, proxy_exception::openai_error_type_for};
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::params::ParameterError;
@@ -167,12 +164,12 @@ impl Adapter for BedrockChat {
         };
         let (shared, runtime, index) = deployment.bedrock()?;
         let mut input = request::parameters(chat, deployment, stream, *self)?;
-        request::configure(shared, runtime, index, &mut input)?;
+        request::configure(shared, runtime, index, deployment, &mut input)?;
         let mut completion = request::resolve(input, runtime, catalog)?;
         if *self == Self::Nova {
             return nova::prepare(chat, deployment, &completion);
         }
-        environment::validate(&mut completion, runtime, index)?;
+        environment::validate(&mut completion, runtime, index, deployment)?;
         if matches!(completion.tag, Tag::AgentCore | Tag::InvokeAgent) {
             environment::agent(&mut completion, chat, deployment)?;
         }
@@ -186,6 +183,15 @@ impl Adapter for BedrockChat {
         Ok(PreparedRequest::BedrockChat(BedrockChatPrepared(Box::new(
             prepared,
         ))))
+    }
+
+    // a Runtime chat reads its AWS get_secret names here, so the sync prepare and execute both see the per-call values
+    async fn credentials<'call>(
+        &'call self,
+        _request: &'call OperationRequest,
+        deployment: &'call mut Deployment,
+    ) -> Result<(), OperationError> {
+        credentials::stage(*self, deployment).await
     }
 
 #[rustfmt::skip]
@@ -243,38 +249,6 @@ impl Adapter for BedrockChat {
     }
 }
 
-#[derive(Debug)]
-pub struct StreamFailure {
-    pub status: u16,
-    pub body: ErrorResponse,
-}
-
-// The streaming ProxyException uses the mapped exception's nullable type directly.
-#[must_use]
-pub fn stream_error(provider: &str, model: &str, status: u16, message: &str) -> StreamFailure {
-    let input = BedrockExceptionInput {
-        model: model.to_owned(),
-        custom_llm_provider: provider.to_owned(),
-        error_str: message.to_owned(),
-        status_code: Some(status),
-    };
-    let (code, error_type) =
-        map_bedrock_exception(&input).map_or((status, WireField::Null), |class| {
-            let metadata = class.metadata();
-            (metadata.status_code, metadata.error_type)
-        });
-    let error = ErrorObject {
-        message: "Bedrock stream failed".to_owned(),
-        error_type,
-        param: WireField::Null,
-        code: WireField::Text(code.to_string()),
-    };
-    StreamFailure {
-        status: code,
-        body: ErrorResponse { error },
-    }
-}
-
 // A Bedrock frame the relay forwards as it is; a typed failure becomes the SSE data frame that ends the stream.
 #[must_use]
 pub fn frame_bytes(frames: Frames) -> BoxStream<'static, Result<Vec<u8>, HttpError>> {
@@ -293,3 +267,4 @@ pub fn frame_bytes(frames: Frames) -> BoxStream<'static, Result<Vec<u8>, HttpErr
 }
 
 pub(crate) mod failure;
+mod stream_failure;
