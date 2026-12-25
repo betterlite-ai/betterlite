@@ -118,7 +118,7 @@ async fn routing_budgets_behaviors(
     });
     let recorded = Recorded::default();
     let policy = Filter {
-        windows: &windows(Some(limit)),
+        windows: Arc::new(windows(Some(limit))),
         cache: &read,
         providers: &ById,
         observer: Some(&recorded),
@@ -193,7 +193,7 @@ impl SpendRedis for Pending {
 #[tokio::test]
 async fn routing_budgets_boundaries() {
     let mut policy = Filter {
-        windows: &windows(None),
+        windows: Arc::new(windows(None)),
         cache: &Pending,
         providers: &ById,
         observer: None,
@@ -220,7 +220,7 @@ async fn routing_budgets_boundaries() {
         "No deployments available - crossed budget"
     );
     let off = BudgetWindows::default();
-    policy.windows = &off;
+    policy.windows = Arc::new(off);
     assert_eq!(
         policy.filter(candidates(), &[]).await.unwrap(),
         candidates()

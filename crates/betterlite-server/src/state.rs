@@ -180,7 +180,7 @@ impl ServerState {
             managed_batch_store: Mutex::new(None),
             // the loaded config's fallback_generalizations rules, which every route reads through the routing state
             routing: RoutingState::new(config),
-            routing_budgets: Arc::new(routing_budgets::Slot::new()),
+            routing_budgets: Arc::clone(&shared.router.budgets),
             token_limits: io_token_limits::Runtime::new(config, Arc::clone(&shared.router))
                 .inspect_err(|error| {
                     tracing::warn!(%error, "the routing counter cache is unavailable");

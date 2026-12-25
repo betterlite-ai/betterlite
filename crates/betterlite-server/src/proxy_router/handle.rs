@@ -6,10 +6,12 @@ use betterlite_router_ports::proxy_router::error::ProxyRouterError;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 
 use super::router::ProxyRouter;
+use crate::routing::routing_budgets::Slot;
 
 // The proxy's llm_router slot: empty until a config file or the database rows fill it, and never replaced once it holds a router.
 #[derive(Debug, Default)]
 pub struct RouterHandle {
+    pub budgets: Arc<Slot>,
     held: RwLock<Option<Arc<ProxyRouter>>>,
 }
 
@@ -17,6 +19,7 @@ impl RouterHandle {
     #[must_use]
     pub fn new(router: Option<ProxyRouter>) -> Self {
         Self {
+            budgets: Arc::default(),
             held: RwLock::new(router.map(Arc::new)),
         }
     }

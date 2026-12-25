@@ -2,6 +2,7 @@
 
 mod logger;
 pub(crate) mod observer;
+mod registration;
 mod runtime_install;
 mod view;
 
@@ -48,11 +49,11 @@ async fn routing_budgets_shutdown() {
     let off = state_for(&config);
     let tasks = TaskTracker::new();
     Slot::install(&off, &tasks).await;
-    assert!(off.routing_budgets.get().is_none());
+    assert!(off.routing_budgets.current().is_none());
     config.sections.routing_budgets.enabled = true;
     let state = state_for(&config);
     Slot::install(&state, &tasks).await;
-    let installed = state.routing_budgets.get().unwrap();
+    let installed = state.routing_budgets.current().unwrap();
     let runtime = &installed.runtime;
     yield_now().await;
     assert!(!runtime.flushes.is_closed());
@@ -70,7 +71,7 @@ async fn redis_state(fixture: &RedisFixture, source: &str) -> (Arc<ServerState>,
     let state = state_for(&config);
     let tasks = TaskTracker::new();
     Slot::install(&state, &tasks).await;
-    let installed = state.routing_budgets.get().unwrap();
+    let installed = state.routing_budgets.current().unwrap();
     installed.runtime.cancel_sync_task();
     (state, tasks)
 }
@@ -82,7 +83,7 @@ async fn routing_budgets_spend() {
         &fixture,
         "router_settings:\n  redis_url: os.environ/REDIS_URL\n  provider_budget_config:\n    openai: {budget_limit: 1, time_period: 1d}",
     ).await;
-    let installed = state.routing_budgets.get().unwrap();
+    let installed = state.routing_budgets.current().unwrap();
     let runtime = &installed.runtime;
     let redis = runtime.increments.cache.redis.as_ref().unwrap();
     let key = "provider_spend:openai:1d".to_owned();
@@ -136,7 +137,7 @@ async fn routing_budgets_failed_batch() {
         &fixture,
         "router_settings: {redis_url: os.environ/REDIS_URL}\nlitellm_settings:\n  tag_budget_config:\n    stale: {max_budget: 1, budget_duration: 1d}\n    missing: {max_budget: 1, budget_duration: 1d}",
     ).await;
-    let installed = state.routing_budgets.get().unwrap();
+    let installed = state.routing_budgets.current().unwrap();
     let runtime = &installed.runtime;
     let cache = runtime.increments.cache.as_ref();
     set_local_spend(cache, "tag_spend:stale:1d", Decimal::TWO).unwrap();
@@ -179,9 +180,10 @@ async fn routing_budgets_provider(
     Arc::get_mut(&mut server.executor).unwrap().clock = || 1_706_745_600;
     let tasks = TaskTracker::new();
     Slot::install(&state, &tasks).await;
-    let installed = state.routing_budgets.get().unwrap();
+    let installed = state.routing_budgets.current().unwrap();
     let runtime = &installed.runtime;
-    let providers = runtime.windows.provider.as_ref().unwrap();
+    let snapshot = runtime.windows.load();
+    let providers = snapshot.provider.as_ref().unwrap();
     let budget = providers.get(provider).unwrap();
     assert_eq!(
         budget.period.as_ref().unwrap().seconds,
@@ -216,7 +218,7 @@ router_settings:
     let state = state_for(&config);
     let tasks = TaskTracker::new();
     Slot::install(&state, &tasks).await;
-    let installed = state.routing_budgets.get().unwrap();
+    let installed = state.routing_budgets.current().unwrap();
     let cache = installed.runtime.increments.cache.as_ref();
     set_local_spend(cache, "provider_spend:acme:1d", Decimal::ONE).unwrap();
     let mut deployments = DeploymentSet::from_config(&config).unwrap().catalog.models;
