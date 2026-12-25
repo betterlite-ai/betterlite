@@ -33,6 +33,8 @@ use crate::server::chat_setup::chat_executor;
 use super::GenerationSetup;
 
 const OPENAI_REPLY: &str = r#"{"created":7,"data":[{"url":"https://images.example/1.png"}]}"#;
+// the SDK's model_dump of OPENAI_REPLY, which the route answers: every declared field the reply left out is null
+const OPENAI_ANSWER: &str = r#"{"created":7,"data":[{"url":"https://images.example/1.png","b64_json":null,"revised_prompt":null}],"background":null,"output_format":null,"quality":null,"size":null,"usage":null}"#;
 const DASHSCOPE_REPLY: &str = r#"{"output":{"choices":[{"message":{"content":[{"image":"https://images.example/2.png"}]}}]}}"#;
 const DASHSCOPE_PATH: &str = "/api/v1/services/aigc/multimodal-generation/generation";
 pub(crate) const STABILITY_REPLY: &str =
@@ -174,7 +176,7 @@ async fn route_openai_deployment_sends_the_sdk_request() {
     let answer = generated(&route, &sized("256x256"))
         .await
         .expect("the generation");
-    assert_eq!(answer.body, body(OPENAI_REPLY));
+    assert_eq!(answer.body, body(OPENAI_ANSWER));
     let sent = serving.finish().expect("the request");
     assert_eq!(sent.line, "POST /v1/images/generations HTTP/1.1");
     assert!(
@@ -733,7 +735,7 @@ async fn route_cometapi_deployment_posts_the_sdk_body() {
     let mut optional = sized("1024x1024");
     optional.insert(String::from("style"), Json::Text(String::from("vivid")));
     let answer = generated(&route, &optional).await.expect("the generation");
-    assert_eq!(answer.body, body(OPENAI_REPLY));
+    assert_eq!(answer.body, body(OPENAI_ANSWER));
     let sent = serving.finish().expect("the request");
     assert_eq!(sent.line, "POST /v1/images/generations HTTP/1.1");
     let head = sent.head.to_lowercase();
@@ -741,6 +743,37 @@ async fn route_cometapi_deployment_posts_the_sdk_body() {
     let request = body(&sent.body);
     assert_field(&request, &["model"], r#""dall-e-3""#);
     assert_field(&request, &["style"], r#""vivid""#);
+}
+
+// XInferenceImageGenerationConfig keeps n, size and response_format, then the OpenAI arm posts them with the deployment key
+#[tokio::test]
+async fn route_xinference_deployment_posts_the_mapped_body() {
+    let serving = answering(OPENAI_REPLY);
+    let base = format!("http://{}/v1", serving.address);
+    let route = calls(
+        &loaded("xinference/test-image", Some(&base), Some("sk-xinference")),
+        BTreeMap::new(),
+    );
+    let mut optional = sized("512x512");
+    optional.insert(
+        String::from("response_format"),
+        Json::Text(String::from("b64_json")),
+    );
+    let answer = generated(&route, &optional).await.expect("the generation");
+    assert_eq!(answer.body, body(OPENAI_ANSWER));
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /v1/images/generations HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(
+        head.contains("authorization: bearer sk-xinference"),
+        "{head}"
+    );
+    let request = body(&sent.body);
+    assert_field(&request, &["model"], r#""test-image""#);
+    assert_field(&request, &["prompt"], r#""a lighthouse""#);
+    assert_field(&request, &["n"], "1");
+    assert_field(&request, &["size"], r#""512x512""#);
+    assert_field(&request, &["response_format"], r#""b64_json""#);
 }
 
 // XInferenceImageGenerationConfig lists n, response_format and size only, so a quality is refused before the send

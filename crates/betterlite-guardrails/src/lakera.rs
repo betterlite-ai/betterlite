@@ -1,17 +1,22 @@
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::guardrail_params::records::LakeraCategoryThresholds;
 use betterlite_config::sections::lakera_callback::ModerationCheck;
-use secrecy::SecretString;
+use betterlite_secret_managers::secret_lookup::SecretValue;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use secrecy::{ExposeSecret as _, SecretString};
 
+use self::error::LakeraBaseError;
 use self::flagged::violation_of;
 use self::rejection::{LakeraRejection, LakeraViolation};
 use self::response::LakeraModerationResponse;
 
+pub mod error;
 mod flagged;
 pub mod rejection;
 pub mod response;
 
 pub const DEFAULT_API_BASE: &str = "https://api.lakera.ai";
+const LAKERA_API_BASE: &str = "LAKERA_API_BASE";
 pub const DEFAULT_MODERATION_CHECK: ModerationCheck = ModerationCheck::InParallel;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,17 +76,31 @@ impl LegacyLakeraModeration {
         }
     }
 
-    #[must_use]
-    pub fn with_environment(
-        params: LegacyLakeraModerationParams,
+    // lakera_ai.py L70: api_base or get_secret("LAKERA_API_BASE") or the default, read once while the guardrail builds
+    pub async fn with_secrets(
+        mut params: LegacyLakeraModerationParams,
+        secrets: &LiveSecrets,
         env: &dyn EnvironmentLookup,
         client: reqwest::Client,
-    ) -> Self {
-        Self::new(
+    ) -> Result<Self, LakeraBaseError> {
+        if params.api_base.is_none() {
+            let answer = secrets
+                .secret(LAKERA_API_BASE)
+                .await
+                .map_err(|source| LakeraBaseError::Secret { source })?;
+            params.api_base = Some(match answer {
+                Some(SecretValue::Text(text)) if !text.expose_secret().is_empty() => {
+                    text.expose_secret().to_owned()
+                }
+                Some(SecretValue::Text(_)) | None => DEFAULT_API_BASE.to_owned(),
+                Some(SecretValue::Bool(_)) => return Err(LakeraBaseError::NotText),
+            });
+        }
+        Ok(Self::new(
             params,
             |name| env.lookup(name).unwrap_or_default(),
             || client,
-        )
+        ))
     }
 
     // LiteLLM's _check_response_flagged: only results[0] decides, and a score blocks only when its own threshold is set
@@ -102,4 +121,4 @@ impl LegacyLakeraModeration {
 }
 
 #[path = "lakera/tests.rs"]
-mod tests;
+pub(crate) mod tests;

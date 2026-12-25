@@ -16,11 +16,12 @@ pub struct Raw {
 #[derive(Debug, Default, Deserialize)]
 struct RawLitellmSettings {
     #[serde(default)]
-    cache_params: RawSettings,
+    cache_params: ConfiguredCredentials,
 }
 
-#[derive(Debug, Default, Deserialize)]
-struct RawSettings {
+// the cache_params credential fields as parsed, kept so production_cloud_redis_auth resolves them again over the manager's answers
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ConfiguredCredentials {
     gcp_service_account: Option<String>,
     gcp_ssl_ca_certs: Option<String>,
     azure_redis_ad_token: Option<SecretString>,
@@ -67,6 +68,7 @@ pub struct Settings {
     pub password: Option<SecretString>,
     pub warnings: Vec<ProviderWarning>,
     pub environment_snapshot: BTreeMap<String, bool>,
+    pub configured: ConfiguredCredentials,
 }
 
 impl Section for Raw {
@@ -76,18 +78,36 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        let settings = self.litellm_settings.cache_params;
-        let environment_snapshot = environment_snapshot(lookup);
-        let (provider, warnings) = resolve_providers(&settings, lookup)?;
-        let (url, username, password) = resolve_connection(&settings, lookup, provider.as_ref())?;
+        let parsed = Settings {
+            provider: None,
+            url: None,
+            username: None,
+            password: None,
+            warnings: Vec::new(),
+            environment_snapshot: environment_snapshot(lookup),
+            configured: self.litellm_settings.cache_params,
+        };
+        parsed.resolve_with(lookup)
+    }
+}
 
-        Ok(Settings {
+impl Settings {
+    // the load's provider and connection steps over another lookup; the presence snapshot stays the load's
+    pub fn resolve_with<L>(&self, lookup: &L) -> Result<Self, ConfigError>
+    where
+        L: EnvironmentLookup,
+    {
+        let configured = &self.configured;
+        let (provider, warnings) = resolve_providers(configured, lookup)?;
+        let (url, username, password) = resolve_connection(configured, lookup, provider.as_ref())?;
+        Ok(Self {
             provider,
             url,
             username,
             password,
             warnings,
-            environment_snapshot,
+            environment_snapshot: self.environment_snapshot.clone(),
+            configured: configured.clone(),
         })
     }
 }
@@ -95,7 +115,7 @@ impl Section for Raw {
 type ConnectionFields = (Option<SecretString>, Option<String>, Option<SecretString>);
 
 fn resolve_connection<L>(
-    settings: &RawSettings,
+    settings: &ConfiguredCredentials,
     lookup: &L,
     provider: Option<&Provider>,
 ) -> Result<ConnectionFields, ConfigError>
