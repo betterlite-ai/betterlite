@@ -72,15 +72,13 @@ pub struct Mounted {
     pub entropy: SharedEntropy,
 }
 
-impl Generation {
-    // LiteLLM reads PROXY_BASE_URL per request, so the gateway shares the live login-route URL settings.
-    pub fn custom_urls(&self) -> Result<CustomUrls, ConfigError> {
-        let environment = self.environment.snapshot();
-        let settings = proxy_base_url::Raw::default().convert(&environment)?;
-        Ok(CustomUrls {
-            proxy_base_url: settings.proxy_base_url,
-        })
-    }
+// LiteLLM reads PROXY_BASE_URL per request, so the gateway shares the live login-route URL settings.
+pub fn custom_urls(generation: &Generation) -> Result<CustomUrls, ConfigError> {
+    let environment = generation.environment.snapshot();
+    let settings = proxy_base_url::Raw::default().convert(&environment)?;
+    Ok(CustomUrls {
+        proxy_base_url: settings.proxy_base_url,
+    })
 }
 
 pub fn mount(services: &Services) -> Result<Mounted, ConfigError> {

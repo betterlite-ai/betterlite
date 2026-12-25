@@ -10,7 +10,7 @@ use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::key_digest::hashing::hash_token;
 use betterlite_server_base::custom_url::CustomUrls;
-use betterlite_server_management::cli_login_flow::cache::{Local, Store as _, Stores};
+use betterlite_server_management::cli_login_flow::cache::{Local, Stores};
 use betterlite_server_management::cli_login_flow::error::LoginError;
 use betterlite_server_management::cli_login_flow::{self, Login, decode_cli_flow};
 use betterlite_server_management::config_override_support::environment::EnvironmentBatch;
@@ -20,10 +20,11 @@ use betterlite_server_management::sso_settings_routes::state::SsoEnvironment as 
 use chrono::DateTime;
 use futures_util::future::join_all;
 use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::error::Error as _;
+use std::iter::repeat_with;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 
@@ -68,7 +69,7 @@ async fn send_response(app: &Router, request: Request<Body>, status: u16) -> Str
     let response = app.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status().as_u16(), status);
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
@@ -138,7 +139,7 @@ async fn trailing_slash_not_redirected(#[case] path: &str, #[case] method: &str)
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Device {
+struct DeviceResponse {
     device_code: SecretString,
     user_code: SecretString,
     verification_uri: String,
@@ -157,7 +158,7 @@ async fn device_authorization(#[case] prefill: bool) {
     ))
     .await;
     let body = send(&app, DEVICE, "", 200).await;
-    let device: Device = serde_json::from_str(&body).unwrap();
+    let device: DeviceResponse = serde_json::from_str(&body).unwrap();
     let (id, secret) = device.device_code.expose_secret().split_once('.').unwrap();
     assert_eq!(id.strip_prefix("cli-").unwrap().len(), 32);
     assert_eq!(secret.len(), 43);
@@ -173,7 +174,7 @@ async fn device_authorization(#[case] prefill: bool) {
         device
             .verification_uri_complete
             .as_ref()
-            .map(|value| value.expose_secret()),
+            .map(ExposeSecret::expose_secret),
         complete.as_deref()
     );
     assert_eq!(body.contains("verification_uri_complete"), prefill);
@@ -281,7 +282,7 @@ async fn yaml_proxy_base_url() {
         send(&app, DISCOVERY, "", 200).await,
         r#"{"issuer":"https://front.example/root/claude_code_gateway","device_authorization_endpoint":"https://front.example/root/claude_code_gateway/oauth/device_authorization","token_endpoint":"https://front.example/root/claude_code_gateway/oauth/token","grant_types_supported":["urn:ietf:params:oauth:grant-type:device_code","refresh_token"]}"#
     );
-    let device: Device = serde_json::from_str(&send(&app, DEVICE, "", 200).await).unwrap();
+    let device: DeviceResponse = serde_json::from_str(&send(&app, DEVICE, "", 200).await).unwrap();
     let id = device
         .device_code
         .expose_secret()
@@ -295,7 +296,7 @@ async fn yaml_proxy_base_url() {
         device
             .verification_uri_complete
             .as_ref()
-            .map(|value| value.expose_secret()),
+            .map(ExposeSecret::expose_secret),
         Some(complete.as_str())
     );
 }
@@ -318,7 +319,7 @@ async fn proxy_base_url_overlay_refreshes_urls() {
         send(&app, DISCOVERY, "", 200).await,
         r#"{"issuer":"https://refreshed.example/root/claude_code_gateway","device_authorization_endpoint":"https://refreshed.example/root/claude_code_gateway/oauth/device_authorization","token_endpoint":"https://refreshed.example/root/claude_code_gateway/oauth/token","grant_types_supported":["urn:ietf:params:oauth:grant-type:device_code","refresh_token"]}"#
     );
-    let device: Device = serde_json::from_str(&send(&app, DEVICE, "", 200).await).unwrap();
+    let device: DeviceResponse = serde_json::from_str(&send(&app, DEVICE, "", 200).await).unwrap();
     let id = device
         .device_code
         .expose_secret()
@@ -333,7 +334,7 @@ async fn proxy_base_url_overlay_refreshes_urls() {
         device
             .verification_uri_complete
             .as_ref()
-            .map(|value| value.expose_secret()),
+            .map(ExposeSecret::expose_secret),
         Some(complete.as_str())
     );
 }
@@ -460,7 +461,7 @@ async fn wrong_poll_secret() {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Access {
+struct TokenResponse {
     access_token: SecretString,
     token_type: String,
     expires_in: i64,
@@ -477,7 +478,7 @@ async fn device_code_single_use(#[case] session: &str, #[case] team: bool) {
     let harness = fixture(Backend::Redis, session, (true, true)).await;
     let replay = harness.stores.load(ID).await.unwrap();
     let body = exchange(&harness.app, "poll", 200).await;
-    let access: Access = serde_json::from_str(&body).unwrap();
+    let access: TokenResponse = serde_json::from_str(&body).unwrap();
     assert_eq!(access.token_type, "Bearer");
     assert_eq!(access.expires_in, 10_800);
     let claims = decode_session_token(
@@ -556,7 +557,7 @@ async fn throttles_starts(#[case] trust: bool, #[case] different_ip: StatusCode)
         "enable_claude_code_gateway: true\n  use_x_forwarded_for: {trust}"
     ))
     .await;
-    let starts = join_all((0_u32..30).map(|_| send(&app, DEVICE, "", 200))).await;
+    let starts = join_all(repeat_with(|| send(&app, DEVICE, "", 200)).take(30)).await;
     assert_eq!(starts.len(), 30);
     assert_eq!(
         send(&app, DEVICE, "", 429).await,
@@ -572,7 +573,8 @@ async fn throttles_starts(#[case] trust: bool, #[case] different_ip: StatusCode)
 #[tokio::test]
 async fn stores_only_digests() {
     let harness = fixture(Backend::Redis, SESSION, (true, true)).await;
-    let device: Device = serde_json::from_str(&send(&harness.app, DEVICE, "", 200).await).unwrap();
+    let device: DeviceResponse =
+        serde_json::from_str(&send(&harness.app, DEVICE, "", 200).await).unwrap();
     let (id, secret) = device.device_code.expose_secret().split_once('.').unwrap();
     let flow = harness.stores.load(id).await.unwrap();
     let code = device.user_code.expose_secret().replace('-', "");
@@ -634,7 +636,7 @@ fn load_error_keeps_source() {
 async fn local_exchange_uses_first_team() {
     let harness = fixture(Backend::Local, SESSION, (true, true)).await;
     let body = exchange(&harness.app, "poll", 200).await;
-    let access: Access = serde_json::from_str(&body).unwrap();
+    let access: TokenResponse = serde_json::from_str(&body).unwrap();
     let claims = decode_session_token(
         &harness.state.codec.cipher,
         access.access_token.expose_secret().as_bytes(),
@@ -675,7 +677,7 @@ async fn rejects_large_form() {
     let body = send(
         &app,
         TOKEN,
-        &"x".repeat(1_048_577),
+        &"x".repeat(0x0010_0001),
         StatusCode::BAD_REQUEST.as_u16(),
     )
     .await;

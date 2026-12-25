@@ -248,7 +248,7 @@ async fn token(
     }
     let form = read_form(request, FORM_CONTENT_TYPES).await?;
     let grant = ClaudeGatewayOauthInput::from(form).grant()?;
-    let access = gateway.exchange(grant).await?;
+    let access = exchange::handle_grant(gateway.as_ref(), grant).await?;
     let expires_in = gateway
         .codec
         .cli_expiration_hours
