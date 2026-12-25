@@ -71,18 +71,8 @@ pub(crate) fn compare_steps(
         };
         let left = first.get(index).ok_or_else(missing)?;
         let right = second.get(index).ok_or_else(missing)?;
-        // an /upstream/ selector counts the requests of the whole transcript, so compare_transcript applies it
-        let response_compare = Compare {
-            ignore: step
-                .compare
-                .ignore
-                .iter()
-                .filter(|ignored| !ignored.pointer.starts_with("/upstream/"))
-                .cloned()
-                .collect(),
-            ..step.compare.clone()
-        };
-        compare::compare(left, right, &[], &[], &response_compare).map_err(|difference| {
+        // a step's /upstream/ selectors count the requests of the whole case, so compare_transcript applies them
+        compare::compare_responses(left, right, &step.compare).map_err(|difference| {
             Difference {
                 message: difference.message,
                 pointer: format!("/steps/{index}{}", difference.pointer),

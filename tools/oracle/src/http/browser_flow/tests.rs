@@ -697,22 +697,13 @@ fn interpolates_a_capture_into_a_multipart_text_part() {
         answer(200, vec![], r#"{"vector_store_id":"vs_first"}"#),
         answer(200, vec![], "ok"),
     ]);
-    let upload = Step {
-        request: Request {
-            method: "POST".to_owned(),
-            path: "/rag/ingest".to_owned(),
-            headers: BTreeMap::new(),
-            body: serde_json::from_str(
-                r#"{"parts":[{"name":"request","text":"{\"vector_store_id\":\"{{capture:store:raw}}\"}"}]}"#,
-            )
-            .expect("the multipart specification is JSON"),
-            body_kind: BodyKind::Multipart,
-        },
-        compare: Compare::default(),
-        captures: Vec::new(),
-        form: false,
-        saml_assertion: None,
-    };
+    let mut upload = step("/rag/ingest", BTreeMap::new(), Vec::new(), false);
+    "POST".clone_into(&mut upload.request.method);
+    upload.request.body = serde_json::from_str(
+        r#"{"parts":[{"name":"request","text":"{\"vector_store_id\":\"{{capture:store:raw}}\"}"}]}"#,
+    )
+    .expect("the multipart specification is JSON");
+    upload.request.body_kind = BodyKind::Multipart;
     let first = step(
         "/rag/ingest",
         BTreeMap::new(),
