@@ -2,7 +2,9 @@ use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request as Received;
 use betterlite_http_fixture::server::serve;
 use rstest::rstest;
 use tower::ServiceExt as _;
@@ -18,22 +20,40 @@ const ASKED_STREAM: &str =
     r#"{"model":"chat","stream":true,"messages":[{"role":"user","content":"hi"}]}"#;
 const ANSWER: &str = r#"{"id":"c1","object":"chat.completion","created":7,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}"#;
 const PROXY_TOTAL: &str = "litellm_proxy_total_requests_metric_total";
+// a master key with no database, and /metrics/ left open to the scrape
+const MASTER_KEY: &str = "general_settings:\n  master_key: oracle-master\nlitellm_settings:\n  callbacks: [prometheus]\n  require_auth_for_metrics_endpoint: false\n";
+
+// one request through the booted app, the config lines after its model list and the status it answers with
+struct Call {
+    extra: &'static str,
+    request: Request<Body>,
+    status: StatusCode,
+}
+
+// a chat through the prometheus callback that the upstream answers
+fn chat(asked: &str) -> Call {
+    Call {
+        extra: CALLBACKS,
+        request: posted(CHAT, asked),
+        status: StatusCode::OK,
+    }
+}
 
 // launch() runs app::start before it serves, and the success log runs on the server's tracker, so the scrape waits for it
-async fn scraped(upstream_answer: Vec<u8>, asked: &str) -> String {
+async fn scraped(upstream_answer: Vec<u8>, call: Call) -> (String, Result<Received, FixtureError>) {
     let upstream = serve(upstream_answer, Duration::ZERO).unwrap();
-    let (app, state) = booted(&config(&upstream.address.to_string(), CALLBACKS)).await;
+    let (app, state) = booted(&config(&upstream.address.to_string(), call.extra)).await;
     start(&state).await.unwrap();
-    let answered = app.clone().oneshot(posted(CHAT, asked)).await.unwrap();
-    assert_eq!(answered.status(), StatusCode::OK);
+    let answered = app.clone().oneshot(call.request).await.unwrap();
+    assert_eq!(answered.status(), call.status);
     to_bytes(answered.into_body(), usize::MAX).await.unwrap();
-    upstream.finish().unwrap();
+    let received = upstream.finish();
     drain_tasks(&state).await;
     let scrape = Request::get("/metrics/").body(Body::empty()).unwrap();
     let response = app.oneshot(scrape).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    String::from_utf8(body.to_vec()).unwrap()
+    (String::from_utf8(body.to_vec()).unwrap(), received)
 }
 
 // the value text of every sample called `name` that carries each label pair, in scrape order
@@ -77,7 +97,8 @@ async fn a_chat_completion_leaves_its_sample_on_the_scrape(
     #[case] value: &str,
 ) {
     let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
-    let scrape = scraped(answer, ASKED).await;
+    let (scrape, received) = scraped(answer, chat(ASKED)).await;
+    received.unwrap();
     assert_eq!(sample_values(&scrape, name, labels), [value], "{scrape}");
 }
 
@@ -86,9 +107,36 @@ async fn a_chat_completion_leaves_its_sample_on_the_scrape(
 async fn a_stream_counts_one_proxy_request() {
     let events = format!("{FIRST}{LAST}{DONE}");
     let answer = reply("200 OK", &[("content-type", "text/event-stream")], &events);
-    let scrape = scraped(answer, ASKED_STREAM).await;
+    let (scrape, received) = scraped(answer, chat(ASKED_STREAM)).await;
+    received.unwrap();
     assert_eq!(
         sample_values(&scrape, PROXY_TOTAL, &[]),
+        ["1.0"],
+        "{scrape}"
+    );
+}
+
+// with no database a key that is not the master key raises LiteLLM's 400 no_db_connection, and the auth handler's failure hook counts it once
+#[rstest]
+#[case::failed("litellm_proxy_failed_requests_metric_total", "exception_status")]
+#[case::proxy_requests(PROXY_TOTAL, "status_code")]
+#[tokio::test]
+async fn a_wrong_key_counts_one_failed_proxy_request(#[case] name: &str, #[case] label: &str) {
+    let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let request = Request::post(CHAT)
+        .header("content-type", "application/json")
+        .header("x-api-key", "wrong-key")
+        .body(Body::from(ASKED))
+        .unwrap();
+    let call = Call {
+        extra: MASTER_KEY,
+        request,
+        status: StatusCode::BAD_REQUEST,
+    };
+    let (scrape, received) = scraped(answer, call).await;
+    assert!(matches!(received, Err(FixtureError::NoRequest)));
+    assert_eq!(
+        sample_values(&scrape, name, &[(label, "400")]),
         ["1.0"],
         "{scrape}"
     );
