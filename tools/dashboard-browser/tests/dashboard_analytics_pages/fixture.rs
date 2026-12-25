@@ -63,7 +63,7 @@ pub(crate) fn analytics_seed() -> FixtureSeed {
         daily_usage: Some(user_days().into_iter().chain(group_days()).collect()),
         finops: Some(key_aliases()),
         dashboard: Some(DashboardSeed {
-            logs: first_session().into_iter().chain(other_logs()).collect(),
+            logs: Vec::from(logs()),
             error_logs: Vec::new(),
         }),
         ..admin
@@ -147,13 +147,26 @@ fn reply(id: &str, model: &str, answer: &str) -> JsonPayload {
     ]))
 }
 
-// One successful openai completion; key 0 is u-one's one-key, key 1 u-two's two-key.
+// The key index, user and key alias a log row carries: key 0 is u-one's one-key, key 1 u-two's two-key.
+const U_ONE: (usize, &str, &str) = (0, "u-one", "one-key");
+const U_TWO: (usize, &str, &str) = (1, "u-two", "two-key");
+
+// What one logged call cost and said: its spend, total/prompt/completion tokens, prompt and stored answer.
+struct Exchange {
+    spend: &'static str,
+    tokens: [i32; 3],
+    prompt: &'static [(&'static str, &'static str)],
+    answer: &'static str,
+}
+
+// One successful openai completion logged now.
 fn completion(
     request_id: &str,
-    key_index: usize,
-    user: &str,
+    (key_index, user, alias): (usize, &str, &str),
     [model, id, group]: [&str; 3],
+    exchange: &Exchange,
 ) -> SpendLogSeed {
+    let [total_tokens, prompt_tokens, completion_tokens] = exchange.tokens;
     SpendLogSeed {
         request_id: request_id.to_owned(),
         call_type: "acompletion".to_owned(),
@@ -174,82 +187,88 @@ fn completion(
         status: Some("success".to_owned()),
         cache_hit: None,
         litellm_call_id: None,
-        spend: "0".parse().expect("zero is a decimal"),
-        total_tokens: 0,
-        prompt_tokens: 0,
-        completion_tokens: 0,
+        spend: exchange.spend.parse().expect("a decimal spend"),
+        total_tokens,
+        prompt_tokens,
+        completion_tokens,
         metadata: Some(strings(&[
-            ("user_api_key_alias", "one-key"),
+            ("user_api_key_alias", alias),
             ("user_api_key_user_id", user),
         ])),
         request_tags: None,
-        messages: None,
-        response: None,
+        messages: Some(chat(exchange.prompt)),
+        response: Some(reply(
+            &format!("chatcmpl-{request_id}"),
+            model,
+            exchange.answer,
+        )),
         proxy_server_request: None,
     }
 }
 
 // B9741's sess-one: u-one's two calls five minutes apart on 2026-07-23 (UTC).
-fn first_session() -> [SpendLogSeed; 2] {
-    let first = SpendLogSeed {
-        start_time: "2026-07-23 01:00:00".to_owned(),
-        end_time: "2026-07-23 01:00:02".to_owned(),
-        session_id: Some("sess-one".to_owned()),
-        spend: "0.5".parse().expect("a decimal spend"),
-        total_tokens: 30,
-        prompt_tokens: 10,
-        completion_tokens: 20,
-        messages: Some(chat(&[("user", "first question")])),
-        response: Some(reply("chatcmpl-one-a", "alpha-backend", "first answer")),
-        ..completion("one-a", 0, "u-one", ALPHA)
-    };
+const FIRST: Exchange = Exchange {
+    spend: "0.5",
+    tokens: [30, 10, 20],
+    prompt: &[("user", "first question")],
+    answer: "first answer",
+};
+const SECOND: Exchange = Exchange {
+    spend: "0.25",
+    tokens: [12, 4, 8],
+    prompt: &[("system", "be brief"), ("user", "second question")],
+    answer: "second answer",
+};
+// u-two's call in the same window, and u-one's call from now, the one the default 24 hour window and a deep link find.
+const OTHER: Exchange = Exchange {
+    spend: "1.0",
+    tokens: [40, 15, 25],
+    prompt: &[("user", "other caller")],
+    answer: "other answer",
+};
+const RECENT: Exchange = Exchange {
+    spend: "0.125",
+    tokens: [6, 4, 2],
+    prompt: &[("user", "what changed today")],
+    answer: "nothing yet",
+};
+
+// A row of the 2026-07-23 window: its start and end time and its session.
+fn windowed(log: SpendLogSeed, [start, end]: [&str; 2], session: &str) -> SpendLogSeed {
+    SpendLogSeed {
+        start_time: start.to_owned(),
+        end_time: end.to_owned(),
+        session_id: Some(session.to_owned()),
+        ..log
+    }
+}
+
+fn logs() -> [SpendLogSeed; 4] {
     let second = SpendLogSeed {
-        start_time: "2026-07-23 01:05:00".to_owned(),
-        end_time: "2026-07-23 01:05:03".to_owned(),
         completion_start_time: Some("2026-07-23 01:05:01".to_owned()),
-        session_id: Some("sess-one".to_owned()),
         cache_hit: Some("False".to_owned()),
         litellm_call_id: Some("call-one-b".to_owned()),
-        spend: "0.25".parse().expect("a decimal spend"),
-        total_tokens: 12,
-        prompt_tokens: 4,
-        completion_tokens: 8,
         request_tags: Some(JsonPayload::Array(vec![JsonPayload::Text(
             "support".to_owned(),
         )])),
-        messages: Some(chat(&[("system", "be brief"), ("user", "second question")])),
-        response: Some(reply("chatcmpl-one-b", "beta-backend", "second answer")),
-        ..completion("one-b", 0, "u-one", BETA)
+        ..completion("one-b", U_ONE, BETA, &SECOND)
     };
-    [first, second]
-}
-
-// u-two's row in the same window, and u-one's row from now, the one the default 24 hour window and a deep link find.
-fn other_logs() -> [SpendLogSeed; 2] {
-    let other = SpendLogSeed {
-        start_time: "2026-07-23 01:30:00".to_owned(),
-        end_time: "2026-07-23 01:30:02".to_owned(),
-        session_id: Some("sess-two".to_owned()),
-        spend: "1.0".parse().expect("a decimal spend"),
-        total_tokens: 40,
-        prompt_tokens: 15,
-        completion_tokens: 25,
-        metadata: Some(strings(&[
-            ("user_api_key_alias", "two-key"),
-            ("user_api_key_user_id", "u-two"),
-        ])),
-        messages: Some(chat(&[("user", "other caller")])),
-        response: Some(reply("chatcmpl-two-x", "alpha-backend", "other answer")),
-        ..completion("two-x", 1, "u-two", ALPHA)
-    };
-    let recent = SpendLogSeed {
-        spend: "0.125".parse().expect("a decimal spend"),
-        total_tokens: 6,
-        prompt_tokens: 4,
-        completion_tokens: 2,
-        messages: Some(chat(&[("user", "what changed today")])),
-        response: Some(reply("chatcmpl-recent", "alpha-backend", "nothing yet")),
-        ..completion("recent-one", 0, "u-one", ALPHA)
-    };
-    [other, recent]
+    [
+        windowed(
+            completion("one-a", U_ONE, ALPHA, &FIRST),
+            ["2026-07-23 01:00:00", "2026-07-23 01:00:02"],
+            "sess-one",
+        ),
+        windowed(
+            second,
+            ["2026-07-23 01:05:00", "2026-07-23 01:05:03"],
+            "sess-one",
+        ),
+        windowed(
+            completion("two-x", U_TWO, ALPHA, &OTHER),
+            ["2026-07-23 01:30:00", "2026-07-23 01:30:02"],
+            "sess-two",
+        ),
+        completion("recent-one", U_ONE, ALPHA, &RECENT),
+    ]
 }
