@@ -366,6 +366,7 @@ fn default_token_and_character_policies_report_their_provider() {
 
 #[test]
 fn default_search_rerank_vector_lyria_and_route_policies_report_their_provider() {
+    let catalog = ModelCatalog::default();
     let search = SearchPriceRequest {
         provider: "p-search",
         model: "m",

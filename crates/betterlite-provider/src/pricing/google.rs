@@ -88,7 +88,14 @@ struct GooglePriceInput<'request> {
 
 fn vertex_cost(price: &VertexPrice<'_, '_>) -> Result<GenericCostResult, PolicyError> {
     let input = prepare_input(price);
-    let delegate = google_delegate(input.catalog, input.prompt_extras);
+    let delegate = GoogleDelegate {
+        lookup: GoogleLookup {
+            catalog: input.catalog,
+        },
+        prompt_extras: input.prompt_extras,
+        database: TimeZoneDatabase::none(),
+        moment: Utc::now(),
+    };
     let Some(entry) = record_entry(input.catalog, input.model, Some(input.provider)) else {
         return Err(PolicyError::UnavailableAdapter(input.provider.to_owned()));
     };
@@ -148,7 +155,14 @@ fn prepare_input<'request>(price: &VertexPrice<'_, 'request>) -> GooglePriceInpu
 }
 
 fn studio_token_cost(request: &TokenPriceRequest<'_>) -> Result<GenericCostResult, PolicyError> {
-    let delegate = google_delegate(request.catalog, request.prompt_extras);
+    let delegate = GoogleDelegate {
+        lookup: GoogleLookup {
+            catalog: request.catalog,
+        },
+        prompt_extras: request.prompt_extras,
+        database: TimeZoneDatabase::none(),
+        moment: Utc::now(),
+    };
     let usage = google_usage(request.usage);
     studio::cost_per_token(&delegate, request.model, &usage, request.service_tier)
         .map_err(|error| pricing_failure(request.provider, &error))
@@ -159,19 +173,6 @@ struct GoogleDelegate<'request> {
     prompt_extras: &'request PromptExtras,
     database: TimeZoneDatabase,
     moment: DateTime<Utc>,
-}
-
-// The delegate prices over the catalog the request carries, the snapshot its call loaded
-fn google_delegate<'request>(
-    catalog: &'request ModelCatalog,
-    prompt_extras: &'request PromptExtras,
-) -> GoogleDelegate<'request> {
-    GoogleDelegate {
-        lookup: GoogleLookup { catalog },
-        prompt_extras,
-        database: TimeZoneDatabase::none(),
-        moment: Utc::now(),
-    }
 }
 
 impl GenericTokenPricing for GoogleDelegate<'_> {
