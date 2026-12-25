@@ -635,3 +635,30 @@ fn catalog_tables_hold_no_configured_names_or_custom_providers() {
     assert_eq!(resolved.provider.slug(), "groq");
     assert!(resolved.api_key.is_none());
 }
+
+#[test]
+fn get_llm_provider_raises_its_missing_provider_error_unwrapped() {
+    let error = ResolutionError::MissingProvider {
+        model: String::from("my-provider/some-model"),
+    };
+    let failure = error.get_llm_provider_failure("my-provider/some-model");
+    assert_eq!(
+        failure.message,
+        "LLM Provider NOT provided. Pass in the LLM provider you are trying to call. You passed model=my-provider/some-model\n Pass model as E.g. For 'Huggingface' inference endpoints pass in `completion(model='huggingface/starcoder',..)` Learn more: https://docs.litellm.ai/docs/providers"
+    );
+    assert_eq!(failure.model, "my-provider/some-model");
+}
+
+#[test]
+fn get_llm_provider_wraps_every_other_error_with_the_original_model() {
+    let error = ResolutionError::EndpointWithoutProvider {
+        endpoint: String::from("https://llm.example"),
+        api_base: String::from("https://llm.example/v1"),
+    };
+    let failure = error.get_llm_provider_failure("some-model");
+    assert_eq!(
+        failure.message,
+        "GetLLMProvider Exception - api_base https://llm.example/v1 matches the registered endpoint https://llm.example, which names no provider\n\noriginal model: some-model"
+    );
+    assert_eq!(failure.model, "some-model");
+}
