@@ -181,7 +181,7 @@ fn register_router_loggers(state: &ServerState, registry: &mut CallbackRegistry)
         );
         tracing::debug!(?registration, "router success callback registration");
     }
-    let Some(installed) = state.routing_budgets.get().and_then(Option::as_ref) else {
+    let Some(installed) = state.routing_budgets.get() else {
         return;
     };
     let logger: Arc<dyn CallbackLogger> = Arc::new(BudgetLogger {
