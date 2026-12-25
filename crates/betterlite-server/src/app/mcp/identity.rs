@@ -16,6 +16,7 @@ use betterlite_server_mcp::mcp::bridge_prepare::BridgePrep;
 use betterlite_server_mcp::mcp::outbound_credentials::{SystemWallClock, WallClock};
 use chrono::Utc;
 
+use self::admission::keys::ServerKeys;
 use self::jwt::ServerJwt;
 use self::settings::IdentitySettings;
 use self::subjects::{ServerSubjects, StoredCredentials, SubjectEmails};
@@ -38,6 +39,7 @@ pub struct McpIdentity {
     pub subjects: Arc<ActiveSubjects<ServerSubjects>>,
     pub emails: Arc<SubjectEmails>,
     pub bridge: Arc<McpBridge>,
+    pub keys: Arc<ServerKeys>,
 }
 
 impl McpIdentity {
@@ -66,6 +68,10 @@ impl McpIdentity {
                 subjects: Arc::clone(&subjects),
             }),
             bridge: Arc::new(bridge(state, &subjects, &settings)),
+            keys: Arc::new(ServerKeys {
+                state: Arc::downgrade(state),
+                master: state.config.general_settings.master_key.clone(),
+            }),
             subjects,
             settings,
         }

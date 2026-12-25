@@ -1,3 +1,4 @@
+pub mod keys;
 mod tests;
 
 use std::error::Error;
