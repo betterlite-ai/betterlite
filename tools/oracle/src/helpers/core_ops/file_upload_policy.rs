@@ -29,7 +29,7 @@ use crate::fine_tuning_provider_config::{CaseInput, run_settings_steps};
 #[serde(tag = "function", rename_all = "snake_case")]
 pub(crate) enum Input {
     Settings(CaseInput),
-    Passthrough(PassthroughCall),
+    Passthrough(Box<PassthroughCall>),
     FirstRecord(FirstRecordCall),
 }
 
@@ -97,13 +97,13 @@ impl Helper for Op {
             Input::Settings(settings) => {
                 run_settings_steps(settings, FILES_SETTINGS, get_files_provider_config)
             }
-            Input::Passthrough(call) => passthrough(call),
+            Input::Passthrough(call) => Ok(passthrough(call)),
             Input::FirstRecord(call) => first_record(call),
         }
     }
 }
 
-fn passthrough(call: &PassthroughCall) -> HelperResult {
+fn passthrough(call: &PassthroughCall) -> Value {
     let upload = PassthroughUpload {
         purpose: &call.purpose,
         target_model_names: &call.target_model_names,
@@ -112,19 +112,19 @@ fn passthrough(call: &PassthroughCall) -> HelperResult {
         team_id: call.team_id.as_deref(),
     };
     let exception = match validate_passthrough_upload(&upload, call.router.as_ref()) {
-        Ok(()) => return Ok(Value::Null),
+        Ok(()) => return Value::Null,
         Err(UploadPolicyError::Proxy(exception)) => exception,
         Err(UploadPolicyError::Source { source, .. }) => match source {},
         Err(UploadPolicyError::Unauthorized(never)) => match never {},
     };
     let status = exception.code.parse::<u16>().ok();
-    Ok(json!({
+    json!({
         "message": exception.message,
         "type": exception.error_type,
         "param": exception.param,
         "code": exception.code,
         "status": status,
-    }))
+    })
 }
 
 fn first_record(call: &FirstRecordCall) -> HelperResult {
