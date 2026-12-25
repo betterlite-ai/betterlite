@@ -1,10 +1,12 @@
 name: unified-lifecycle-unmapped-route-post-call-skipped
 config: |
+  general_settings:
+    master_key: oracle-master
+  # route_request answers ProxyModelNotFoundError on an agent route when no model_list builds a router
   model_list:
-    - model_name: guarded-ocr
+    - model_name: studio-flash
       litellm_params:
-        model: mistral/mistral-ocr-latest
-        api_base: "{{upstream}}/v1"
+        model: gemini/gemini-2.0-flash
         api_key: oracle-key
   guardrails:
     - guardrail_name: word-filter
@@ -15,27 +17,24 @@ config: |
         blocked_words:
           - keyword: forbidden
             action: BLOCK
-env: {}
+env:
+  GEMINI_API_BASE: "{{upstream}}"
+  GEMINI_API_KEY: env-gemini-key
 request:
-  method: POST
-  path: /v1/ocr
+  method: GET
+  path: /v1beta/agents
   headers:
-    content-type: application/json
     authorization: Bearer oracle-master
     x-litellm-call-id: oracle-call-unified-unmapped-post
-  body:
-    model: guarded-ocr
-    document:
-      type: document_url
-      document_url: https://example.com/a.pdf
+  body: null
 upstream:
   - status: 200
     headers: {content-type: application/json, x-request-id: upstream-request-unified-unmapped}
     body:
-      pages:
-        - index: 0
-          markdown: The forbidden word stays because aocr has no guardrail translation.
-          dimensions: {width: 612, height: 792, dpi: 72}
-      model: mistral-ocr-2505
-      usage_info: {pages_processed: 1}
+      agents:
+        - id: oracle-agent
+          base_agent: waverunner
+          description: The forbidden word stays because /v1beta/agents maps to no guardrail call type.
+          system_instruction: You are a helpful assistant.
+      nextPageToken: page-2
 compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

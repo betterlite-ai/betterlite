@@ -363,7 +363,7 @@ async fn mark_called(Extension(reached): Extension<Arc<AtomicBool>>) -> &'static
 }
 
 fn application(config: &Config, rule: Arc<CentralAuthChecksRule>) -> Router {
-    routes::router(
+    routes::tests::router(
         state_for(config),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),
