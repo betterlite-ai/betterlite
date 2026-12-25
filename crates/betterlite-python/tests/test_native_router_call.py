@@ -277,12 +277,20 @@ def expect_messages_stream(
             raise AssertionError("messages call did not return a messages stream")
 
 
-def test_unknown_setting_key() -> None:
+@pytest.mark.parametrize(
+    ("settings", "field"),
+    [
+        ('{"custom_routing_strategy": 1}', "custom_routing_strategy"),
+        ('{"retry_policy": {"RateLimitErrorRetry": 2}}', "retry_policy.RateLimitErrorRetry"),
+        ('{"retry_policy": {"DefaultRetries": false}}', "retry_policy.DefaultRetries"),
+    ],
+)
+def test_blocking_invalid_settings(settings: str, field: str) -> None:
     with pytest.raises(_native.NativeError) as raised:
-        _native.NativeRouter('{"custom_routing_strategy": 1}')
+        _native.NativeRouter(settings)
     payload = ERROR.validate_json(str(raised.value))
     assert payload["type"] == "ValueError"
-    assert "custom_routing_strategy" in payload["message"]
+    assert field in payload["message"]
 
 
 def test_bad_settings_json() -> None:
