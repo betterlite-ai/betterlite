@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::auth_cache::backend::AuthCacheTier;
+use betterlite_auth::auth_pubsub::eviction::LocalEviction;
 use betterlite_redis::redis_cache::RedisCache;
 
 use super::super::ports::AuthInvalidation;
@@ -12,6 +13,7 @@ pub struct AuthPubSub<T: AuthCacheTier + 'static> {
     redis: Option<Arc<RedisCache>>,
     user_cache: Arc<AuthCache<T>>,
     additional: Vec<Arc<T::Memory>>,
+    evictions: Vec<Arc<dyn LocalEviction>>,
 }
 
 impl<T: AuthCacheTier + 'static> AuthPubSub<T> {
@@ -21,12 +23,14 @@ impl<T: AuthCacheTier + 'static> AuthPubSub<T> {
         redis: Option<Arc<RedisCache>>,
         user_cache: Arc<AuthCache<T>>,
         additional: Vec<Arc<T::Memory>>,
+        evictions: Vec<Arc<dyn LocalEviction>>,
     ) -> Self {
         Self {
             sync,
             redis,
             user_cache,
             additional,
+            evictions,
         }
     }
 }
@@ -41,6 +45,7 @@ where
             self.redis.as_ref(),
             Arc::clone(&self.user_cache),
             self.additional.clone(),
+            self.evictions.clone(),
         );
     }
 }

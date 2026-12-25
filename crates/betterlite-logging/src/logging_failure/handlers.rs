@@ -9,6 +9,7 @@ use crate::exporter_options::failure_counter::{CallbackFailureCounter, handle_ca
 use crate::exporter_options::redaction::ResponseStamp;
 use crate::fields::payload::StandardLoggingPayload;
 use crate::logging_failure::callbacks::FailureCallbacks;
+use crate::logging_failure::deployment::notify_deployment_listeners;
 use crate::logging_failure::events::FailureDelivery;
 use crate::logging_failure::helper_fn::failure_handler_helper_fn;
 use crate::logging_failure::request_redaction::{RequestRedaction, request_redacts_messages};
@@ -113,6 +114,7 @@ async fn run_async_failure(
     }
     special_failure_handlers(call.state, report, deps.special_listeners).await;
     if prepare_failure(call, report, deps, LoggingEvent::AsyncFailure) {
+        notify_deployment_listeners(deps.deployment_listeners, &report.exception, call.state).await;
         if let Some(delivery) = deliverable(call, deps) {
             let mut loggers = callbacks.async_loggers();
             loggers.retain(|logger| logger_may_run(call.state, logger.as_ref()));
