@@ -1,0 +1,64 @@
+# Without credentials the policy info, policy test and enrichment stream routes answer the shared 401 before any
+# policy lookup, scanner call or model call.
+name: policy-inference-http-auth-before-policy
+config: |
+  model_list:
+    - model_name: chat-b9323-auth
+      litellm_params:
+        model: openai/chat-b9323-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info:
+        id: b9323-auth-deployment
+  general_settings:
+    master_key: oracle-master
+  router_settings:
+    num_retries: 0
+  guardrails:
+    - guardrail_name: auth-guard
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: false
+        api_base: "{{upstream}}/auth-guard"
+        api_key: auth-guard-key
+  policies:
+    parent:
+      description: Scans every request
+      guardrails:
+        add: [auth-guard]
+    child:
+      inherit: parent
+      description: Keeps the parent's scan
+  policy_attachments:
+    - policy: child
+      scope: "*"
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /policy/info/child
+      headers: {}
+      body: null
+    compare: &unauthenticated
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error message}
+  - request:
+      method: POST
+      path: /policy/test
+      headers: {content-type: application/json}
+      body: {model: chat-b9323-auth}
+    compare: *unauthenticated
+  - request:
+      method: POST
+      path: /policy/templates/enrich/stream
+      headers: {content-type: application/json}
+      body:
+        template_id: aviation-operations-security
+        parameters: {brand_name: Cloud Air}
+        model: chat-b9323-auth
+    compare: *unauthenticated
