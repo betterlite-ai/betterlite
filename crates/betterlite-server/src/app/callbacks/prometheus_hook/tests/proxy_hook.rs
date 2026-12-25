@@ -109,6 +109,11 @@ async fn the_hook_overrides_only_the_two_post_call_hooks() {
     "RejectedRequestError",
     "400"
 )]
+#[case::provider(
+    ProxyHookError::Provider { status: 429, message: "rate limited".to_owned() },
+    "Exception",
+    "429"
+)]
 #[case::other(ProxyHookError::Other("boom".to_owned()), "Exception", "None")]
 #[tokio::test]
 async fn a_failure_counts_under_its_class_and_keeps_the_client_error(

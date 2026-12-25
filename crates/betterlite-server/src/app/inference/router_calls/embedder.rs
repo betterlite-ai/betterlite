@@ -173,6 +173,7 @@ fn hook_error(error: ProxyHookError) -> EmbedError {
         raised @ (ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::ModifyResponse(_)
         | ProxyHookError::RejectedRequest { .. }
+        | ProxyHookError::Provider { .. }
         | ProxyHookError::Other(_)) => EmbedError::Other(raised.to_string()),
     }
 }

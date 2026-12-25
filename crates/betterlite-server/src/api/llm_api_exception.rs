@@ -11,9 +11,7 @@ use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::envelope::{allowed_response_headers, is_unsafe_header_name};
-use betterlite_error::proxy_exception::{
-    ExceptionCode, ProxyException, ProxyExceptionInit, openai_error_type_for,
-};
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::Redactor;
 use betterlite_redact::structured::Payload;
@@ -201,7 +199,7 @@ pub(crate) async fn replaced(
     }
 }
 
-// the exception the failure callbacks see; a plain failure keeps its status_code, which Prometheus reads off the raised exception
+// the exception the failure callbacks see; a plain failure with a status_code is a provider error, which Prometheus labels with that status and the failure hook never logs again as proxy-only
 fn hook_error(failure: &LlmApiFailure) -> ProxyHookError {
     match failure {
         LlmApiFailure::Proxy(exception) => ProxyHookError::Proxy(exception.clone()),
@@ -210,18 +208,10 @@ fn hook_error(failure: &LlmApiFailure) -> ProxyHookError {
             detail: exception_detail_parts(detail).0,
         },
         LlmApiFailure::Other(plain) if let Some(status) = plain.status => {
-            ProxyHookError::Proxy(Box::new(ProxyException::new(ProxyExceptionInit {
+            ProxyHookError::Provider {
+                status,
                 message: plain.message.clone(),
-                error_type: plain
-                    .error_type
-                    .clone()
-                    .unwrap_or_else(|| openai_error_type_for(status).to_owned()),
-                param: plain.param.clone(),
-                code: ExceptionCode::Status(i64::from(status)),
-                headers: plain.headers.clone(),
-                openai_code: plain.openai_code.clone(),
-                provider_specific_fields: plain.provider_specific_fields.clone(),
-            })))
+            }
         }
         LlmApiFailure::Upstream { .. } | LlmApiFailure::Other(_) => {
             ProxyHookError::Other(failure.to_string())

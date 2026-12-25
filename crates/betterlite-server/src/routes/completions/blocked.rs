@@ -63,6 +63,7 @@ pub(super) async fn hook_answer(
         | ProxyHookError::Proxy(_)
         | ProxyHookError::GuardrailRaised { .. }
         | ProxyHookError::SensitiveDataRoute(_)
+        | ProxyHookError::Provider { .. }
         | ProxyHookError::Other(_)) => {
             let raised = FailureAnswer::from(&hook_exception(other, RaisedAt::Clause));
             return render(&raised, Some(call.id), call.include_call_id);

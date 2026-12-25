@@ -143,7 +143,8 @@ impl From<ProxyHookError> for LlmApiFailure {
                 return Self::from((status, JsonValue::String(detail)));
             }
             ProxyHookError::Proxy(exception) => return Self::Proxy(exception),
-            ProxyHookError::GuardrailRaised { status, .. } => Some(status),
+            ProxyHookError::GuardrailRaised { status, .. }
+            | ProxyHookError::Provider { status, .. } => Some(status),
             ProxyHookError::RejectedRequest { .. } => Some(BAD_REQUEST),
             ProxyHookError::SensitiveDataRoute(_)
             | ProxyHookError::ModifyResponse(_)

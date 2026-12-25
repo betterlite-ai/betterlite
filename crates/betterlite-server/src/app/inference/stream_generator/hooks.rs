@@ -159,7 +159,8 @@ pub(super) fn hook_failure(error: &ProxyHookError) -> StreamFailure {
             failure.status_code = Some(*status);
             failure.kind = FailureKind::Http;
         }
-        ProxyHookError::GuardrailRaised { status, .. } => failure.status_code = Some(*status),
+        ProxyHookError::GuardrailRaised { status, .. }
+        | ProxyHookError::Provider { status, .. } => failure.status_code = Some(*status),
         ProxyHookError::Proxy(exception) => {
             // a ProxyException has no status_code, so getattr's 500 default stands
             failure.error_type = FailureType::Text(exception.error_type.clone());
