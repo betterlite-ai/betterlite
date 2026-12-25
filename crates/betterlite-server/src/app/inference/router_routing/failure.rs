@@ -1,6 +1,8 @@
 use betterlite_error::envelope::WireField;
 use betterlite_error::error::{ErrorClass, class_message};
+use betterlite_models::decisions::Json;
 use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_completion::types::RouterError;
 
 use crate::messages_call::{CallFailure, MessagesCallError};
 use crate::sse_data_generator::types::{FailureKind, FailureParam, FailureType, StreamFailure};
@@ -63,6 +65,23 @@ pub fn generic_failure(error: GenericError) -> MessagesCallError {
     let mut answer = class_failure(&error.class());
     if let (MessagesCallError::Call(call), GenericError::Failed(failure)) = (&mut answer, error) {
         call.provider_headers = failure.response_headers;
+    }
+    answer
+}
+
+// What Router.acompletion raised: the class's answer, the cooldown its no-deployment facts carry, the timeout of a timeout and the provider's headers.
+#[must_use]
+pub fn router_failure(error: RouterError) -> MessagesCallError {
+    let mut answer = class_failure(&error.class);
+    if let MessagesCallError::Call(call) = &mut answer {
+        if let Some(facts) = error.no_deployment {
+            call.cooldown = Some(facts.cooldown_time);
+        }
+        call.timeout = error.timeout.and_then(|timeout| match *timeout {
+            Json::Number(seconds) => seconds.as_f64(),
+            Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => None,
+        });
+        call.provider_headers = error.response_headers;
     }
     answer
 }

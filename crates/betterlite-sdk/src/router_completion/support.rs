@@ -96,16 +96,19 @@ pub(crate) fn stream_flag(request: &RequestMap) -> Result<bool, RouterError> {
     }
 }
 
-pub(crate) fn optional_text_removed(
-    request: &mut RequestMap,
-    field: &str,
-) -> Result<Option<String>, RouterError> {
-    match request.shift_remove(field) {
-        None | Some(Json::Null) => Ok(None),
-        Some(Json::Text(text)) => Ok(Some(text)),
-        Some(_) => Err(RouterError::from(format!(
-            "the {field} value must be a string"
-        ))),
+// Router._acompletion pops specific_deployment, and _common_checks_available_deployment pins only on `is True`
+pub(crate) fn specific_deployment_removed(request: &mut RequestMap, group: &str) -> Option<String> {
+    match request.shift_remove("specific_deployment") {
+        Some(Json::Bool(true)) => Some(group.to_owned()),
+        None
+        | Some(
+            Json::Null
+            | Json::Bool(false)
+            | Json::Number(_)
+            | Json::Text(_)
+            | Json::List(_)
+            | Json::Object(_),
+        ) => None,
     }
 }
 

@@ -10,7 +10,7 @@ use super::mirror::silent_mirrors;
 use super::ports::CallCompaction;
 use super::support::{
     AttemptContext, ClientKind, content_policy_error, debug_value, finish_arguments, message_list,
-    optional_text_removed, provider_name, release_slot, text_field,
+    provider_name, release_slot, specific_deployment_removed, text_field,
 };
 use super::types::{
     AsyncAnswer, AsyncAttempt, AttemptScope, Deployment, DeploymentSlot, PromptCalls, RouterError,
@@ -261,7 +261,7 @@ pub(crate) fn attempt_request(
     let messages = Json::List(message_list(request)?);
     let mut stream_request = request.clone();
     stream_request.insert(String::from("model"), Json::Text(group.clone()));
-    let specific = optional_text_removed(request, "specific_deployment")?;
+    let specific = specific_deployment_removed(request, &group);
     Ok((group, messages, stream_request, specific))
 }
 

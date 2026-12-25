@@ -15,7 +15,7 @@ async fn acompletion_stream_hands_the_request_copy_and_slot_to_the_wrapper() {
     harness.clients.give_slot.store(true, Ordering::SeqCst);
     lock(&harness.async_target.queue).push_back(Ok(chat_stream(vec![chunk("hi")])));
     let mut call = chat_request("group");
-    call.insert(String::from("specific_deployment"), text("dep-1"));
+    call.insert(String::from("specific_deployment"), Json::Bool(true));
     let answer = harness
         .router
         .acompletion(call, None, None)
@@ -59,7 +59,7 @@ fn assert_takeover(taken: &TakeoverRecord) {
     );
     assert_eq!(
         taken.run.request.get("specific_deployment"),
-        Some(&text("dep-1"))
+        Some(&Json::Bool(true))
     );
     assert!(!taken.run.request.contains_key("api_base"));
     assert!(!taken.run.request.contains_key("caching"));

@@ -1,6 +1,8 @@
 use std::time::Duration;
 
 use betterlite_models::decisions::Json;
+use rstest::rstest;
+use serde_json::Number;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
@@ -11,6 +13,7 @@ use super::support::{
 use crate::call_setup::RequestMap;
 use crate::call_wrapper::error::{CallError, plain_error};
 use crate::router_completion::ATTEMPTED_TARGETS;
+use crate::router_completion::support::specific_deployment_removed;
 use crate::router_completion::types::{CallCounts, RouterService};
 
 #[tokio::test]
@@ -23,7 +26,7 @@ async fn acompletion_attempt_builds_arguments_in_litellm_order() {
     call.insert(String::from("reasoning_effort"), text("high"));
     call.insert(String::from("include_fallback_errors"), Json::Bool(true));
     call.insert(String::from("silent_model"), text("shadow"));
-    call.insert(String::from("specific_deployment"), text("dep-1"));
+    call.insert(String::from("specific_deployment"), Json::Bool(true));
     // the fallback walk's attempted keys ride on the hop request for the router's own gates, never to the provider
     call.insert(
         String::from(ATTEMPTED_TARGETS),
@@ -235,4 +238,25 @@ async fn acompletion_attempt_keeps_the_counters() {
         }
     );
     assert_eq!(error.num_retries, Some(3));
+}
+
+// LiteLLM pins only on `specific_deployment is True`, so every other value leaves the pick open
+#[rstest]
+#[case::pinned(Some(Json::Bool(true)), Some("group"))]
+#[case::open(Some(Json::Bool(false)), None)]
+#[case::null(Some(Json::Null), None)]
+#[case::absent(None, None)]
+#[case::text(Some(text("x")), None)]
+#[case::number(Some(Json::Number(Number::from(1_u8))), None)]
+fn specific_deployment_true_pins_the_group(
+    #[case] given: Option<Json>,
+    #[case] pinned: Option<&str>,
+) {
+    let mut request = chat_request("group");
+    if let Some(value) = given {
+        request.insert(String::from("specific_deployment"), value);
+    }
+    let read = specific_deployment_removed(&mut request, "group");
+    assert_eq!(read.as_deref(), pinned);
+    assert!(!request.contains_key("specific_deployment"));
 }

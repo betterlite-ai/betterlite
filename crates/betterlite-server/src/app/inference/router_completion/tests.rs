@@ -167,14 +167,14 @@ pub(crate) fn install_router(state: &Arc<ServerState>, cache_enabled: bool) -> b
         .unwrap()
 }
 
-struct StandIn {
+pub(crate) struct StandIn {
     requests: Mutex<Vec<RequestMap>>,
     failing: Option<String>,
     answer: Json,
     chunk: Json,
 }
 
-fn stand_in(failing: Option<&str>) -> Arc<StandIn> {
+pub(crate) fn stand_in(failing: Option<&str>) -> Arc<StandIn> {
     Arc::new(StandIn {
         requests: Mutex::new(Vec::new()),
         failing: failing.map(str::to_owned),
@@ -238,7 +238,7 @@ impl CallTarget for StandIn {
 }
 
 impl StandIn {
-    fn seen_models(&self) -> Vec<String> {
+    pub(crate) fn seen_models(&self) -> Vec<String> {
         self.requests.lock().unwrap().iter().map(model_of).collect()
     }
 
@@ -247,7 +247,7 @@ impl StandIn {
     }
 }
 
-fn assembled(state: &Arc<ServerState>, target: &Arc<StandIn>) -> RouterCompletion {
+pub(crate) fn assembled(state: &Arc<ServerState>, target: &Arc<StandIn>) -> RouterCompletion {
     let runtime = state.token_limits.as_ref().unwrap();
     let async_stand_in = Arc::clone(target);
     let sync_stand_in = Arc::clone(target);

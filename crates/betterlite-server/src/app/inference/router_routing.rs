@@ -1,3 +1,4 @@
+mod completion;
 pub mod failure;
 mod tests;
 
@@ -11,11 +12,14 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
+use betterlite_sdk::router_completion::RouterCompletion;
+use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::RouterGeneric;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 
+use self::completion::routed_completion;
 use self::failure::{class_failure, generic_failure, stream_failure};
 use crate::app::inference::google_sdk_call::converted;
 use crate::keepalive_interval::DeploymentLookup;
@@ -31,10 +35,22 @@ const A2A_PREFIX: &str = "a2a/";
 const HIDDEN_PARAMS: &str = "_hidden_params";
 const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
 
+// getattr(llm_router, route_type): Router.acompletion for the chat route type, the generic dispatch for every other one
+enum RoutedCall {
+    Completion {
+        completion: Arc<RouterCompletion>,
+        // the request's logging handle and caller, which Router.acompletion hands every attempt
+        scope: AttemptScope,
+    },
+    Generic {
+        route_type: &'static str,
+        generic: Arc<RouterGeneric>,
+    },
+}
+
 struct RouterRouting {
-    route_type: &'static str,
     views: RouterViews,
-    generic: Arc<RouterGeneric>,
+    call: RoutedCall,
 }
 
 // route_request's llm_router branch for one route type; every fact reads the router the handle holds now, so a reload reaches the next call
@@ -45,9 +61,24 @@ pub fn router_routing(
     generic: Arc<RouterGeneric>,
 ) -> Arc<dyn MessagesRouting> {
     Arc::new(RouterRouting {
-        route_type,
         views: RouterViews { handle: router },
-        generic,
+        call: RoutedCall::Generic {
+            route_type,
+            generic,
+        },
+    })
+}
+
+// The same branch for route type acompletion, built per request, since the logging handle and the caller belong to the request
+#[must_use]
+pub fn completion_routing(
+    router: Arc<RouterHandle>,
+    completion: Arc<RouterCompletion>,
+    scope: AttemptScope,
+) -> Arc<dyn MessagesRouting> {
+    Arc::new(RouterRouting {
+        views: RouterViews { handle: router },
+        call: RoutedCall::Completion { completion, scope },
     })
 }
 
@@ -134,12 +165,21 @@ impl MessagesRouting for RouterRouting {
         if specific_deployment {
             request.insert(SPECIFIC_DEPLOYMENT.to_owned(), Json::Bool(true));
         }
-        let outcome = self
-            .generic
-            .dispatch_generic_call_type(self.route_type, request)
-            .await
-            .map_err(generic_failure)?;
-        routed(outcome)
+        match &self.call {
+            RoutedCall::Completion { completion, scope } => {
+                Box::pin(routed_completion(completion, request, scope)).await
+            }
+            RoutedCall::Generic {
+                route_type,
+                generic,
+            } => {
+                let outcome = generic
+                    .dispatch_generic_call_type(route_type, request)
+                    .await
+                    .map_err(generic_failure)?;
+                routed(outcome)
+            }
+        }
     }
 
     // B4788 builds route_a2a_agent_request; until then an a2a/ model never reaches the router
