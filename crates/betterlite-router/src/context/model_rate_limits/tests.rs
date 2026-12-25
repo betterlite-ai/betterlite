@@ -10,6 +10,7 @@ use crate::deployment_identity::spec::DeploymentSpec;
 use crate::io_token_reservations::error::{IoChannel, IoPreCallError, RateLimitExceeded};
 use crate::io_token_reservations::limits::IoDeployment;
 use crate::io_token_reservations::reservation::IoReservation;
+use crate::io_token_reservations::usage::ReconcileUsage;
 use crate::model_rate_limits::service::IoTokenReservationHook;
 use crate::model_rate_limits::tests::support::{
     FakeCache, WithRateLimits, rpm_key, service, spec, tpm_key, with_extra, with_param,
@@ -117,6 +118,10 @@ impl IoTokenReservationHook for RefusingIo {
             Refusal::OutputCap => Err(IoPreCallError::OutputCap { field: "itpm" }),
         }
     }
+
+    fn reconcile(&self, _request: &mut RequestBody, _usage: ReconcileUsage) {}
+
+    async fn async_reconcile(&self, _request: &mut RequestBody, _usage: ReconcileUsage) {}
 
     fn refund(&self, _request: &mut RequestBody) {}
 
