@@ -134,14 +134,7 @@ async fn routed(
 
 // a router failure answers through the provider error response, with the status its class carries
 fn router_failure(reply: &FailureReply<'_>, request: &Parts, error: &GenericError) -> Response {
-    let class = match error {
-        GenericError::Failed(failure) => failure.cause.class(),
-        GenericError::UnknownCallType(_) => {
-            tracing::error!(%error, "the vector store router has no executor for the call");
-            return internal_error();
-        }
-    };
-    let mut provider = ProviderFailure::from_class(&class);
+    let mut provider = ProviderFailure::from_class(&error.class());
     let redactor = &reply.state.server.executor.redactor;
     provider.message = redactor.redact_string(&provider.message);
     error_response(reply, request, &provider, None, ErrorFields::new())
