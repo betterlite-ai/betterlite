@@ -40,8 +40,19 @@ use crate::state::azure_runtime;
 // the error lives in server/error.rs to keep this file under the line limit; the re-export keeps the name here
 pub(crate) use crate::server::error::ChatSetupError;
 
-// the test-only executor over a store no reload reaches keeps its old path
-pub use self::private_store::chat_executor;
+// a private store no reload reaches, so only tests build an executor this way
+pub fn chat_executor(
+    config: &Config,
+    environment: &BTreeMap<String, String>,
+    random: StdRng,
+) -> Result<ChatExecutor, ChatSetupError> {
+    chat_executor_over(
+        config,
+        environment,
+        random,
+        Arc::new(CatalogStore::bundled()),
+    )
+}
 
 // reads certificate files, so it runs before the async runtime starts; the executor reads the live store it is given
 pub fn chat_executor_over(
@@ -273,7 +284,6 @@ fn outbound_client(
 
 mod anthropic_defaults;
 mod mock;
-mod private_store;
 pub(crate) mod provider_call;
 mod tests;
 pub mod vertex_embedding;

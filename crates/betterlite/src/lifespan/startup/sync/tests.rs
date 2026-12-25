@@ -9,6 +9,7 @@ use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_cache::disk::Clock;
 use betterlite_config::types::Config;
+use betterlite_core::model_catalog_fetch::HttpFetch;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_redis::redis_live_client::LiveClientFactory;
@@ -19,6 +20,7 @@ use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::config_overlay_port::ConfigOverlayPortError;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
+use betterlite_server_ops::periodic_reloads::sources::catalog_service;
 use betterlite_server_ops::server_registries::PassThroughState;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -55,6 +57,13 @@ fn resolved(config: &Config, environment: BTreeMap<String, String>) -> Resolved 
     let aws =
         AwsCredentialChain::from_environment(environment.clone(), client, Arc::clone(&secrets))
             .unwrap();
+    // one cost map service over the executor's store, as resolve builds it
+    let cost_map = catalog_service(
+        &config.sections.catalog_source,
+        Arc::clone(&chat.model_cost),
+    );
+    let fetch =
+        Arc::new(HttpFetch::new(config.litellm_settings.proxy_trust, &environment).unwrap());
     Resolved {
         secrets,
         references: environment.clone(),
@@ -62,6 +71,8 @@ fn resolved(config: &Config, environment: BTreeMap<String, String>) -> Resolved 
         chat,
         redis_factory: Arc::new(LiveClientFactory::new(None)),
         aws,
+        cost_map,
+        fetch,
     }
 }
 

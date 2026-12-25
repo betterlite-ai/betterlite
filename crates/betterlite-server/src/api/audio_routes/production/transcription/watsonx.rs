@@ -110,14 +110,14 @@ async fn watsonx_auth(
     };
     auth_names(call, secrets, &mut answers)
         .await
-        .map_err(lookup_failure)?;
+        .map_err(|source| lookup_failure(&source))?;
     credential_names(
         CredentialReads::base_only(input.api_base),
         secrets,
         &mut answers,
     )
     .await
-    .map_err(lookup_failure)?;
+    .map_err(|source| lookup_failure(&source))?;
     let environment = WatsonxEnvironment::from_lookup(&answers);
     WatsonxAuth::new(
         environment,
@@ -131,7 +131,7 @@ async fn watsonx_auth(
 }
 
 // the lookup error names the variable and never its value
-fn lookup_failure(error: SecretLookupError) -> DispatchFailure {
+fn lookup_failure(error: &SecretLookupError) -> DispatchFailure {
     DispatchFailure::Provider {
         status: None,
         message: error.to_string(),
