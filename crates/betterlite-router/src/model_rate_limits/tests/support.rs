@@ -16,6 +16,7 @@ use crate::io_token_reservations::clock::IoClock;
 use crate::io_token_reservations::error::IoPreCallError;
 use crate::io_token_reservations::limits::IoDeployment;
 use crate::io_token_reservations::reservation::IoReservation;
+use crate::io_token_reservations::usage::ReconcileUsage;
 use crate::model_rate_limits::cache::{RateLimitCache, RemoteRead};
 use crate::model_rate_limits::error::{ModelRateLimitError, RateLimitExceeded};
 use crate::model_rate_limits::service::{IoTokenReservationHook, ModelRateLimits};
@@ -140,6 +141,7 @@ fn bump(tier: &Mutex<BTreeMap<String, i64>>, key: &str, by: i64) -> i64 {
 pub(super) struct HookCalls {
     pub(super) reserved: Vec<IoLimitsSeen>,
     pub(super) refunds: usize,
+    pub(super) reconciled: Vec<ReconcileUsage>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -182,6 +184,15 @@ impl IoTokenReservationHook for FakeIo {
         };
         request.insert(String::from("reserved"), Json::Bool(true));
         Ok(Some(reservation))
+    }
+
+    fn reconcile(&self, _request: &mut RequestBody, usage: ReconcileUsage) {
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        calls.reconciled.push(usage);
+    }
+
+    async fn async_reconcile(&self, request: &mut RequestBody, usage: ReconcileUsage) {
+        self.reconcile(request, usage);
     }
 
     fn refund(&self, _request: &mut RequestBody) {
