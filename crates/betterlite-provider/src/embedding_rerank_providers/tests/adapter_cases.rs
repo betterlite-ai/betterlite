@@ -5,6 +5,8 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use tokio::time::timeout;
 
 use super::*;
@@ -20,7 +22,18 @@ fn runtime() -> Arc<RegionalRuntime> {
     }
     .load("model_list: []\n")
     .unwrap();
-    Arc::new(RegionalRuntime::new(&config, &client(), Arc::new(ModelCatalog::default())).unwrap())
+    Arc::new(
+        RegionalRuntime::new(
+            &config,
+            &client(),
+            Arc::new(ModelCatalog::default()),
+            LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::default(),
+            },
+        )
+        .unwrap(),
+    )
 }
 
 fn gateway(model: &str, api_base: &str, api_key: Option<&str>) -> Deployment {

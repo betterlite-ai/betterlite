@@ -1,0 +1,67 @@
+# a post_call pipeline runs Vigil on a tool-only Anthropic stream; its SANITIZED reply rewrites the tool_use input, so the first input_json_delta carries the new arguments, the later one is blanked, and the block keeps its id and name
+kind: http_scenario
+name: guardrails-native-stream-anthropic-tool-rewrite
+config: |-
+  general_settings:
+    master_key: sk-test
+  model_list:
+    - model_name: claude-native
+      litellm_params:
+        model: anthropic/claude-haiku-4-5-20251001
+        api_base: "{{upstream}}"
+        api_key: sk-upstream
+  guardrails:
+    - guardrail_name: vigil-tools
+      litellm_params:
+        guardrail: vigil_guard
+        mode: post_call
+        default_on: false
+        api_base: "{{upstream}}"
+        api_key: oracle-vigil-key
+  policies:
+    tool-writeback:
+      guardrails:
+        add: [vigil-tools]
+      pipeline:
+        mode: post_call
+        steps:
+          - {guardrail: vigil-tools, on_pass: allow, on_fail: block}
+  policy_attachments:
+    - {policy: tool-writeback, scope: "*"}
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: tool-input-rewrite-reconstructs-from-the-fragments
+    request:
+      method: POST
+      path: /v1/messages
+      headers:
+        x-api-key: sk-test
+        anthropic-version: "2023-06-01"
+        content-type: application/json
+        x-litellm-call-id: oracle-call-native-anthropic-tool
+        x-litellm-trace-id: oracle-trace-native-anthropic-tool
+      body:
+        model: claude-native
+        max_tokens: 64
+        stream: true
+        messages:
+          - {role: user, content: Look up the account for my card.}
+        tools:
+          - name: lookup_account
+            description: Look up an account by card number.
+            input_schema: {type: object, properties: {account: {type: string}}, required: [account]}
+    upstream:
+      - status: 200
+        headers: {content-type: text/event-stream}
+        body: {body_kind: bytes, fixture: guardrail-native-stream/anthropic-tool.sse, content_type: text/event-stream}
+      - status: 200
+        headers: {content-type: application/json}
+        body: {decision: SANITIZED, sanitizedText: '{"account": "[card]"}'}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [x-api-key, anthropic-version, authorization, content-type]
+      ignore: []

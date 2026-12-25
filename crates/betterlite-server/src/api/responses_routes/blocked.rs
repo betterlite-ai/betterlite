@@ -82,7 +82,9 @@ impl FailureDispatch for FailureReporter {
     }
 }
 
-fn raised_error(error: &ModifyResponseFailure) -> Result<ProxyHookError, ResponseRewriteError> {
+pub(crate) fn raised_error(
+    error: &ModifyResponseFailure,
+) -> Result<ProxyHookError, ResponseRewriteError> {
     let original_response = error
         .original_response
         .as_ref()

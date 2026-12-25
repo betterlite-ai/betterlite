@@ -1,0 +1,51 @@
+# a BLOCKED verdict from the deployment's post_call guardrail on the transcript replaces the transcription answer with the guardrail error
+kind: http_scenario
+name: guardrails-media-http-transcription-output-block
+config: |-
+  model_list:
+    - model_name: whisper
+      litellm_params:
+        model: openai/whisper-1
+        api_key: sk-upstream
+        api_base: "{{upstream}}/v1"
+        guardrails: [transcript-output]
+  guardrails:
+    - guardrail_name: transcript-output
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: v1-transcript-blocked
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers:
+        authorization: Bearer sk-test
+        x-litellm-call-id: oracle-call-transcription-block-v1
+        x-litellm-trace-id: oracle-trace-transcription-block-v1
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: whisper}
+          - {name: response_format, text: json}
+          - {name: file, filename: clip.mp3, content_type: audio/mpeg, fixture: guardrail-media/clip.mp3}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {text: "The vault code is 7731."}
+      - status: 200
+        headers: {content-type: application/json}
+        body: {action: BLOCKED, blocked_reason: transcript reads out a vault code}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [authorization, content-type, x-api-key]
+      ignore:
+        - {pointer: /upstream/1/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}

@@ -10,42 +10,24 @@ use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::error::RegistryError;
-use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
-use secrecy::SecretString;
+use betterlite_guardrails::guardrail_registry::handler::locked::initialize_guardrail;
 
 pub(super) use crate::guardrail_dispatch::tests::test_ports::ports;
 
 use crate::guardrail_dispatch::live::LiveGuardrail;
 use crate::guardrail_dispatch::ports::ClassPorts;
+use crate::guardrail_dispatch::tests::test_ports::{entries, test_secrets};
 use crate::guardrail_dispatch::tests::{row, runtime};
-
-struct MapSecrets(BTreeMap<String, String>);
-
-impl SecretLookup for MapSecrets {
-    fn get_secret_str(&self, name: &str) -> Option<SecretString> {
-        let value = self.0.get(name)?;
-        if value.is_empty() {
-            return None;
-        }
-        Some(SecretString::from(value.clone()))
-    }
-}
-
-fn own_vars(vars: &[(&str, &str)]) -> BTreeMap<String, String> {
-    vars.iter()
-        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-        .collect()
-}
 
 pub(super) fn env_ports(vars: &[(&str, &str)]) -> ClassPorts {
     let mut settings = ports();
-    settings.environment = Arc::new(own_vars(vars));
+    settings.environment = Arc::new(entries(vars));
     settings
 }
 
 pub(super) fn secret_ports(vars: &[(&str, &str)]) -> ClassPorts {
     let mut settings = env_ports(&[]);
-    settings.secrets = Arc::new(MapSecrets(own_vars(vars)));
+    settings.secrets = test_secrets(vars);
     settings
 }
 
@@ -55,11 +37,12 @@ pub(super) async fn try_live(
     params: &str,
 ) -> Result<(LiveGuardrail, GuardrailBase), ClassBuildError> {
     let (held, store) = runtime(settings);
-    let installed = held
-        .handler()
-        .write()
-        .await
-        .initialize_guardrail(row(id, params), GuardrailDefinitionLocation::Config);
+    let installed = initialize_guardrail(
+        held.handler(),
+        row(id, params),
+        GuardrailDefinitionLocation::Config,
+    )
+    .await;
     match installed {
         Err(RegistryError::Class(error)) => return Err(*error),
         other => other.unwrap(),
@@ -71,7 +54,7 @@ pub(super) async fn try_live(
             .unwrap()
     };
     let base = callback.base.clone();
-    let live = LiveGuardrail::build(&callback, &store.ports)?;
+    let live = LiveGuardrail::build(&callback, &store.ports).await?;
     Ok((live, base))
 }
 

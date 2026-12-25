@@ -27,7 +27,7 @@ const ADMIN_ONLY_DETAIL: &str =
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let replay = match build::replayer(&state.config) {
+    let replay = match build::replayer(&state.config, Arc::clone(&state.shared.callbacks)) {
         Ok(replayer) => Some(Arc::new(replayer)),
         Err(error) => {
             tracing::error!(%error, "the callback replay logging lifecycle could not be built");
