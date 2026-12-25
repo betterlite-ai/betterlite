@@ -14,7 +14,7 @@ use tower::ServiceExt as _;
 
 use super::generation::load;
 use super::{mount, mount_public};
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
