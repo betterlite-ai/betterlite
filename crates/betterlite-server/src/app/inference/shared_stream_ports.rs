@@ -1,3 +1,4 @@
+mod cost;
 pub(crate) mod release;
 mod tests;
 
@@ -11,8 +12,10 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::Redactor;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
+use betterlite_tokenizer::count::Counter;
 use futures_util::stream::BoxStream;
 
+use self::cost::cost_injection;
 use self::release::ProxyReservationRelease;
 use super::chat_stream::logging::{ChatRequestLogging, disconnect_cleanup};
 use super::stream_generator::hooks::ProxyStreamHooks;
@@ -20,6 +23,7 @@ use super::stream_generator::proxy_stream_hooks;
 use crate::api::anthropic_messages_routes::state::MessagesStreams;
 use crate::shared_stream::call::{SharedCall, StreamAbort};
 use crate::shared_stream::generator::{DEFAULT_LIMITS, SharedStreamGenerator};
+use crate::shared_stream::ports::CostInjection;
 use crate::shared_stream::sse::Emitted;
 use crate::sse_data_generator::types::StreamCleanup;
 use crate::state::ServerState;
@@ -32,6 +36,7 @@ pub(crate) async fn shared_stream_generator(
     cleanup: Arc<dyn StreamCleanup<UserAPIKeyAuth>>,
     reservation: Option<ReservationHandle>,
     redactor: Option<Arc<Redactor>>,
+    cost: Option<Arc<dyn CostInjection>>,
 ) -> SharedStreamGenerator<UserAPIKeyAuth, ProxyStreamHooks> {
     let hooks = proxy_stream_hooks(state, None).await;
     let release = ProxyReservationRelease {
@@ -43,8 +48,7 @@ pub(crate) async fn shared_stream_generator(
         hooks: Arc::new(hooks),
         reservation: Arc::new(release),
         cleanup,
-        // B8930's injector prices through B1717's stream recorder, which no production runtime builds yet (B8640)
-        cost: None,
+        cost,
         redactor,
         limits: DEFAULT_LIMITS,
         anthropic_ping: Some(state.config.sections.anthropic_sse_ping.interval.clone()),
@@ -56,6 +60,8 @@ pub(crate) struct ProxyMessagesStreams {
     pub(crate) state: Arc<ServerState>,
     // the client redactor the route builds once, None when it could not be built
     pub(crate) redactor: Option<Arc<Redactor>>,
+    // read once where the route is built, since a secret manager read blocks and serve runs on the async path
+    pub(crate) ptu_cost_attribution: bool,
 }
 
 #[async_trait]
@@ -78,8 +84,15 @@ impl MessagesStreams for ProxyMessagesStreams {
         let cleanup = disconnect_cleanup(&self.state, logging, call_id);
         let reservation = call.request.as_ref().and_then(stamped_reservation);
         let redactor = self.redactor.as_ref().map(Arc::clone);
+        // the server layers ChatCalls' one counter onto every request
+        let counter = call
+            .request
+            .as_ref()
+            .and_then(|parts| parts.extensions.get::<Arc<Counter>>());
+        let cost = cost_injection(&self.state, counter, self.ptu_cost_attribution);
         let generator =
-            shared_stream_generator(&self.state, Arc::new(cleanup), reservation, redactor).await;
+            shared_stream_generator(&self.state, Arc::new(cleanup), reservation, redactor, cost)
+                .await;
         generator.messages_stream(call, client_model)
     }
 }
