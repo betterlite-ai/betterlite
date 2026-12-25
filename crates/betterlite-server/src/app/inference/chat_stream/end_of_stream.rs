@@ -27,28 +27,7 @@ pub(crate) async fn finish_stream(end: &StreamEnd) {
     let Some(logged) = end.logging.logged.as_ref() else {
         return;
     };
-    let collected = end.log.collected();
-    let assembled = end
-        .logging
-        .assemble_partial(
-            &end.request_data,
-            &collected.chunks,
-            collected.messages.as_deref(),
-        )
-        .await;
-    if let (Some(cache), Ok(Some(complete))) = (&end.cache, &assembled) {
-        cache.store(&stored_chat(complete.clone()));
-    }
-    let response = match assembled {
-        Ok(Some(complete)) => complete,
-        Ok(None) => summed_usage(&collected.chunks),
-        Err(error) => {
-            tracing::warn!(
-                "stream_chunk_builder raised at end-of-stream ({error}); logging best-effort usage from chunks."
-            );
-            summed_usage(&collected.chunks)
-        }
-    };
+    let response = logged_response(end).await;
     let parked = logged
         .state
         .lock()
@@ -64,6 +43,32 @@ pub(crate) async fn finish_stream(end: &StreamEnd) {
             tracing::warn!("the finished chat stream was not logged: {error}");
         }
     });
+}
+
+// stream_chunk_builder's answer, which a cache miss stores, or the usage summed from the chunks when it has none or raised
+async fn logged_response(end: &StreamEnd) -> JsonObject {
+    let collected = end.log.collected();
+    let assembled = end
+        .logging
+        .assemble_partial(
+            &end.request_data,
+            &collected.chunks,
+            collected.messages.as_deref(),
+        )
+        .await;
+    if let (Some(cache), Ok(Some(complete))) = (&end.cache, &assembled) {
+        cache.store(&stored_chat(complete.clone()));
+    }
+    match assembled {
+        Ok(Some(complete)) => complete,
+        Ok(None) => summed_usage(&collected.chunks),
+        Err(error) => {
+            tracing::warn!(
+                "stream_chunk_builder raised at end-of-stream ({error}); logging best-effort usage from chunks."
+            );
+            summed_usage(&collected.chunks)
+        }
+    }
 }
 
 mod tests;
