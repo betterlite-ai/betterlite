@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
 use betterlite_logging::logging_success::types::{SuccessRequest, SuccessResult};
@@ -8,11 +9,14 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use tokio_util::task::TaskTracker;
 
+use super::ProxySlotRelease;
 use super::assembly::assembled_chunks;
 use crate::app::inference::success_logging::dispatch::{SuccessEntry, spawn_success_dispatch};
 use crate::guardrails::proxy_stream_wrapper::serve_log::{ParkedStreamLogging, fire};
 use crate::proxy_logging::deferred_stream::RequestParking;
 use crate::routing::routing_baselines;
+use crate::state::ServerState;
+use crate::stream_cleanup::cleanup::DisconnectCleanup;
 use crate::stream_cleanup::ports::{CleanupError, CleanupFuture, RequestLogging};
 
 // The request's logging object and what logs it; B10346 hands the chat route's state in
@@ -140,6 +144,23 @@ impl RequestLogging for ChatRequestLogging {
             task.await
                 .map_err(|error| CleanupError::Port(error.to_string()))
         })
+    }
+}
+
+// B8605's cleanup on the server's tracker, releasing the v3 limiter's slot of this call id when the client leaves
+pub(crate) fn disconnect_cleanup(
+    server: &ServerState,
+    logging: Arc<dyn RequestLogging>,
+    call_id: &str,
+) -> DisconnectCleanup<UserAPIKeyAuth> {
+    DisconnectCleanup {
+        logging,
+        slots: Arc::new(ProxySlotRelease {
+            logging: Arc::clone(&server.shared.proxy_logging),
+            call_id: call_id.to_owned(),
+        }),
+        tracker: server.shared.http.tracker.clone(),
+        disable_streaming_logging: server.config.sections.streaming_logging.disable,
     }
 }
 
