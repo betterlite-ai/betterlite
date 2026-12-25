@@ -5,12 +5,9 @@ use std::sync::Arc;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::decode::decode_litellm_params;
-use betterlite_guardrails::presidio_response::wire::ResponseBody;
-use serde_json::value::RawValue;
 
 use super::{LegacyPresidio, legacy_presidio};
 use crate::guardrail_dispatch::callback::LiveCallback;
-use crate::guardrail_dispatch::live::LiveGuardrail;
 use crate::guardrail_dispatch::tests::caller;
 use crate::guardrail_dispatch::tests::test_ports::ports;
 use crate::guardrails::callback_caps::traits::{GuardrailCallback as _, ProxyCallback as _};
@@ -73,13 +70,10 @@ async fn with_logging_only_pre_call_leaves_the_request_and_the_logging_hook_mask
         .await
         .unwrap();
     assert!(written(&data).contains(UNMASKED));
-    let LiveGuardrail::Presidio(guard) = callback.live.as_ref() else {
-        panic!("the callback holds the Presidio class");
-    };
-    let raw = RawValue::from_string(RESPONSE.to_owned()).unwrap();
-    let mut body = ResponseBody::from_raw(raw).unwrap();
-    guard
-        .async_logging_hook(&mut data, &mut body, "acompletion")
+    let mut result: GuardrailValue = serde_json::from_str(RESPONSE).unwrap();
+    callback
+        .live
+        .logging_hook(&mut data, &mut result, "acompletion")
         .await
         .unwrap();
     assert!(written(&data).contains(MASKED));

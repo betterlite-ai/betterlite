@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
-use betterlite_config::sections::guardrail_params::decode::decode_litellm_params;
 use betterlite_config::sections::guardrail_params::error::GuardrailParamsError;
+use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
 use betterlite_config::sections::guardrail_params::params::LitellmParams;
 use betterlite_server_guardrails::guardrail_dispatch::callback::LiveCallback;
 use betterlite_server_guardrails::guardrail_dispatch::legacy_presidio::{
@@ -18,9 +18,9 @@ pub enum BuildError {
     Params(GuardrailParamsError),
     #[error(transparent)]
     Callback(#[from] LegacyPresidioError),
-    // the logging pipeline runs no proxy callback's logging hook, so a logging_only callback would log the raw PII it claims to mask
+    // the logging pipeline runs held guardrails' logging hooks only, so a logging_only callback would log the raw PII it claims to mask
     #[error(
-        "presidio with logging_only cannot start: betterlite runs no proxy callback logging hook, so the logged copy would keep the PII"
+        "presidio with logging_only cannot start as a proxy callback: betterlite runs no proxy callback's logging hook, so the logged copy would keep the PII; a presidio guardrail with mode logging_only masks it"
     )]
     LoggingOnly,
 }
@@ -49,9 +49,8 @@ fn litellm_params(args: HookArgs<'_>) -> Result<LitellmParams, GuardrailParamsEr
         GuardrailValue::Text("presidio".to_owned()),
     );
     fields.insert("mode".to_owned(), GuardrailValue::Array(Vec::new()));
-    let bytes =
-        serde_json::to_vec(&fields).map_err(|source| GuardrailParamsError::Encode { source })?;
-    decode_litellm_params(&bytes)
+    // straight from the map: arbitrary_precision makes the untagged GuardrailValue misread a float read back from JSON text
+    LitellmParams::try_from(OpaqueParams(fields))
 }
 
 // {"logging_only": presidio_logging_only, **params}: a logging_only key in the args replaces the setting, and only True turns it on
