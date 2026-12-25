@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod async_handler;
+mod deployment;
 mod dispatch;
 mod handler;
 mod helper_fn;
