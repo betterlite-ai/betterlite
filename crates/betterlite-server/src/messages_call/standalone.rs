@@ -11,6 +11,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use secrecy::ExposeSecret as _;
 
 use super::MessagesCallError;
+use super::cached::{MessagesCache, cached_dispatch};
 use super::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use crate::keepalive_interval::DeploymentLookup;
 use crate::routing::simple_shuffle::{pick_deployment, pick_matching};
@@ -21,14 +22,16 @@ struct StandaloneRouting {
     dispatch: Arc<dyn MessagesDispatch>,
     model_names: BTreeSet<String>,
     deployment_names: BTreeSet<String>,
+    cache: Option<MessagesCache>,
 }
 
 // What B081's routes(state) builds until the production router replaces it
 #[must_use]
-pub fn standalone_routing(
+pub(crate) fn standalone_routing(
     route_type: &'static str,
     executor: Arc<ChatExecutor>,
     dispatch: Arc<dyn MessagesDispatch>,
+    cache: Option<MessagesCache>,
 ) -> Arc<dyn MessagesRouting> {
     let model_names: BTreeSet<String> = executor
         .deployments
@@ -46,6 +49,7 @@ pub fn standalone_routing(
         dispatch,
         model_names,
         deployment_names,
+        cache,
     })
 }
 
@@ -111,7 +115,9 @@ impl MessagesRouting for StandaloneRouting {
                 ))
             })?;
         write_deployment(&mut data, deployment);
-        let mut outcome = self.dispatch.dispatch(data, logging).await?;
+        let dispatch = self.dispatch.as_ref();
+        let cache = self.cache.as_ref();
+        let mut outcome = cached_dispatch(cache, dispatch, data, deployment, logging).await?;
         let hidden = outcome.hidden_mut();
         hidden.insert(
             "model_id".to_owned(),

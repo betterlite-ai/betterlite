@@ -134,10 +134,16 @@ async fn handoff_live_secrets_share_the_lookup() {
     assert!(Arc::ptr_eq(&live.lookup, &outputs.secrets));
     assert!(Arc::ptr_eq(&live.lookup, &started.secrets));
     assert!(Arc::ptr_eq(&live.environment, &started.environment));
-    let router = started.config_sync.pass_through.credentials.read().unwrap();
-    assert!(Arc::ptr_eq(&router.secrets.lookup, &live.lookup));
-    assert!(Arc::ptr_eq(&router.secrets.environment, &live.environment));
-    drop(router);
+    let router_secrets = started
+        .config_sync
+        .pass_through
+        .credentials
+        .read()
+        .unwrap()
+        .secrets
+        .clone();
+    assert!(Arc::ptr_eq(&router_secrets.lookup, &live.lookup));
+    assert!(Arc::ptr_eq(&router_secrets.environment, &live.environment));
     drop(outputs);
     handoff.stop().await;
 }
@@ -173,7 +179,10 @@ async fn handoff_outputs_share_the_process_runtime() {
     ));
     assert!(Arc::ptr_eq(&outputs.in_flight, &started.in_flight));
     assert!(Arc::ptr_eq(&outputs.shutdown, &started.shutdown));
-    assert!(Arc::ptr_eq(&outputs.environment, &started.environment));
+    assert!(Arc::ptr_eq(
+        &outputs.live_secrets.environment,
+        &started.environment
+    ));
     let held = address_of(&*outputs.model_reconcile_lock);
     assert_eq!(held, address_of(&*started.model_reconcile_lock));
     drop(outputs);

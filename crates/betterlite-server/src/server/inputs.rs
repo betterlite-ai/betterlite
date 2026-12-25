@@ -11,7 +11,6 @@ pub mod model_sync_offline;
 pub mod offline;
 mod tests;
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use betterlite_auth::agent_registry::AgentRegistry;
@@ -44,7 +43,7 @@ use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
-use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
+use tokio::sync::RwLock as AsyncRwLock;
 
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::cache_settings_update::manager::CacheSettingsManager;
@@ -81,6 +80,7 @@ pub struct StartupOutputs {
     pub cache_settings: Arc<CacheSettingsManager>,
     pub cache_writes: Arc<CacheWriteTracker>,
     pub secrets: Arc<SecretLookup>,
+    // start's secret lookup and the environment map the overlay writes, which Shared copies once
     pub live_secrets: LiveSecrets,
     pub plugins: Arc<PluginRegistry>,
     pub jwt_signer: Arc<JwtSignerSlot>,
@@ -108,7 +108,6 @@ pub struct StartupOutputs {
     pub prometheus_registry: Arc<CollectorRegistry>,
     pub in_flight: Arc<InFlightRequests>,
     pub shutdown: Arc<ShutdownState>,
-    pub environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     pub tool_calls: Arc<ToolCallStore>,
 }
 

@@ -31,7 +31,7 @@ use crate::pass_through_lifecycle::request_prep::types::{PreCallInput, ProxyHook
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_server_guardrails::failure_hook::lift::PASS_THROUGH_CALL_TYPE;
 use betterlite_server_passthrough::pass_through_logging::success_completion::completion::PassThroughSuccessCompletion;
-use betterlite_server_passthrough::passthrough::websocket::WebSocketState;
+use betterlite_server_passthrough::passthrough::websocket::{SetupModelRewriter, WebSocketState};
 use betterlite_server_passthrough::passthrough_openai_routes::socket::SocketError as RouteSocketError;
 
 mod call;
@@ -112,9 +112,6 @@ pub trait UpstreamSocket: Send + Sync {
     async fn recv(&self) -> Result<UpstreamEvent, SocketError>;
     async fn close(&self) -> Result<(), SocketError>;
 }
-
-// the caller's Vertex Live model rewrite, which the relay and the view hold across their await points
-pub type SetupModelRewriter = dyn Fn(&str) -> String + Send + Sync;
 
 // websocket_passthrough_request's arguments: the target, its headers, the labels and the Vertex Live rewrite
 pub struct WebSocketArgs {

@@ -26,6 +26,7 @@ use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_openai::text_completion_stream::{DONE_FRAME, decode_chat_events, without_nulls};
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use betterlite_provider::azure_dispatch::call::Composition;
+use betterlite_provider::azure_dispatch::call_environment::PrepareWithSecrets as _;
 use betterlite_provider::operation::{
     ChatCompletion, ChatOperation, OperationRequest, OperationResult,
 };
@@ -97,7 +98,8 @@ pub(crate) async fn provider_stream(
         None => OperationRequest::Stream(Box::new(ChatOperation { model: inputs.model.clone(), request: chat, control })),
     };
     let mut prepared = provider
-        .prepare(&operation, &inputs, &executor.catalog)
+        .prepare_with_secrets(&operation, &inputs, &executor.catalog)
+        .await
         .map_err(chat_error)?;
     // atext_completion asks for stream usage only under always_include_stream_usage, and only then keeps the options
     let keeps_usage = route
