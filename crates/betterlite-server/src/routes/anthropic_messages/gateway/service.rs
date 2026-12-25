@@ -5,6 +5,7 @@ use super::host::GatewayHost;
 use super::policies::{GatewayBridge, GatewayBridgeCapabilities, GatewayMetadata};
 use super::port::GatewayNativePort;
 use super::{GatewayMessagesConfig, GatewayParts, bridge, projection, render};
+use crate::app::inference::sdk_hooks::SdkHooks;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
@@ -39,9 +40,15 @@ struct GatewayCall<'call> {
     logging: Option<Arc<Mutex<LoggingState>>>,
 }
 
+// the hooks one call's entry runs: the route's interceptors and the deployment callbacks' pre-request and search hooks
+pub(super) struct EntryHooks<'hooks> {
+    pub(super) interceptors: &'hooks [Arc<dyn MessagesInterceptor>],
+    pub(super) sdk: &'hooks SdkHooks,
+}
+
 pub(super) async fn dispatch_with(
     parts: &GatewayParts,
-    interceptors: &[Arc<dyn MessagesInterceptor>],
+    hooks: EntryHooks<'_>,
     mcp: &(dyn McpExpansion + Send + Sync),
     data: JsonMap,
     logging: Option<Arc<Mutex<LoggingState>>>,
@@ -57,9 +64,9 @@ pub(super) async fn dispatch_with(
     let seams = MessagesEntrySeams {
         cache: &parts.cache,
         provider_resolution: &host.anthropic,
-        pre_request_hooks: &[],
-        search_short_circuits: &[],
-        interceptors,
+        pre_request_hooks: &hooks.sdk.pre_request,
+        search_short_circuits: &hooks.sdk.search,
+        interceptors: hooks.interceptors,
         redactor: Arc::clone(&parts.redactor),
     };
     let entry_outcome = pipeline::execute(request, &seams)

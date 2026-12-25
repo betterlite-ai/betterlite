@@ -27,18 +27,20 @@ where
     passthrough
 }
 
-pub(super) fn resolve_nodes<T, F>(
+// LiteLLM writes `redis_kwargs.get(name) or get_secret(...)`, so the fallback runs only when the override is unset or falsy
+pub(super) fn resolve_nodes<T, L, F>(
     overrides: Option<NodesInput<T>>,
-    env_text: Option<String>,
+    fallback: L,
     on_error: F,
 ) -> Result<Option<Vec<T::Resolved>>, RedisSettingsError>
 where
     T: DeserializeOwned + NodeInput,
+    L: FnOnce() -> Option<String>,
     F: Fn(serde_json::Error) -> RedisSettingsError,
 {
     let input = overrides
         .filter(NodesInput::is_truthy)
-        .or_else(|| env_text.map(NodesInput::Text));
+        .or_else(|| fallback().map(NodesInput::Text));
     let parsed = match input {
         None => return Ok(None),
         Some(NodesInput::Value(nodes)) => nodes,

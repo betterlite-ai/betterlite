@@ -31,6 +31,7 @@ fn call() -> ChatCall {
         ])),
         timeout: Some(30.0),
         metadata: None,
+        openai_system_messages_first: false,
     }
 }
 

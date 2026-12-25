@@ -1328,6 +1328,7 @@ name = "betterlite-backend"
 version = "0.1.0"
 dependencies = [
  "betterlite",
+ "betterlite-config",
  "betterlite-routes",
  "betterlite-server",
  "clap",
@@ -2079,6 +2080,8 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "betterlite",
+ "betterlite-config",
+ "betterlite-db",
  "betterlite-routes",
  "betterlite-server",
  "clap",
@@ -2088,8 +2091,10 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror",
  "tokio",
  "tower",
+ "tracing",
 ]
 
 [[package]]
@@ -4631,6 +4636,7 @@ version = "0.1.0"
 dependencies = [
  "betterlite-env",
  "betterlite-redact",
+ "betterlite-secret-managers",
  "betterlite-test-ports",
  "crc16",
  "futures-util",
@@ -5034,6 +5040,7 @@ dependencies = [
  "betterlite-tracing",
  "betterlite-transcribe",
  "betterlite-vertex",
+ "betterlite-websearch",
  "bytes",
  "chrono",
  "clap",
@@ -5607,6 +5614,7 @@ dependencies = [
  "opentelemetry-http",
  "opentelemetry_sdk",
  "quick-xml",
+ "rand 0.10.3",
  "redis",
  "regex",
  "rstest",

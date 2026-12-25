@@ -54,19 +54,7 @@ pub(crate) fn state(config: &Config, shared: &Shared, redactor: Arc<Redactor>) -
             PreCallSettings::default(),
             redactor,
         )),
-        sdk: Arc::new(ServerSdk {
-            reads: FileProviderRead {
-                dispatch: ServerReadDispatch {
-                    files: FilesApi {
-                        transport: shared.client.clone(),
-                        boundaries: Uuid::new_v4,
-                    },
-                },
-                settings: config.sections.resource_sdk_settings.clone(),
-                clock: || Utc::now().fixed_offset(),
-                call_ids: Uuid::new_v4,
-            },
-        }),
+        sdk: Arc::new(server_sdk(config, shared)),
         catalog,
         grants: Arc::new(ConfigGrants {
             max_recurse_depth: config.sections.database_reencryption.max_recurse_depth,
@@ -81,19 +69,37 @@ pub(crate) fn state(config: &Config, shared: &Shared, redactor: Arc<Redactor>) -
     }
 }
 
-pub(super) struct ServerSdk {
-    reads: FileProviderRead<ServerReadDispatch>,
+pub(super) fn server_sdk(config: &Config, shared: &Shared) -> ServerSdk {
+    ServerSdk {
+        reads: FileProviderRead {
+            dispatch: ServerReadDispatch {
+                files: FilesApi {
+                    transport: shared.client.clone(),
+                    boundaries: Uuid::new_v4,
+                },
+            },
+            settings: config.sections.resource_sdk_settings.clone(),
+            clock: || Utc::now().fixed_offset(),
+            call_ids: Uuid::new_v4,
+            secrets: shared.live_secrets.clone(),
+        },
+    }
 }
 
+pub(super) struct ServerSdk {
+    pub(super) reads: FileProviderRead<ServerReadDispatch>,
+}
+
+// as visible as ServerSdk.reads, which the route's tests inspect for its live secrets
 #[derive(Debug, Error)]
-enum ServerReadError {
+pub(super) enum ServerReadError {
     #[error(transparent)]
     Files(#[from] FilesError),
     #[error("the {config} file call is not implemented in this build")]
     Unbuilt { config: &'static str },
 }
 
-struct ServerReadDispatch {
+pub(super) struct ServerReadDispatch {
     files: FilesApi<ProxiedClient>,
 }
 
@@ -202,6 +208,7 @@ impl FileReadSdk for ServerSdk {
 fn dispatch_error(error: FileReadError<ServerReadError>) -> FileReadFailure {
     match error {
         FileReadError::Timeout(timeout) => FileReadFailure::Raised(timeout.to_string()),
+        FileReadError::Secret(secret) => FileReadFailure::Raised(secret.to_string()),
         FileReadError::UnknownProvider { name, .. } => {
             FileReadFailure::Raised(format!("'{name}' is not a valid LlmProviders"))
         }

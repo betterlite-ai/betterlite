@@ -4,12 +4,15 @@ mod support;
 
 use std::collections::BTreeMap;
 
-use betterlite_core::api::video_generation_call::providers::VideoGenerationConfig;
+use betterlite_core::api::video_generation_call::providers::{
+    VideoGenerationConfig, openai_video_params,
+};
 // ast-grep-ignore: no-long-names
 use betterlite_core::api::video_records::{VideoCreateOptionalRequestParams, VideoObject};
+use betterlite_core::api::video_status_transport::error::check_response;
 use betterlite_core::api::videos_http_transport::video_config::{
     ErrorFacts, Headers, Params, RequestFiles, VideoEnvironment, VideoHttpConfig, VideoLogging,
-    VideoReply, VideoRequestContext,
+    VideoReply, VideoRequestContext, request_file,
 };
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::decisions::Json;
@@ -20,7 +23,7 @@ use betterlite_openai::videos::create::{VideoCreate, create_request, create_resp
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use self::support::{check_response, file_part, params_key};
+use self::support::params_key;
 use super::convert::ConvertError;
 use super::convert::Reference;
 use super::convert::fields::json;
@@ -82,7 +85,7 @@ impl OpenAiVideoConfig {
             .and_then(|reference| reference.name.clone());
         let mut files = Vec::new();
         for part in form.files {
-            files.push(file_part(part, name.clone())?);
+            files.push(request_file(part, name.clone())?);
         }
         Ok((json(&form.fields)?, files, form.api_base))
     }
@@ -168,7 +171,7 @@ impl VideoHttpConfig for OpenAiVideoConfig {
 }
 
 impl VideoGenerationConfig for OpenAiVideoConfig {
-    // map_openai_params hands the declared options on unchanged, as OpenAIVideoConfig does
+    // map_openai_params hands every option on unchanged, loose keywords too, as OpenAIVideoConfig does
     fn map_openai_params(
         &self,
         // ast-grep-ignore: no-long-names
@@ -176,50 +179,8 @@ impl VideoGenerationConfig for OpenAiVideoConfig {
         _model: &str,
         _drop_params: bool,
     ) -> Params {
-        let mut params = Params::new();
-        for (name, value) in [
-            ("model", &options.model),
-            ("resolution", &options.resolution),
-            ("seconds", &options.seconds),
-            ("size", &options.size),
-            ("user", &options.user),
-        ] {
-            if let Some(text) = value {
-                params.insert(name.to_owned(), Json::Text(text.clone()));
-            }
-        }
-        if let Some(image) = &options.image {
-            params.insert("image".to_owned(), image.clone());
-        }
-        if let Some(parameters) = &options.parameters {
-            params.insert(
-                "parameters".to_owned(),
-                Json::Object(parameters.clone().into_iter().collect()),
-            );
-        }
-        if let Some(characters) = &options.characters {
-            params.insert(
-                "characters".to_owned(),
-                Json::List(characters.iter().map(text_map).collect()),
-            );
-        }
-        if let Some(headers) = &options.extra_headers {
-            params.insert("extra_headers".to_owned(), text_map(headers));
-        }
-        if let Some(body) = &options.extra_body {
-            params.insert("extra_body".to_owned(), text_map(body));
-        }
-        params
+        openai_video_params(options)
     }
-}
-
-fn text_map(entries: &IndexMap<String, String>) -> Json {
-    Json::Object(
-        entries
-            .iter()
-            .map(|(name, value)| (name.clone(), Json::Text(value.clone())))
-            .collect(),
-    )
 }
 
 mod tests;
