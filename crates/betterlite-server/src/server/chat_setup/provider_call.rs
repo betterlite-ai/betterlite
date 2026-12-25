@@ -44,6 +44,20 @@ pub(crate) struct Runtimes<'runtime> {
     pub(crate) legacy: Option<&'runtime Arc<LegacyProviders>>,
 }
 
+impl Runtimes<'_> {
+    // the deployment's inputs with every runtime the call reaches
+    #[must_use]
+    pub(crate) fn inputs(self, deployment: &ChatDeployment) -> Deployment {
+        let mut inputs = Deployment::from_chat(deployment);
+        inputs.anthropic = self.anthropic.cloned();
+        inputs.regional = self.regional.cloned();
+        inputs.self_hosted = self.self_hosted.cloned();
+        inputs.subscription = self.subscription.cloned();
+        inputs.legacy = self.legacy.and_then(|all| all.inputs(deployment));
+        inputs
+    }
+}
+
 pub(crate) fn control_options(
     request: &ChatRequest,
 ) -> Result<ControlOptions, InvalidControlOption> {
@@ -101,12 +115,7 @@ async fn provider_chat(
         Ok(provider) => provider,
         Err(missing) => return handler::chat(runtimes.legacy, missing, deployment, request).await,
     };
-    let mut inputs = Deployment::from_chat(deployment);
-    inputs.anthropic = runtimes.anthropic.cloned();
-    inputs.regional = runtimes.regional.cloned();
-    inputs.self_hosted = runtimes.self_hosted.cloned();
-    inputs.subscription = runtimes.subscription.cloned();
-    inputs.legacy = runtimes.legacy.and_then(|all| all.inputs(deployment));
+    let mut inputs = runtimes.inputs(deployment);
     let merged = merged_request(deployment, request);
     let operation = match vertex_operation(executor, deployment, &merged, inputs.model.clone()) {
         Some(vertex) => vertex,

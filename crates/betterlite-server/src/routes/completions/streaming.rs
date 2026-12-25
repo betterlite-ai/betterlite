@@ -8,7 +8,6 @@ use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::http::HeaderMap;
 use axum::response::Response;
-use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_core::message_utilities::response_streams::StreamError;
 use betterlite_core::operation::text_completion::{TextCompletionCallInput, TextCompletionFailure};
 use betterlite_core::operation::text_stream::{TextStreamAnswer, TextStreamResult};
@@ -23,25 +22,20 @@ use betterlite_openai::stream::SseParser;
 use betterlite_openai::text_completion_execution::CompletionAnswer;
 use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_openai::text_completion_stream::{DONE_FRAME, decode_chat_events, without_nulls};
-use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
-use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::azure_dispatch::call_environment::PrepareWithSecrets as _;
 use betterlite_provider::operation::{
     ChatCompletion, ChatOperation, OperationRequest, OperationResult,
 };
-use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
-use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::gateway::TEXT_COMPLETION_ROUTE;
-use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 
 use crate::routes::chat::call_hooks::RouteCall;
 use crate::routes::chat::headers::success_headers;
 use crate::routes::chat::streaming::recovery;
-use crate::server::chat_setup::legacy_providers::{LegacyProviders, handler};
-use crate::server::chat_setup::provider_call::{CallError, chat_error, vertex_operation};
+use crate::server::chat_setup::legacy_providers::handler;
+use crate::server::chat_setup::provider_call::{CallError, Runtimes, chat_error, vertex_operation};
 
 use self::chunks::{ChatChunks, Origin, first_answer, frames_answer};
 use self::pump::{FrameSource, Pump, next_frame};
@@ -61,12 +55,7 @@ pub(crate) enum StreamUsage {
 #[derive(Clone, Copy)]
 pub(crate) struct StreamRoute<'runtime> {
     pub(crate) usage: StreamUsage,
-    pub(crate) anthropic: Option<&'runtime Arc<AnthropicRuntime>>,
-    pub(crate) regional: Option<&'runtime Arc<RegionalRuntime>>,
-    pub(crate) self_hosted: Option<&'runtime Arc<SelfHostedRuntime>>,
-    pub(crate) subscription: Option<&'runtime Arc<SubscriptionRuntime>>,
-    pub(crate) azure: &'runtime Arc<Composition>,
-    pub(crate) legacy: Option<&'runtime Arc<LegacyProviders>>,
+    pub(crate) runtimes: Runtimes<'runtime>,
 }
 
 // The chat endpoint reached for a chat-catalog deployment; routes/chat.rs keeps its streaming module private
@@ -77,19 +66,17 @@ pub(crate) async fn provider_stream(
     control: ControlOptions,
     route: StreamRoute<'_>,
 ) -> Result<(OperationResult, HeaderMap), CallError<ChatError>> {
-    let provider = match Provider::from_deployment(deployment, route.azure) {
+    let StreamRoute { usage, runtimes } = route;
+    let provider = match Provider::from_deployment(deployment, runtimes.azure) {
         Ok(provider) => provider,
-        Err(missing) => return handler::stream(route.legacy, missing, deployment, request).await,
+        Err(missing) => {
+            return handler::stream(runtimes.legacy, missing, deployment, request).await;
+        }
     };
-    let mut inputs = Deployment::from_chat(deployment);
-    inputs.anthropic = route.anthropic.cloned();
-    inputs.regional = route.regional.cloned();
-    inputs.self_hosted = route.self_hosted.cloned();
-    inputs.subscription = route.subscription.cloned();
-    inputs.legacy = route.legacy.and_then(|all| all.inputs(deployment));
+    let mut inputs = runtimes.inputs(deployment);
     let mut chat = merged_request(deployment, request);
     // atext_completion names its route, so the self-hosted params never ask it for usage in the general case
-    if matches!(route.usage, StreamUsage::Text) && matches!(&provider, Provider::SelfHosted(_)) {
+    if matches!(usage, StreamUsage::Text) && matches!(&provider, Provider::SelfHosted(_)) {
         chat.passthrough
             .insert(String::from(TEXT_COMPLETION_ROUTE), serde_json::json!(true));
     }
@@ -103,11 +90,10 @@ pub(crate) async fn provider_stream(
         .await
         .map_err(chat_error)?;
     // atext_completion asks for stream usage only under always_include_stream_usage, and only then keeps the options
-    let keeps_usage = route
+    let keeps_usage = runtimes
         .self_hosted
         .is_some_and(|runtime| runtime.always_include_stream_usage == Some(true));
-    if matches!(route.usage, StreamUsage::Text) && request.stream_options.is_none() && !keeps_usage
-    {
+    if matches!(usage, StreamUsage::Text) && request.stream_options.is_none() && !keeps_usage {
         strip_stream_usage(&mut prepared)?;
     }
     #[rustfmt::skip] // one line for the deployment's client keeps this dispatch within clippy's line limit
@@ -222,7 +208,7 @@ pub(super) async fn streamed(
 ) -> Result<TextStreamAnswer, TextCompletionFailure> {
     let started = Instant::now();
     #[rustfmt::skip]
-    let route=StreamRoute{usage:StreamUsage::Text,anthropic:calls.state.anthropic_runtime.runtime.as_ref().ok(),regional:None,self_hosted:calls.state.self_hosted_runtime.runtime.as_ref().ok(),subscription:Some(&calls.state.subscription_runtime),azure:&calls.state.azure_runtime.composition,legacy:Some(&calls.state.shared.legacy_providers)};
+    let route=StreamRoute{usage:StreamUsage::Text,runtimes:Runtimes{anthropic:calls.state.anthropic_runtime.runtime.as_ref().ok(),regional:None,self_hosted:calls.state.self_hosted_runtime.runtime.as_ref().ok(),subscription:Some(&calls.state.subscription_runtime),azure:&calls.state.azure_runtime.composition,legacy:Some(&calls.state.shared.legacy_providers)}};
     #[rustfmt::skip]
     let (result, headers) = provider_stream(&calls.state.executor, &call.deployment, chat, control, route)
     .await

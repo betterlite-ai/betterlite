@@ -443,7 +443,7 @@ fn module_key_beats_env_key(
     );
 }
 
-// B10006's seam gives these deployments LiteLLM's global chains at request time, so none of them stops startup
+// B10006's seam gives the deployments without their own key or base LiteLLM's global chains at request time, so none of them stops startup, and a deployment with its own key and base starts as before
 #[rstest]
 #[case::aleph_alpha_prefix_without_api_key(
     "      model: aleph_alpha/luminous-base-control\n      custom_llm_provider: aleph_alpha\n      api_base: https://api.aleph-alpha.com/complete\n"
@@ -458,6 +458,15 @@ fn module_key_beats_env_key(
     "      model: proxy-model\n      custom_llm_provider: litellm_proxy\n      api_base: https://proxy.example\n"
 )]
 #[case::custom_prefix_without_api_base("      model: custom/my-model\n      api_key: k\n")]
+#[case::aleph_alpha_with_its_own_chain(
+    "      model: aleph_alpha/luminous-base-control\n      custom_llm_provider: aleph_alpha\n      api_key: k\n      api_base: https://api.aleph-alpha.com/complete\n"
+)]
+#[case::litellm_proxy_with_its_own_chain(
+    "      model: litellm_proxy/gemini/gemini-1.5-pro\n      api_key: k\n      api_base: https://proxy.example\n"
+)]
+#[case::custom_with_its_own_chain(
+    "      model: custom/my-model\n      api_key: k\n      api_base: https://custom.example/generate\n"
+)]
 fn a_legacy_deployment_without_its_own_credentials_starts(#[case] params: &str) {
     let yaml = format!("model_list:\n  - model_name: chain-model\n    litellm_params:\n{params}");
     let config = ConfigLoader {
@@ -466,29 +475,7 @@ fn a_legacy_deployment_without_its_own_credentials_starts(#[case] params: &str) 
     .load(&yaml)
     .unwrap();
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1))
-        .expect("the deployment starts and takes LiteLLM's chain");
-    assert_eq!(chat.deployments.len(), 1_usize);
-}
-
-#[rstest]
-#[case::aleph_alpha(
-    "      model: aleph_alpha/luminous-base-control\n      custom_llm_provider: aleph_alpha\n      api_key: k\n      api_base: https://api.aleph-alpha.com/complete\n"
-)]
-#[case::litellm_proxy(
-    "      model: litellm_proxy/gemini/gemini-1.5-pro\n      api_key: k\n      api_base: https://proxy.example\n"
-)]
-#[case::custom(
-    "      model: custom/my-model\n      api_key: k\n      api_base: https://custom.example/generate\n"
-)]
-fn a_legacy_deployment_with_its_own_chain_starts(#[case] params: &str) {
-    let yaml = format!("model_list:\n  - model_name: chain-model\n    litellm_params:\n{params}");
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(&yaml)
-    .unwrap();
-    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1))
-        .expect("the deployment sets its own key and base");
+        .expect("the deployment starts");
     assert_eq!(chat.deployments.len(), 1_usize);
 }
 

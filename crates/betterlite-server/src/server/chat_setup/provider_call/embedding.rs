@@ -84,14 +84,10 @@ pub(crate) async fn provider_embedding_with(
         Ok(provider) => provider,
         Err(missing) => return handler::embed(runtimes.legacy, missing, deployment, request).await,
     };
-    let mut inputs = Deployment::from_chat(deployment);
+    let mut inputs = runtimes.inputs(deployment);
     if matches!(&provider, Provider::Gemini(_)) {
         studio_embedding_settings(&mut inputs, &executor.vertex_dispatch_settings);
     }
-    inputs.regional = runtimes.regional.cloned();
-    inputs.self_hosted = runtimes.self_hosted.cloned();
-    inputs.subscription = runtimes.subscription.cloned();
-    inputs.legacy = runtimes.legacy.and_then(|all| all.inputs(deployment));
     let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
         model: inputs.model.clone(),
         request: request.clone(),

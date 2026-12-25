@@ -150,12 +150,7 @@ async fn streamed_answer(
     let executor = &calls.state.executor;
     let route = StreamRoute {
         usage: StreamUsage::Text,
-        anthropic: runtimes.anthropic,
-        regional: runtimes.regional,
-        self_hosted: runtimes.self_hosted,
-        subscription: runtimes.subscription,
-        azure: runtimes.azure,
-        legacy: runtimes.legacy,
+        runtimes,
     };
     let started = Instant::now();
     let answered = provider_stream(executor, &call.deployment, chat, control, route).await;

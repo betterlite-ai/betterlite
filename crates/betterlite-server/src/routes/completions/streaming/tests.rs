@@ -46,6 +46,7 @@ use super::{StreamRoute, StreamUsage, provider_stream, render};
 use crate::routes::chat::call_hooks::RouteCall;
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
+use crate::server::chat_setup::provider_call::Runtimes;
 use crate::server::error::{STREAM_FAILURE_MESSAGE, stream_error_envelope};
 use crate::server::shared_state::shared_from_process;
 
@@ -248,12 +249,14 @@ async fn provider_body(usage: StreamUsage, request: &str) -> Json {
         ControlOptions::default(),
         StreamRoute {
             usage,
-            anthropic: None,
-            regional: None,
-            self_hosted: None,
-            subscription: None,
-            azure: &azure,
-            legacy: None,
+            runtimes: Runtimes {
+                anthropic: None,
+                regional: None,
+                self_hosted: None,
+                subscription: None,
+                azure: &azure,
+                legacy: None,
+            },
         },
     )
     .await
@@ -341,12 +344,14 @@ async fn chat_stream_answer_decodes_the_chat_events() {
         ControlOptions::default(),
         StreamRoute {
             usage: StreamUsage::Text,
-            anthropic: None,
-            regional: None,
-            self_hosted: None,
-            subscription: None,
-            azure: &Arc::new(Composition::default()),
-            legacy: None,
+            runtimes: Runtimes {
+                anthropic: None,
+                regional: None,
+                self_hosted: None,
+                subscription: None,
+                azure: &Arc::new(Composition::default()),
+                legacy: None,
+            },
         },
     )
     .await

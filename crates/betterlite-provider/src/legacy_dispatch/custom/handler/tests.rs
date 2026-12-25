@@ -40,15 +40,15 @@ fn deployment(legacy: Option<LegacyInputs>) -> Deployment {
     }
 }
 
-fn inputs(base_configured: bool, key_configured: bool) -> LegacyInputs {
+fn inputs(configured: bool) -> LegacyInputs {
     let mut settings = LegacySettings::default();
     settings
         .headers
         .insert(String::from("x-global"), String::from("process"));
     LegacyInputs {
         settings: Arc::new(settings),
-        base_configured,
-        key_configured,
+        base_configured: configured,
+        key_configured: configured,
     }
 }
 
@@ -60,9 +60,9 @@ fn headers(pairs: &[(&str, &str)]) -> Headers {
 }
 
 #[rstest]
-#[case::call_headers_win(br#"{"model":"m","messages":[],"headers":{"x-call":"own"}}"#.as_slice(), Some(inputs(true, true)), headers(&[("x-call", "own")]))]
-#[case::empty_call_headers_take_litellm_headers(br#"{"model":"m","messages":[],"headers":{}}"#.as_slice(), Some(inputs(true, true)), headers(&[("x-global", "process")]))]
-#[case::absent_call_headers_take_litellm_headers(br#"{"model":"m","messages":[]}"#.as_slice(), Some(inputs(true, true)), headers(&[("x-global", "process")]))]
+#[case::call_headers_win(br#"{"model":"m","messages":[],"headers":{"x-call":"own"}}"#.as_slice(), Some(inputs(true)), headers(&[("x-call", "own")]))]
+#[case::empty_call_headers_take_litellm_headers(br#"{"model":"m","messages":[],"headers":{}}"#.as_slice(), Some(inputs(true)), headers(&[("x-global", "process")]))]
+#[case::absent_call_headers_take_litellm_headers(br#"{"model":"m","messages":[]}"#.as_slice(), Some(inputs(true)), headers(&[("x-global", "process")]))]
 #[case::no_settings_leave_an_empty_mapping(br#"{"model":"m","messages":[]}"#.as_slice(), None, Headers::new())]
 fn seam_handler_headers_fall_back_to_litellm_headers(
     #[case] body: &[u8],
@@ -76,11 +76,11 @@ fn seam_handler_headers_fall_back_to_litellm_headers(
 
 #[rstest]
 #[case::both_configured(
-    Some(inputs(true, true)),
+    Some(inputs(true)),
     Some("deployment-key"),
     Some("http://handler.invalid/v1")
 )]
-#[case::neither_configured(Some(inputs(false, false)), None, None)]
+#[case::neither_configured(Some(inputs(false)), None, None)]
 #[case::outside_the_config(None, None, None)]
 fn seam_handler_credentials_follow_the_configured_flags(
     #[case] legacy: Option<LegacyInputs>,

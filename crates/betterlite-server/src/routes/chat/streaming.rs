@@ -79,6 +79,18 @@ impl ChatCalls {
             legacy: Arc::clone(&state.shared.legacy_providers),
         })
     }
+
+    // every runtime a call through this port reaches
+    const fn runtimes(&self) -> Runtimes<'_> {
+        Runtimes {
+            anthropic: Some(&self.anthropic),
+            regional: Some(&self.regional),
+            self_hosted: Some(&self.self_hosted),
+            subscription: Some(&self.subscription),
+            azure: &self.azure,
+            legacy: Some(&self.legacy),
+        }
+    }
 }
 
 #[async_trait]
@@ -97,14 +109,7 @@ impl ChatCall for ChatCalls {
             call.request,
             &call.deployment,
             control,
-            Runtimes {
-                anthropic: Some(&self.anthropic),
-                regional: Some(&self.regional),
-                self_hosted: Some(&self.self_hosted),
-                subscription: Some(&self.subscription),
-                azure: &self.azure,
-                legacy: Some(&self.legacy),
-            },
+            self.runtimes(),
         )
         .await
         .map_err(chat_failure)?;
@@ -151,12 +156,7 @@ impl ChatCall for ChatCalls {
             control,
             StreamRoute {
                 usage: StreamUsage::Chat,
-                anthropic: Some(&self.anthropic),
-                regional: Some(&self.regional),
-                self_hosted: Some(&self.self_hosted),
-                subscription: Some(&self.subscription),
-                azure: &self.azure,
-                legacy: Some(&self.legacy),
+                runtimes: self.runtimes(),
             },
         )
         .await

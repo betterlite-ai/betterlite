@@ -165,26 +165,15 @@ fn seam_custom_without_any_base_fails_with_litellms_value_error() {
     );
 }
 
-// get_llm_provider fills a litellm_proxy deployment's absent base and key from LITELLM_PROXY_API_BASE and LITELLM_PROXY_API_KEY
-#[test]
-fn seam_litellm_proxy_without_its_own_values_takes_the_proxy_variables() {
-    let environment = BTreeMap::from([
-        (
-            String::from("LITELLM_PROXY_API_BASE"),
-            String::from("http://proxy.example:4000"),
-        ),
-        (
-            String::from("LITELLM_PROXY_API_KEY"),
-            String::from("proxy-key"),
-        ),
-    ]);
+// a litellm_proxy/gpt-4o deployment with no base or key of its own, resolved over the given environment
+fn proxy_deployment(environment: &BTreeMap<String, String>) -> ChatDeployment {
     let catalog = ModelCatalog::default();
     let names = BTreeSet::new();
     let context = ResolutionContext {
         catalog: &catalog,
         known_model_names: &names,
         custom_providers: &names,
-        environment: &environment,
+        environment,
         registry: JSONProviderRegistry::default(),
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::default(),
@@ -206,9 +195,23 @@ fn seam_litellm_proxy_without_its_own_values_takes_the_proxy_variables() {
         },
         model_info: ModelInfo::default(),
     };
-    let resolved =
-        ChatDeployment::resolve_with(&listed, &OpenAiDefaults::default(), None, &context).unwrap();
-    let mut deployment = Deployment::from_chat(&resolved);
+    ChatDeployment::resolve_with(&listed, &OpenAiDefaults::default(), None, &context).unwrap()
+}
+
+// get_llm_provider fills a litellm_proxy deployment's absent base and key from LITELLM_PROXY_API_BASE and LITELLM_PROXY_API_KEY
+#[test]
+fn seam_litellm_proxy_without_its_own_values_takes_the_proxy_variables() {
+    let environment = BTreeMap::from([
+        (
+            String::from("LITELLM_PROXY_API_BASE"),
+            String::from("http://proxy.example:4000"),
+        ),
+        (
+            String::from("LITELLM_PROXY_API_KEY"),
+            String::from("proxy-key"),
+        ),
+    ]);
+    let mut deployment = Deployment::from_chat(&proxy_deployment(&environment));
     deployment.legacy = Some(inputs(settings(None, None, None), false));
     let capabilities = CatalogCapabilities {
         chat_models: BTreeSet::new(),

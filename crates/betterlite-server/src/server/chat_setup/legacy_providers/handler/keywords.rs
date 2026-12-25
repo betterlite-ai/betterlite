@@ -108,18 +108,24 @@ fn chat_keywords(
 }
 
 // pyhost carries a JSON tree into Python, so a typed value takes the serde step first
-fn serialized_object<'py, T: Serialize>(py: Python<'py>, value: &T) -> PyResult<Bound<'py, PyAny>> {
+fn serialized_object<'py, Typed>(py: Python<'py>, value: &Typed) -> PyResult<Bound<'py, PyAny>>
+where
+    Typed: Serialize,
+{
     let tree =
         serde_json::to_value(value).map_err(|error| PyValueError::new_err(error.to_string()))?;
     to_object(py, &tree)
 }
 
 // a ModelResponse, EmbeddingResponse or ModelResponseStream is a pydantic model, which pyhost reads once model_dump made it a dict
-pub(super) fn dumped<T: DeserializeOwned>(
+pub(super) fn dumped<Typed>(
     host: &PythonHost,
     returned: &Py<PyAny>,
     requested_model: Option<&str>,
-) -> Result<T, OperationError> {
+) -> Result<Typed, OperationError>
+where
+    Typed: DeserializeOwned,
+{
     let tree = host
         .attach(|py| {
             plain_tree(returned.bind(py), requested_model)
