@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_server::server::inputs::{ServerInputs, StartupOutputs};
-use betterlite_server::state::shared::SharedModelSync;
+use betterlite_server::state::shared::{SharedGuardrails, SharedModelSync};
 
 use crate::deployment_sync::DeploymentSync;
 use crate::lifespan::ports::{ServeAddress, ServeApp};
@@ -23,6 +23,17 @@ impl From<&ModelSync> for SharedModelSync {
             beta_headers: Arc::clone(&group.beta_headers),
             spend_lock: Arc::clone(&group.spend_leases.manager),
             lock_events: Arc::clone(&group.spend_leases.events),
+        }
+    }
+}
+
+// the server reads the guardrail values start loaded, each a clone of start's Arc
+impl From<&Started> for SharedGuardrails {
+    fn from(started: &Started) -> Self {
+        Self {
+            runtime: Arc::clone(&started.guardrail_runtime),
+            router_list: Arc::clone(&started.router_guardrails),
+            classes: Arc::clone(&started.guardrail_classes),
         }
     }
 }
@@ -46,9 +57,7 @@ impl Started {
             plugins: Arc::clone(&self.plugins),
             jwt_signer: Arc::clone(&self.jwt_signer),
             proxy_logging: Arc::clone(&self.proxy_logging),
-            guardrail_runtime: Arc::clone(&self.guardrail_runtime),
-            router_guardrails: Arc::clone(&self.router_guardrails),
-            guardrail_classes: Arc::clone(&self.guardrail_classes),
+            guardrails: SharedGuardrails::from(self),
             policies: Arc::clone(&self.policies),
             policy_registry: Arc::clone(&self.policy_registry),
             attachment_registry: Arc::clone(&self.attachment_registry),
