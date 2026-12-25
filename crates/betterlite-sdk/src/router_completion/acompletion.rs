@@ -72,7 +72,7 @@ pub(crate) async fn begin_attempt(
     mut request: RequestMap,
 ) -> Result<AttemptContext, RouterError> {
     let parts = router.parts.as_ref();
-    let (group, messages, stream_request, specific) = attempt_request(&mut request)?;
+    let (group, mut messages, stream_request, specific) = attempt_request(&mut request)?;
     let handle = Some(compaction.as_ref());
     let selection = Selection(
         &group,
@@ -83,8 +83,8 @@ pub(crate) async fn begin_attempt(
         handle,
     );
     let started = parts.clock.now();
-    let deployment = match parts.routing.select(&selection).await {
-        Ok(deployment) => deployment,
+    let deployment = match parts.routing.select_editing(&selection).await {
+        Ok(picked) => picked.apply(&mut request, &mut messages),
         Err(error) => return Err(attempt_error(router, error, None, None, &request)),
     };
     parts
