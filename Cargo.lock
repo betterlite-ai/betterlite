@@ -5033,6 +5033,7 @@ dependencies = [
  "betterlite-tracing",
  "betterlite-transcribe",
  "betterlite-vertex",
+ "betterlite-websearch",
  "bytes",
  "chrono",
  "clap",

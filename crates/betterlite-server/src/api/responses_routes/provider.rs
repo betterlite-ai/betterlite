@@ -17,7 +17,7 @@ use betterlite_core::api::responses_create_call::deps::{AsyncCreateDeps, CreateE
 use betterlite_core::api::responses_create_call::error::AsyncCreateError;
 use betterlite_core::api::responses_create_http::service::CreateHooks;
 use betterlite_core::api::responses_hook_policy::callbacks::{
-    CallbackLists, DeploymentHookDispatcher, NamedCallbackResolver, PolicyCallback,
+    CallbackLists, CallbackValue, DeploymentHookDispatcher, NamedCallbackResolver, PolicyCallback,
 };
 use betterlite_core::api::responses_provider_selection::resolution::ModelResolver;
 use betterlite_core::api::responses_routes::configs::ResponsesConfigs;
@@ -38,6 +38,8 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use indexmap::IndexMap;
 
 use self::configs::RouteConfigs;
+use crate::app::inference::sdk_hooks::SdkHooks;
+use crate::app::inference::sdk_hooks::responses::policy_callbacks;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::server::error::ChatCallsError;
 use crate::state::ServerState;
@@ -55,6 +57,7 @@ pub(super) struct Provider {
     pub(super) tool_calls: Arc<DualLocalCache>,
     // one per dispatched call: what its chat bridge answered, for the success log to carry in place of the Responses body
     pub(super) bridged: BridgedReply,
+    pub(super) sdk: Arc<SdkHooks>,
 }
 
 impl ClientSource for Provider {
@@ -128,7 +131,8 @@ impl Provider {
             provider: self.clone(),
             call_id: log.state.litellm_call_id.clone(),
         };
-        let deps = self.create_deps(&configs, &continuation);
+        let policy = policy_callbacks(&self.sdk);
+        let deps = self.create_deps(&configs, &continuation, &policy);
         aresponses(
             &AsyncCreateDeps {
                 resolver: self,
@@ -167,6 +171,7 @@ impl Provider {
         &'call self,
         configs: &'call RouteConfigs<'call>,
         continuation: &'call Continuation,
+        policy: &'call [CallbackValue],
     ) -> RouteDeps<'call> {
         ResponsesCreateDeps {
             resolver: self,
@@ -179,7 +184,7 @@ impl Provider {
             file_mapping: None,
             hooks: CreateHooks {
                 callbacks: CallbackLists {
-                    global: &[],
+                    global: policy,
                     dynamic: &[],
                 },
                 resolver: self,
