@@ -1,7 +1,5 @@
-import { once } from "events";
-import { createServer, type Server, type ServerResponse } from "http";
-import { text } from "stream/consumers";
-import { dashboard } from "../shared/environment";
+import type { Server, ServerResponse } from "http";
+import { serveProvider } from "../shared/provider";
 import { listField, member, textField } from "../admin-pages/flows";
 
 // One chat completion the gateway sent to the mock: whether it streamed, how many tools it offered and its roles.
@@ -70,26 +68,16 @@ const answer = (call: ProviderCall, response: ServerResponse): void => {
   response.end("data: [DONE]\n\n");
 };
 
-// Listens on the port dashboard_analytics_pages.rs gave the gateway as OPENAI_API_BASE and records every call.
-export const startProvider = async (calls: ProviderCall[]): Promise<Server> => {
-  if (dashboard.providerPort === null) {
-    throw new Error("DASHBOARD_PROVIDER_PORT is not set: run this spec through dashboard_analytics_pages.rs");
-  }
-  const server = createServer((request, response) => {
-    void text(request).then((raw) => {
-      const body: unknown = JSON.parse(raw);
-      const tools = member(body, "tools");
-      const call = {
-        path: new URL(request.url ?? "/", "http://provider.invalid").pathname,
-        stream: member(body, "stream") === true,
-        tools: Array.isArray(tools) ? tools.length : 0,
-        roles: listField(body, "messages").map((message) => textField(message, "role")),
-      };
-      calls.push(call);
-      answer(call, response);
-    });
+// Records every call the usage chat sends the shared mock and answers it as OpenAI would.
+export const startProvider = (calls: ProviderCall[]): Promise<Server> =>
+  serveProvider(({ path, body }, response) => {
+    const tools = member(body, "tools");
+    const call = {
+      path,
+      stream: member(body, "stream") === true,
+      tools: Array.isArray(tools) ? tools.length : 0,
+      roles: listField(body, "messages").map((message) => textField(message, "role")),
+    };
+    calls.push(call);
+    answer(call, response);
   });
-  server.listen(Number(dashboard.providerPort), "127.0.0.1");
-  await once(server, "listening");
-  return server;
-};

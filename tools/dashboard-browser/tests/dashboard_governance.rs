@@ -14,9 +14,8 @@ use secrecy::SecretString;
 use seed::admin_seed;
 use support::{Dashboard, ProxySpec};
 
-// Two local content-filter guardrails and a config parent policy for the policy forms; no external call.
-const CONFIG: &str = "model_list:\n  - model_name: browser-model\n    litellm_params:\n      model: openai/browser-model\n      api_key: sk-browser-model-unused\nguardrails:\n  - guardrail_name: blocked-words\n    litellm_params:\n      guardrail: litellm_content_filter\n      mode: pre_call\n      blocked_words:\n        - {keyword: forbidden, action: BLOCK}\n  - guardrail_name: secret-words\n    litellm_params:\n      guardrail: litellm_content_filter\n      mode: pre_call\n      blocked_words:\n        - {keyword: classified, action: MASK}\npolicies:\n  baseline:\n    description: Parent policy for every care route\n    guardrails: {add: [blocked-words]}\n";
-const PREFIXED_CONFIG: &str = "model_list:\n  - model_name: browser-model\n    litellm_params:\n      model: openai/browser-model\n      api_key: sk-browser-model-unused\nguardrails:\n  - guardrail_name: blocked-words\n    litellm_params:\n      guardrail: litellm_content_filter\n      mode: pre_call\n      blocked_words:\n        - {keyword: forbidden, action: BLOCK}\n  - guardrail_name: secret-words\n    litellm_params:\n      guardrail: litellm_content_filter\n      mode: pre_call\n      blocked_words:\n        - {keyword: classified, action: MASK}\npolicies:\n  baseline:\n    description: Parent policy for every care route\n    guardrails: {add: [blocked-words]}\ngeneral_settings:\n  litellm_key_header_name: X-Betterlite-Key\n";
+// Two local content-filter guardrails and a config parent policy for the policy forms; both models answer from the provider mock.
+const CONFIG: &str = "model_list:\n  - model_name: browser-model\n    litellm_params:\n      model: openai/browser-model\n      api_key: sk-browser-model-unused\n  - model_name: gpt-4o-mini\n    litellm_params:\n      model: openai/gpt-4o-mini\nguardrails:\n  - guardrail_name: blocked-words\n    litellm_params:\n      guardrail: litellm_content_filter\n      mode: pre_call\n      blocked_words:\n        - {keyword: forbidden, action: BLOCK}\n  - guardrail_name: secret-words\n    litellm_params:\n      guardrail: litellm_content_filter\n      mode: pre_call\n      blocked_words:\n        - {keyword: classified, action: MASK}\npolicies:\n  baseline:\n    description: Parent policy for every care route\n    guardrails: {add: [blocked-words]}\n";
 // the template catalog would otherwise fetch LiteLLM's GitHub copy on every policies page load
 const LOCAL_TEMPLATES: [(&str, &str); 1] = [("LITELLM_LOCAL_POLICY_TEMPLATES", "True")];
 const CARE_KEY: &str = "sk-dashboard-browser-care-agent";
@@ -63,8 +62,10 @@ fn dashboard_governance_pages() {
     });
     dashboard.browse(&root, &["governance/"], &[]);
 
+    let config =
+        format!("{CONFIG}general_settings:\n  litellm_key_header_name: X-Betterlite-Key\n");
     let prefixed = dashboard.start(&ProxySpec {
-        config: PREFIXED_CONFIG,
+        config: &config,
         root_path: "/gateway",
         env: &LOCAL_TEMPLATES,
     });
