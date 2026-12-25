@@ -153,7 +153,8 @@ pub(super) async fn generate(
     let prompt_override = kwargs.shift_remove("prompt");
     let (entry, _azure) = setup.entry(&calls.executor.deployments, deployment).unzip();
     let call = image_call(deployment, prompt, kwargs, entry)?;
-    let context = setup.context(calls.executor.bundled_catalog.as_ref());
+    let snapshot = calls.executor.model_cost.load();
+    let context = setup.context(&snapshot.catalog);
     let identity = CatalogIdentity { context: &context };
     let operations = RouteImageOperations {
         calls,
