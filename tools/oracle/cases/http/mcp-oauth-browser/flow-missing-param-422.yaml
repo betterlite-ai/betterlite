@@ -1,0 +1,18 @@
+# B7971 through B8702's mount: /authorize/flow requires the flow query field, so FastAPI's 422 names it
+name: mcp-oauth-browser-flow-missing-param-422
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-browser-master
+env: {}
+request:
+  method: GET
+  path: /authorize/flow
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

@@ -1,0 +1,29 @@
+kind: http_scenario
+name: json-native-messages
+# cortecs lists /v1/messages in the JSON registry, so B1440's policy sends the Anthropic body natively to {{upstream}}/v1/messages; publicai lists no Messages endpoint, so the call falls back to the chat bridge and its /chat/completions.
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: cortecs-model
+      litellm_params: {"model": "cortecs/claude-sonnet-4", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: publicai-model
+      litellm_params: {"model": "publicai/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+env: {}
+steps:
+  - name: native-messages-family
+    request:
+      method: POST
+      path: /v1/messages
+      headers: {"content-type": "application/json", "x-api-key": "oracle-master", "anthropic-version": "2023-06-01"}
+      body: {"model": "cortecs-model", "max_tokens": 16, "messages": [{"role": "user", "content": "hello"}]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "msg_cortecs_test", "type": "message", "role": "assistant", "model": "claude-sonnet-4", "content": [{"type": "text", "text": "hello"}], "stop_reason": "end_turn", "stop_sequence": null, "usage": {"input_tokens": 2, "output_tokens": 1}}}]
+    compare: {"headers": ["content-type"], "upstream_headers": ["authorization", "x-api-key", "anthropic-version", "content-type"], "body": "whole"}
+  - name: chat-bridge-fallback
+    request:
+      method: POST
+      path: /v1/messages
+      headers: {"content-type": "application/json", "x-api-key": "oracle-master", "anthropic-version": "2023-06-01"}
+      body: {"model": "publicai-model", "max_tokens": 16, "messages": [{"role": "user", "content": "hello"}]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-publicai-test", "object": "chat.completion", "created": 1700000000, "model": "gpt-4o", "choices": [{"index": 0, "message": {"role": "assistant", "content": "Hello!"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}}}]
+    compare: {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "body": "whole"}
