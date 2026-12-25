@@ -3,7 +3,7 @@ pub(crate) mod end_of_stream;
 pub(crate) mod logging;
 mod parking;
 pub(crate) mod snapshot;
-mod tests;
+pub(crate) mod tests;
 
 use std::io;
 use std::sync::{Arc, Mutex};

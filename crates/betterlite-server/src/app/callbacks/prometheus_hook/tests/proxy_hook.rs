@@ -1,13 +1,16 @@
 use std::collections::BTreeMap;
 
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use rstest::rstest;
 
 use crate::api::anthropic_messages_routes::tests::support::config;
 use crate::app::callbacks::hooks::{configured, hook_for};
 use crate::app::callbacks::prometheus_hook::proxy_hook::PrometheusProxyHook;
-use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::callback_caps::errors::{
+    ModifiedResponseError, ProxyHookError, SensitiveRouteError,
+};
 use crate::guardrails::callback_caps::traits::{FailureReply, HookOverrides, ProxyCallback as _};
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
@@ -55,6 +58,19 @@ async fn the_hook_overrides_only_the_two_post_call_hooks() {
     "HTTPException",
     "401"
 )]
+#[case::proxy(
+    ProxyHookError::Proxy(Box::new(ProxyException {
+        message: "upstream failed".to_owned(),
+        error_type: "internal_server_error".to_owned(),
+        param: None,
+        code: "500".to_owned(),
+        openai_code: None,
+        headers: BTreeMap::new(),
+        provider_specific_fields: BTreeMap::new(),
+    })),
+    "ProxyException",
+    "500"
+)]
 #[case::guardrail(
     ProxyHookError::GuardrailRaised {
         message: "blocked".to_owned(),
@@ -64,6 +80,28 @@ async fn the_hook_overrides_only_the_two_post_call_hooks() {
     },
     "GuardrailRaisedException",
     "400"
+)]
+#[case::sensitive_data_route(
+    ProxyHookError::SensitiveDataRoute(Box::new(SensitiveRouteError {
+        session_id: "session-1".to_owned(),
+        route_to_model: "private-model".to_owned(),
+        guardrail_name: None,
+        sticky_session_routing: false,
+        detection_info: BTreeMap::new(),
+    })),
+    "SensitiveDataRouteException",
+    "None"
+)]
+#[case::modify_response(
+    ProxyHookError::ModifyResponse(Box::new(ModifiedResponseError {
+        message: "rewritten".to_owned(),
+        model: "gpt-4".to_owned(),
+        guardrail_name: None,
+        detection_info: BTreeMap::new(),
+        original_response: None,
+    })),
+    "ModifyResponseException",
+    "None"
 )]
 #[case::rejected(
     ProxyHookError::RejectedRequest { message: "refused".to_owned(), model: "gpt-4".to_owned() },

@@ -1,0 +1,95 @@
+use std::time::Duration;
+
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
+use rstest::rstest;
+use tower::ServiceExt as _;
+
+use crate::app::inference::chat_stream::tests::{DONE, FIRST, LAST, booted, config};
+use crate::app::start;
+use crate::routes::chat::call_hooks::tests::{drain_tasks, posted};
+
+const CALLBACKS: &str = "litellm_settings:\n  callbacks: [prometheus]\n";
+const CHAT: &str = "/v1/chat/completions";
+const ASKED: &str = r#"{"model":"chat","messages":[{"role":"user","content":"hi"}]}"#;
+const ASKED_STREAM: &str =
+    r#"{"model":"chat","stream":true,"messages":[{"role":"user","content":"hi"}]}"#;
+const ANSWER: &str = r#"{"id":"c1","object":"chat.completion","created":7,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}"#;
+const PROXY_TOTAL: &str = "litellm_proxy_total_requests_metric_total";
+
+// launch() runs app::start before it serves, and the success log runs on the server's tracker, so the scrape waits for it
+async fn scraped(upstream_answer: Vec<u8>, asked: &str) -> String {
+    let upstream = serve(upstream_answer, Duration::ZERO).unwrap();
+    let (app, state) = booted(&config(&upstream.address.to_string(), CALLBACKS)).await;
+    start(&state).await.unwrap();
+    let answered = app.clone().oneshot(posted(CHAT, asked)).await.unwrap();
+    assert_eq!(answered.status(), StatusCode::OK);
+    to_bytes(answered.into_body(), usize::MAX).await.unwrap();
+    upstream.finish().unwrap();
+    drain_tasks(&state).await;
+    let scrape = Request::get("/metrics/").body(Body::empty()).unwrap();
+    let response = app.oneshot(scrape).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    String::from_utf8(body.to_vec()).unwrap()
+}
+
+// the value text of every sample called `name` that carries each label pair, in scrape order
+fn sample_values(scrape: &str, name: &str, labels: &[(&str, &str)]) -> Vec<String> {
+    let mut values = Vec::new();
+    for line in scrape.lines() {
+        let Some(rest) = line.strip_prefix(name) else {
+            continue;
+        };
+        let Some((head, value)) = rest.rsplit_once(' ') else {
+            continue;
+        };
+        if !head.is_empty() && !head.starts_with('{') {
+            continue;
+        }
+        let carried = labels.iter().all(|(label, wanted)| {
+            let pair = format!("{label}=\"{wanted}\"");
+            head.starts_with(&format!("{{{pair}")) || head.contains(&format!(",{pair}"))
+        });
+        if carried {
+            values.push(value.to_owned());
+        }
+    }
+    values
+}
+
+#[rstest]
+#[case::proxy_requests(PROXY_TOTAL, &[("status_code", "200")], "1.0")]
+#[case::requests("litellm_requests_metric_total", &[], "1.0")]
+#[case::input_tokens("litellm_input_tokens_metric_total", &[], "5.0")]
+#[case::output_tokens("litellm_output_tokens_metric_total", &[], "2.0")]
+#[case::total_tokens("litellm_total_tokens_metric_total", &[], "7.0")]
+#[case::deployment_successes("litellm_deployment_success_responses_total", &[], "1.0")]
+#[case::deployment_requests("litellm_deployment_total_requests_total", &[], "1.0")]
+#[case::request_latency("litellm_request_total_latency_metric_count", &[], "1.0")]
+#[case::api_latency("litellm_llm_api_latency_metric_count", &[], "1.0")]
+#[tokio::test]
+async fn a_chat_completion_leaves_its_sample_on_the_scrape(
+    #[case] name: &str,
+    #[case] labels: &[(&str, &str)],
+    #[case] value: &str,
+) {
+    let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let scrape = scraped(answer, ASKED).await;
+    assert_eq!(sample_values(&scrape, name, labels), [value], "{scrape}");
+}
+
+// the stream logs once when its body drains, and the proxy success hook adds nothing
+#[tokio::test]
+async fn a_stream_counts_one_proxy_request() {
+    let events = format!("{FIRST}{LAST}{DONE}");
+    let answer = reply("200 OK", &[("content-type", "text/event-stream")], &events);
+    let scrape = scraped(answer, ASKED_STREAM).await;
+    assert_eq!(
+        sample_values(&scrape, PROXY_TOTAL, &[]),
+        ["1.0"],
+        "{scrape}"
+    );
+}
