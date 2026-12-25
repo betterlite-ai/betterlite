@@ -1,0 +1,24 @@
+# the canonical apply path without an Authorization header is refused before the content filter runs
+name: guardrails-builtin-content-http-no-auth
+config: |
+  general_settings: {master_key: oracle-master}
+  guardrails:
+    - guardrail_name: word-filter
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        blocked_words:
+          - {keyword: forbidden, action: BLOCK}
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /guardrails/apply_guardrail
+  headers: {content-type: application/json}
+  body: {guardrail_name: word-filter, text: The forbidden word.}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own wording for the missing key}

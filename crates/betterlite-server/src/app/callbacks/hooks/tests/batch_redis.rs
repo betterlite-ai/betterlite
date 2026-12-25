@@ -13,6 +13,7 @@ use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
 use betterlite_redis_fixture::server::RedisFixture;
 use redis::cmd;
 
@@ -24,6 +25,7 @@ use crate::app::inference::response_cache::tests::{
     cache_over, chat_dict, deployment, memory_cache,
 };
 use crate::app::tests::started_state;
+use crate::cache_routes::live::LiveCache;
 use crate::guardrails::callback_caps::traits::ProxyCallback as _;
 use crate::proxy_logging::state::CallbackEntry;
 use crate::proxy_logging::v3_limiter::tests::support::{raw_connection, redis_cache};
@@ -39,7 +41,10 @@ fn hold(state: &ServerState, cache: Arc<Cache>) -> Arc<Cache> {
         .response_cache
         .held
         .write()
-        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&cache));
+        .unwrap_or_else(PoisonError::into_inner) = Some(LiveCache {
+        cache: Arc::clone(&cache),
+        redis: RedisOverrides::default(),
+    });
     cache
 }
 

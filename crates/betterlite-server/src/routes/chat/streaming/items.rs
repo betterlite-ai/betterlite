@@ -10,7 +10,7 @@ use betterlite_openai::stream::SseParser;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 
-use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, finish_stream};
+use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, fail_stream, finish_stream};
 use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
 use crate::server::error::STREAM_FAILURE_MESSAGE;
 use crate::sse_data_generator::types::{
@@ -59,6 +59,10 @@ pub(crate) fn upstream_items(source: UpstreamItems, deployment: &ChatDeployment)
     async_stream::stream! {
         loop {
             let read = reader.read().await;
+            // only a failed read ends on an error, and the wrapper logs it before the generator sees it
+            if let Some(Err(failure)) = read.items.last() {
+                Box::pin(fail_stream(&reader.source.end, failure)).await;
+            }
             for item in read.items {
                 yield item;
             }

@@ -15,7 +15,10 @@ use crate::app::callbacks::hooks::HookArgs;
 use crate::state::ServerState;
 
 // lakeraAI_Moderation(**callback_specific_params): the held class's vendor, which also reports the moderation_check during_call_hook reads
-pub fn build(state: &ServerState, args: HookArgs<'_>) -> Result<Arc<LiveCallback>, BuildError> {
+pub async fn build(
+    state: &ServerState,
+    args: HookArgs<'_>,
+) -> Result<Arc<LiveCallback>, BuildError> {
     let params = decode_args(args).map_err(BuildError::LakeraArgs)?;
     let ports = state.shared.guardrails.classes.ports();
     // lakeraAI_Moderation's __init__ hands get_supported_event_hooks to CustomGuardrail with the other keyword arguments
@@ -31,16 +34,19 @@ pub fn build(state: &ServerState, args: HookArgs<'_>) -> Result<Arc<LiveCallback
         ),
         ports.strict_modes,
     )?;
-    let moderation = LegacyLakeraModeration::with_environment(
+    let moderation = LegacyLakeraModeration::with_secrets(
         LegacyLakeraModerationParams {
             moderation_check: Some(params.moderation_check),
             category_thresholds: params.category_thresholds,
             api_base: params.api_base,
             api_key: params.api_key,
         },
+        &ports.secrets,
         &state.shared.environment,
         ports.client.client.clone(),
-    );
+    )
+    .await
+    .map_err(BuildError::LakeraBase)?;
     let vendor = LegacyLakeraVendor::new(
         moderation,
         base.clone(),
