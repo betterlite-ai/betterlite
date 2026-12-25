@@ -10,11 +10,11 @@ use betterlite_server::state::shared::{SharedGuardrails, SharedModelSync};
 use crate::deployment_sync::DeploymentSync;
 use crate::lifespan::ports::{ServeAddress, ServeApp};
 use crate::lifespan::started::Started;
-use crate::lifespan::started::model_sync::ModelSync;
 
 // the server reads the one instance of each value the group made, so every member is a clone of start's Arc
-impl From<&ModelSync> for SharedModelSync {
-    fn from(group: &ModelSync) -> Self {
+impl From<&Started> for SharedModelSync {
+    fn from(started: &Started) -> Self {
+        let group = &started.model_sync;
         Self {
             deployment_sync: Arc::clone(&group.sync_port),
             auto_router_catalog: Arc::<DeploymentSync>::clone(&group.deployment_sync),
@@ -22,6 +22,8 @@ impl From<&ModelSync> for SharedModelSync {
             model_read_through: group.model_read_through.clone(),
             cost_map: Arc::clone(&group.cost_map),
             beta_headers: Arc::clone(&group.beta_headers),
+            catalog_reload: Arc::clone(&group.catalog_reload),
+            reload_config: started.config_sync.reload_config.clone(),
             spend_lock: Arc::clone(&group.spend_leases.manager),
             lock_events: Arc::clone(&group.spend_leases.events),
         }
@@ -48,7 +50,7 @@ impl Started {
             db: self.database.as_ref().map(|db| Arc::clone(&db.store)),
             routed_db: self.database.as_ref().map(RoutedStores::from),
             redis: self.redis.as_ref().clone(),
-            model_sync: SharedModelSync::from(&self.model_sync),
+            model_sync: SharedModelSync::from(self),
             config_sync: self.config_sync.shared.clone(),
             cli: self.cli.clone(),
             auth_cache: Arc::clone(&self.auth_cache.cache),

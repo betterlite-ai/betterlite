@@ -1,0 +1,18 @@
+# The SystemOne path without a key answers LiteLLM's 401 before any routing.
+name: decisions-routes-auth-required-systemone
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /v1/systemone
+  headers: {content-type: application/json}
+  body: {"model": "decider", "state": "hello", "questions": {"refund": {"type": "noul", "instructions": "Is this a refund request?"}}}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}

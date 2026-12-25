@@ -1,6 +1,6 @@
 task: B10199
 deviations:
-  - what: A banned key (api_base, base_url, user_config and the rest of the list) inside litellm_params_template is refused with the 401 auth_error the auth stage gives the same key at the body root, unless general_settings.allow_client_side_credentials is true; LiteLLM merges it unchecked and sends the request to the named host.
+  - what: A banned key (api_base, base_url, user_config and the rest of the list) inside litellm_params_template is refused with the 401 auth_error the auth stage gives the same key at the body root. general_settings.allow_client_side_credentials true admits a key that names no URL, while api_base, base_url and the other URL fields stay refused under it, as B884 decided; LiteLLM merges the template unchecked and sends the request to the named host.
     why: Security fix (SSRF); LiteLLM scans only the body root, extra_body and litellm_embedding_config, and the GET routes have no body at all.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_utils.py#L477-L530
   - what: POST /v1beta/agents without a text name answers 400 invalid_request_error with param name, where LiteLLM's acreate(**data) raises a TypeError that _handle_llm_api_exception answers with a 500. A timeout that is not a non-negative number and an argument of the wrong type answer the same 400, naming the field.

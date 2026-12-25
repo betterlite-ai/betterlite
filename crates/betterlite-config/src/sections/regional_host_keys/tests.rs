@@ -16,8 +16,6 @@ enum Setting {
     Headers,
     GigachatKey,
     NlpCloudKey,
-    NlpCloudApiKey,
-    NlpCloudApiBase,
     MinimaxApiKey,
     MinimaxApiBase,
     ArkApiKey,
@@ -38,18 +36,14 @@ enum Setting {
     QwenAiPlatformImageBase,
     ModelscopeApiBase,
     ModelscopeApiKey,
-    TencentApiBase,
-    TencentApiKey,
 }
 
-const ALL: [Setting; 29] = [
+const ALL: [Setting; 25] = [
     Setting::ApiBase,
     Setting::ApiKey,
     Setting::Headers,
     Setting::GigachatKey,
     Setting::NlpCloudKey,
-    Setting::NlpCloudApiKey,
-    Setting::NlpCloudApiBase,
     Setting::MinimaxApiKey,
     Setting::MinimaxApiBase,
     Setting::ArkApiKey,
@@ -70,8 +64,6 @@ const ALL: [Setting; 29] = [
     Setting::QwenAiPlatformImageBase,
     Setting::ModelscopeApiBase,
     Setting::ModelscopeApiKey,
-    Setting::TencentApiBase,
-    Setting::TencentApiKey,
 ];
 
 fn load(source: &str, environment: &[(&str, &str)]) -> Result<Settings, ConfigError> {
@@ -103,8 +95,6 @@ fn read(settings: &Settings, setting: Setting) -> Option<String> {
         Setting::Headers => settings.headers.as_ref().map(header_text),
         Setting::GigachatKey => secret(&settings.gigachat_key),
         Setting::NlpCloudKey => secret(&settings.nlp_cloud_key),
-        Setting::NlpCloudApiKey => secret(&environment.nlp_cloud_api_key),
-        Setting::NlpCloudApiBase => environment.nlp_cloud_api_base.clone(),
         Setting::MinimaxApiKey => secret(&environment.minimax_api_key),
         Setting::MinimaxApiBase => environment.minimax_api_base.clone(),
         Setting::ArkApiKey => secret(&environment.ark_api_key),
@@ -125,8 +115,6 @@ fn read(settings: &Settings, setting: Setting) -> Option<String> {
         Setting::QwenAiPlatformImageBase => environment.qwen_ai_platform_image_base.clone(),
         Setting::ModelscopeApiBase => environment.modelscope_api_base.clone(),
         Setting::ModelscopeApiKey => secret(&environment.modelscope_api_key),
-        Setting::TencentApiBase => environment.tencent_api_base.clone(),
-        Setting::TencentApiKey => secret(&environment.tencent_api_key),
     }
 }
 
@@ -134,7 +122,7 @@ fn read(settings: &Settings, setting: Setting) -> Option<String> {
 fn every_setting_is_unset_by_default() {
     let settings = load("", &[]).unwrap();
     let unset = ALL.map(|setting| read(&settings, setting).is_none());
-    assert_eq!(unset, [true; 29]);
+    assert_eq!(unset, [true; 25]);
 }
 
 #[rstest]
@@ -143,8 +131,6 @@ fn every_setting_is_unset_by_default() {
 #[case::headers(Setting::Headers, "litellm_settings:\n  headers:\n    x-scope: tenant\n", &[], Some("x-scope=tenant"))]
 #[case::gigachat_key(Setting::GigachatKey, "litellm_settings:\n  gigachat_key: sk-gigachat\n", &[], Some("sk-gigachat"))]
 #[case::nlp_cloud_key(Setting::NlpCloudKey, "litellm_settings:\n  nlp_cloud_key: sk-nlp\n", &[], Some("sk-nlp"))]
-#[case::nlp_cloud_api_key(Setting::NlpCloudApiKey, "", &[("NLP_CLOUD_API_KEY", "sk-nlp-env")], Some("sk-nlp-env"))]
-#[case::nlp_cloud_api_base(Setting::NlpCloudApiBase, "", &[("NLP_CLOUD_API_BASE", "http://nlp")], Some("http://nlp"))]
 #[case::minimax_api_key(Setting::MinimaxApiKey, "", &[("MINIMAX_API_KEY", "sk-minimax")], Some("sk-minimax"))]
 #[case::minimax_api_base(Setting::MinimaxApiBase, "", &[("MINIMAX_API_BASE", "http://minimax")], Some("http://minimax"))]
 #[case::ark_api_key(Setting::ArkApiKey, "", &[("ARK_API_KEY", "sk-ark")], Some("sk-ark"))]
@@ -165,8 +151,6 @@ fn every_setting_is_unset_by_default() {
 #[case::qwen_ai_platform_image_base(Setting::QwenAiPlatformImageBase, "", &[("QWEN_AI_PLATFORM_API_BASE_IMAGE", "http://qwen-ai-image")], Some("http://qwen-ai-image"))]
 #[case::modelscope_api_base(Setting::ModelscopeApiBase, "", &[("MODELSCOPE_API_BASE", "http://scope")], Some("http://scope"))]
 #[case::modelscope_api_key(Setting::ModelscopeApiKey, "", &[("MODELSCOPE_API_KEY", "sk-scope")], Some("sk-scope"))]
-#[case::tencent_api_base(Setting::TencentApiBase, "", &[("TENCENT_API_BASE", "http://tencent")], Some("http://tencent"))]
-#[case::tencent_api_key(Setting::TencentApiKey, "", &[("TENCENT_API_KEY", "sk-tencent")], Some("sk-tencent"))]
 #[case::litellm_api_base_resolves_an_environment_reference(Setting::ApiBase, "litellm_settings:\n  api_base: os.environ/GLOBAL_BASE\n", &[("GLOBAL_BASE", "http://from-env:4000")], Some("http://from-env:4000"))]
 #[case::litellm_api_key_resolves_an_environment_reference(Setting::ApiKey, "litellm_settings:\n  api_key: os.environ/GLOBAL_KEY\n", &[("GLOBAL_KEY", "sk-from-env")], Some("sk-from-env"))]
 #[case::headers_resolve_an_environment_reference(Setting::Headers, "litellm_settings:\n  headers:\n    Authorization: os.environ/HEADER_KEY\n", &[("HEADER_KEY", "Bearer sk-header")], Some("Authorization=Bearer sk-header"))]
@@ -190,8 +174,6 @@ fn loads_each_listed_setting(
 #[case::headers(Setting::Headers, "litellm_settings:\n  headers: {}\n", &[])]
 #[case::gigachat_key(Setting::GigachatKey, "litellm_settings:\n  gigachat_key: \"\"\n", &[])]
 #[case::nlp_cloud_key(Setting::NlpCloudKey, "litellm_settings:\n  nlp_cloud_key: \"\"\n", &[])]
-#[case::nlp_cloud_api_key(Setting::NlpCloudApiKey, "", &[("NLP_CLOUD_API_KEY", "")])]
-#[case::nlp_cloud_api_base(Setting::NlpCloudApiBase, "", &[("NLP_CLOUD_API_BASE", "")])]
 #[case::minimax_api_key(Setting::MinimaxApiKey, "", &[("MINIMAX_API_KEY", "")])]
 #[case::minimax_api_base(Setting::MinimaxApiBase, "", &[("MINIMAX_API_BASE", "")])]
 #[case::ark_api_key(Setting::ArkApiKey, "", &[("ARK_API_KEY", "")])]
@@ -212,8 +194,6 @@ fn loads_each_listed_setting(
 #[case::qwen_ai_platform_image_base(Setting::QwenAiPlatformImageBase, "", &[("QWEN_AI_PLATFORM_API_BASE_IMAGE", "")])]
 #[case::modelscope_api_base(Setting::ModelscopeApiBase, "", &[("MODELSCOPE_API_BASE", "")])]
 #[case::modelscope_api_key(Setting::ModelscopeApiKey, "", &[("MODELSCOPE_API_KEY", "")])]
-#[case::tencent_api_base(Setting::TencentApiBase, "", &[("TENCENT_API_BASE", "")])]
-#[case::tencent_api_key(Setting::TencentApiKey, "", &[("TENCENT_API_KEY", "")])]
 fn an_empty_value_counts_as_unset(
     #[case] setting: Setting,
     #[case] source: &str,

@@ -1,0 +1,13 @@
+name: langfuse-passthrough-authorization-without-colon-500
+# base64 of oracle-master has no colon, so LiteLLM's split(":")[1] raises before the key check and the proxy answers 500
+config: |
+  model_list: []
+env: {}
+request:
+  method: GET
+  path: /langfuse/api/public/projects
+  headers:
+    authorization: Basic b3JhY2xlLW1hc3Rlcg==
+  body: null
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

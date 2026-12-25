@@ -1,7 +1,7 @@
-mod credentials;
+pub(super) mod credentials;
 mod dispatch;
 mod managed;
-mod request;
+pub(super) mod request;
 mod response;
 mod transport;
 
@@ -102,7 +102,7 @@ async fn prepare_authenticated_request(
         .cloned()
         .unwrap_or_else(|| Arc::new(ModelPatternRule::default()));
     let max_recurse_depth = max_recurse_depth_for_request(&request);
-    let body = match request::request_body(&state, request).await {
+    let body = match request::request_body(&state.limits, request.into_body()).await {
         Ok(body) => body,
         Err(response) => return *response,
     };

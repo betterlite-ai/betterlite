@@ -7,7 +7,7 @@ use betterlite_openai::ovhcloud_embedding::request as ovhcloud;
 use betterlite_openai::sambanova_embedding;
 use betterlite_prompts::arguments::json::{Json, Object};
 
-use super::identity::{self, Purpose};
+use super::identity;
 use super::support::{parse_url, prepared, rejected, sensitive};
 use crate::openai_dispatch::OpenAi;
 use crate::operation::{EmbeddingOperation, OperationError, OperationRequest};
@@ -15,6 +15,7 @@ use crate::prepared::PreparedRequest;
 use crate::prepared::body::convert;
 use crate::prepared::deployment::Deployment;
 use crate::provider::Adapter as _;
+use crate::provider::credentials::Purpose;
 
 // Nebius and Wandb run the OpenAI embedding path itself; SambaNova and OVHCloud keep their own handlers.
 pub(super) const fn handles(provider: ProviderId) -> bool {

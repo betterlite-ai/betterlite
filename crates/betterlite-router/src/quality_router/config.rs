@@ -26,7 +26,11 @@ impl Config {
         };
         Self {
             available_models: declared.available_models.clone(),
-            default_model: declared.default_model.clone(),
+            // the router tests default_model for truth, so an empty name is no default
+            default_model: declared
+                .default_model
+                .clone()
+                .filter(|model| !model.is_empty()),
             complexity_to_quality: declared.complexity_to_quality.clone(),
             ignored: declared.extras.keys().cloned().collect(),
         }

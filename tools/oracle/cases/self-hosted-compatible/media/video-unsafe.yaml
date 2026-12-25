@@ -1,0 +1,45 @@
+kind: http_scenario
+name: hosted-video-unsafe
+config: |-
+  general_settings: {master_key: sk-test, background_health_checks: false, disable_budget_reservation: true}
+  router_settings: {num_retries: 0}
+  litellm_settings: {drop_params: false}
+  model_list:
+    - model_name: hosted-video
+      litellm_params: {model: hosted_vllm/test-video, api_base: "{{upstream}}/v1", api_key: hosted-video-key}
+      model_info: {id: hosted-video-unsafe-id}
+env: {}
+steps:
+  # the private image URL is refused while the form is built, so no media fetch and no provider request happen
+  - name: private-image-reference
+    request:
+      method: POST
+      path: /v1/videos
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: hosted-video-unsafe}
+      body:
+        model: hosted-video
+        prompt: a red fox running through fresh snow
+        image_reference: {image_url: "http://127.0.0.1/private"}
+    upstream: []
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message for the refused media URL.}
+  - name: private-reference-in-json-text
+    request:
+      method: POST
+      path: /v1/videos
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: hosted-video-unsafe-text}
+      body:
+        model: hosted-video
+        prompt: a red fox running through fresh snow
+        video_reference: '[{"video_url": "http://169.254.169.254/latest/clip.mp4"}]'
+    upstream: []
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message for the refused media URL.}
