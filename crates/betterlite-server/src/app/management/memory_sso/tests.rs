@@ -99,11 +99,11 @@ async fn each_mount_carries_its_own_sso_router() {
     load(&state).await.unwrap();
     let public = mount_public(Router::new(), &state);
     let keyed = mount(Router::new(), &state);
-    let (entry, body) = get(public.clone(), "/sso/key/generate", None).await;
-    assert_ne!(entry, StatusCode::UNAUTHORIZED, "{body}");
-    assert_ne!(entry, StatusCode::NOT_FOUND, "{body}");
-    let (readiness, body) = get(keyed.clone(), "/sso/readiness", None).await;
-    assert_eq!(readiness, StatusCode::UNAUTHORIZED, "{body}");
+    let (entry, page) = get(public.clone(), "/sso/key/generate", None).await;
+    assert_ne!(entry, StatusCode::UNAUTHORIZED, "{page}");
+    assert_ne!(entry, StatusCode::NOT_FOUND, "{page}");
+    let (readiness, error) = get(keyed.clone(), "/sso/readiness", None).await;
+    assert_eq!(readiness, StatusCode::UNAUTHORIZED, "{error}");
     assert_eq!(
         get(public, "/sso/readiness", None).await.0,
         StatusCode::NOT_FOUND
