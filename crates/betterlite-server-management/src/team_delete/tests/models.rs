@@ -1,9 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
-
-use betterlite_db::database_replica::stores::RoutedStores;
+use std::sync::Mutex;
 
 use super::database;
 use crate::model_reconcile_lock::ModelReconcileLock;
@@ -30,9 +28,8 @@ const MODEL_SEED: &str = r#"INSERT INTO "LiteLLM_ProxyModelTable" (model_id, mod
 async fn postgres_model_deletion_evicts_through_the_port() {
     let db = database(MODEL_SEED).await;
     let eviction = Recorder(Mutex::new(Vec::new()));
-    let stores = RoutedStores::writer_only(Arc::new(db.store.clone()));
     let models = PostgresModelDeletion {
-        stores: &stores,
+        stores: &db.stores,
         cache: None,
         lock: &ModelReconcileLock::default(),
         eviction: &eviction,

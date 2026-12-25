@@ -588,16 +588,13 @@ struct Environment {
 
 struct Db {
     fixture: PostgresFixture,
+    pool: Pool,
     stores: RoutedStores,
 }
 
 impl Db {
     async fn execute(&self, sql: &str) {
-        self.stores
-            .writer
-            .pool
-            .as_ref()
-            .unwrap()
+        self.pool
             .get()
             .await
             .unwrap()
@@ -607,35 +604,17 @@ impl Db {
     }
 
     async fn scalar_i64(&self, sql: &str) -> i64 {
-        let client = self
-            .stores
-            .writer
-            .pool
-            .as_ref()
-            .unwrap()
-            .get()
-            .await
-            .unwrap();
+        let client = self.pool.get().await.unwrap();
         client.query_one(sql, &[]).await.unwrap().get(0)
     }
 
     async fn scalar_text(&self, sql: &str) -> String {
-        let client = self
-            .stores
-            .writer
-            .pool
-            .as_ref()
-            .unwrap()
-            .get()
-            .await
-            .unwrap();
+        let client = self.pool.get().await.unwrap();
         client.query_one(sql, &[]).await.unwrap().get(0)
     }
 
     async fn close(self) {
-        if let Some(pool) = self.stores.writer.pool.as_ref() {
-            pool.close();
-        }
+        self.pool.close();
         self.fixture.close_async().await.unwrap();
     }
 }
@@ -656,7 +635,10 @@ async fn database(seed: &str) -> Db {
     }
     Db {
         fixture,
-        stores: RoutedStores::writer_only(Arc::new(PostgresStore { pool: Some(pool) })),
+        stores: RoutedStores::writer_only(Arc::new(PostgresStore {
+            pool: Some(pool.clone()),
+        })),
+        pool,
     }
 }
 
@@ -958,7 +940,7 @@ async fn postgres_member_add_delete_race() {
         r#"INSERT INTO "LiteLLM_TeamTable" (team_id, team_alias, members_with_roles) VALUES ('team-a', 'Alias A', '[]'::jsonb);INSERT INTO "LiteLLM_UserTable" (user_id, teams) VALUES ('u1', ARRAY['team-a','team-keep']::text[]);INSERT INTO "LiteLLM_TeamMembership" (user_id, team_id) VALUES ('u1', 'team-a');"#,
     )
     .await;
-    let blocker = db.stores.writer.pool.as_ref().unwrap().get().await.unwrap();
+    let blocker = db.pool.get().await.unwrap();
     blocker.batch_execute("BEGIN").await.unwrap();
     blocker
         .query(TEAM_ADVISORY_LOCK_SQL, &[&"team-a"])
