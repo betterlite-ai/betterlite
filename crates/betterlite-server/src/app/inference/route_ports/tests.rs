@@ -2,15 +2,17 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::Extension;
 use axum::http::Request;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::types::Config;
 use betterlite_core::api::rerank_call::AsyncRerankArgs;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
@@ -18,12 +20,15 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::{RerankDocument, RerankResponse};
 use betterlite_server_base::auth_context::testing::master_caller;
 use indexmap::IndexMap;
+use rstest::rstest;
 use serde::Deserialize;
 use tower::ServiceExt as _;
 
 use crate::api::rerank_routes::RerankRouter as _;
 use crate::api::rerank_routes::direct::DirectRerank;
-use crate::routes::tests::state_for;
+use crate::proxy_router::handle::RouterHandle;
+use crate::route_read_through::ModelReadThrough;
+use crate::routes::tests::executor_and_shared;
 use crate::routes::{rerank, responses};
 use crate::state::ServerState;
 
@@ -36,17 +41,20 @@ fn fallback_server(primary: SocketAddr, backup: SocketAddr) -> Arc<ServerState> 
     let source = format!(
         "model_list:\n  - model_name: primary\n    model_info:\n      id: primary-one\n    litellm_params:\n      model: hosted_vllm/primary-rerank\n      api_base: http://{primary}\n  - model_name: backup\n    model_info:\n      id: backup-one\n    litellm_params:\n      model: hosted_vllm/backup-rerank\n      api_base: http://{backup}\nrouter_settings:\n  num_retries: 0\n  fallbacks: [{{primary: [backup]}}]\n"
     );
-    installed(&source)
+    installed(&source, None)
 }
 
-// a server whose startup router was built from the config, as the lifespan builds it
-fn installed(source: &str) -> Arc<ServerState> {
+// a server whose startup router was built from the config, as the lifespan builds it, with the read-through route_request asks
+fn installed(source: &str, read_through: Option<Arc<dyn ModelReadThrough>>) -> Arc<ServerState> {
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
     .load(source)
     .unwrap();
-    let state = state_for(&config);
+    let (executor, memory) = executor_and_shared(&config);
+    let mut server = ServerState::new(&config, Arc::new(executor), Arc::new(memory));
+    server.model_read_through.read_through = read_through;
+    let state = Arc::new(server);
     let construction = RouterConstruction::default();
     assert!(
         state
@@ -116,24 +124,115 @@ async fn reranked(app: Router, body: &str) -> (u16, Bytes) {
     (status, bytes)
 }
 
-// one hosted vLLM rerank deployment named primary, served at the given base
-fn single_server(api_base: &str) -> Arc<ServerState> {
-    installed(&format!(
-        "model_list:\n  - model_name: primary\n    litellm_params:\n      model: hosted_vllm/primary-rerank\n      api_base: {api_base}\nrouter_settings:\n  num_retries: 0\n"
-    ))
+// one hosted vLLM rerank deployment named primary, served at the given base, under the given top-level settings
+fn single_server(
+    settings: &str,
+    api_base: &str,
+    read_through: Option<Arc<dyn ModelReadThrough>>,
+) -> Arc<ServerState> {
+    installed(
+        &format!(
+            "{settings}model_list:\n  - model_name: primary\n    litellm_params:\n      model: hosted_vllm/primary-rerank\n      api_base: {api_base}\nrouter_settings:\n  num_retries: 0\n"
+        ),
+        read_through,
+    )
 }
+
+const MISSING_BODY: &str = r#"{"model":"missing-model","query":"q","documents":["a","b"]}"#;
+const MISSING: &str = "400: {'error': '/rerank: Invalid model name passed in model=missing-model. Call `/v1/models` to view available models for your key.'}";
+const MOCK_REFUSED: &str = "400: {'error': 'Mock testing request params are disabled on this proxy: mock_testing_fallbacks, mock_delay. An admin can enable them by setting `general_settings.dangerously_allow_mock_testing_request_params: true` in config.yaml. This setting cannot be changed from the Admin UI or the API.'}";
 
 #[tokio::test]
 async fn rerank_unknown_model_is_not_found() {
-    let state = single_server("http://127.0.0.1:9");
-    let body = r#"{"model":"missing-model","query":"q","documents":["a","b"]}"#;
+    let state = single_server("", "http://127.0.0.1:9", None);
+    let (status, bytes) = reranked(rerank::routes(&state), MISSING_BODY).await;
+    assert_eq!(status, 400, "{bytes:?}");
+    let refusal: Refusal = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(refusal.error.message, MISSING);
+}
+
+// the gate names the params in LiteLLM's GATED_MOCK_PARAM_NAMES order, not the body's
+#[rstest]
+#[case::refused("", MOCK_REFUSED)]
+#[case::allowed(
+    "general_settings:\n  dangerously_allow_mock_testing_request_params: true\n",
+    MISSING
+)]
+#[tokio::test]
+async fn rerank_mock_testing_params(#[case] settings: &str, #[case] message: &str) {
+    let state = single_server(settings, "http://127.0.0.1:9", None);
+    let body = r#"{"model":"missing-model","query":"q","documents":["a","b"],"mock_delay":1,"mock_testing_fallbacks":true}"#;
     let (status, bytes) = reranked(rerank::routes(&state), body).await;
     assert_eq!(status, 400, "{bytes:?}");
     let refusal: Refusal = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(
-        refusal.error.message,
-        "400: {'error': '/rerank: Invalid model name passed in model=missing-model. Call `/v1/models` to view available models for your key.'}"
-    );
+    assert_eq!(refusal.error.message, message);
+}
+
+// a registry read-through that records each model it is asked for and installs its config into the router it is handed
+struct LateModels {
+    installs: Option<Config>,
+    router: Mutex<Option<Arc<RouterHandle>>>,
+    asked: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl ModelReadThrough for LateModels {
+    async fn attempt_model(&self, model: &str) -> bool {
+        self.asked.lock().unwrap().push(model.to_owned());
+        let Some(config) = &self.installs else {
+            return false;
+        };
+        let router = self.router.lock().unwrap().clone().unwrap();
+        router
+            .install_from_config(config, false, RouterConstruction::default())
+            .unwrap()
+    }
+}
+
+// the dead primary deployment behind the read-through, which gets the server's router once the server exists
+fn late_server(installs: Option<Config>) -> (Arc<ServerState>, Arc<LateModels>) {
+    let models = Arc::new(LateModels {
+        installs,
+        router: Mutex::new(None),
+        asked: Mutex::new(Vec::new()),
+    });
+    let port: Arc<dyn ModelReadThrough> = Arc::<LateModels>::clone(&models);
+    let state = single_server("", "http://127.0.0.1:9", Some(port));
+    *models.router.lock().unwrap() = Some(Arc::clone(&state.shared.router));
+    (state, models)
+}
+
+#[tokio::test]
+async fn rerank_not_found_after_the_read_through_declines() {
+    let (state, models) = late_server(None);
+    let (status, bytes) = reranked(rerank::routes(&state), MISSING_BODY).await;
+    assert_eq!(status, 400, "{bytes:?}");
+    let refusal: Refusal = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(refusal.error.message, MISSING);
+    assert_eq!(models.asked.lock().unwrap().clone(), ["missing-model"]);
+}
+
+#[tokio::test]
+async fn rerank_retries_once_the_read_through_adds_the_model() {
+    let upstream = serve(
+        reply("200 fixture", &JSON_HEADERS, RERANKED),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let late = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&format!(
+        "model_list:\n  - model_name: missing-model\n    litellm_params:\n      model: hosted_vllm/late-rerank\n      api_base: http://{}\n",
+        upstream.address
+    ))
+    .unwrap();
+    let (state, models) = late_server(Some(late));
+    let (status, bytes) = reranked(rerank::routes(&state), MISSING_BODY).await;
+    assert_eq!(status, 200, "{bytes:?}");
+    assert_eq!(models.asked.lock().unwrap().clone(), ["missing-model"]);
+    let called = upstream.finish().unwrap();
+    assert!(called.body.contains("late-rerank"), "{}", called.body);
 }
 
 #[tokio::test]
@@ -143,7 +242,7 @@ async fn rerank_deployment_name_pins_its_deployment() {
         Duration::ZERO,
     )
     .unwrap();
-    let state = single_server(&format!("http://{}", upstream.address));
+    let state = single_server("", &format!("http://{}", upstream.address), None);
     let body = r#"{"model":"hosted_vllm/primary-rerank","query":"q","documents":["a","b"]}"#;
     let (status, bytes) = reranked(rerank::routes(&state), body).await;
     assert_eq!(status, 200, "{bytes:?}");
@@ -160,7 +259,7 @@ async fn rerank_router_failure_keeps_the_sdk_message() {
     );
     let routed_upstream = serve(refused.clone(), Duration::ZERO).unwrap();
     let direct_upstream = serve(refused, Duration::ZERO).unwrap();
-    let state = single_server(&format!("http://{}", routed_upstream.address));
+    let state = single_server("", &format!("http://{}", routed_upstream.address), None);
     let (status, bytes) = reranked(rerank::routes(&state), RERANK_BODY).await;
     assert_eq!(status, 400, "{bytes:?}");
     let refusal: Refusal = serde_json::from_slice(&bytes).unwrap();
@@ -198,10 +297,13 @@ async fn responses_quiet_upstream_gets_a_ping() {
     let answer = reply("200 OK", &[("content-type", "text/event-stream")], &events);
     let upstream = serve(answer, Duration::from_millis(1500)).unwrap();
     // only the deployment sets the interval, and only the production generator reads deployments
-    let state = installed(&format!(
-        "model_list:\n  - model_name: gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://{}/v1\n      api_key: sk-provider\n      keepalive_seconds: 1\n",
-        upstream.address
-    ));
+    let state = installed(
+        &format!(
+            "model_list:\n  - model_name: gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://{}/v1\n      api_key: sk-provider\n      keepalive_seconds: 1\n",
+            upstream.address
+        ),
+        None,
+    );
     let request = Request::post("/v1/responses")
         .header("host", "proxy.local")
         .header("content-type", "application/json")
