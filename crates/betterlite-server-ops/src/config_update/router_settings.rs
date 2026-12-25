@@ -5,7 +5,6 @@ use betterlite_models::decisions::Json;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::router_runtime_settings::UPDATABLE_ROUTER_SETTINGS;
 use betterlite_router::routing_groups::group::parse_routing_groups;
-use serde_json::Map;
 
 use super::body::RouterSettingsBody;
 use super::{ConfigUpdateError, SettingsMap};
@@ -176,10 +175,13 @@ fn decision(value: &JsonValue) -> Json {
     }
 }
 
-// an object in the decisions form the routing_groups parser reads
-pub(crate) fn json_map(fields: &Map<String, JsonValue>) -> JsonMap {
+// an object, sent or decoded as a settings map, in the decisions form the routing_groups parser reads
+pub(crate) fn json_map<'fields, Fields>(fields: Fields) -> JsonMap
+where
+    Fields: IntoIterator<Item = (&'fields String, &'fields JsonValue)>,
+{
     fields
-        .iter()
+        .into_iter()
         .map(|(key, field)| (key.clone(), decision(field)))
         .collect()
 }

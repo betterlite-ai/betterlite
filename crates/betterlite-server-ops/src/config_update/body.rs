@@ -1,20 +1,16 @@
 use std::collections::BTreeMap;
 
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_router::routing_groups::error::RoutingGroupError;
-use betterlite_router::routing_groups::group::RawGroup;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::Map;
 
 use super::SettingsMap;
-use super::router_settings::json_map;
+use super::routing_group::RoutingGroupEntry;
 use betterlite_server_base::json_body::BodyError;
 use betterlite_server_base::json_body::decode_body;
 
 type Weights = BTreeMap<String, BTreeMap<String, f64>>;
 type Aliases = BTreeMap<String, JsonValue>;
-type GroupFields = Map<String, JsonValue>;
 
 // ConfigYAML: the four sections the route writes, in any order, with unknown top-level keys ignored
 #[derive(Debug, Default, Deserialize)]
@@ -95,20 +91,6 @@ pub struct RouterSettingsBody {
     pub tag_routing_prefix: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub optional_pre_call_checks: Option<Vec<PreCallCheck>>,
-}
-
-// one routing_groups entry kept as sent for the typed dump, once RoutingGroup(**entry) accepts it
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(try_from = "GroupFields")]
-pub struct RoutingGroupEntry(GroupFields);
-
-impl TryFrom<GroupFields> for RoutingGroupEntry {
-    type Error = RoutingGroupError;
-
-    fn try_from(fields: GroupFields) -> Result<Self, Self::Error> {
-        let _checked = RawGroup::from_raw(&json_map(&fields))?.schema_checked()?;
-        Ok(Self(fields))
-    }
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]

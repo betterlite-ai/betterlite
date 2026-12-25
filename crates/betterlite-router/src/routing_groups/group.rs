@@ -32,11 +32,11 @@ pub struct ParseOutcome {
 
 // A group before its strategy name is typed, so field and schema errors precede every name check.
 pub struct RawGroup {
-    group_name: String,
-    models: Vec<String>,
-    routing_strategy: String,
-    routing_strategy_args: Option<JsonMap>,
-    model_priorities: Option<BTreeMap<String, u64>>,
+    pub group_name: String,
+    pub models: Vec<String>,
+    pub routing_strategy: String,
+    pub routing_strategy_args: Option<JsonMap>,
+    pub model_priorities: Option<BTreeMap<String, u64>>,
 }
 
 impl RoutingGroup {
@@ -61,7 +61,7 @@ impl RoutingGroup {
 
 impl RawGroup {
     // RoutingGroup(**raw): pydantic's field types, then its _validate_model_priorities.
-    pub fn from_raw(raw: &JsonMap) -> Result<Self, RoutingGroupError> {
+    fn from_raw(raw: &JsonMap) -> Result<Self, RoutingGroupError> {
         Ok(Self {
             group_name: text_field(raw, "group_name")?,
             models: models_field(raw)?,

@@ -49,6 +49,22 @@ async fn an_unauthenticated_call_is_refused() {
     r#"{"router_settings": {"routing_groups": [{"group_name": "tiered", "models": ["m1", "m2"], "routing_strategy": "priority", "model_priorities": {"m1": 1}}]}}"#,
     r#"["body", "router_settings", "routing_groups", 0]"#
 )]
+#[case::group_entry_as_a_list(
+    r#"{"router_settings": {"routing_groups": [["tiered", ["m1"], "simple-shuffle"]]}}"#,
+    r#"["body", "router_settings", "routing_groups", 0]"#
+)]
+#[case::group_without_models(
+    r#"{"router_settings": {"routing_groups": [{"group_name": "tiered", "routing_strategy": "simple-shuffle"}]}}"#,
+    r#"["body", "router_settings", "routing_groups", 0, "models"]"#
+)]
+#[case::wrongly_typed_group_name(
+    r#"{"router_settings": {"routing_groups": [{"group_name": 7, "models": ["m1"], "routing_strategy": "simple-shuffle"}]}}"#,
+    r#"["body", "router_settings", "routing_groups", 0, "group_name"]"#
+)]
+#[case::priority_below_one(
+    r#"{"router_settings": {"routing_groups": [{"group_name": "tiered", "models": ["m1"], "routing_strategy": "priority", "model_priorities": {"m1": 0}}]}}"#,
+    r#"["body", "router_settings", "routing_groups", 0, "model_priorities", "m1"]"#
+)]
 #[tokio::test]
 async fn a_bad_body_is_a_422_even_for_a_non_admin(#[case] body_text: &str, #[case] loc: &str) {
     let harness = Harness::new(config_state());
