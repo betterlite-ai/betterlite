@@ -32,7 +32,7 @@ use crate::routing::prompt_affinity::facts::{self, CatalogFactsError};
 use crate::routing::prompt_affinity::{PromptAffinityError, PromptAffinityInputs};
 use crate::state::ServerState;
 
-mod tests;
+pub(super) mod tests;
 
 #[derive(Debug, Error)]
 pub enum StartupServicesError {
@@ -58,7 +58,8 @@ pub fn startup_services(state: &ServerState) -> Result<RouterServices, StartupSe
         .with_model_rate_limits(model_rate_limits_inputs(state, counter))
         .with_usage_windows(Arc::new(CacheWindows {
             cache: Arc::clone(&state.shared.cache),
-        }));
+        }))
+        .with_credentials(Arc::clone(&state.shared.credentials));
     let Some(runtime) = &state.token_limits else {
         return Ok(services);
     };
