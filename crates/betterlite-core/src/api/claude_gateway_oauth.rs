@@ -36,8 +36,8 @@ pub struct AccessToken<'wire> {
 
 #[derive(Default)]
 pub struct ClaudeGatewayOauthInput {
-    grant_type: Option<String>,
-    device_code: Option<SecretString>,
+    pub grant_type: Option<String>,
+    pub device_code: Option<SecretString>,
 }
 
 impl From<FormParts> for ClaudeGatewayOauthInput {

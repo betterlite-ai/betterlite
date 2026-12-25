@@ -6,6 +6,9 @@ use std::collections::BTreeMap;
 
 const HOURS: &str = "CLI_JWT_EXPIRATION_HOURS";
 const LEGACY: &str = "LITELLM_CLI_JWT_EXPIRATION_HOURS";
+const DISABLED: &str =
+    include_str!("../../../fuzz/corpus/config_yaml/claude-gateway-oauth-disabled");
+const ENABLED: &str = include_str!("../../../fuzz/corpus/config_yaml/claude-gateway-oauth-enabled");
 
 #[rstest]
 #[case::defaults("{}", &[], Ok((false, false, 24)))]
@@ -42,6 +45,30 @@ fn loads_settings(
         })
         .map_err(|error| error.category());
     assert_eq!(actual, expected);
+}
+
+#[rstest]
+#[case::disabled(DISABLED, &[], (false, false, false, 24))]
+#[case::enabled(ENABLED, &[(HOURS, "2"), (LEGACY, "3")], (true, true, true, 2))]
+fn replays_the_config_yaml_corpus(
+    #[case] source: &str,
+    #[case] environment: &[(&str, &str)],
+    #[case] expected: (bool, bool, bool, i64),
+) {
+    let lookup: BTreeMap<_, _> = environment
+        .iter()
+        .map(|&(key, value)| (key.to_owned(), value.to_owned()))
+        .collect();
+    let config = ConfigLoader { lookup }.load(source).unwrap();
+    assert_eq!(
+        (
+            config.sections.claude_gateway_policy.enabled,
+            config.sections.cli_login_flow.use_x_forwarded_for,
+            config.sections.cli_login_flow.complete_uri,
+            config.sections.session_token_codec.cli_expiration_hours,
+        ),
+        expected
+    );
 }
 
 #[test]
