@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
+use axum::http::header::ALLOW;
 use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::settings::JsonValue;
@@ -129,9 +130,9 @@ impl Fakes {
 
     pub(super) fn app(&self) -> Router {
         router(ContainerRoutes {
-            access: Arc::clone(&self.access),
-            owners: Arc::clone(&self.owners),
-            processing: Arc::clone(&self.processing),
+            access: Arc::<FakeAccess>::clone(&self.access),
+            owners: Arc::<FakeOwners>::clone(&self.owners),
+            processing: Arc::<FakeProcessing>::clone(&self.processing),
             limits: ApiLimits::default(),
         })
     }
@@ -146,10 +147,18 @@ impl Fakes {
         answer_of(response).await
     }
 
-    // the status alone, for the 405 answers axum sends without a body
-    pub(super) async fn status(&self, call: Call<'_>, caller: Option<AuthContext>) -> StatusCode {
+    // the status and the Allow header alone, since a HEAD answer carries no body
+    pub(super) async fn status(
+        &self,
+        call: Call<'_>,
+        caller: Option<AuthContext>,
+    ) -> (StatusCode, Option<String>) {
         let response = self.app().oneshot(request(call, caller)).await.unwrap();
-        response.status()
+        let allow = response
+            .headers()
+            .get(ALLOW)
+            .map(|value| value.to_str().unwrap().to_owned());
+        (response.status(), allow)
     }
 }
 

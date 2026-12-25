@@ -10,12 +10,15 @@ mod tests;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::http::{HeaderValue, header};
+use axum::response::Response;
 use axum::routing::{get, post};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::container_router_calls::types::ContainerRouteType;
 
 use self::ports::ContainerOwners;
 use super::container_file_requests::ports::{ContainerAccess, RequestProcessing};
+use super::vector_file_routes::failure::detail_response;
 
 pub const CONTAINERS_PATH: &str = "/containers";
 pub const V1_CONTAINERS_PATH: &str = "/v1/containers";
@@ -35,15 +38,32 @@ pub struct ContainerRoutes {
     pub limits: ApiLimits,
 }
 
-// endpoints.py registers each handler at /v1 and at the bare path; any other method on those paths answers 405
+// endpoints.py registers each handler at /v1 and at the bare path; axum would hand HEAD to the GET handler, so it answers 405 too
 #[must_use]
 pub fn router(routes: ContainerRoutes) -> Router {
-    let collection = post(create::create).get(list::list);
-    let one = get(item::item).delete(item::item);
+    // Starlette's 405 names the methods of the first route on the path: create's on the collection, retrieve's on one container
+    let collection_only = || async { wrong_method("POST") };
+    let one_only = || async { wrong_method("GET") };
+    let collection = post(create::create)
+        .get(list::list)
+        .head(collection_only)
+        .fallback(collection_only);
+    let one = get(item::item)
+        .delete(item::item)
+        .head(one_only)
+        .fallback(one_only);
     Router::new()
         .route(V1_CONTAINERS_PATH, collection.clone())
         .route(CONTAINERS_PATH, collection)
         .route(V1_CONTAINER_PATH, one.clone())
         .route(CONTAINER_PATH, one)
         .with_state(Arc::new(routes))
+}
+
+fn wrong_method(allow: &'static str) -> Response {
+    let mut response = detail_response(405, "Method Not Allowed");
+    response
+        .headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static(allow));
+    response
 }

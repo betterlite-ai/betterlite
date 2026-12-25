@@ -32,20 +32,39 @@ fn route_types(fakes: &Fakes) -> Vec<String> {
 }
 
 #[rstest]
-#[case::create_v1(Method::POST, "/v1/containers", Some("acreate_container"))]
-#[case::create_bare(Method::POST, "/containers", Some("acreate_container"))]
-#[case::list_v1(Method::GET, "/v1/containers", Some("alist_containers"))]
-#[case::list_bare(Method::GET, "/containers", Some("alist_containers"))]
-#[case::retrieve_v1(Method::GET, "/v1/containers/cntr_1", Some("aretrieve_container"))]
-#[case::retrieve_bare(Method::GET, "/containers/cntr_1", Some("aretrieve_container"))]
-#[case::delete_v1(Method::DELETE, "/v1/containers/cntr_1", Some("adelete_container"))]
-#[case::delete_bare(Method::DELETE, "/containers/cntr_1", Some("adelete_container"))]
-#[case::put_collection(Method::PUT, "/v1/containers", None)]
-#[case::delete_collection(Method::DELETE, "/containers", None)]
-#[case::post_item(Method::POST, "/v1/containers/cntr_1", None)]
-#[case::patch_item(Method::PATCH, "/containers/cntr_1", None)]
+#[case::create_v1(Method::POST, "/v1/containers", Some("acreate_container"), None)]
+#[case::create_bare(Method::POST, "/containers", Some("acreate_container"), None)]
+#[case::list_v1(Method::GET, "/v1/containers", Some("alist_containers"), None)]
+#[case::list_bare(Method::GET, "/containers", Some("alist_containers"), None)]
+#[case::retrieve_v1(
+    Method::GET,
+    "/v1/containers/cntr_1",
+    Some("aretrieve_container"),
+    None
+)]
+#[case::retrieve_bare(Method::GET, "/containers/cntr_1", Some("aretrieve_container"), None)]
+#[case::delete_v1(
+    Method::DELETE,
+    "/v1/containers/cntr_1",
+    Some("adelete_container"),
+    None
+)]
+#[case::delete_bare(Method::DELETE, "/containers/cntr_1", Some("adelete_container"), None)]
+#[case::put_collection(Method::PUT, "/v1/containers", None, Some("POST"))]
+#[case::delete_collection(Method::DELETE, "/containers", None, Some("POST"))]
+#[case::head_collection(Method::HEAD, "/v1/containers", None, Some("POST"))]
+#[case::head_bare_collection(Method::HEAD, "/containers", None, Some("POST"))]
+#[case::post_item(Method::POST, "/v1/containers/cntr_1", None, Some("GET"))]
+#[case::patch_item(Method::PATCH, "/containers/cntr_1", None, Some("GET"))]
+#[case::head_item(Method::HEAD, "/v1/containers/cntr_1", None, Some("GET"))]
+#[case::head_bare_item(Method::HEAD, "/containers/cntr_1", None, Some("GET"))]
 #[tokio::test]
-async fn route_aliases(#[case] method: Method, #[case] uri: &str, #[case] route: Option<&str>) {
+async fn route_aliases(
+    #[case] method: Method,
+    #[case] uri: &str,
+    #[case] route: Option<&str>,
+    #[case] allow: Option<&str>,
+) {
     let fakes = Fakes::new(FakeProcessing::replying(reply(CONTAINER)));
     let call = Call {
         method,
@@ -53,7 +72,7 @@ async fn route_aliases(#[case] method: Method, #[case] uri: &str, #[case] route:
         header: None,
         body: "{}",
     };
-    let status = fakes.status(call, Some(admin())).await;
+    let (status, allowed) = fakes.status(call, Some(admin())).await;
     match route {
         Some(route_type) => {
             assert_eq!(status, StatusCode::OK, "{uri}");
@@ -61,6 +80,7 @@ async fn route_aliases(#[case] method: Method, #[case] uri: &str, #[case] route:
         }
         None => {
             assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{uri}");
+            assert_eq!(allowed.as_deref(), allow, "{uri}");
             assert!(route_types(&fakes).is_empty());
         }
     }
