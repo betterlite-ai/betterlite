@@ -1,0 +1,28 @@
+name: passthrough-relays-nvidia-no-group-400
+# A path that names no NVIDIA NIM model group answers 400 with the detail.error text before any request leaves the proxy.
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: oracle-nim-ocr
+      litellm_params:
+        model: nvidia_nim/nvidia/nemoretriever-ocr-v1
+        api_base: "{{upstream}}"
+        api_key: oracle-nim-deployment-key
+env: {}
+request:
+  method: POST
+  path: /nvidia_nim/oracle-unknown-group/v1/infer
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    input:
+      - type: image_url
+        url: data:image/png;base64,iVBORw0KGgo=
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

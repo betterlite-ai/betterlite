@@ -5,9 +5,7 @@ use std::time::Duration;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_bedrock::realtime_transport::runtime::SdkRuntime;
 use betterlite_config::api::realtime_connect::RealtimeConnectionSettings;
-use betterlite_config::api::realtime_http_calls::{
-    RealtimeHttpCallSettings, load_settings as load_http_settings,
-};
+use betterlite_config::api::realtime_http_calls::RealtimeHttpCallSettings;
 use betterlite_config::api::realtime_session_state::LoggedEventTypes;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::proxy::ProxyPolicy;
@@ -22,6 +20,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };
+use betterlite_logging::logging_pre_post::hooks::ApiCallLogger;
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
@@ -40,25 +39,29 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_provider::api::realtime_provider_configs::ProviderRealtimeConfigs;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use chrono::Utc;
 use indexmap::IndexMap;
 use pyo3_async_runtimes::tokio::get_runtime;
 use serde::Deserialize;
+use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use crate::completion::setup::runtime_config;
 
 use super::error::SessionError;
-use super::wiring::{self, ChainCredentials, SessionSections};
+use super::wiring::{self, ChainCredentials, LoggerTasks, SessionSections};
+use crate::cost::settings::SettingsWire;
+use crate::python_callbacks::registered::RegisteredCallbacks;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct SessionWire {
     environment: Option<BTreeMap<String, String>>,
     litellm_settings: Option<Json>,
+    cost: SettingsWire,
 }
 
 // what every call of one session shares: the process environment, the loaded settings, the pooled client and the production realtime pieces
@@ -77,6 +80,7 @@ pub(crate) struct RealtimeSession {
     pub(crate) tokens: Arc<VertexTokenSource>,
     pub(crate) lifecycle: Arc<LoggingLifecycle>,
     pub(crate) callbacks: Arc<RwLock<CallbackRegistry>>,
+    pub(crate) input_callbacks: Vec<Arc<dyn ApiCallLogger>>,
     pub(crate) worker: Arc<LoggingWorker<RealtimeLogJob>>,
     pub(crate) logged_event_types: LoggedEventTypes,
     pub(crate) max_message_size_bytes: usize,
@@ -86,6 +90,7 @@ pub(crate) struct RealtimeSession {
     pub(crate) redactor: Arc<Redactor>,
     pub(crate) sink: SilentSink,
     pub(crate) tasks: TaskTracker,
+    pub(crate) loggers: LoggerTasks,
 }
 
 // B247's state for one call, with the correlation the record carries; the package registers no callbacks to hand records to
@@ -94,27 +99,24 @@ pub(crate) struct LoggedCall {
     pub(crate) correlation: CorrelationContext,
 }
 
-// the TLS check, the pooled client, the dialer, the catalog, the AWS chain and the configs one session builds over them
-struct SessionTransport {
+// the TLS check, the pooled client, the dialer, the catalog, the AWS chain, the configs one session builds over them and its integration loggers' tasks
+pub(crate) struct SessionTransport {
     verification: Verification,
-    client: ProxiedClient,
+    pub(crate) client: ProxiedClient,
     dialer: Arc<dyn RealtimeWebSocketDialer>,
     catalog: Arc<ModelCatalog>,
-    chain: Arc<AwsCredentialChain>,
+    pub(crate) chain: Arc<AwsCredentialChain>,
     configs: Arc<ProviderRealtimeConfigs>,
     tokens: Arc<VertexTokenSource>,
     bedrock_runtime: SdkRuntime,
-}
-
-// the redactor, the empty callback registry and the lifecycle one session records through
-struct SessionLogging {
-    redactor: Arc<Redactor>,
-    callbacks: Arc<RwLock<CallbackRegistry>>,
-    lifecycle: Arc<LoggingLifecycle>,
+    pub(crate) loggers: LoggerTasks,
 }
 
 impl RealtimeSession {
-    pub(crate) fn build(settings: &str) -> Result<Self, SessionError> {
+    pub(crate) fn build(
+        settings: &str,
+        registered: Option<&RegisteredCallbacks>,
+    ) -> Result<Self, SessionError> {
         let wire: SessionWire = serde_json::from_str(settings)?;
         let environment = wire.environment.unwrap_or_else(process_environment);
         let document = serde_json::to_string(&BTreeMap::from([(
@@ -122,14 +124,13 @@ impl RealtimeSession {
             wire.litellm_settings
                 .unwrap_or(Json::Object(IndexMap::new())),
         )]))?;
-        let http_settings = load_http_settings(&document, environment.clone())
-            .map_err(SessionError::HttpSettings)?;
         let sections = SessionSections::load(&document, &environment)?;
         let pieces = transport(&environment, &sections)?;
-        let logging = logging_pieces(&sections)?;
+        let callbacks = wiring::callbacks(registered, &sections, &environment, &pieces)?;
+        let logging = wiring::logging_pieces(&sections, wire.cost, callbacks.registry)?;
         Ok(Self {
             environment,
-            http_settings,
+            http_settings: sections.http,
             connection: sections.connection,
             catalog: pieces.catalog,
             known_model_names: BTreeSet::new(),
@@ -142,6 +143,7 @@ impl RealtimeSession {
             tokens: pieces.tokens,
             lifecycle: logging.lifecycle,
             callbacks: logging.callbacks,
+            input_callbacks: callbacks.input,
             worker: worker()?,
             logged_event_types: sections.logged_event_types,
             max_message_size_bytes: sections.max_message_size_bytes,
@@ -151,6 +153,7 @@ impl RealtimeSession {
             redactor: logging.redactor,
             sink: SilentSink,
             tasks: TaskTracker::new(),
+            loggers: pieces.loggers,
         })
     }
 
@@ -258,24 +261,10 @@ fn transport(
         configs,
         tokens,
         bedrock_runtime,
-    })
-}
-
-// the redactor, the empty callback registry and the lifecycle one session records through
-#[cfg_attr(test, mutants::skip)]
-fn logging_pieces(sections: &SessionSections) -> Result<SessionLogging, SessionError> {
-    let redactor =
-        Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(SessionError::Redact)?);
-    let callbacks = Arc::new(RwLock::new(CallbackRegistry::new(16)));
-    let lifecycle = wiring::lifecycle(
-        Arc::clone(&redactor),
-        Arc::clone(&callbacks),
-        sections.base64_limit,
-    )?;
-    Ok(SessionLogging {
-        redactor,
-        callbacks,
-        lifecycle,
+        loggers: LoggerTasks {
+            shutdown: CancellationToken::new(),
+            tracker: TaskTracker::new(),
+        },
     })
 }
 

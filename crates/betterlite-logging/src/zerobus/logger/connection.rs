@@ -1,6 +1,5 @@
-use std::sync::Arc;
-
-use betterlite_config::loader::EnvironmentLookup;
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret, SecretString};
 use thiserror::Error;
 use url::Url;
@@ -17,25 +16,6 @@ pub const TABLE_NAME: &str = "ZEROBUS_TABLE_NAME";
 
 const VARIABLE_PREFIX: &str = "ZEROBUS_";
 
-// B189 owns the general get_secret_str dispatcher; this seam is what the logger consumes until it lands
-pub trait SecretSource: Send + Sync {
-    fn get_secret_str(&self, name: &str) -> Option<SecretString>;
-}
-
-pub struct EnvironmentSecrets {
-    pub environment: Arc<dyn EnvironmentLookup + Send + Sync>,
-}
-
-impl SecretSource for EnvironmentSecrets {
-    fn get_secret_str(&self, name: &str) -> Option<SecretString> {
-        let variable = name.strip_prefix(ENV_REFERENCE_PREFIX).unwrap_or(name);
-        self.environment
-            .lookup(variable)
-            .filter(|text| !text.is_empty())
-            .map(SecretString::from)
-    }
-}
-
 #[derive(Debug, Error)]
 pub enum ConnectionError {
     #[error(
@@ -48,16 +28,20 @@ pub enum ConnectionError {
     WorkspaceId { endpoint: String },
     #[error("ZEROBUS_TABLE_NAME {table_name:?} must be fully qualified as catalog.schema.table")]
     TableName { table_name: String },
+    #[error(transparent)]
+    Secret(#[from] SecretLookupError),
 }
 
-pub fn connection_for(
+// every read goes through the live secrets, so a manager rotation or a UI write reaches the next flush
+pub async fn connection_for(
     params: &ZerobusInitParams,
-    secrets: &dyn SecretSource,
+    secrets: &LiveSecrets,
 ) -> Result<ZerobusConnection, ConnectionError> {
-    let server_endpoint = setting(params.server_endpoint.as_deref(), SERVER_ENDPOINT, secrets)?;
-    let workspace_url = setting(params.workspace_url.as_deref(), WORKSPACE_URL, secrets)?;
+    let server_endpoint =
+        setting(params.server_endpoint.as_deref(), SERVER_ENDPOINT, secrets).await?;
+    let workspace_url = setting(params.workspace_url.as_deref(), WORKSPACE_URL, secrets).await?;
     let workspace_id = workspace_id(server_endpoint.expose_secret())?;
-    let client_id = setting(params.client_id.as_deref(), CLIENT_ID, secrets)?;
+    let client_id = setting(params.client_id.as_deref(), CLIENT_ID, secrets).await?;
     let client_secret = setting(
         params
             .client_secret
@@ -65,8 +49,9 @@ pub fn connection_for(
             .map(ExposeSecret::expose_secret),
         CLIENT_SECRET,
         secrets,
-    )?;
-    let table_name = table_name(params.table_name.as_deref(), secrets)?;
+    )
+    .await?;
+    let table_name = table_name(params.table_name.as_deref(), secrets).await?;
     Ok(ZerobusConnection {
         workspace_url: workspace_url.expose_secret().to_owned(),
         workspace_id,
@@ -77,21 +62,18 @@ pub fn connection_for(
     })
 }
 
-pub(super) fn setting(
+// the ZEROBUS_ name is read only when the configured value is unset, empty, or a reference that resolves to nothing
+pub(super) async fn setting(
     configured: Option<&str>,
     variable: &str,
-    secrets: &dyn SecretSource,
+    secrets: &LiveSecrets,
 ) -> Result<SecretString, ConnectionError> {
-    let from_config = configured
-        .and_then(|value| resolved_secret(value, secrets))
-        .filter(|value| !value.expose_secret().is_empty());
-    if let Some(value) = from_config {
-        return Ok(value);
+    if let Some(value) = configured.filter(|value| !value.is_empty())
+        && let Some(resolved) = resolved_secret(value, secrets).await?
+    {
+        return Ok(resolved);
     }
-    let from_environment = secrets
-        .get_secret_str(variable)
-        .filter(|value| !value.expose_secret().is_empty());
-    if let Some(value) = from_environment {
+    if let Some(value) = secrets.secret_str(variable).await? {
         return Ok(value);
     }
     Err(ConnectionError::Missing {
@@ -100,17 +82,15 @@ pub(super) fn setting(
     })
 }
 
-pub(super) fn resolved_secret(value: &str, secrets: &dyn SecretSource) -> Option<SecretString> {
-    let resolved = secrets
-        .get_secret_str(value)
-        .filter(|resolved| !resolved.expose_secret().is_empty());
-    if resolved.is_some() {
-        return resolved;
-    }
+// only an os.environ/ reference reaches the reader, so a literal secret never becomes a manager read named after it
+pub(super) async fn resolved_secret(
+    value: &str,
+    secrets: &LiveSecrets,
+) -> Result<Option<SecretString>, SecretLookupError> {
     if value.starts_with(ENV_REFERENCE_PREFIX) {
-        return None;
+        return secrets.secret_str(value).await;
     }
-    Some(SecretString::from(value))
+    Ok(Some(SecretString::from(value)))
 }
 
 fn key_for(variable: &str) -> String {
@@ -134,11 +114,12 @@ pub(super) fn workspace_id(server_endpoint: &str) -> Result<String, ConnectionEr
     Ok(label.to_owned())
 }
 
-fn table_name(
+async fn table_name(
     configured: Option<&str>,
-    secrets: &dyn SecretSource,
+    secrets: &LiveSecrets,
 ) -> Result<String, ConnectionError> {
-    let table_name = setting(configured, TABLE_NAME, secrets)?
+    let table_name = setting(configured, TABLE_NAME, secrets)
+        .await?
         .expose_secret()
         .to_owned();
     if table_name.matches('.').count() != 2 {

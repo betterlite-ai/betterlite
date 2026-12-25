@@ -18,6 +18,7 @@ use crate::runner::run_group_with_url;
 use async_trait::async_trait;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode};
+use betterlite_core::api::genai_chat_input::GenAiInputError;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_openai::chat::{ChatMessage, MessageContent, Role as ChatRole};
 use betterlite_oracle_runner::case::UpstreamAnswer;
@@ -31,6 +32,7 @@ use betterlite_server::api::genai_routes::ports::{
 };
 use betterlite_server::api::genai_routes::routes;
 use betterlite_server::api::llm_api_exception::LlmApiAnswer;
+use betterlite_server::utility_routes::UtilityRouteError;
 use futures_util::stream::{self, StreamExt as _};
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
@@ -505,11 +507,7 @@ struct ReplayTranslator {
 }
 
 impl TranslateContents for ReplayTranslator {
-    fn messages(
-        &self,
-        model: &str,
-        contents: &Json,
-    ) -> Result<Vec<ChatMessage>, Box<ProxyException>> {
+    fn messages(&self, model: &str, contents: &Json) -> Result<Vec<ChatMessage>, GenAiInputError> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -541,7 +539,7 @@ impl TokenCounter for ReplayCounter {
         &self,
         request: &TokenCountRequest,
         call_endpoint: bool,
-    ) -> Result<Option<TokenCountResponse>, Box<ProxyException>> {
+    ) -> Result<Option<TokenCountResponse>, UtilityRouteError> {
         let reply = self
             .reply
             .lock()

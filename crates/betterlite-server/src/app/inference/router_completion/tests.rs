@@ -2,6 +2,7 @@
 
 mod compaction;
 mod cooldown_selection;
+mod runtime_settings;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -889,5 +890,25 @@ async fn metadata_keys_reach_the_stream_seed() {
     assert_eq!(
         hidden.get("model_id"),
         Some(&Json::Text(String::from("dep-one")))
+    );
+}
+
+// BASE_CONFIG weighs dep-one alone, so only the request's scoped weights can send a call to dep-two
+#[tokio::test]
+async fn scoped_weights_send_the_call_to_the_weighted_deployment() {
+    let state = base_state();
+    assert!(install_router(&state, false));
+    let target = stand_in(None);
+    let completion = assembled(&state, &target);
+    let mut request = chat_request();
+    request.insert(
+        String::from("_router_weights"),
+        json(r#"{"chat":{"dep-two":1}}"#),
+    );
+    let body = response_body(completion.acompletion(request).await.unwrap());
+    assert_eq!(hidden_model_id(&body), Some("dep-two"));
+    assert_eq!(
+        target.seen_models(),
+        vec![String::from("openai/gpt-4o-mini")]
     );
 }

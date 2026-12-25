@@ -175,7 +175,7 @@ fn application(config: &Config, reached: &Arc<AtomicBool>) -> Router {
         marked.store(true, Ordering::Release);
         String::from_utf8(body.to_vec()).unwrap_or_default()
     };
-    routes::router(
+    routes::tests::router(
         state_for(config),
         Router::new().route(MODEL_ROUTE, post(handler)),
         Router::new(),

@@ -1,0 +1,26 @@
+name: passthrough-relays-openai-route-missing-key
+# A valid proxy key with no OPENAI_API_KEY fails with 500 before any request reaches OpenAI.
+config: |
+  general_settings:
+    master_key: oracle-master
+env:
+  OPENAI_API_BASE: "{{upstream}}"
+request:
+  method: POST
+  path: /openai/v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    model: gpt-4o-mini
+    messages:
+      - role: user
+        content: Say hello.
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: ""
+      why: LiteLLM's unhandled-exception handler answers "Internal server error" for the bare Exception, betterlite keeps the OPENAI_API_KEY message in its error envelope (docs/deviations/B3628.yaml); the 500 status stays compared

@@ -54,7 +54,7 @@ fn config(source: &str) -> Config {
 }
 
 fn application(config: &Config) -> Router {
-    routes::router(state_for(config), Router::new(), Router::new())
+    routes::tests::router(state_for(config), Router::new(), Router::new())
 }
 
 async fn post(application: Router, body: &str, key: Option<&str>) -> (StatusCode, String) {
@@ -670,7 +670,7 @@ async fn answers_not_found_when_the_cost_service_is_unavailable() {
             limit: 1,
         })),
     };
-    let app = routes::router(state, Router::new(), Router::new());
+    let app = routes::tests::router(state, Router::new(), Router::new());
     let (status, body) = post(
         app,
         r#"{"model":"gpt-4o","input_tokens":1,"output_tokens":1}"#,

@@ -6,6 +6,7 @@ mod acompletion_attempt;
 mod acompletion_error;
 mod acompletion_route;
 mod acompletion_stream;
+mod applied_chains;
 mod batch_helpers;
 mod completion_sync;
 mod defaults_handling;
