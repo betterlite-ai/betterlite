@@ -94,6 +94,7 @@ use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_router::handle::RouterHandle;
 use crate::router_views::RouterViews;
 use crate::routing::strategy_registration::LiveStrategies;
+use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::shared_ports::agents::SharedAgents;
 use crate::shared_ports::cache::{ResponseCacheReinit, ResponseCacheSlot};
 use crate::spend::runtime::SpendRuntimeSlot;
@@ -156,6 +157,8 @@ pub struct Shared {
     pub aws_credentials: AwsCredentialChain,
     pub environment: BTreeMap<String, String>,
     pub python_hooks: Arc<PythonHooks>,
+    // the custom_provider_map handlers and the legacy settings start loaded once
+    pub legacy_providers: Arc<LegacyProviders>,
     pub stream_assembler: Arc<dyn StreamAssembler>,
     pub prometheus_registry: Arc<CollectorRegistry>,
     pub in_flight: Arc<InFlightRequests>,

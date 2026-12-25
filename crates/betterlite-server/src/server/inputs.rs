@@ -46,6 +46,7 @@ use crate::credentials::registry::CredentialRegistry;
 use crate::health_readiness::shutdown_state::ShutdownState;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_router::handle::RouterHandle;
+use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::shared_ports::cache::{ResponseCacheReinit, ResponseCacheSlot};
 use crate::spend::runtime::SpendRuntimeSlot;
 use crate::spend::startup::SpendProducerHandle;
@@ -78,6 +79,8 @@ pub struct StartupOutputs {
     pub cache_writes: Arc<CacheWriteTracker>,
     // start's secret lookup and the environment map the overlay writes, which Shared copies once
     pub live_secrets: LiveSecrets,
+    // the custom_provider_map handlers and legacy settings the lifespan loaded once at its config step
+    pub legacy_providers: Arc<LegacyProviders>,
     pub plugins: Arc<PluginRegistry>,
     pub jwt_signer: Arc<JwtSignerSlot>,
     pub proxy_logging: Arc<ProxyLogging>,

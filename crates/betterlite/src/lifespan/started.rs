@@ -35,6 +35,7 @@ use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_router::handle::RouterHandle;
+use betterlite_server::server::chat_setup::legacy_providers::LegacyProviders;
 use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server::spend::{runtime::SpendRuntime, startup::SpendProducerHandle};
 use betterlite_server::state::auth_key_lookup::failure_hook::DbFailureAlerts;
@@ -110,6 +111,8 @@ pub struct Started {
     pub credentials: Arc<CredentialRegistry>,
     pub jwt_signer: Arc<JwtSignerSlot>,
     pub python_hooks: Arc<PythonHooks>,
+    // the custom_provider_map handlers load_config imported, which the server serves custom providers from
+    pub legacy_providers: Arc<LegacyProviders>,
     pub gateway_requests: Arc<GatewayRequestAccumulator>,
     pub proxy_config: Arc<ProxyConfigState>,
     pub config_sync: ConfigSync,
