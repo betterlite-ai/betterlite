@@ -21,6 +21,8 @@ use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
 
+use crate::state::ServerState;
+
 const CLAIM_DELIMITERS: &AsciiSet = &CONTROLS.add(b':').add(b'|').add(b'%');
 
 // typed accessors skip opaque spans and naive reset timestamps that serializing the whole auth rejects
@@ -107,6 +109,17 @@ pub(crate) fn caller_tool_calls(
 pub struct CallerToolCallStore {
     pub store: Arc<ToolCallStore>,
     pub master_key: bool,
+}
+
+impl CallerToolCallStore {
+    // the server's one store, scoped by whether general_settings names a master key
+    #[must_use]
+    pub fn of_server(state: &ServerState) -> Self {
+        Self {
+            store: Arc::clone(&state.shared.tool_calls),
+            master_key: state.config.general_settings.master_key.is_some(),
+        }
+    }
 }
 
 impl CallerToolCalls for CallerToolCallStore {

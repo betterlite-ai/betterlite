@@ -219,6 +219,8 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         cost_settings: derived.settings.cost_settings,
         setting_publisher: derived.settings.setting_publisher,
         audit: derived.audit,
+        // no lifespan step starts a trace receiver yet, so the trace routes answer 501
+        trace_receiver: None,
         pass_through_logging: OnceLock::new(),
         mcp_area: OnceLock::new(),
         router_completion: OnceLock::new(),

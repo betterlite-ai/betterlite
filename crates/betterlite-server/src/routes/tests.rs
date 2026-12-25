@@ -6,6 +6,7 @@ use crate::server::inputs::StartupOutputs;
 use crate::server::shared_state::shared_from_startup;
 use crate::server::shared_state::tests::shared_for;
 use crate::state::ServerState;
+use crate::state::shared::Shared;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
@@ -15,6 +16,7 @@ use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
@@ -52,18 +54,30 @@ pub(crate) fn router(state: Arc<ServerState>, chat: Router, embeddings: Router) 
 // a server whose startup handed over routed stores, as a lifespan with a read replica does; the writer is the database the audit rows and every shared store reach
 #[must_use]
 pub(crate) fn state_over(config: &Config, routed_db: Option<RoutedStores>) -> Arc<ServerState> {
+    let (executor, shared) = executor_and_shared(config, routed_db);
+    Arc::new(ServerState::new(
+        config,
+        Arc::new(executor),
+        Arc::new(shared),
+    ))
+}
+
+// the executor and the in-memory Shared state_over builds over the test's routed stores, so a test can set a Shared field before the state exists
+#[must_use]
+pub(crate) fn executor_and_shared(
+    config: &Config,
+    routed_db: Option<RoutedStores>,
+) -> (ChatExecutor, Shared) {
     let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let shared = Arc::new(
-        shared_for(
-            config,
-            Arc::clone(&executor.bundled_catalog),
-            executor.client.clone(),
-            BTreeMap::new(),
-            routed_db,
-        )
-        .unwrap(),
-    );
-    Arc::new(ServerState::new(config, Arc::new(executor), shared))
+    let values = shared_for(
+        config,
+        Arc::clone(&executor.bundled_catalog),
+        executor.client.clone(),
+        BTreeMap::new(),
+        routed_db,
+    )
+    .unwrap();
+    (executor, values)
 }
 
 #[derive(Parser)]
