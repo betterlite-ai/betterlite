@@ -1,19 +1,35 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use async_trait::async_trait;
 use betterlite_auth::agent_access_groups::ceiling::AgentAccessGroups;
 use betterlite_auth::agent_caller::loaders::AgentCallerLoaders;
-use betterlite_auth::agent_policy::AgentResponse;
+use betterlite_auth::agent_policy::{AgentResponse, ManagedAgentContext, ManagedAgentMode};
 use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _};
+use betterlite_auth::agent_store::AgentIdentityStore;
+use betterlite_auth::agent_store::error::AgentStoreError;
+use betterlite_auth::agent_store::records::{
+    AuthenticationFilter, BindingKey, FindResult, IdentityRecord, IdentityRecords,
+};
+use betterlite_auth::auth_backend_dispatch::claims::VerifiedClaims;
+use betterlite_auth::auth_backend_dispatch::ports::{
+    AgentIdentity as _, AuthError, IdentityEvidence,
+};
+use betterlite_auth::auth_errors::conversion::as_proxy_exception;
 use betterlite_auth::auth_model_grants::access_source::AgentAccessSource as _;
+use betterlite_auth::jwt_claims::TypedValue;
 use betterlite_auth::jwt_claims::handler::AgentLookup as HandlerAgentLookup;
+use betterlite_auth::jwt_claims::settings::JwtAuthSettings;
 use betterlite_auth::jwt_keys::agent::AgentLookup;
 use betterlite_auth::request_quota_view::{RequestQuotaViewExt as _, ServerOnlyFields};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_db::postgres_store::session::PostgresStore;
+use chrono::{DateTime, Utc};
 
 use super::access_source::RegistryAgentAccess;
+use super::identity::StoreAgentIdentity;
 use super::jwt_agents::RegistryJwtAgents;
 use crate::app::agents::services::AgentServices;
 use crate::app::agents::services::tests::{Groups, access_reads, caller_reads};
@@ -174,4 +190,148 @@ fn jwt_agents_answer_an_agent_added_after_build() {
         "agent-1"
     );
     drop(handler_lookup);
+}
+
+const BOUND_CLAIMS: &str = r#"{"iss":"issuer","tid":"tenant","azp":"client"}"#;
+
+fn verified_claims(text: &str) -> VerifiedClaims {
+    let claims: TypedValue = serde_json::from_str(text).unwrap();
+    VerifiedClaims::new(claims, JwtAuthSettings::default(), Vec::new())
+}
+
+fn managed_agent(binding_revision: Option<&str>) -> ManagedAgentContext {
+    ManagedAgentContext {
+        agent_id: String::from("agent-1"),
+        binding_revision: binding_revision.map(str::to_owned),
+        mode: ManagedAgentMode::Autonomous,
+        user_id: None,
+        subject_oid: None,
+    }
+}
+
+// a database whose pool never opens, so every read and write is an outage
+fn unreachable_store() -> AgentIdentityStore {
+    AgentIdentityStore::from_client(&PostgresStore { pool: None }, None)
+}
+
+// the identity table of a binding that still matches; it keeps every revision it was asked to record
+#[derive(Default)]
+struct MatchingBinding(Mutex<Vec<String>>);
+
+#[async_trait]
+impl IdentityRecords for MatchingBinding {
+    async fn find_unique(&self, _key: &BindingKey<'_>) -> FindResult<IdentityRecord> {
+        Ok(None)
+    }
+
+    async fn update_many(
+        &self,
+        filter: &AuthenticationFilter<'_>,
+        _at: DateTime<Utc>,
+    ) -> Result<u64, AgentStoreError> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(filter.revision.to_owned());
+        Ok(1)
+    }
+}
+
+#[tokio::test]
+async fn the_dispatch_slot_installs_one_store_identity() {
+    let state = state_for(&empty_config());
+    let first = state.auth_backend_dispatch.ports().agents.unwrap();
+    let second = state.auth_backend_dispatch.ports().agents.unwrap();
+    assert!(Arc::ptr_eq(&first, &second));
+    // the test state has no database, so the installed lookup binds no agent
+    let resolved = first.resolve(&verified_claims(BOUND_CLAIMS)).await.unwrap();
+    assert!(resolved.is_none());
+}
+
+#[tokio::test]
+async fn identity_without_a_database_is_unbound() {
+    let identity = StoreAgentIdentity { store: None };
+    let resolved = identity
+        .resolve(&verified_claims(BOUND_CLAIMS))
+        .await
+        .unwrap();
+    assert!(resolved.is_none());
+}
+
+#[tokio::test]
+async fn identity_without_a_database_records_policy_unavailable() {
+    let identity = StoreAgentIdentity { store: None };
+    let error = identity
+        .record(&managed_agent(Some("revision")))
+        .await
+        .unwrap_err();
+    let AuthError::Identity(failure) = error else {
+        panic!("a missing store is an identity failure");
+    };
+    assert_eq!(failure.status, 503);
+    assert_eq!(failure.message, "Agent policy could not be loaded");
+}
+
+#[tokio::test]
+async fn identity_lookup_outage_is_policy_unavailable() {
+    let identity = StoreAgentIdentity {
+        store: Some(unreachable_store()),
+    };
+    let error = identity
+        .resolve(&verified_claims(BOUND_CLAIMS))
+        .await
+        .unwrap_err();
+    let AuthError::Identity(failure) = error else {
+        panic!("a failed lookup is an identity failure");
+    };
+    assert_eq!(failure.status, 503);
+    assert_eq!(failure.message, "Agent identity could not be loaded");
+}
+
+#[tokio::test]
+async fn identity_binding_denial_is_403_with_its_message() {
+    let identity = StoreAgentIdentity {
+        store: Some(unreachable_store()),
+    };
+    let error = identity.record(&managed_agent(None)).await.unwrap_err();
+    let AuthError::Identity(failure) = error else {
+        panic!("a denied record is an identity failure");
+    };
+    assert_eq!(failure.status, 403);
+    assert_eq!(
+        failure.message,
+        "Agent authentication requires a binding revision"
+    );
+}
+
+#[tokio::test]
+async fn identity_records_the_revision_through_the_store() {
+    let binding = Arc::new(MatchingBinding::default());
+    let identity = StoreAgentIdentity {
+        store: Some(AgentIdentityStore {
+            identities: Arc::<MatchingBinding>::clone(&binding),
+            ..unreachable_store()
+        }),
+    };
+    let evidence = identity
+        .record(&managed_agent(Some("revision-2")))
+        .await
+        .unwrap();
+    assert_eq!(evidence, IdentityEvidence);
+    let recorded = binding
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert_eq!(recorded, vec![String::from("revision-2")]);
+}
+
+#[tokio::test]
+async fn identity_untyped_claims_are_internal_errors() {
+    let identity = StoreAgentIdentity { store: None };
+    let error = identity.resolve(&verified_claims("[1]")).await.unwrap_err();
+    let AuthError::Failure(failure) = error else {
+        panic!("untyped claims are an internal failure");
+    };
+    assert_eq!(as_proxy_exception(&failure).exception().code, "500");
 }
