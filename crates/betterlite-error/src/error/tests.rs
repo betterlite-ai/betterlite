@@ -12,6 +12,7 @@ use super::details::{
     RateLimitDetails, ResponseDetails, ResponseStatus, SchemaValidationDetails, TimeoutDetails,
     TimeoutStatus,
 };
+use super::message::set_class_message;
 use super::{ErrorClass, ErrorContext, TaxonomyError, class_message};
 use crate::envelope::WireField;
 use crate::rate_limit::{RateLimitCategory, RateLimitDimension};
@@ -782,7 +783,7 @@ fn taxonomy_client_message_never_includes_the_cause_text() {
 })))]
 fn set_message_is_the_message_the_class_answers(#[case] mut class: ErrorClass) {
     let status = class.metadata().status_code;
-    class.set_message("the raw text".to_owned());
+    set_class_message(&mut class, "the raw text".to_owned());
     assert_eq!(class_message(&class), "the raw text");
     assert_eq!(class.metadata().status_code, status);
 }

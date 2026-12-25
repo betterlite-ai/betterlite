@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use async_trait::async_trait;
+use betterlite_error::error::message::set_class_message;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
@@ -69,7 +70,7 @@ impl GenericCallExecutor for RerankExecutor {
         let response = self.direct.arerank(args).await.map_err(|exception| {
             // LiteLLM's router re-raises the SDK's exception object, so its message rides on the class
             let mut class = exception.class;
-            class.set_message(exception.message);
+            set_class_message(&mut class, exception.message);
             GenericError::from(class)
         })?;
         let mut body = answer_body(&response)?;
