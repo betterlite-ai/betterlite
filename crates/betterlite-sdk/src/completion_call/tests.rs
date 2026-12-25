@@ -3,7 +3,9 @@
 mod async_calls;
 mod bridge_facts_answers;
 mod coverage;
+mod dispatch_key;
 mod fallback_attempts;
+mod hidden_headers;
 mod probe_requests;
 mod retry_policy;
 mod support;

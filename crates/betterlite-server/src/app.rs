@@ -17,12 +17,13 @@ use std::sync::Arc;
 
 use axum::Router;
 
+use crate::app::inference::router_calls::RouterCalls;
 use crate::server::ServerError;
 use crate::state::ServerState;
 
-pub fn mount(application: Router, state: &Arc<ServerState>) -> Router {
+pub fn mount(application: Router, state: &Arc<ServerState>, calls: &RouterCalls) -> Router {
     let mut router = mcp::mount(application, state);
-    router = inference::mount(router, state);
+    router = inference::mount(router, state, calls);
     router = pass_through::mount(router, state);
     router = agents::mount(router, state);
     router = cache_secrets::mount(router, state);
