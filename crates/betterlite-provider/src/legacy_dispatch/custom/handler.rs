@@ -1,6 +1,8 @@
 use std::time::Duration;
 
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::params::ParameterError;
+use betterlite_models::params::classification::EMBEDDING_STANDARD_NAMES;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::Headers;
@@ -35,6 +37,10 @@ impl HandlerArguments {
         for owned in ["headers", "metadata"] {
             params.shift_remove(owned);
         }
+        // OpenAILikeChatConfig maps a true stream into optional_params (utils.py L5012-L5018), which chat_request_fields leaves out
+        if request.stream {
+            params.insert(String::from("stream"), JsonValue::Bool(true));
+        }
         let supplied = request
             .supplied_headers()
             .map_err(supplied_error)?
@@ -53,9 +59,33 @@ impl HandlerArguments {
     ) -> Result<Self, OperationError> {
         let mut params = body::request_fields(request, "embedding")?;
         let input = params.shift_remove("input").unwrap_or(JsonValue::Null);
-        // embedding() reads model and metadata itself
-        for owned in ["model", "metadata"] {
-            params.shift_remove(owned);
+        let (policy, _) = body::parameter_policy(&params, deployment)?;
+        // embedding() reads model and metadata itself, and get_optional_params_embeddings pops the drop controls
+        let owned = [
+            "model",
+            "metadata",
+            "drop_params",
+            "additional_drop_params",
+            "allowed_openai_params",
+        ];
+        for name in owned {
+            params.shift_remove(name);
+        }
+        // a provider outside openai, azure and the openai-compatible list takes none of the OpenAI embedding params (utils.py L4066-L4079)
+        let mut unsupported = Vec::new();
+        for &name in EMBEDDING_STANDARD_NAMES {
+            let dropped = policy.additional_drop_params.iter().any(|key| key == name);
+            if params.shift_remove(name).is_some() && !dropped {
+                unsupported.push(name.to_owned());
+            }
+        }
+        if !unsupported.is_empty() && !policy.drop_params {
+            return Err(OperationError::Parameters {
+                source: ParameterError::Unsupported {
+                    model: deployment.model.clone(),
+                    names: unsupported,
+                },
+            });
         }
         Ok(Self::configured(deployment, input, params, Headers::new()))
     }

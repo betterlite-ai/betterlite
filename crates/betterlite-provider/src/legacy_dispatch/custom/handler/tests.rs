@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::params::ParameterError;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::Headers;
@@ -13,6 +14,7 @@ use url::Url;
 
 use super::HandlerArguments;
 use crate::legacy_dispatch::settings::{LegacyInputs, LegacySettings};
+use crate::operation::OperationError;
 use crate::prepared::deployment::Deployment;
 
 fn deployment(legacy: Option<LegacyInputs>) -> Deployment {
@@ -105,20 +107,42 @@ fn seam_handler_chat_keeps_messages_apart_from_optional_params() {
     assert_eq!(arguments.content, expected);
     assert_eq!(
         arguments.optional_params.keys().collect::<Vec<_>>(),
-        ["temperature"]
+        ["temperature", "stream"]
+    );
+    assert_eq!(
+        arguments.optional_params.get("stream"),
+        Some(&JsonValue::Bool(true))
     );
 }
 
-#[test]
-fn seam_handler_embedding_hands_over_input_and_its_params() {
-    let body = br#"{"model":"alias","input":["a","b"],"dimensions":8}"#;
+#[rstest]
+#[case::extra_fields_pass(br#"{"model":"alias","input":["a","b"],"task_type":"query"}"#.as_slice(), &["task_type"])]
+#[case::drop_params_drops_the_openai_params(br#"{"model":"alias","input":["a","b"],"dimensions":8,"user":"u","drop_params":true}"#.as_slice(), &[])]
+#[case::additional_drop_params_names_them(br#"{"model":"alias","input":["a","b"],"dimensions":8,"additional_drop_params":["dimensions"]}"#.as_slice(), &[])]
+fn seam_handler_embedding_hands_over_input_and_its_params(
+    #[case] body: &[u8],
+    #[case] expected_params: &[&str],
+) {
     let request = EmbeddingRequest::parse(body).unwrap();
     let arguments = HandlerArguments::embedding(&request, &deployment(None)).unwrap();
     let expected: JsonValue = serde_json::from_str(r#"["a","b"]"#).unwrap();
     assert_eq!(arguments.content, expected);
     assert_eq!(
         arguments.optional_params.keys().collect::<Vec<_>>(),
-        ["dimensions"]
+        expected_params
     );
     assert!(arguments.headers.is_empty());
+}
+
+#[test]
+fn seam_handler_embedding_refuses_the_openai_params() {
+    let body = br#"{"model":"alias","input":"a","dimensions":8,"user":"u"}"#;
+    let request = EmbeddingRequest::parse(body).unwrap();
+    let refused = HandlerArguments::embedding(&request, &deployment(None));
+    assert!(matches!(
+        refused,
+        Err(OperationError::Parameters {
+            source: ParameterError::Unsupported { names, .. },
+        }) if names == ["dimensions", "user"]
+    ));
 }

@@ -181,11 +181,17 @@ async fn called(
 
 // exception_type keeps the status_code a raised exception carries, as CustomLLMError's does, and any other failure is a 500
 fn failure(host: &PythonHost, error: HookError) -> OperationError {
-    let raised = match error {
+    let (status, message) = match error {
         HookError::Call(
             PythonCallError::TimedOut { .. } | PythonCallError::Work(WorkError::TimedOut { .. }),
         ) => return OperationError::Timeout,
-        HookError::Python(raised) | HookError::Call(PythonCallError::Python(raised)) => raised,
+        HookError::Python(raised) | HookError::Call(PythonCallError::Python(raised)) => {
+            let carried = host.attach(|py| {
+                let code = raised.raised.bind(py).getattr("status_code").ok()?;
+                code.extract::<u16>().ok()
+            });
+            (carried.unwrap_or(500), raised.message)
+        }
         other @ (HookError::NoSuchMethod { .. }
         | HookError::NotClass { .. }
         | HookError::ArgumentsNotObject { .. }
@@ -197,16 +203,8 @@ fn failure(host: &PythonHost, error: HookError) -> OperationError {
                 | WorkError::Panicked(_)
                 | WorkError::Cancelled,
             ),
-        )) => return raised_status(500, other.to_string()),
+        )) => (500, other.to_string()),
     };
-    let status = host.attach(|py| {
-        let code = raised.raised.bind(py).getattr("status_code").ok()?;
-        code.extract::<u16>().ok()
-    });
-    raised_status(status.unwrap_or(500), raised.message)
-}
-
-fn raised_status(status: u16, message: String) -> OperationError {
     OperationError::Provider {
         response: Box::new(UpstreamResponse {
             status,
