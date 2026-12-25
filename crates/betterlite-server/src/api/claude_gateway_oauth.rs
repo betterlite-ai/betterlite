@@ -1,4 +1,3 @@
-mod browser;
 mod exchange;
 mod tests;
 
@@ -98,6 +97,8 @@ enum GatewayError {
     Session(#[from] serde_json::Error),
     #[error("Could not mint CLI token")]
     Mint(#[from] SessionTokenError),
+    #[error("Could not read CLI login")]
+    Load(LoginError),
     #[error("Could not claim CLI session")]
     Claim(#[from] LoginError),
     #[error("Could not remove CLI session")]
@@ -116,6 +117,7 @@ impl IntoResponse for GatewayError {
             | Self::Read(_)
             | Self::Session(_)
             | Self::Mint(_)
+            | Self::Load(_)
             | Self::Claim(_)
             | Self::Delete(_) => internal_error(),
         }
@@ -201,12 +203,12 @@ async fn token(
     }
     let form = read_form(request, FORM_CONTENT_TYPES).await?;
     let grant = ClaudeGatewayOauthInput::from(form).grant()?;
+    let access = gateway.exchange(grant).await?;
     let expires_in = gateway
         .codec
         .cli_expiration_hours
         .checked_mul(3600)
         .ok_or(SessionTokenError::ExpiryRange)?;
-    let access = gateway.exchange(grant).await?;
     Ok(Json(AccessToken {
         access_token: access.expose_secret(),
         expires_in,

@@ -1,11 +1,5 @@
 task: B989
 deviations:
-  - what: Without Redis the CLI poll service removes a completed login after minting, before the gateway increments its claim counter. A failed claim still withholds the token but cannot restore the login.
-    why: The in-memory login store is private to the SSO services. Only the public CLI poll can read the verified identity. Redis-backed exchanges claim before deletion.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/gateway_endpoints.py#L318-L322
-  - what: Without Redis the CLI poll service handles malformed sessions itself, so the gateway cannot consistently return invalid_grant or emit its own warning for those sessions.
-    why: The poll response omits the cached user record. Direct access to the shared login store would let both backends use the gateway validator.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/gateway_endpoints.py#L236-L251
   - what: Token requests exceeding the shared form decoder's one MiB body limit receive HTTP 400.
     why: Both form encodings need a bounded read before parsing.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/gateway_endpoints.py#L332

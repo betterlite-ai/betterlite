@@ -6,6 +6,8 @@ use betterlite_core::api::claude_gateway_oauth::{ClaudeGatewayOauthResult, Rejec
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_models::decisions::Extra;
 use betterlite_server_management::cli_login_flow::TTL;
+use betterlite_server_management::cli_login_flow::cache::Store as _;
+use betterlite_server_management::cli_login_flow::error::LoginError;
 use betterlite_server_management::cli_team_grants::records::CliSsoTeamDetail;
 // ast-grep-ignore: no-long-names - B10114 exposes the cached selector under its LiteLLM name
 use betterlite_server_management::cli_team_grants::selection::selected_cached_cli_sso_team_detail as cached_grant;
@@ -46,40 +48,23 @@ fn validate(data: Option<Extra>) -> Result<(LiteLLMUserTable, CliSsoTeamDetail),
     Ok((user, grant))
 }
 
+fn load_error(error: LoginError) -> GatewayError {
+    if matches!(
+        error,
+        LoginError::Legacy | LoginError::InvalidId | LoginError::Expired
+    ) {
+        return GatewayError::Rejected(Rejection::Expired);
+    }
+    GatewayError::Load(error)
+}
+
 impl Gateway {
     pub(super) async fn exchange(
         &self,
         grant: ClaudeGatewayOauthResult,
     ) -> Result<SecretString, GatewayError> {
         let id = &grant.login_id;
-        let key = format!("cli_sso_session:flow:{id}");
-        let access = match &self.stores.redis {
-            Some(_) => self.mint(&grant).await?,
-            None => self.poll_browser(&grant).await?,
-        };
-        // Claim only after a successful mint. An unsuccessful poll never spends the login.
-        let store = self
-            .stores
-            .redis
-            .as_deref()
-            .or(self.stores.local.as_deref())
-            .ok_or(GatewayError::Unavailable)?;
-        if store.increment(&format!("{key}:claimed"), TTL).await? != 1 {
-            return Err(GatewayError::Rejected(Rejection::Expired));
-        }
-        if let Some(redis) = &self.stores.redis {
-            redis.delete(&key).await?;
-        }
-        Ok(access)
-    }
-
-    async fn mint(&self, grant: &ClaudeGatewayOauthResult) -> Result<SecretString, GatewayError> {
-        let id = &grant.login_id;
-        let flow = self
-            .stores
-            .load(id)
-            .await
-            .map_err(|_error| Rejection::Expired)?;
+        let flow = self.stores.load(id).await.map_err(load_error)?;
         if !flow.verify_poll_secret(Some(&grant.poll_secret)) {
             return Err(GatewayError::Rejected(Rejection::Expired));
         }
@@ -87,6 +72,16 @@ impl Gateway {
             return Err(GatewayError::Rejected(Rejection::Pending));
         }
         let (user, team) = validate(flow.session_data)?;
+        let access = self.mint(&user, team)?;
+        self.claim_and_delete(id).await?;
+        Ok(access)
+    }
+
+    fn mint(
+        &self,
+        user: &LiteLLMUserTable,
+        team: CliSsoTeamDetail,
+    ) -> Result<SecretString, GatewayError> {
         let session = CliSession {
             team_id: team.team_id,
             team_alias: team.team_alias,
@@ -96,6 +91,26 @@ impl Gateway {
         };
         Ok(self
             .codec
-            .cli_session_token(&user, &session, (self.clock)())?)
+            .cli_session_token(user, &session, (self.clock)())?)
+    }
+
+    async fn claim_and_delete(&self, id: &str) -> Result<(), GatewayError> {
+        let key = format!("cli_sso_session:flow:{id}");
+        let store = self
+            .stores
+            .redis
+            .as_deref()
+            .or(self.stores.local.as_deref())
+            .ok_or(GatewayError::Unavailable)?;
+        if store.increment(&format!("{key}:claimed"), TTL).await? != 1_u32 {
+            return Err(GatewayError::Rejected(Rejection::Expired));
+        }
+        if let Some(local) = &self.stores.local {
+            local.delete(&key).await?;
+        }
+        if let Some(redis) = &self.stores.redis {
+            redis.delete(&key).await?;
+        }
+        Ok(())
     }
 }

@@ -3,7 +3,6 @@
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
-use axum::routing::get;
 use betterlite_auth::session_token_codec::TypedValue;
 use betterlite_auth::session_token_codec::decode_session_token;
 use betterlite_config::loader::ConfigLoader;
@@ -11,7 +10,8 @@ use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::key_digest::hashing::hash_token;
 use betterlite_server_base::custom_url::CustomUrls;
-use betterlite_server_management::cli_login_flow::cache::{Local, Stores};
+use betterlite_server_management::cli_login_flow::cache::{Local, Store as _, Stores};
+use betterlite_server_management::cli_login_flow::error::LoginError;
 use betterlite_server_management::cli_login_flow::{self, Login, decode_cli_flow};
 use betterlite_server_management::sso_login_entry::state::SharedEntropy;
 use chrono::DateTime;
@@ -167,8 +167,46 @@ async fn unauthenticated_route_contract(#[case] body: &str, #[case] expected: &s
     );
 }
 
+#[rstest]
+#[case::defaults("{}", &[], Ok((false, false, 24)))]
+#[case::gateway_enabled("{enable_claude_code_gateway: true}", &[], Ok((true, false, 24)))]
+#[case::forwarded_for("{use_x_forwarded_for: true}", &[], Ok((false, true, 24)))]
+#[case::explicit_off("{enable_claude_code_gateway: false, use_x_forwarded_for: false}", &[], Ok((false, false, 24)))]
+#[case::nulls("{enable_claude_code_gateway: null, use_x_forwarded_for: null}", &[], Ok((false, false, 24)))]
+#[case::invalid_gateway("{enable_claude_code_gateway: bad}", &[], Err("invalid_scalar"))]
+#[case::invalid_forwarded("{use_x_forwarded_for: bad}", &[], Err("yaml"))]
+#[case::unknown_key("{enable_claude_code_gateway: true, use_x_forwarded_for: true, gateway_typo: true}", &[], Err("unsupported_key"))]
+#[case::hours("{}", &[("CLI_JWT_EXPIRATION_HOURS", "0")], Ok((false, false, 0)))]
+#[case::legacy_hours("{}", &[("LITELLM_CLI_JWT_EXPIRATION_HOURS", "5")], Ok((false, false, 5)))]
+#[case::primary_wins("{}", &[("CLI_JWT_EXPIRATION_HOURS", "3"), ("LITELLM_CLI_JWT_EXPIRATION_HOURS", "5")], Ok((false, false, 3)))]
+#[case::fallback("{}", &[("CLI_JWT_EXPIRATION_HOURS", ""), ("LITELLM_CLI_JWT_EXPIRATION_HOURS", "2")], Ok((false, false, 2)))]
+#[case::both_empty("{}", &[("CLI_JWT_EXPIRATION_HOURS", ""), ("LITELLM_CLI_JWT_EXPIRATION_HOURS", "")], Ok((false, false, 24)))]
+#[case::invalid_primary("{}", &[("CLI_JWT_EXPIRATION_HOURS", "bad"), ("LITELLM_CLI_JWT_EXPIRATION_HOURS", "2")], Err("environment"))]
+#[case::invalid_legacy("{}", &[("LITELLM_CLI_JWT_EXPIRATION_HOURS", "bad")], Err("environment"))]
+fn loads_settings(
+    #[case] general: &str,
+    #[case] environment: &[(&str, &str)],
+    #[case] expected: Result<(bool, bool, i64), &str>,
+) {
+    let lookup: BTreeMap<_, _> = environment
+        .iter()
+        .map(|&(key, value)| (key.to_owned(), value.to_owned()))
+        .collect();
+    let result = ConfigLoader { lookup }.load(&format!("general_settings: {general}"));
+    let actual = result
+        .map(|config| {
+            (
+                config.sections.claude_gateway_policy.enabled,
+                config.sections.cli_login_flow.use_x_forwarded_for,
+                config.sections.session_token_codec.cli_expiration_hours,
+            )
+        })
+        .map_err(|error| error.category());
+    assert_eq!(actual, expected);
+}
+
 #[tokio::test]
-async fn loads_settings() {
+async fn custom_proxy_base_url() {
     let lookup = BTreeMap::from([(
         "PROXY_BASE_URL".to_owned(),
         "https://front.example/root/".to_owned(),
@@ -214,11 +252,24 @@ struct Harness {
     state: Arc<Gateway>,
 }
 
-async fn fixture(session: &str, flags: (bool, bool)) -> Harness {
+#[derive(Clone, Copy)]
+enum Backend {
+    Local,
+    Redis,
+}
+
+async fn fixture(backend: Backend, session: &str, flags: (bool, bool)) -> Harness {
     let loaded = config("enable_claude_code_gateway: true");
-    let stores = Stores {
-        local: None,
-        redis: Some(Local::from_clock(Arc::new(|| DateTime::UNIX_EPOCH)).unwrap()),
+    let memory = Local::from_clock(Arc::new(|| DateTime::UNIX_EPOCH)).unwrap();
+    let stores = match backend {
+        Backend::Local => Stores {
+            local: Some(memory),
+            redis: None,
+        },
+        Backend::Redis => Stores {
+            local: None,
+            redis: Some(memory),
+        },
     };
     let mut record = decode_cli_flow(br#"{"poll_secret_hash":""}"#).unwrap();
     record.poll_secret_hash = hash_token("poll");
@@ -255,7 +306,7 @@ async fn exchange(app: &Router, secret: &str, status: u16) -> String {
 #[case::neither((false,false))]
 #[tokio::test]
 async fn authorization_pending(#[case] flags: (bool, bool)) {
-    let harness = fixture(SESSION, flags).await;
+    let harness = fixture(Backend::Redis, SESSION, flags).await;
     assert_eq!(
         exchange(&harness.app, "poll", 400).await,
         r#"{"error":"authorization_pending"}"#
@@ -265,7 +316,7 @@ async fn authorization_pending(#[case] flags: (bool, bool)) {
 
 #[tokio::test]
 async fn wrong_poll_secret() {
-    let harness = fixture(SESSION, (true, true)).await;
+    let harness = fixture(Backend::Redis, SESSION, (true, true)).await;
     assert_eq!(exchange(&harness.app, "poll.bad", 400).await, EXPIRED);
     harness.stores.load(ID).await.unwrap();
     exchange(&harness.app, "poll", 200).await;
@@ -287,7 +338,7 @@ struct Access {
 )]
 #[tokio::test]
 async fn device_code_single_use(#[case] session: &str, #[case] team: bool) {
-    let harness = fixture(session, (true, true)).await;
+    let harness = fixture(Backend::Redis, session, (true, true)).await;
     let replay = harness.stores.load(ID).await.unwrap();
     let body = exchange(&harness.app, "poll", 200).await;
     let access: Access = serde_json::from_str(&body).unwrap();
@@ -299,7 +350,10 @@ async fn device_code_single_use(#[case] session: &str, #[case] team: bool) {
     )
     .unwrap();
     assert_authority(&claims, team);
-    assert!(harness.stores.load(ID).await.is_err());
+    assert!(matches!(
+        harness.stores.load(ID).await,
+        Err(LoginError::Expired)
+    ));
     assert_eq!(exchange(&harness.app, "poll", 400).await, EXPIRED);
     harness.stores.save(ID, &replay).await.unwrap();
     assert_eq!(exchange(&harness.app, "poll", 400).await, EXPIRED);
@@ -347,7 +401,7 @@ fn assert_authority(claims: &TypedValue, team: bool) {
 #[case::unknown_grants(r#"{"user_id":"alice","user_role":"team","teams":["blue"],"team_details":[{"team_id":"blue"}]}"#)]
 #[tokio::test]
 async fn invalid_login(#[case] session: &str) {
-    let harness = fixture(session, (true, true)).await;
+    let harness = fixture(Backend::Redis, session, (true, true)).await;
     let body = exchange(&harness.app, "poll", 400).await;
     assert!(body.starts_with(r#"{"error":"invalid_grant","error_description":"#));
     assert_eq!(
@@ -381,7 +435,7 @@ async fn throttles_starts(#[case] trust: bool, #[case] different_ip: StatusCode)
 
 #[tokio::test]
 async fn stores_only_digests() {
-    let harness = fixture(SESSION, (true, true)).await;
+    let harness = fixture(Backend::Redis, SESSION, (true, true)).await;
     let device: Device = serde_json::from_str(&send(&harness.app, DEVICE, "", 200).await).unwrap();
     let (id, secret) = device.device_code.expose_secret().split_once('.').unwrap();
     let flow = harness.stores.load(id).await.unwrap();
@@ -395,7 +449,7 @@ async fn stores_only_digests() {
 
 #[tokio::test]
 async fn mint_error_preserves_code() {
-    let harness = fixture(SESSION, (true, true)).await;
+    let harness = fixture(Backend::Local, SESSION, (true, true)).await;
     let no_key = ConfigLoader {
         lookup: BTreeMap::new(),
     }
@@ -412,22 +466,42 @@ async fn mint_error_preserves_code() {
 }
 
 #[tokio::test]
-async fn local_team_choice_and_replay() {
-    let public = Router::new().route("/sso/cli/poll/{key_id}", get(team_poll));
-    let stores = Stores {
-        local: Some(Local::from_clock(Arc::new(|| DateTime::UNIX_EPOCH)).unwrap()),
-        redis: None,
-    };
-    let loaded = config("enable_claude_code_gateway: true");
-    let app = mount(Arc::new(Gateway::new(
-        &loaded,
-        Some(public),
-        stores,
-        Arc::new(|| DateTime::UNIX_EPOCH),
-    )));
-    let issued: Access = serde_json::from_str(&exchange(&app, "poll", 200).await).unwrap();
-    assert_eq!(issued.access_token.expose_secret(), "issued");
-    assert_eq!(exchange(&app, "poll", 400).await, EXPIRED);
+async fn local_exchange_uses_first_team() {
+    let harness = fixture(Backend::Local, SESSION, (true, true)).await;
+    let body = exchange(&harness.app, "poll", 200).await;
+    let access: Access = serde_json::from_str(&body).unwrap();
+    let claims = decode_session_token(
+        &harness.state.codec.cipher,
+        access.access_token.expose_secret().as_bytes(),
+    )
+    .unwrap();
+    assert_authority(&claims, true);
+    assert!(matches!(
+        harness.stores.load(ID).await,
+        Err(LoginError::Expired)
+    ));
+    assert_eq!(exchange(&harness.app, "poll", 400).await, EXPIRED);
+}
+
+#[tokio::test]
+async fn local_claim_failure_keeps_flow() {
+    let harness = fixture(Backend::Local, SESSION, (true, true)).await;
+    let store = harness.stores.local.as_deref().unwrap();
+    let key = format!("cli_sso_session:flow:{ID}:claimed");
+    assert_eq!(store.increment(&key, 600).await.unwrap(), 1_u32);
+    assert_eq!(exchange(&harness.app, "poll", 400).await, EXPIRED);
+    harness.stores.load(ID).await.unwrap();
+}
+
+#[tokio::test]
+async fn local_malformed_session_reports_invalid_grant() {
+    let session = r#"{"user_id":"alice","user_role":"unknown"}"#;
+    let harness = fixture(Backend::Local, session, (true, true)).await;
+    assert_eq!(
+        exchange(&harness.app, "poll", 400).await,
+        r#"{"error":"invalid_grant","error_description":"The login session is malformed; sign in again"}"#
+    );
+    harness.stores.load(ID).await.unwrap();
 }
 
 #[tokio::test]
@@ -441,19 +515,6 @@ async fn rejects_large_form() {
     )
     .await;
     assert_eq!(body, r#"{"detail":"There was an error parsing the body"}"#);
-}
-
-async fn team_poll(request: Request<Body>) -> &'static str {
-    assert_eq!(request.headers()["x-litellm-cli-poll-secret"], "poll");
-    match request.uri().query() {
-        None => {
-            r#"{"status":"ready","requires_team_selection":true,"teams":["team one","two"],"team_details":[{"team_id":"team one","team_models":["alpha"]}]}"#
-        }
-        Some("team_id=team+one") => {
-            r#"{"status":"ready","teams":["team one","two"],"key":"issued"}"#
-        }
-        Some(other) => panic!("unexpected team selection {other}"),
-    }
 }
 
 #[tokio::test]
