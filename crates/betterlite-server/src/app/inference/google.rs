@@ -10,7 +10,6 @@ use crate::api::agents::collection_routes;
 use crate::api::agents::collection_routes::AgentCollectionState;
 use crate::api::genai_routes;
 use crate::api::genai_routes::ports::GenaiRoutesState;
-use crate::app::inference::google_agents::GoogleAgents;
 use crate::app::inference::google_count_tokens::{ContentTranslator, ProxyTokenCounter};
 use crate::app::inference::google_generation::GoogleGeneration;
 use crate::app::inference::pre_call::pre_call_step;
@@ -35,7 +34,7 @@ pub fn mount(router: Router, state: &Arc<ServerState>, calls: &RouterCalls) -> R
     });
     let agents = collection_routes::routes::<UserAPIKeyAuth>(AgentCollectionState {
         pre_call,
-        processing: Arc::<GoogleAgents>::clone(&calls.agents),
+        processing: Arc::clone(&calls.agents),
         request_body: state.config.sections.request_body,
         limits: ApiLimits::default(),
         version: env!("CARGO_PKG_VERSION").to_owned(),

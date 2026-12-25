@@ -10,6 +10,7 @@ mod tests;
 
 use std::sync::Arc;
 
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_generic::RouterGeneric;
@@ -20,6 +21,7 @@ use self::decisions::{ServerDecisions, server_decisions};
 use self::error::RouterCallsError;
 use self::executors::passthrough;
 use self::ports::call_ports;
+use crate::api::agents::collection_routes::processing::AgentRequestProcessing;
 use crate::app::inference::google_agents::GoogleAgents;
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::app::inference::google_sdk_call::executors::genai_executors;
@@ -34,7 +36,7 @@ type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
 pub struct RouterCalls {
     pub completion: Arc<RouterCompletion>,
     // the managed agent routes' processing over this generic call; its TLS settings fail at startup like the other calls
-    pub agents: Arc<GoogleAgents>,
+    pub agents: Arc<dyn AgentRequestProcessing<UserAPIKeyAuth>>,
     // the call without a router; the adecisions and asystemone executors hold this same instance
     pub decisions: Arc<ServerDecisions>,
     // the generate content session its executors hold, which the Google routes reuse
