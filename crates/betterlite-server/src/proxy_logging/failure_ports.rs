@@ -1,5 +1,6 @@
 pub mod deployments;
 pub mod details;
+pub mod dispatch;
 pub mod factory;
 pub mod facts;
 pub mod json;
@@ -8,7 +9,7 @@ pub mod route_call_types;
 pub mod runtime;
 pub mod token_counter;
 
-mod tests;
+pub(crate) mod tests;
 
 use std::sync::Arc;
 
