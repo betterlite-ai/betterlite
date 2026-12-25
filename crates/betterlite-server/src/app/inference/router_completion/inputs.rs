@@ -60,13 +60,10 @@ impl Inputs {
         let router_handle = Arc::clone(&state.shared.router);
         let router_source: Arc<dyn RouterSource> = router_handle;
         let client = Arc::new(state.shared.client.clone());
+        let snapshot = state.shared.model_cost.load();
         let counter = Arc::new(
-            runtime_counter(
-                &state.config,
-                &client,
-                &state.shared.model_cost.load().catalog,
-            )
-            .map_err(|source| RouterPortError::Counter(Box::new(source)))?,
+            runtime_counter(&state.config, &client, &snapshot.catalog)
+                .map_err(|source| RouterPortError::Counter(Box::new(source)))?,
         );
         let services = started_services(state)?;
         let scheduler = services.scheduler();
