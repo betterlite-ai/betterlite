@@ -444,8 +444,8 @@ fn weighted_request(model: &str, stored: Option<Json>) -> RequestMap {
 
 fn scoped_for(model: &str, stored: Option<Json>) -> Option<Group> {
     let request = weighted_request(model, stored);
-    let messages = request.get("messages").cloned().unwrap();
-    let selection = Selection(model, &messages, None, &request, None, None);
+    let messages = request.get("messages")?;
+    let selection = Selection(model, messages, None, &request, None, None);
     scoped_weights(&aliased_router(), &selection)
 }
 
@@ -481,7 +481,7 @@ async fn picked_ids(routing: &RoutingAdapter, request: &RequestMap) -> BTreeSet<
     let messages = request.get("messages").cloned().unwrap();
     let selection = Selection("smart", &messages, None, request, None, None);
     let mut ids = BTreeSet::new();
-    for _pick in 0..40 {
+    for _pick in 0_u8..40 {
         let picked = routing.select(&selection).await.unwrap();
         let Some(Json::Text(id)) = picked.model_info.get("id") else {
             panic!("every catalog deployment has an id");
