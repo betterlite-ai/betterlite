@@ -13,10 +13,12 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::EnvironmentLookup;
+use betterlite_core::api::request_setup_options::error::RequestSetupOptionsError;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::user_url::error::UserUrlError;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use indexmap::IndexMap;
+use thiserror::Error;
 
 // the proxy key check, user_api_key_auth, called with the Bearer key the Langfuse Basic header carried
 #[async_trait]
@@ -28,9 +30,21 @@ pub trait KeyAuthPort: Send + Sync {
     ) -> Result<UserAPIKeyAuth, ProxyException>;
 }
 
+// _get_dynamic_logging_metadata raises before the route reads a callback var, so the request ends as the unhandled 500
+#[derive(Debug, Error)]
+pub enum LoggingSettingsError {
+    #[error("the authenticated key cannot be read for its logging settings: {0}")]
+    Principal(#[source] serde_json::Error),
+    #[error(transparent)]
+    Setup(#[from] RequestSetupOptionsError),
+}
+
 // _get_dynamic_logging_metadata reduced to the callback_vars the route reads
 pub trait LoggingSettingsPort: Send + Sync {
-    fn callback_vars(&self, key: &UserAPIKeyAuth) -> Option<HashMap<String, String>>;
+    fn callback_vars(
+        &self,
+        key: &UserAPIKeyAuth,
+    ) -> Result<Option<HashMap<String, String>>, LoggingSettingsError>;
 }
 
 // litellm.utils.get_secret, whose lookup error must reach the caller instead of reading as None

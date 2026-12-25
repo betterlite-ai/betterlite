@@ -1,17 +1,23 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::Request;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::tls::Verification;
+use betterlite_core::api::request_intake::settings::PlaintextDecryption;
+use betterlite_core::api::request_setup_options::error::RequestSetupOptionsError;
+use betterlite_core::api::request_setup_options::{RequestSetupOptions, RequestSetupSettings};
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_server_passthrough::langfuse_passthrough::{
-    KeyAuthPort as _, SecretPort as _, UrlGuardPort as _,
+    KeyAuthPort as _, LoggingSettingsError, LoggingSettingsPort as _, SecretPort as _,
+    UrlGuardPort as _,
 };
 use rstest::rstest;
 
-use super::super::adapters::SecretAdapter;
+use super::super::adapters::{CallbackVarsAdapter, SecretAdapter};
 use super::{PRIVATE_ADDRESS, PUBLIC_ADDRESS, guard, loaded};
 use crate::app::pass_through::ports::vertex::KeyAuthAdapter;
 use crate::routes::tests::state_for;
@@ -122,4 +128,68 @@ async fn url_guard_answers_the_blocked_address_text_for_a_private_host() {
         failure.to_string(),
         "URL targets a blocked address (10.0.0.5). If this is a legitimate internal service, add the host to `user_url_allowed_hosts` in litellm_settings."
     );
+}
+
+fn callback_vars_adapter() -> CallbackVarsAdapter<(), PlaintextDecryption, BTreeMap<String, String>>
+{
+    CallbackVarsAdapter {
+        setup: RequestSetupOptions {
+            settings: RequestSetupSettings {
+                callback_disabling: false,
+                missing_session_id: None,
+                otel_v2_enabled: false,
+                default_team_settings: Vec::new(),
+                allowed_hosts: Vec::new(),
+            },
+            session_ids: (),
+            decryption: PlaintextDecryption,
+            environment: BTreeMap::new(),
+        },
+    }
+}
+
+fn key_with(fields: &str) -> UserAPIKeyAuth {
+    let parsed: BTreeMap<String, JsonData> = serde_json::from_str(fields).unwrap();
+    UserAPIKeyAuth::construct(AuthInput::Dict(parsed)).unwrap()
+}
+
+#[rstest]
+#[case::no_settings(r#"{"api_key": "sk-test"}"#, &[])]
+#[case::settings_without_callback_vars(
+    r#"{"api_key": "sk-test", "team_id": "team-lf", "team_metadata": {"callback_settings": {"success_callback": ["langfuse"]}}}"#,
+    &[]
+)]
+#[case::key_logging(
+    r#"{"api_key": "sk-test", "metadata": {"logging": [{"callback_name": "langfuse", "callback_type": "success", "callback_vars": {"langfuse_public_key": "pk-lf-key", "langfuse_secret_key": "sk-lf-key"}}]}}"#,
+    &[("langfuse_public_key", "pk-lf-key"), ("langfuse_secret_key", "sk-lf-key")]
+)]
+fn callback_vars_adapter_returns_the_settings_callback_vars(
+    #[case] fields: &str,
+    #[case] expected: &[(&str, &str)],
+) {
+    let found = callback_vars_adapter()
+        .callback_vars(&key_with(fields))
+        .unwrap();
+
+    let wanted: HashMap<String, String> = expected
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect();
+    assert_eq!(found, (!wanted.is_empty()).then_some(wanted));
+}
+
+// TeamCallbackMetadata's validator raises for a stored variable that is no dynamic callback parameter
+#[test]
+fn callback_vars_adapter_keeps_the_stored_settings_error() {
+    let key = key_with(
+        r#"{"api_key": "sk-test", "team_metadata": {"callback_settings": {"callback_vars": {"not_a_callback_param": "x"}}}}"#,
+    );
+
+    let failure = callback_vars_adapter().callback_vars(&key).unwrap_err();
+
+    assert!(matches!(
+        failure,
+        LoggingSettingsError::Setup(RequestSetupOptionsError::CallbackSettingsVariable { ref name })
+            if name == "not_a_callback_param"
+    ));
 }

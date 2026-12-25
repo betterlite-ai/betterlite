@@ -26,6 +26,7 @@ use base64::engine::general_purpose::STANDARD;
 use betterlite_auth::resolved_key::auth::AuthInput;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::EnvironmentLookup;
+use betterlite_core::api::request_setup_options::error::RequestSetupOptionsError;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::ExceptionCode;
 use betterlite_error::proxy_exception::ProxyException;
@@ -43,6 +44,7 @@ use crate::langfuse_passthrough::KeyAuthPort;
 use crate::langfuse_passthrough::LangfuseDeps;
 use crate::langfuse_passthrough::LangfuseRelay;
 use crate::langfuse_passthrough::LangfuseRelayCall;
+use crate::langfuse_passthrough::LoggingSettingsError;
 use crate::langfuse_passthrough::LoggingSettingsPort;
 use crate::langfuse_passthrough::SecretPort;
 use crate::langfuse_passthrough::UrlGuardPort;
@@ -150,6 +152,7 @@ impl KeyAuthPort for FakeKeyAuth {
 #[derive(Default)]
 struct FakeLogging {
     vars: Mutex<Option<HashMap<String, String>>>,
+    failure: Mutex<Option<String>>,
 }
 
 impl FakeLogging {
@@ -159,11 +162,31 @@ impl FakeLogging {
             .expect("the callback vars lock")
             .replace(vars);
     }
+
+    fn fail(&self, name: &str) {
+        self.failure
+            .lock()
+            .expect("the callback failure lock")
+            .replace(name.to_owned());
+    }
 }
 
 impl LoggingSettingsPort for FakeLogging {
-    fn callback_vars(&self, _key: &UserAPIKeyAuth) -> Option<HashMap<String, String>> {
-        self.vars.lock().expect("the callback vars lock").clone()
+    fn callback_vars(
+        &self,
+        _key: &UserAPIKeyAuth,
+    ) -> Result<Option<HashMap<String, String>>, LoggingSettingsError> {
+        let failure = self
+            .failure
+            .lock()
+            .expect("the callback failure lock")
+            .clone();
+        if let Some(name) = failure {
+            return Err(LoggingSettingsError::Setup(
+                RequestSetupOptionsError::CallbackSettingsVariable { name },
+            ));
+        }
+        Ok(self.vars.lock().expect("the callback vars lock").clone())
     }
 }
 

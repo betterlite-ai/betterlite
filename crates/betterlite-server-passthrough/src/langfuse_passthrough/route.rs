@@ -96,7 +96,11 @@ fn request_settings(
     deps: &LangfuseDeps,
     auth: &UserAPIKeyAuth,
 ) -> Result<RequestSettings, LangfuseError> {
-    let dynamic = credentials::dynamic_settings(deps.logging_settings.callback_vars(auth).as_ref());
+    let callback_vars = deps
+        .logging_settings
+        .callback_vars(auth)
+        .map_err(|error| LangfuseError::LoggingSettings(Box::new(error)))?;
+    let dynamic = credentials::dynamic_settings(callback_vars.as_ref());
     let base = credentials::base_url(dynamic.host.as_deref(), deps.environment.as_ref());
     let dynamic_host_supplied = dynamic.host.is_some();
     let keys = credentials::get_credentials(dynamic_host_supplied, &dynamic, deps.secrets.as_ref())
