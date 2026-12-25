@@ -7,6 +7,7 @@ use crate::lifespan::tests::handoff_support::{
     Extra, HandoffSetup, PLAIN, address, count, limiter_loggers, run_proxy_entries, start_handoff,
 };
 use crate::lifespan::tests::position;
+use crate::proxy_state::ProxyStateVariable;
 
 const REFERENCE_CONFIG: &str = "general_settings:\n  master_key: sk-test\nenvironment_variables:\n  TARGET_VALUE: os.environ/SOURCE_VALUE\n";
 
@@ -93,6 +94,19 @@ async fn handoff_router_takes_usage() {
     let router = started.router.get().unwrap();
     let attached = router.redis_cache().unwrap();
     assert_eq!(address(&attached), address(usage));
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_spend_logs_row_count() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    started
+        .proxy_state
+        .set_proxy_state_variable(ProxyStateVariable::SpendLogsRowCount, 7);
+    assert_eq!((outputs.spend_logs_row_count)(), 7_i64);
+    drop(outputs);
     handoff.stop().await;
 }
 
