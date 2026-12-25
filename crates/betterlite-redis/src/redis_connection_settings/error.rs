@@ -1,5 +1,7 @@
 mod tests;
 
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+
 #[derive(Debug, thiserror::Error)]
 pub enum RedisSettingsError {
     #[error(transparent)]
@@ -32,4 +34,11 @@ pub enum RedisSettingsError {
     AwsIamMissingSettings { missing: Vec<String> },
     #[error("redis connection option '{name}' is not recognized")]
     UnknownOption { name: String },
+    // the copy holds the values as text, so the message names the variable and never what it read
+    #[error("the Redis setting {name} could not be read through the secret manager")]
+    SecretRead {
+        name: String,
+        #[source]
+        source: SecretLookupError,
+    },
 }
