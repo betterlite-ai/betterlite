@@ -55,7 +55,9 @@ async fn answer_once(listener: TcpListener, reply: &'static [u8]) -> String {
         received.extend_from_slice(buffer.get(..read).unwrap());
         let text = String::from_utf8_lossy(&received).into_owned();
         if let Some((head, body)) = text.split_once("\r\n\r\n") {
-            let expected = head
+            // header names may arrive title-cased, so the length is looked up case-insensitively
+            let lowered = head.to_lowercase();
+            let expected = lowered
                 .lines()
                 .find_map(|line| line.strip_prefix("content-length: "))
                 .map_or(0, |length| length.parse::<usize>().unwrap());
