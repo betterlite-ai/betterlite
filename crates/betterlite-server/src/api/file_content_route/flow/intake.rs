@@ -12,7 +12,6 @@ use betterlite_core::api::managed_resource_ids::is_base64_encoded_unified_id;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
 
-use super::super::key::ContentKey;
 use super::super::state::FileContentState;
 use super::support::{decision_map, initial_data, pre_call_envelope};
 use super::{ContentRequest, Refusal};
@@ -45,11 +44,10 @@ where
             envelope: ErrorEnvelope::new(error.status(), error.to_string()),
         });
     }
-    let key = ContentKey;
     let input = PreCallInput {
         data: take(&mut data),
         request: request.parts,
-        key: &key,
+        key: caller.auth,
         route_type: RouteType::FileContent,
         version: Some(state.version.as_str()),
         model: None,
