@@ -105,13 +105,16 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         Ok(served)
     }
 }
-impl<Context: AudioContext> ProductionCalls<Context> {
-    // the provider call atranscription makes for the picked deployment
+impl<Context> ProductionCalls<Context> {
+    // the provider call atranscription makes for the picked deployment; the bound stays on this private method, as AudioContext is private to production
     async fn provider_transcription(
         &self,
         deployment: &ChatDeployment,
         call: TranscriptionCallInput<'_>,
-    ) -> Result<ServedTranscription, AudioFailure> {
+    ) -> Result<ServedTranscription, AudioFailure>
+    where
+        Context: AudioContext,
+    {
         let (executor, state) = self.executor.resources();
         if let Some(model) = deployment.litellm_model.strip_prefix(MODEL_PREFIX) {
             return studio::transcription(executor, deployment, model, &call).await;
