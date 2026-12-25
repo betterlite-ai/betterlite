@@ -44,6 +44,7 @@ impl From<Raised> for PlainFailure {
             timeout: None,
             attribute_error: false,
             cooldown_seconds: None,
+            hook: None,
         }
     }
 }
@@ -150,7 +151,9 @@ impl From<ProxyHookError> for LlmApiFailure {
             | ProxyHookError::ModifyResponse(_)
             | ProxyHookError::Other(_) => None,
         };
-        Self::from(Raised { status, message })
+        let mut plain = PlainFailure::from(Raised { status, message });
+        plain.hook = Some(Box::new(error));
+        Self::Other(Box::new(plain))
     }
 }
 

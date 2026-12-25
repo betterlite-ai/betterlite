@@ -75,6 +75,8 @@ pub struct PlainFailure {
     pub timeout: Option<f64>,
     pub attribute_error: bool,
     pub cooldown_seconds: Option<f64>,
+    // the exception a guardrail or another proxy hook raised, which the failure callbacks get back as it was raised
+    pub hook: Option<Box<ProxyHookError>>,
 }
 
 // What the handler raises: a ProxyException, or the HTTPException an httpx.HTTPStatusError becomes
@@ -199,7 +201,7 @@ pub(crate) async fn replaced(
     }
 }
 
-// the exception the failure callbacks see; a plain failure with a status_code is a provider error, which Prometheus labels with that status and the failure hook never logs again as proxy-only
+// the exception the failure callbacks see; a hook's own exception stays as raised, so a guardrail block is still proxy-only, and any other plain failure with a status_code is a provider error
 fn hook_error(failure: &LlmApiFailure) -> ProxyHookError {
     match failure {
         LlmApiFailure::Proxy(exception) => ProxyHookError::Proxy(exception.clone()),
@@ -207,6 +209,7 @@ fn hook_error(failure: &LlmApiFailure) -> ProxyHookError {
             status: *status,
             detail: exception_detail_parts(detail).0,
         },
+        LlmApiFailure::Other(plain) if let Some(raised) = &plain.hook => (**raised).clone(),
         LlmApiFailure::Other(plain) if let Some(status) = plain.status => {
             ProxyHookError::Provider {
                 status,
