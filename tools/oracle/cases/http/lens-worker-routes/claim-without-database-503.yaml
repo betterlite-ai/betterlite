@@ -1,0 +1,22 @@
+name: lens-worker-routes-claim-without-database-503
+# No key layer stands in front of the worker routes, so a bearer that is no virtual key reaches worker_auth, and without a database its repository is the 503.
+config: |
+  general_settings:
+    master_key: lens-worker-master
+  model_list:
+    - model_name: lens-review
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /lens/worker/claim?protocol_version=2
+  headers: {authorization: Bearer lens-worker-token}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []

@@ -1,0 +1,22 @@
+name: lens-worker-routes-content-without-database-503
+# worker_auth resolves before the execution_id query and the storage dependency, so no database is the 503.
+config: |
+  general_settings:
+    master_key: lens-worker-master
+  model_list:
+    - model_name: lens-review
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: GET
+  path: /lens/worker/lens-missing/job-missing/content?execution_id=execution-missing
+  headers: {authorization: Bearer lens-worker-token}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []

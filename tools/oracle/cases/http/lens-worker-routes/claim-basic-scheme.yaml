@@ -1,0 +1,22 @@
+name: lens-worker-routes-claim-basic-scheme
+# A Basic scheme is HTTPBearer's same 401 Not authenticated, so the credentials never reach the worker lookup.
+config: |
+  general_settings:
+    master_key: lens-worker-master
+  model_list:
+    - model_name: lens-review
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /lens/worker/claim
+  headers: {authorization: Basic bGVucy13b3JrZXI6c2VjcmV0}
+  body: null
+upstream: []
+compare:
+  headers: [content-type, www-authenticate]
+  headers_present: []
+  upstream_headers: []

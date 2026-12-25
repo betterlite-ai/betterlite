@@ -1,0 +1,22 @@
+name: lens-worker-routes-progress-without-database-503
+# worker_auth resolves before the Progress body is validated, so no database is the 503.
+config: |
+  general_settings:
+    master_key: lens-worker-master
+  model_list:
+    - model_name: lens-review
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /lens/worker/lens-missing/job-missing/progress
+  headers: {authorization: Bearer lens-worker-token, content-type: application/json}
+  body: {stage: Reading, coverage: {}}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []

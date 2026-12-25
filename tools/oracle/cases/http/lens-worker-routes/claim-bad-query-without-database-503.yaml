@@ -1,0 +1,22 @@
+name: lens-worker-routes-claim-bad-query-without-database-503
+# worker_auth resolves before the protocol_version query is decoded, so a non-integer value still answers the 503 without a database.
+config: |
+  general_settings:
+    master_key: lens-worker-master
+  model_list:
+    - model_name: lens-review
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /lens/worker/claim?protocol_version=two
+  headers: {authorization: Bearer lens-worker-token}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []

@@ -1,0 +1,22 @@
+name: lens-worker-routes-claim-without-bearer
+# No Authorization header is HTTPBearer's 401 Not authenticated with WWW-Authenticate Bearer, before any database call and with no key layer in front.
+config: |
+  general_settings:
+    master_key: lens-worker-master
+  model_list:
+    - model_name: lens-review
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /lens/worker/claim
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: [content-type, www-authenticate]
+  headers_present: []
+  upstream_headers: []

@@ -1,0 +1,22 @@
+name: lens-worker-routes-model-without-database-503
+# worker_auth resolves before the ModelRequest body and the analysis call, so no database is the 503.
+config: |
+  general_settings:
+    master_key: lens-worker-master
+  model_list:
+    - model_name: lens-review
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /lens/worker/lens-missing/job-missing/model
+  headers: {authorization: Bearer lens-worker-token, content-type: application/json}
+  body: {prompt: Summarize the run., purpose: extract}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []

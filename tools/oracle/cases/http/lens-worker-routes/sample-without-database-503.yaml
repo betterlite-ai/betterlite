@@ -1,0 +1,22 @@
+name: lens-worker-routes-sample-without-database-503
+# worker_auth resolves before the storage dependency and the lease check, so no database is the 503 rather than the 501.
+config: |
+  general_settings:
+    master_key: lens-worker-master
+  model_list:
+    - model_name: lens-review
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: GET
+  path: /lens/worker/lens-missing/job-missing/sample
+  headers: {authorization: Bearer lens-worker-token}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
