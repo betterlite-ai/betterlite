@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use betterlite_config::sections::resource_sdk_settings;
 use betterlite_secret_managers::secret_lookup::live::fake::RecordingReader;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -19,7 +20,7 @@ const AZURE_NAMES: [&str; 5] = [
 ];
 
 fn managed_fixture(
-    settings: betterlite_config::sections::resource_sdk_settings::Settings,
+    settings: resource_sdk_settings::Settings,
     reader: &Arc<RecordingReader>,
     hosted: &[&str],
 ) -> Fixture {

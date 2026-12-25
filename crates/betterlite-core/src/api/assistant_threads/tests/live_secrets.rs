@@ -29,20 +29,20 @@ async fn live_the_azure_key_comes_from_the_reader_and_follows_a_rotation() {
     harness.recorder.queue(200, THREAD);
     harness.recorder.queue(200, THREAD);
     let threads = harness.threads();
-    let mut created = BTreeMap::new();
-    let mut create = create_call(&mut created, None);
+    let mut create_kwargs = BTreeMap::new();
+    let mut create = create_call(&mut create_kwargs, None);
     create.custom_llm_provider = String::from("azure");
     threads
         .create_thread(create)
         .await
         .expect("the create succeeds");
     answer(&reader, "AZURE_API_KEY", "rotated-key");
-    let mut retrieved = BTreeMap::new();
+    let mut get_kwargs = BTreeMap::new();
     let get = GetThreadCall {
         custom_llm_provider: String::from("azure"),
         thread_id: String::from("thread_a"),
         client: None,
-        kwargs: &mut retrieved,
+        kwargs: &mut get_kwargs,
     };
     threads.get_thread(get).await.expect("the get succeeds");
     let seen = harness.recorder.seen();
