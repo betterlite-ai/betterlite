@@ -137,7 +137,7 @@ pub fn initialize_enkryptai(
 
 // The table guardrail_registry.py builds by scanning guardrail_hooks, in folder order
 #[must_use]
-pub fn build_hook_spec(
+pub async fn build_hook_spec(
     kind: &str,
     params: &LitellmParams,
     guardrail_name: &str,
@@ -171,7 +171,7 @@ pub fn build_hook_spec(
                 .map_err(|error| HookRegistryError::init(kind, error)),
         ),
         wire::PROMPT_SECURITY => Some(prompt_security(params, config, ports)),
-        _other => arms::build(kind, params, guardrail_name, &config, ports),
+        _other => arms::build(kind, params, guardrail_name, &config, ports).await,
     }
 }
 

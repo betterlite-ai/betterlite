@@ -22,6 +22,9 @@ use betterlite_config::sections::guardrail_params::records::{
 };
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use betterlite_guardrails::guardrail_registry::build::GuardrailFactories;
+use betterlite_guardrails::guardrail_registry::handler::locked::{
+    initialize_guardrail, update_in_memory_guardrail,
+};
 use betterlite_guardrails::guardrail_registry::handler::{
     HandlerSettings, InMemoryGuardrailHandler,
 };
@@ -387,23 +390,29 @@ fn harness(setup: Setup) -> Harness {
 
 impl Harness {
     async fn seed(&self, guardrail: Guardrail, source: GuardrailDefinitionLocation) {
-        let mut held = self.runtime.handler().write().await;
         drop(
-            held.initialize_guardrail(guardrail, source)
+            initialize_guardrail(self.runtime.handler(), guardrail, source)
+                .await
                 .expect("the seed initializes"),
         );
     }
 
     async fn seed_team_scoped(&self, guardrail: Guardrail, team_id: &str) {
         let id = guardrail.guardrail_id.clone().expect("the seed has an id");
-        let mut held = self.runtime.handler().write().await;
+        let handler = self.runtime.handler();
         drop(
-            held.initialize_guardrail(guardrail.clone(), GuardrailDefinitionLocation::Config)
-                .expect("the seed initializes"),
+            initialize_guardrail(
+                handler,
+                guardrail.clone(),
+                GuardrailDefinitionLocation::Config,
+            )
+            .await
+            .expect("the seed initializes"),
         );
         let mut scoped = guardrail;
         scoped.team_id = Some(team_id.to_owned());
-        held.update_in_memory_guardrail(&id, scoped, GuardrailDefinitionLocation::Config)
+        update_in_memory_guardrail(handler, &id, scoped, GuardrailDefinitionLocation::Config)
+            .await
             .expect("the unchanged params keep the entry");
     }
 }
