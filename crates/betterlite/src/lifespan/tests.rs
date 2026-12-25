@@ -15,6 +15,7 @@ use betterlite_config::types::Config;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_logging::state::installed_semantic_filter;
+use betterlite_server::server::listener::ListenerOptions;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
 use betterlite_server_management::python_hooks::{HooksError, PythonHooks};
 use betterlite_server_ops::hooks::mcp_semantic_filter::{
@@ -387,6 +388,7 @@ impl Harness {
             startup,
             shutdown,
             serve,
+            listener: ListenerOptions::default(),
         };
         Prepared {
             inputs,

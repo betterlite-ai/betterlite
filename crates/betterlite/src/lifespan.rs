@@ -26,6 +26,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use betterlite_auth::master_key_boot::counting::StoredSecretCounter;
 use betterlite_config::types::Config;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
+use betterlite_server::server::listener::ListenerOptions;
 use betterlite_server_management::python_hooks::{HooksError, PythonHooks};
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
 use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
@@ -120,6 +121,7 @@ pub struct LifespanInputs {
     pub startup: Arc<dyn StartupSteps>,
     pub shutdown: Arc<dyn ShutdownSteps>,
     pub serve: Arc<dyn ProxyServe>,
+    pub listener: ListenerOptions,
 }
 
 pub async fn run_proxy(mut inputs: LifespanInputs) -> Result<(), LifespanError> {
@@ -132,12 +134,14 @@ pub async fn run_proxy(mut inputs: LifespanInputs) -> Result<(), LifespanError> 
         serve,
         shutdown,
         python_hooks,
+        listener,
         ..
     } = inputs;
     let app = ServeApp {
         config,
         chat,
         startup: started.outputs(),
+        listener,
     };
     let address = ServeAddress { host: &host, port };
     let served = serve.run(app, &environment, address).await;

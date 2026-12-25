@@ -1,0 +1,12 @@
+task: B121
+deviations:
+  - what: Under --run_gunicorn, reaching the request limit stops the betterlite process, where gunicorn's master starts a fresh worker and the process keeps its port.
+    why: betterlite runs one process with no master (B4177 refuses multi-worker modes), so it stops the way a single uvicorn worker does and leaves the restart to the supervisor.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_cli.py#L588-L608
+  - what: A negative --max_requests_before_restart_jitter next to a limit stops startup with exit 1 and a message naming the flag, where LiteLLM's uvicorn raises random.randint's ValueError on its first tick after startup.
+    why: The value can never work, and failing before the lifespan starts keeps the database and jobs from starting for a process that is about to crash.
+    link: https://github.com/encode/uvicorn/blob/0.54.0/uvicorn/server.py#L79-L83
+  - what: With --run_hypercorn, both SSL paths and --ciphers, the cipher string is not applied and one warning says so.
+    why: rustls takes no OpenSSL cipher strings; LiteLLM prints the same kind of warning for --run_granian.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_cli.py#L456-L463
+kept_bugs: []

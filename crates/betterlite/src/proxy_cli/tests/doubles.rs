@@ -21,6 +21,7 @@ use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server::server::inputs::StartupOutputs;
+use betterlite_server::server::listener::ListenerOptions;
 use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server::spend::runtime::SpendRuntime;
 use betterlite_server::spend::startup::SpendProducerHandle;
@@ -243,7 +244,11 @@ pub(crate) struct RecordingBackends {
 }
 
 impl BackendLauncher for RecordingBackends {
-    fn launch(&self, plan: LaunchPlan) -> BoxFuture<'_, Result<(), PortError>> {
+    fn launch(
+        &self,
+        plan: LaunchPlan,
+        listener: ListenerOptions,
+    ) -> BoxFuture<'_, Result<(), PortError>> {
         let backend = plan.backend;
         let bind = plan.bind;
         let workers = plan.workers;
@@ -251,8 +256,9 @@ impl BackendLauncher for RecordingBackends {
         let metrics = plan.metrics_message;
         let runtime = plan.runtime_threads;
         let requests = plan.max_requests;
+        let keep_alive = listener.keep_alive_seconds;
         self.recorder.push(format!(
-            "backend {backend:?} bind={bind} workers={workers} tls={tls} metrics={metrics:?} runtime={runtime:?} requests={requests:?}"
+            "backend {backend:?} bind={bind} workers={workers} tls={tls} metrics={metrics:?} runtime={runtime:?} requests={requests:?} keep_alive={keep_alive}"
         ));
         Box::pin(async { Ok(()) })
     }
@@ -303,6 +309,7 @@ impl LifespanRunner for RecordingRunner {
                 config: inputs.config,
                 chat,
                 startup: outputs,
+                listener: inputs.listener,
             };
             let address = ServeAddress {
                 host: &inputs.host,

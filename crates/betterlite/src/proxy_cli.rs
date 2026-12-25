@@ -4,6 +4,7 @@ pub mod deps;
 mod diagnostics;
 mod error;
 mod launch;
+pub mod listener;
 mod options;
 mod setup;
 mod style;

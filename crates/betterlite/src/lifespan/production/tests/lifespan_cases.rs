@@ -16,6 +16,7 @@ use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
+use betterlite_server::server::listener::ListenerOptions;
 use betterlite_server_management::python_hooks::PythonHooks;
 use secrecy::ExposeSecret as _;
 use serde_json::Number;
@@ -117,6 +118,7 @@ pub(super) fn lifespan_inputs(
         startup: startup_steps,
         shutdown: shutdown_steps,
         serve,
+        listener: ListenerOptions::default(),
     }
 }
 

@@ -21,6 +21,7 @@ use betterlite_server::server::component::serve_component;
 use betterlite_server::server::error::ChatSetupError;
 use betterlite_server::server::filter::ComponentRoutes;
 use betterlite_server::server::inputs::StartupOutputs;
+use betterlite_server::server::listener::ListenerOptions;
 use betterlite_server::server::{self, ServerError};
 use betterlite_server::shared_ports::cache::CacheAttachTargets;
 use betterlite_server::spend::runtime::{SpendRuntime, SpendRuntimeSlot};
@@ -113,6 +114,7 @@ pub struct ServeApp {
     pub config: Config,
     pub chat: ChatExecutor,
     pub startup: StartupOutputs,
+    pub listener: ListenerOptions,
 }
 
 pub trait ProxyServe: Send + Sync {

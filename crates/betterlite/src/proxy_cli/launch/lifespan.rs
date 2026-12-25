@@ -6,6 +6,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_db::database_tokens::settings::TokenToggles;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server::server::listener::ListenerOptions;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
 use betterlite_server_ops::hooks::semantic_filter_proxy::startup::BlockSources;
@@ -30,6 +31,7 @@ pub(crate) fn inputs(
     launch: &Launch<'_>,
     config: Config,
     port: u16,
+    listener: ListenerOptions,
 ) -> Result<LifespanInputs, RunError> {
     let (startup, shutdown, serve) = lifecycle_parts(launch)?;
     let python_hooks = Arc::new(PythonHooks::new(hooks_path(launch)));
@@ -64,6 +66,7 @@ pub(crate) fn inputs(
         startup,
         shutdown,
         serve,
+        listener,
     })
 }
 
@@ -91,7 +94,13 @@ pub(crate) async fn collector(
         .load("")
         .map_err(|source| failure(source.to_string()))?;
     let mut lifecycle = LifespanCollector {
-        inputs: inputs(launch, config, launch.resolved.server.port)?,
+        // the collector serves no HTTP, so its lifespan keeps uvicorn's listener defaults
+        inputs: inputs(
+            launch,
+            config,
+            launch.resolved.server.port,
+            ListenerOptions::default(),
+        )?,
         started: None,
     };
     let stop = async {
