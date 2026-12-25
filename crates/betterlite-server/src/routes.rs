@@ -89,7 +89,7 @@ mod realtime;
 mod realtime_secret;
 mod realtime_websocket;
 pub(crate) mod rerank;
-mod responses;
+pub(crate) mod responses;
 mod responses_input_tokens;
 mod responses_read;
 mod responses_ws_auth;

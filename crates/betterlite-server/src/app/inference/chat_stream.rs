@@ -1,4 +1,5 @@
 mod assembly;
+pub(crate) mod cleanup;
 pub(crate) mod end_of_stream;
 pub(crate) mod logging;
 pub(crate) mod snapshot;
@@ -28,6 +29,7 @@ use futures_util::stream::BoxStream;
 use serde::Serialize;
 use tokio_util::task::TaskTracker;
 
+use self::cleanup::disconnect_cleanup;
 use self::end_of_stream::StreamEnd;
 use self::logging::{ChatRequestLogging, LoggedRequest};
 use self::snapshot::ChunkLog;
@@ -43,7 +45,6 @@ use crate::server::ServerError;
 use crate::sse_data_generator::types::{CollectedStream, StreamSnapshot, StreamSource};
 use crate::state::ServerState;
 use crate::state::logging_wiring::Slot;
-use crate::stream_cleanup::cleanup::DisconnectCleanup;
 use crate::stream_cleanup::ports::{CleanupError, CleanupFuture, RequestLogging, SlotRelease};
 
 // Router._acompletion pops the flag before the provider call, so it never reaches the upstream body
@@ -162,15 +163,7 @@ pub(crate) async fn chat_stream(
         now: input.now,
     });
     let request_logging: Arc<dyn RequestLogging> = Arc::<ChatRequestLogging>::clone(&logging);
-    let cleanup = DisconnectCleanup {
-        logging: request_logging,
-        slots: Arc::new(ProxySlotRelease {
-            logging: Arc::clone(&server.shared.proxy_logging),
-            call_id: input.call_id.to_owned(),
-        }),
-        tracker: tracker.clone(),
-        disable_streaming_logging: server.config.sections.streaming_logging.disable,
-    };
+    let cleanup = disconnect_cleanup(&server, request_logging, input.call_id.to_owned());
     let (source, parts) = stream_source(input, logging, tracker);
     let generator = stream_generator(&server, Arc::new(cleanup), None).await;
     Ok(generator.generate(GeneratorInput {
@@ -183,7 +176,7 @@ pub(crate) async fn chat_stream(
 }
 
 // the pre-call's logging object with the success handler the end of the stream logs on; a route without the step logs nothing
-fn logged_request(
+pub(crate) fn logged_request(
     server: &Arc<ServerState>,
     logging: Option<&Arc<Mutex<LoggingState>>>,
 ) -> Result<Option<LoggedRequest>, ChatStreamError> {

@@ -3,6 +3,7 @@ use std::sync::Arc;
 pub(crate) use super::admission::create;
 use super::answer::{AnswerRequest, CalledRequest, answer};
 use super::chat::BridgedReply;
+use super::stream::StreamCall;
 use super::{blocked, hooked, processing};
 use crate::app::inference::success_logging::SuccessExit;
 use crate::custom_headers::{custom_headers, input::CustomHeadersInput};
@@ -48,7 +49,7 @@ pub(crate) struct CreateState {
     pub(crate) pre_call: Arc<dyn PreCall<UserAPIKeyAuth>>,
     pub(crate) generator: Arc<
         dyn AsyncDataGenerator<
-                (),
+                StreamCall,
                 Response = StreamSource,
                 Stream = BoxStream<'static, Result<Bytes, io::Error>>,
             > + Send
