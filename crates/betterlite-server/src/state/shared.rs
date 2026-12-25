@@ -41,6 +41,7 @@ use betterlite_db::gateway_request_tracking::gateway_request_accumulator::Gatewa
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::queues::pod_lock::PodLockManager;
 use betterlite_db::queues::pod_lock::cache::RedisLockCache;
+use betterlite_db::stored_cipher::DbCipher;
 use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailRows;
 use betterlite_guardrails::guardrail_startup::router_list::RouterGuardrail;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
@@ -73,9 +74,11 @@ use betterlite_server_ops::policy_runtime::PolicyRuntime;
 use betterlite_server_ops::server_registries::PassThroughState;
 use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
+use betterlite_server_ops::settings_services::ports::LitellmSettingPublisher;
+use betterlite_server_spend::cost_settings_routes::port::ConfigOverlayPort as CostPort;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
-use tokio::sync::RwLock as AsyncRwLock;
 use tokio::sync::watch;
+use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::app::inference::router_completion::AssembledCompletion;
@@ -92,8 +95,10 @@ use crate::proxy_router::handle::RouterHandle;
 use crate::router_views::RouterViews;
 use crate::shared_ports::agents::SharedAgents;
 use crate::shared_ports::cache::{ResponseCacheReinit, ResponseCacheSlot};
+use crate::shared_ports::settings::ProxySettingsStore;
 use crate::spend::runtime::SpendRuntimeSlot;
 use crate::spend::startup::SpendProducerHandle;
+use crate::state::audit_sink;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
 
 // the lifespan's Redis clients; a part that needs its own client builds it with this factory
@@ -123,6 +128,12 @@ pub struct SharedConfigSync {
     pub pass_through: Arc<PassThroughState>,
     pub config_overlay: Arc<dyn ConfigOverlayPort>,
     pub runtime_overrides: Arc<RuntimeOverrides>,
+    // the overlay's live ProxyConfigState behind its one lock, so a settings write and the next reload see the same config
+    pub live_config: Arc<AsyncMutex<ProxyConfigState>>,
+    // litellm_config_cache and the cipher every LiteLLM_Config write seals its values with
+    pub cipher: Arc<DbCipher>,
+    pub config_cache: Arc<DualCache<LocalMemoryOps>>,
+    pub config_ttl_seconds: f64,
 }
 
 // B063's SSO settings generation and its keyed and public routers, built once before the routes mount; the settings routes publish a new generation and edit the environment
@@ -202,6 +213,12 @@ pub struct Shared {
     // the one vector store and index registry config boot and the database loaders fill
     pub vector_stores: Arc<VectorStores>,
     pub budget: Arc<BudgetServices>,
+    // the one proxy_config the config, pass-through and settings routes read and save general_settings through
+    pub general_settings: Arc<ProxySettingsStore>,
+    pub cost_settings: Arc<dyn CostPort>,
+    pub setting_publisher: Arc<dyn LitellmSettingPublisher>,
+    // the one audit pipeline: the sink, its spawner and the key-event audit every management route shares
+    pub audit: Arc<audit_sink::Parts>,
     // the trace receiver the routes read, None while no trace store runs
     pub trace_receiver: Option<Arc<dyn TraceRuntime>>,
     pub pass_through_logging: OnceLock<Arc<PassThroughRuntime>>,

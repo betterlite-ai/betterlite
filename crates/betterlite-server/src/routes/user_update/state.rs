@@ -37,7 +37,6 @@ use uuid::Uuid;
 use crate::app::spend::cli_writer_store;
 use crate::key_persistence::writes::{WriteError, user_write};
 use crate::state::ServerState;
-use crate::state::audit_sink;
 
 const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
 const PASSWORD_HASH_WORKERS: usize = 4;
@@ -115,7 +114,7 @@ pub(super) fn update_effects(
     auth: &UserAPIKeyAuth,
     caller: CallerIdentity,
 ) -> PostgresUserUpdates {
-    let parts = audit_sink::Slot::parts(&state.server);
+    let parts = &state.server.audit_sink.parts;
     PostgresUserUpdates {
         store: state.store.clone(),
         policy: state.policy.clone(),

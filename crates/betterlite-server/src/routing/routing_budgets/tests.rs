@@ -32,8 +32,8 @@ use super::{Providers, install};
 use crate::cost_estimate_route::deployments::DeploymentSet;
 use crate::routes::tests::{empty_config, state_for};
 use crate::routing::budget_windows::PeriodParser;
+use crate::server::steps::start_limits;
 use crate::state::ServerState;
-use crate::state::audit_sink::Slot;
 
 pub(crate) async fn shutdown(tasks: &TaskTracker) {
     tasks.close();
@@ -45,11 +45,11 @@ async fn routing_budgets_shutdown() {
     let mut config = empty_config();
     let off = state_for(&config);
     let tasks = TaskTracker::new();
-    Slot::install(&off, &tasks).await;
+    start_limits(&off, &tasks).await;
     assert!(off.routing_budgets.get().unwrap().is_none());
     config.sections.routing_budgets.enabled = true;
     let state = state_for(&config);
-    Slot::install(&state, &tasks).await;
+    start_limits(&state, &tasks).await;
     let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
     let runtime = &installed.runtime;
     yield_now().await;
@@ -67,7 +67,7 @@ async fn redis_state(fixture: &RedisFixture, source: &str) -> (Arc<ServerState>,
     .unwrap();
     let state = state_for(&config);
     let tasks = TaskTracker::new();
-    Slot::install(&state, &tasks).await;
+    start_limits(&state, &tasks).await;
     let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
     installed.runtime.cancel_sync_task();
     (state, tasks)
@@ -176,7 +176,7 @@ async fn routing_budgets_provider(
     let server = Arc::get_mut(&mut state).unwrap();
     Arc::get_mut(&mut server.executor).unwrap().clock = || 1_706_745_600;
     let tasks = TaskTracker::new();
-    Slot::install(&state, &tasks).await;
+    start_limits(&state, &tasks).await;
     let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
     let runtime = &installed.runtime;
     let providers = runtime.windows.provider.as_ref().unwrap();
@@ -213,7 +213,7 @@ router_settings:
     .unwrap();
     let state = state_for(&config);
     let tasks = TaskTracker::new();
-    Slot::install(&state, &tasks).await;
+    start_limits(&state, &tasks).await;
     let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
     let cache = installed.runtime.increments.cache.as_ref();
     set_local_spend(cache, "provider_spend:acme:1d", Decimal::ONE).unwrap();

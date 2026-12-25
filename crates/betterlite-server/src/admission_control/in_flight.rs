@@ -11,7 +11,7 @@ use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_prometheus::collector_registry::metric::PrometheusMetric;
 use rust_decimal::Decimal;
 
-use super::body::GuardedBody;
+use super::body::guard_body;
 use super::metrics::Registration;
 
 #[derive(Debug, Clone, Copy)]
@@ -83,13 +83,5 @@ pub(super) async fn track_in_flight(
     let guard = InFlightGuard {
         requests: Arc::clone(&requests),
     };
-    let response = next.run(request).await;
-    let (parts, body) = response.into_parts();
-    Response::from_parts(
-        parts,
-        Body::new(GuardedBody {
-            inner: body,
-            guard: Some(guard),
-        }),
-    )
+    guard_body(next.run(request).await, guard)
 }

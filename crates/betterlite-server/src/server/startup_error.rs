@@ -8,6 +8,7 @@ use thiserror::Error;
 
 use super::chat_setup::vertex_embedding::VertexEmbeddingSetupError;
 use super::error::ChatCallsError;
+use super::listener::ListenerError;
 use super::logging_start::SuccessInputsError;
 use super::parallel_limiter::error::ParallelLimiterError;
 use super::shared_state::SharedStateError;
@@ -42,6 +43,8 @@ pub enum ServerError {
         #[source]
         source: io::Error,
     },
+    #[error(transparent)]
+    Listener(#[from] ListenerError),
     #[error(transparent)]
     ChatCalls {
         #[from]

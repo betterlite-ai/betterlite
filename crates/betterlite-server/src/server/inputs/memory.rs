@@ -89,6 +89,7 @@ pub enum InMemoryError {
 struct MemoryValues {
     redis: SharedRedis,
     services: ClientServices,
+    config_sync: SharedConfigSync,
     auth_cache: MemoryAuthCache,
     spend_counter_cache: Arc<DualCache<LocalMemoryOps>>,
     router: Arc<RouterHandle>,
@@ -114,21 +115,17 @@ struct ClientServices {
 
 impl StartupOutputs {
     // what start makes, built without a database, Redis or config, so a test builds a ServerState without the lifespan
-    #[expect(clippy::too_many_lines, reason = "one line per StartupOutputs field")]
     pub fn in_memory() -> Result<Self, InMemoryError> {
         memory_values().map(|values| Self {
             db: None,
             routed_db: None,
             redis: values.redis,
             model_sync: values.services.model_sync,
-            config_sync: SharedConfigSync::offline(),
+            config_sync: values.config_sync,
             cli: SharedCli::default(),
             auth_cache: values.auth_cache,
-            response_cache: values.cache.slot,
-            cache_reinit: values.cache.reinit,
-            cache_settings: values.cache.settings,
+            cache: values.cache,
             cache_writes: values.cache_writes,
-            secrets: Arc::clone(&values.services.live_secrets.lookup),
             plugins: Arc::default(),
             jwt_signer: values.services.jwt_signer,
             guardrails: values.services.guards,
@@ -156,6 +153,7 @@ impl StartupOutputs {
             shutdown: values.shutdown,
             live_secrets: values.services.live_secrets,
             tool_calls: values.services.tool_calls,
+            audit: Arc::default(),
             spend_logs_row_count: Arc::new(|| 0_i64),
         })
     }
@@ -180,6 +178,7 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
             buffer: None,
         },
         services: client_services(&auth_cache)?,
+        config_sync: SharedConfigSync::offline(counter_cache(wall_clock())?),
         auth_cache,
         spend_counter_cache,
         router,

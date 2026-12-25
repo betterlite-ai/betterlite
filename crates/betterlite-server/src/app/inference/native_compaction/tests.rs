@@ -27,8 +27,10 @@ use tower::ServiceExt as _;
 
 use super::request::executor_for;
 use super::target::{LoopbackTarget, install};
+use crate::admission_control::in_flight::InFlightRequests;
 use crate::middleware::request_root_paths::RootPaths;
-use crate::server::connections::{configure_connection_builder, serve_connection};
+use crate::server::connections::serve_connection;
+use crate::server::listener::{ListenerOptions, Listening};
 
 const CHILD_MODEL: &str = "compactor-model";
 const PARENT_AUTH: &str = "Bearer parent-key";
@@ -363,7 +365,9 @@ async fn peer_serve_connection_puts_the_tcp_peer_on_the_request() {
     let mut serving = JoinSet::new();
     serving.spawn(async move {
         let (stream, remote) = listener.accept().await.unwrap();
-        serve_connection(configure_connection_builder(), app, stream, remote).await;
+        let in_flight = Arc::new(InFlightRequests::new(Arc::default()));
+        let listening = Listening::prepare(&ListenerOptions::default(), in_flight).unwrap();
+        serve_connection(listening, app, stream, remote).await;
     });
     let mut client = TcpStream::connect(address).await.unwrap();
     let local = client.local_addr().unwrap();
