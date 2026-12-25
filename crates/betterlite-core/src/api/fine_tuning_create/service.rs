@@ -1,7 +1,7 @@
 use super::connection;
 use super::{
     AzureCreateCall, CreateFineTuningJobCall, FineTuningCreateDispatch, FineTuningCreateError,
-    FineTuningCreateTarget, OpenAiCreateCall, VertexCreateCall,
+    VertexCreateCall,
 };
 use crate::api::resource_sdk_settings::timeout::FineTuningTimeout;
 use crate::api::resource_sdk_settings::{ResourceSdkRequestOptions, ResourceSdkSettings};
@@ -10,6 +10,9 @@ use betterlite_openai::fine_tuning::job::{FineTuneCreate, FineTuneJob};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use serde_json::{Number, from_value, to_value};
 use std::error::Error;
+
+mod target;
+
 pub struct FineTuningCreate<Dispatch> {
     pub dispatch: Dispatch,
     pub secrets: LiveSecrets,
@@ -44,52 +47,6 @@ where
             tracing::error!("got exception in create_fine_tuning_job={error}");
         }
         outcome
-    }
-    // create_fine_tuning_job branches on the provider's wire name; only the three declared names resolve
-    async fn target(
-        &self,
-        call: &CreateFineTuningJobCall,
-        timeout: FineTuningTimeout,
-    ) -> Result<FineTuningCreateTarget, FineTuningCreateError<Dispatch::Error>> {
-        let options = ResourceSdkRequestOptions::from(&call.params);
-        match call.custom_llm_provider.as_str() {
-            "openai" => self
-                .openai(call, timeout, &options)
-                .map(FineTuningCreateTarget::OpenAi),
-            "azure" => self
-                .azure(call, timeout, &options)
-                .await
-                .map(FineTuningCreateTarget::Azure),
-            "vertex_ai" => self
-                .vertex(call, timeout, &options)
-                .await
-                .map(FineTuningCreateTarget::Vertex),
-            provider => Err(FineTuningCreateError::Unsupported {
-                provider: provider.to_owned(),
-            }),
-        }
-    }
-
-    fn openai(
-        &self,
-        call: &CreateFineTuningJobCall,
-        timeout: FineTuningTimeout,
-        options: &ResourceSdkRequestOptions,
-    ) -> Result<OpenAiCreateCall, FineTuningCreateError<Dispatch::Error>> {
-        let data = job_data(call, &call.hyperparameters, None)?;
-        Ok(OpenAiCreateCall {
-            is_async: call.is_async,
-            data,
-            api_base: self.settings.openai_base(options),
-            api_key: self.settings.openai_api_key(options).cloned(),
-            api_version: self.settings.openai_api_version(options).map(str::to_owned),
-            organization: self
-                .settings
-                .openai_organization(options)
-                .map(str::to_owned),
-            timeout,
-            max_retries: call.params.max_retries,
-        })
     }
 
     // the public extra_body argument is discarded: the helper starts from the params one, which is empty
