@@ -24,7 +24,7 @@ use super::{
     master_view, other_key_view, post_events, terminal_usage,
 };
 use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 
 const CHAT_PLAIN: &str = r#"{"id":"chat_ok","object":"chat.completion","created":1741476542,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}"#;

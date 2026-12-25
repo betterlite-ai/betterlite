@@ -50,7 +50,7 @@ use super::objects::{
 };
 use super::routes;
 use crate::auth::auth_identity::AuthContext;
-use crate::routes::router as full_router;
+use crate::routes::tests::router as full_router;
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
 

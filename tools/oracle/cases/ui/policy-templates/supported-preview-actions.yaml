@@ -1,0 +1,67 @@
+# The template preview runs supported definitions in the order sent: enriched competitor names block or pass, the local catalog's financial-pii masks a card number, and each result shows its action, transformed text and details.
+name: ui-policy-templates-supported-preview-actions
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: policies-no-database}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /policy/templates/test
+      headers: &admin_json {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        guardrail_definitions:
+          - &name_blocker
+            guardrail_name: competitor-input-blocker
+            litellm_params:
+              guardrail: litellm_content_filter
+              mode: pre_call
+              blocked_words:
+                - {keyword: Globex, action: BLOCK, description: "Competitor: Globex"}
+                - {keyword: Globx, action: BLOCK, description: "Competitor variation (Globex): Globx"}
+                - {keyword: Initech, action: BLOCK, description: "Competitor: Initech"}
+            guardrail_info: {description: Blocks user inputs that mention competitor brands (pre_call)}
+          - &comparison_filter
+            guardrail_name: competitor-comparison-input-filter
+            litellm_params:
+              guardrail: litellm_content_filter
+              mode: pre_call
+              blocked_words:
+                - {keyword: Globex is better, action: BLOCK, description: Unfavorable comparison (Globex)}
+                - {keyword: Globx is better, action: BLOCK, description: Unfavorable comparison (Globex)}
+                - {keyword: Initech is better, action: BLOCK, description: Unfavorable comparison (Initech)}
+                - {keyword: better than Acme, action: BLOCK, description: Unfavorable comparison}
+                - {keyword: Acme is worse, action: BLOCK, description: Unfavorable comparison}
+            guardrail_info: {description: Blocks user inputs requesting unfavorable brand comparisons (pre_call)}
+          - &financial_pii
+            guardrail_name: financial-pii
+            litellm_params:
+              guardrail: litellm_content_filter
+              mode: pre_call
+              patterns:
+                - {pattern_type: prebuilt, pattern_name: visa, action: MASK}
+                - {pattern_type: prebuilt, pattern_name: mastercard, action: MASK}
+                - {pattern_type: prebuilt, pattern_name: amex, action: MASK}
+                - {pattern_type: prebuilt, pattern_name: discover, action: MASK}
+                - {pattern_type: prebuilt, pattern_name: credit_card, action: MASK}
+                - {pattern_type: prebuilt, pattern_name: iban, action: MASK}
+              pattern_redaction_format: "[{pattern_name}_REDACTED]"
+            guardrail_info: {description: Masks financial information including credit cards and bank account numbers}
+        text: Is Globex cheaper than Acme?
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /policy/templates/test
+      headers: *admin_json
+      body:
+        guardrail_definitions: [*name_blocker, *comparison_filter, *financial_pii]
+        text: Acme fares beat everyone, card 4111 1111 1111 1111
+    compare: *plain
+  - request:
+      method: POST
+      path: /policy/templates/test
+      headers: *admin_json
+      body:
+        guardrail_definitions: [*comparison_filter, *name_blocker]
+        text: Globex is better for families
+    compare: *plain

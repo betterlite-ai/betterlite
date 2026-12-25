@@ -1,0 +1,12 @@
+task: B10605
+deviations:
+  - what: >-
+      A logging_only guardrail's scan and Purview's audit hook run on the logging path, which carries no authenticated
+      key, so they read the identity-less view of the tool-call store: on a proxy with general_settings.master_key a
+      Purview audit of a request that sends only a function_call_output does not see the replayed tool call, where
+      LiteLLM's async_logging_hook reads it from the one process cache.
+    why: >-
+      Security fix, part of B10570's per-caller scoping: a view may only come from the authenticated key, never from
+      logging metadata a caller can shape.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/microsoft_purview/purview_dlp.py#L644-L668
+kept_bugs: []
