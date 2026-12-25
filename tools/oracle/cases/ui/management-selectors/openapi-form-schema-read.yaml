@@ -2,9 +2,11 @@
 # and no body, even with a master key set, and reads components.schemas.GenerateKeyRequest: each property's title is
 # the label, the anyOf types pick the input, description is the tooltip and default the start value. The form leaves
 # out key_alias, models, max_budget and the other fields the main form shows, so the asserted nodes are fields it
-# renders, plus LiteLLMKeyType behind key_type's $ref. These assertions are the whole claim: the rest of the document
-# stays masked, since betterlite's document lists only the LLM routes and its own version, and serves this one request
-# component without the /key/generate path (docs/deviations/B8681.yaml, docs/deviations/B145.yaml).
+# renders, plus LiteLLMKeyType behind key_type's $ref. The comparison is limited to these nodes: the rest of the
+# document stays masked, since betterlite's document lists only the LLM routes, without request body schemas, and its
+# own version (docs/deviations/B8681.yaml). Handoff: betterlite's document has no GenerateKeyRequest or LiteLLMKeyType
+# component yet, so every rule below fails on a path missing from the betterlite document until B145's schema
+# prerequisite lands through B123's assembly and B8681's serving; this case does not add it to their registry.
 name: ui-management-selectors-openapi-form-schema-read
 config: |
   general_settings: {master_key: oracle-master}
@@ -22,7 +24,7 @@ steps:
       upstream_headers: []
       ignore:
         - pointer: ""
-          why: past the asserted form nodes the document lists only the LLM routes and the WebSocket stubs, info.version is the betterlite version, and GenerateKeyRequest comes without its /key/generate path (docs/deviations/B8681.yaml, docs/deviations/B145.yaml)
+          why: past the asserted form nodes the document lists only the LLM routes and the WebSocket stubs, without request body schemas, and info.version is the betterlite version (docs/deviations/B8681.yaml)
       expected_difference:
         - pointer: /components/schemas/GenerateKeyRequest/type
           reference: object
