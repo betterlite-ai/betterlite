@@ -12,6 +12,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_router::catalog_updates::entries::ModelEntry;
 use rstest::rstest;
 use tower::ServiceExt as _;
 use url::Url;
@@ -19,15 +20,25 @@ use url::Url;
 use super::capabilities::ServerCapabilities;
 use super::gateway::{GatewayApp, GatewayTransport};
 use super::mount_roi;
+use crate::proxy_router::tests::router_over;
 use crate::roi_github::transport::Transport as _;
 use crate::roi_routes::SYNC_PATH;
 use crate::roi_routes::tests::support::{Harness, admin, call, post, ready_stored, running_status};
 use crate::roi_sync::capabilities::CapabilityLookup as _;
 use crate::routes;
 use crate::routes::tests::{empty_config, state_for};
-use crate::utility_routes::metadata::MetadataState;
+use crate::state::ServerState;
 
 const MODELS_ANSWER: &str = r#"{"data":[{"id":"estimator"}]}"#;
+
+const NONE_EFFORT: &str = "supports_none_reasoning_effort";
+
+// a deployment whose model_info registers the capability under a backend key the bundled map does not hold
+const ROUTED_DEPLOYMENT: &str = "
+- model_name: acme
+  litellm_params: {model: openai/acme-finetune}
+  model_info: {supports_none_reasoning_effort: true}
+";
 
 fn models_request() -> OutboundRequest {
     OutboundRequest {
@@ -149,6 +160,14 @@ async fn oneshot_gateway_is_closed_once_the_app_stops() {
     assert!(matches!(refused, Err(TransportError::Closed)));
 }
 
+fn capabilities(state: &Arc<ServerState>) -> ServerCapabilities {
+    ServerCapabilities {
+        state: Arc::downgrade(state),
+        credentials: SelfHostedCredentials::default(),
+        client: state.shared.client.clone(),
+    }
+}
+
 #[rstest]
 #[case::declared_true("gpt-5.1", Some("openai"), true)]
 #[case::declared_false("gpt-5", Some("openai"), false)]
@@ -159,16 +178,27 @@ async fn oneshot_capabilities_read_the_bundled_map(
     #[case] provider: Option<&str>,
     #[case] expected: bool,
 ) {
-    let config = empty_config();
-    let state = state_for(&config);
-    let lookup = ServerCapabilities {
-        metadata: MetadataState::build(&config, Arc::clone(&state.executor.bundled_catalog), None)
-            .unwrap(),
-        credentials: SelfHostedCredentials::default(),
-        client: state.shared.client.clone(),
-    };
-    let supported = lookup
-        .supports(model, provider, "supports_none_reasoning_effort")
+    let state = state_for(&empty_config());
+    let supported = capabilities(&state)
+        .supports(model, provider, NONE_EFFORT)
         .await;
     assert_eq!(supported, expected);
+}
+
+// litellm.model_cost holds the router's registrations, so a router installed after the SyncManager was built answers
+#[tokio::test]
+async fn oneshot_capabilities_read_the_installed_router_map() {
+    let state = state_for(&empty_config());
+    let lookup = capabilities(&state);
+    let entries: Vec<ModelEntry> = serde_saphyr::from_str(ROUTED_DEPLOYMENT).unwrap();
+    assert!(
+        state
+            .shared
+            .router
+            .install(router_over(&state.config, entries))
+    );
+    let supported = lookup
+        .supports("openai/acme-finetune", None, NONE_EFFORT)
+        .await;
+    assert!(supported);
 }

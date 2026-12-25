@@ -26,13 +26,11 @@ use crate::roi_spend::{PostgresSpendReader, SpendReads};
 use crate::roi_sync::manager::SyncManager;
 use crate::roi_sync::ports::{GitHubFactory, SyncClock, UuidSource};
 use crate::state::ServerState;
-use crate::utility_routes::UtilityRouteError;
-use crate::utility_routes::metadata::MetadataState;
 
 // the address LiteLLM's estimator posts to over its ASGITransport; the in-process gateway reads only the path
 const GATEWAY_BASE: &str = "http://litellm.internal";
 
-// the two steps that keep the ROI routes from mounting when they fail
+// the step that keeps the ROI routes from mounting when it fails
 #[derive(Debug, thiserror::Error)]
 pub(super) enum RoiMountError {
     #[error("the estimator gateway address {base} does not parse: {source}")]
@@ -41,8 +39,6 @@ pub(super) enum RoiMountError {
         #[source]
         source: ParseError,
     },
-    #[error("the capability tables did not load: {0}")]
-    Capabilities(#[from] UtilityRouteError),
 }
 
 // the three ROI routers' states over one set of ports, as LiteLLM's module globals hold them
@@ -53,7 +49,7 @@ pub(super) struct RoiRuntime {
 }
 
 impl RoiRuntime {
-    pub(super) fn build(state: &ServerState) -> Result<Self, RoiMountError> {
+    pub(super) fn build(state: &Arc<ServerState>) -> Result<Self, RoiMountError> {
         let shared = &state.shared;
         let repository = shared.db.as_ref().map(|db| -> Arc<dyn SettingsRepository> {
             Arc::new(DatabaseSettingsRepository {
@@ -87,7 +83,7 @@ impl RoiRuntime {
             })?,
         };
         Ok(Self {
-            route_state: route_state(state, &settings, &connections)?,
+            route_state: route_state(state, &settings, &connections),
             settings,
             connections,
         })
@@ -96,10 +92,10 @@ impl RoiRuntime {
 
 // B8588's routes over the settings ports, the one SyncManager, the database sync store and the spend reads
 fn route_state(
-    state: &ServerState,
+    state: &Arc<ServerState>,
     settings: &RoiSettingsState,
     connections: &RoiConnectionsState<RoiTransport>,
-) -> Result<RoiRouteState, UtilityRouteError> {
+) -> RoiRouteState {
     // a proxy without a database answers db_not_connected from a store with no pool
     let store = state
         .shared
@@ -117,7 +113,7 @@ fn route_state(
         Arc::new(move |roi_settings: &ROISettings| completion_caller(roi_settings, &gateway));
     let clock: SyncClock = Arc::new(Utc::now);
     let next_id: UuidSource = Arc::new(Uuid::new_v4);
-    Ok(RoiRouteState {
+    RoiRouteState {
         repository: settings.repository.clone(),
         cipher: Arc::clone(&settings.cipher),
         catalog: settings.catalog.clone(),
@@ -126,20 +122,20 @@ fn route_state(
             state,
             Arc::clone(&clock),
             Arc::clone(&next_id),
-        )?),
+        )),
         clock,
         spend_reader,
         completion_caller: completions,
         next_id,
-    })
+    }
 }
 
 // the process's one SyncManager, whose GitHub calls go out through the proxy's client
 fn sync_manager(
-    state: &ServerState,
+    state: &Arc<ServerState>,
     clock: SyncClock,
     next_id: UuidSource,
-) -> Result<SyncManager<ProxiedClient>, UtilityRouteError> {
+) -> SyncManager<ProxiedClient> {
     let outbound = state.shared.http.clone();
     let factory: GitHubFactory<ProxiedClient> = Arc::new(
         move |settings: &ROISettings, transport: Option<ProxiedClient>| {
@@ -147,18 +143,9 @@ fn sync_manager(
         },
     );
     let capabilities = ServerCapabilities {
-        metadata: MetadataState::build(
-            &state.config,
-            Arc::clone(&state.executor.bundled_catalog),
-            None,
-        )?,
+        state: Arc::downgrade(state),
         credentials: SelfHostedCredentials::from_config(&state.config),
         client: state.shared.client.clone(),
     };
-    Ok(SyncManager::new(
-        factory,
-        clock,
-        next_id,
-        Arc::new(capabilities),
-    ))
+    SyncManager::new(factory, clock, next_id, Arc::new(capabilities))
 }

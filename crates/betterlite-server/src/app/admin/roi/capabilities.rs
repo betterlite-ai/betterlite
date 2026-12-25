@@ -1,3 +1,5 @@
+use std::sync::{Arc, Weak};
+
 use async_trait::async_trait;
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::ProxiedClient;
@@ -10,32 +12,55 @@ use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL
 use betterlite_router_ports::proxy_router::model_info::tables::fireworks_catalog;
 
 use crate::roi_sync::capabilities::CapabilityLookup;
+use crate::state::ServerState;
 use crate::utility_routes::metadata::MetadataState;
 
-// supports_none_reasoning_effort as the estimator asks it, over the tables the model info route reads, loaded once at mount
+// supports_none_reasoning_effort as the estimator asks it; the state is weak so the SyncManager in Shared holds no cycle
 pub(super) struct ServerCapabilities {
-    pub(super) metadata: MetadataState,
+    pub(super) state: Weak<ServerState>,
     pub(super) credentials: SelfHostedCredentials,
     pub(super) client: ProxiedClient,
 }
 
-#[async_trait]
-impl CapabilityLookup for ServerCapabilities {
-    async fn supports(&self, model: &str, provider: Option<&str>, key: &str) -> bool {
-        let resolution = self.metadata.resolution();
+impl ServerCapabilities {
+    // litellm.model_cost at the call, as the model info route reads it: the installed router's map, or the bundled one before a router
+    fn metadata(&self) -> Option<MetadataState> {
+        let state = self.state.upgrade()?;
+        let built = MetadataState::build(
+            &state.config,
+            Arc::clone(&state.executor.bundled_catalog),
+            state.shared.router.get().as_deref(),
+        );
+        match built {
+            Ok(metadata) => Some(metadata),
+            Err(error) => {
+                tracing::warn!(%error, "the ROI estimator could not load the capability tables");
+                None
+            }
+        }
+    }
+
+    async fn supports_over(
+        &self,
+        metadata: &MetadataState,
+        model: &str,
+        provider: Option<&str>,
+        key: &str,
+    ) -> bool {
+        let resolution = metadata.resolution();
         let dynamic = SelfHostedMetadata {
             client: &self.client,
             credentials: &self.credentials,
-            known: &self.metadata.cost_map.entries,
+            known: &metadata.cost_map.entries,
         };
         let hf = HfConfigClient {
             client: NoHfConfig,
             base_url: HF_CONFIG_BASE_URL.to_owned(),
         };
-        let provider_catalog = fireworks_catalog(&self.metadata.cost_map, provider, model);
+        let provider_catalog = fireworks_catalog(&metadata.cost_map, provider, model);
         let mut keys = ModelCostKeys::default();
         let mut environment = CapabilityEnvironment {
-            metadata: self.metadata.environment(&resolution),
+            metadata: metadata.environment(&resolution),
             keys: &mut keys,
             dynamic: &dynamic,
             hf: &hf,
@@ -47,5 +72,16 @@ impl CapabilityLookup for ServerCapabilities {
             custom_llm_provider: provider,
         };
         environment.supports_factory(&request, key).await
+    }
+}
+
+#[async_trait]
+impl CapabilityLookup for ServerCapabilities {
+    // _supports_factory answers False when the lookup raises, so a stopped server or tables that did not load answer false
+    async fn supports(&self, model: &str, provider: Option<&str>, key: &str) -> bool {
+        let Some(metadata) = self.metadata() else {
+            return false;
+        };
+        self.supports_over(&metadata, model, provider, key).await
     }
 }
