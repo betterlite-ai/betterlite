@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
+use betterlite_config::types::Config;
 use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::datadog::apm::NullTracer;
@@ -31,7 +32,7 @@ use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::proxy_router::router::ProxyRouter;
 use crate::proxy_router::standby::ServingRouter;
 use crate::state::ServerState;
-use crate::state::shared::routed_stores;
+use crate::state::shared::{SharedCli, routed_stores};
 
 // the request-independent ports and settings; the hook ports share one request's arming state, so each call binds its own
 struct ProductionStep {
@@ -47,6 +48,22 @@ struct ProductionStep {
 // B8801's step over the production ports; callers build it once with their routes and keep the Arc
 #[must_use]
 pub fn pre_call_step(state: &Arc<ServerState>) -> Arc<dyn PreCall<UserAPIKeyAuth>> {
+    step_over(
+        state,
+        step_settings(
+            &state.config,
+            ModelDefaults::from(&state.config.sections.moderation_model),
+            state.shared.cli.clone(),
+        ),
+    )
+}
+
+// the same production ports under a route's own settings: image generation's empty defaults, vector search's CLI flags
+#[must_use]
+pub fn step_over(
+    state: &Arc<ServerState>,
+    settings: PreCallSettings,
+) -> Arc<dyn PreCall<UserAPIKeyAuth>> {
     Arc::new(ProductionStep {
         tables: Arc::new(CatalogTables::new(Arc::clone(
             &state.shared.bundled_catalog,
@@ -60,26 +77,25 @@ pub fn pre_call_step(state: &Arc<ServerState>) -> Arc<dyn PreCall<UserAPIKeyAuth
         router: ServingRouter::configured(state, |error| {
             tracing::warn!(%error, "the config router did not build");
         }),
-        settings: step_settings(state),
+        settings,
         loggers: state.callback_loggers.resolver(),
         state: Arc::clone(state),
     })
 }
 
-// base_process_llm_request reads the CLI model and the user_* overrides initialize stored
-fn step_settings(state: &ServerState) -> PreCallSettings {
-    let config = &state.config;
-    let moderation = &config.sections.moderation_model;
+// base_process_llm_request reads the CLI model and the user_* overrides initialize stored; image generation passes none
+#[must_use]
+pub fn step_settings(
+    config: &Config,
+    model_defaults: ModelDefaults,
+    cli: SharedCli,
+) -> PreCallSettings {
     PreCallSettings {
         fallback_errors: config.sections.fallback_errors.clone(),
         pre_call: config.sections.pre_call.clone(),
-        overrides: state.shared.cli.cli_overrides.clone(),
-        user_model: state.shared.cli.user_model.clone(),
-        model_defaults: ModelDefaults {
-            completion_model: moderation.completion_model.clone(),
-            image_generation_model: moderation.image_generation_model.clone(),
-            moderation_model: moderation.moderation_model.clone(),
-        },
+        overrides: cli.cli_overrides,
+        user_model: cli.user_model,
+        model_defaults,
     }
 }
 

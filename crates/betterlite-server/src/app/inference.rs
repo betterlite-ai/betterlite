@@ -61,7 +61,8 @@ pub fn mount(router: Router, state: &Arc<ServerState>, calls: &RouterCalls) -> R
     };
     let with_search = router.merge(vector_search_routes::routes(state, options));
     let with_evals = evals::mount(with_search, state);
-    google::mount(with_evals, state, calls)
+    let with_google = google::mount(with_evals, state, calls);
+    rag::mount(with_google, state)
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {

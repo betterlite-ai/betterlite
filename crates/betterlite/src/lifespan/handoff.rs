@@ -59,6 +59,7 @@ impl Started {
             plugins: Arc::clone(&self.plugins),
             jwt_signer: Arc::clone(&self.jwt_signer),
             proxy_logging: Arc::clone(&self.proxy_logging),
+            callbacks: Arc::clone(&self.callbacks),
             guardrails: SharedGuardrails::from(self),
             policies: Arc::clone(&self.policies),
             policy_registry: Arc::clone(&self.policy_registry),
