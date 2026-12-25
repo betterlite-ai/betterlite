@@ -1,0 +1,29 @@
+# B4725's toolset_post_duplicate_409: a second toolset under a taken name is the unique-name 409
+kind: http_scenario
+name: mcp-toolset-post-duplicate-name-409
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test-master
+env: {}
+steps:
+  - name: first-create-succeeds
+    request:
+      method: POST
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {toolset_name: shared-name, tools: [{server_id: search-server, tool_name: search}]}
+    compare:
+      body: whole
+      ignore:
+        - {pointer: /toolset_id, why: each proxy mints its own toolset uuid}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+  - name: second-create-is-a-conflict
+    request:
+      method: POST
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {toolset_name: shared-name, tools: []}
+    compare:
+      body: whole

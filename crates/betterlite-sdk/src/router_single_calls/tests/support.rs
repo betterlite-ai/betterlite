@@ -208,7 +208,7 @@ pub(crate) struct FakeChecks {
 }
 
 impl PreCallChecks for FakeChecks {
-    fn check(&self, deployment: &Deployment) -> Result<(), RouterError> {
+    fn check(&self, deployment: &Deployment, _request: &RequestMap) -> Result<(), RouterError> {
         lock(&self.checked).push(deployment.model_name.clone());
         take_failure(&self.error)
     }

@@ -188,7 +188,7 @@ impl GoogleGeneration {
 }
 
 // maybe_get_model_id's logging object read: litellm_params at model_info, then at metadata.model_info
-pub(super) fn logged_model_id(logging: &LoggingState) -> Option<String> {
+pub(crate) fn logged_model_id(logging: &LoggingState) -> Option<String> {
     let params = &logging.litellm_params;
     if let Some(id) = info_id(params.get("model_info")) {
         return Some(id);

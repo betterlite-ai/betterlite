@@ -15,8 +15,8 @@ use super::error::RouterCallsError;
 use crate::state::ServerState;
 use crate::state::logging_wiring::Slot;
 
-// B8691's passthrough executors over the server's client, AWS chain and logging pipeline: allm_passthrough_route and llm_passthrough_route.
-pub(super) fn passthrough(state: &Arc<ServerState>) -> Result<CallExecutors, RouterCallsError> {
+// B10166's AWS port over the process environment and the shared credential chain, and B10186's bundled counter beside it
+pub(crate) fn passthrough_ports(state: &ServerState) -> Result<PassthroughPorts, RouterCallsError> {
     let shared = &state.shared;
     let bedrock = BedrockSdkCall::from_environment(
         &shared.environment,
@@ -26,6 +26,13 @@ pub(super) fn passthrough(state: &Arc<ServerState>) -> Result<CallExecutors, Rou
     .map_err(RouterCallsError::AwsSettings)?;
     let aws: Arc<dyn AwsPassthrough> = Arc::new(bedrock);
     let counter = CollectedCounter::bundled().ok_or(RouterCallsError::Vocabulary)?;
+    Ok(PassthroughPorts { aws, counter })
+}
+
+// B8691's passthrough executors over the server's client, AWS chain and logging pipeline: allm_passthrough_route and llm_passthrough_route.
+pub(super) fn passthrough(state: &Arc<ServerState>) -> Result<CallExecutors, RouterCallsError> {
+    let shared = &state.shared;
+    let ports = passthrough_ports(state)?;
     let wiring =
         Slot::wiring(state).map_err(|source| RouterCallsError::Logging(Box::new(source)))?;
     let runtime = Arc::new(SdkRuntime {
@@ -36,7 +43,7 @@ pub(super) fn passthrough(state: &Arc<ServerState>) -> Result<CallExecutors, Rou
     Ok(passthrough_executors(
         shared.client.clone(),
         shared.environment.clone(),
-        PassthroughPorts { aws, counter },
+        ports,
         Some(Arc::clone(&wiring.success)),
         PassthroughRuntime {
             correlation: CorrelationSettings::default(),

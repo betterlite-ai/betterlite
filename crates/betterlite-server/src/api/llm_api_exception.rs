@@ -127,7 +127,13 @@ pub async fn handle_llm_api_exception(
         .and_then(JsonValue::as_str)
         .and_then(|url| url.parse::<Uri>().ok())
         .map(|uri| uri.path().to_owned());
-    let failure = replaced(caught, &mut call, path.as_deref(), proxy_logging).await;
+    let target = HookTarget {
+        data: &mut call.data,
+        key: call.key,
+        path: path.as_deref(),
+        logging: call.logging.as_ref().map(Arc::clone),
+    };
+    let failure = replaced(caught, target, proxy_logging).await;
     let mut headers = failure_headers(&failure, &call);
     with_hook_headers(&mut headers, &call, proxy_logging).await;
     if let LlmApiFailure::Other(plain) = &failure
@@ -163,11 +169,19 @@ async fn with_hook_headers(
     headers.retain(|name, _| !is_unsafe_header_name(name));
 }
 
+// The request post_call_failure_hook runs over: its data, key, route path and logging object
+pub(crate) struct HookTarget<'call> {
+    pub(crate) data: &'call mut JsonMap,
+    pub(crate) key: &'call UserAPIKeyAuth,
+    pub(crate) path: Option<&'call str>,
+    // None builds a fresh logging object for the hook
+    pub(crate) logging: Option<Arc<dyn FailureLogging>>,
+}
+
 // post_call_failure_hook may hand back an HTTPException that replaces the caught exception
-async fn replaced(
+pub(crate) async fn replaced(
     failure: LlmApiFailure,
-    call: &mut FailureCall<'_>,
-    path: Option<&str>,
+    target: HookTarget<'_>,
     proxy_logging: &ProxyLogging,
 ) -> LlmApiFailure {
     let raised = match &failure {
@@ -181,18 +195,18 @@ async fn replaced(
         }
     };
     let hook = HookCall {
-        request_data: &mut call.data,
+        request_data: target.data,
         error: &raised,
-        auth: call.key,
+        auth: target.key,
         key: FailureKey {
-            request_route: path.map(str::to_owned),
-            team_id: team_id(call.key).map(str::to_owned),
+            request_route: target.path.map(str::to_owned),
+            team_id: team_id(target.key).map(str::to_owned),
             logged_key_metadata: JsonMap::new(),
         },
         error_type: None,
-        route: path,
+        route: target.path,
         traceback: None,
-        logging: call.logging.as_ref().map(Arc::clone),
+        logging: target.logging,
     };
     match post_call_failure_hook(proxy_logging, hook).await {
         Some(replacement) => LlmApiFailure::Http {

@@ -54,7 +54,7 @@ pub struct ProductionShutdown {
     gateway_deadline: Duration,
 }
 
-// no production start installs a spend runtime yet, so the default stops without spend ports
+// a stop without spend ports, for a start that hands its spend runtime slot to no stop port
 impl Default for ProductionShutdown {
     fn default() -> Self {
         Self {

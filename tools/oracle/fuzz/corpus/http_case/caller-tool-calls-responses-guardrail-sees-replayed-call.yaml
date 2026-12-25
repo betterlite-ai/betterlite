@@ -1,0 +1,9 @@
+name: guardrails-caller-tool-calls-responses-guardrail-sees-replayed-call
+config: ""
+env: {}
+upstream: []
+steps:
+  - request: {"method": "POST", "path": "/v1/responses", "headers": {"authorization": "Bearer oracle-master", "content-type": "application/json", "x-litellm-call-id": "oracle-call-caller-tool-calls-store", "x-litellm-trace-id": "oracle-trace-caller-tool-calls-store"}, "body": {"model": "claude-bridge", "input": "What is the weather in Paris?", "max_output_tokens": 64, "tools": [{"type": "function", "name": "lookup", "description": "Look up the weather in a city", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}]}}
+    compare: {"headers": ["content-type"], "headers_present": [], "upstream_headers": ["content-type", "x-api-key"], "ignore": [{"pointer": "/upstream/0/body/request_headers/host", "why": "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}]}
+  - request: {"method": "POST", "path": "/v1/responses", "headers": {"authorization": "Bearer oracle-master", "content-type": "application/json", "x-litellm-call-id": "oracle-call-caller-tool-calls-replay", "x-litellm-trace-id": "oracle-trace-caller-tool-calls-replay"}, "body": {"model": "claude-bridge", "input": [{"type": "function_call_output", "call_id": "toolu_1", "output": "sunny"}], "max_output_tokens": 64}}
+    compare: {"headers": ["content-type"], "headers_present": [], "upstream_headers": ["content-type", "x-api-key"], "ignore": [{"pointer": "/upstream/0/body/request_headers/host", "why": "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}]}
