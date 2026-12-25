@@ -12,6 +12,8 @@ use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::envelope::{allowed_response_headers, is_unsafe_header_name};
 use betterlite_error::proxy_exception::ProxyException;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::decisions::Json as ModelJson;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::Redactor;
 use betterlite_redact::structured::Payload;
@@ -123,7 +125,14 @@ pub async fn handle_llm_api_exception(
         .and_then(JsonValue::as_str)
         .and_then(|url| url.parse::<Uri>().ok())
         .map(|uri| uri.path().to_owned());
-    let failure = replaced(caught, &mut call, path.as_deref(), proxy_logging).await;
+    let failure = replaced(
+        caught,
+        &mut call.data,
+        call.key,
+        path.as_deref(),
+        proxy_logging,
+    )
+    .await;
     let mut headers = failure_headers(&failure, &call);
     with_hook_headers(&mut headers, &call, proxy_logging).await;
     if let LlmApiFailure::Other(plain) = &failure
@@ -160,9 +169,10 @@ async fn with_hook_headers(
 }
 
 // post_call_failure_hook may hand back an HTTPException that replaces the caught exception
-async fn replaced(
+pub(crate) async fn replaced(
     failure: LlmApiFailure,
-    call: &mut FailureCall<'_>,
+    data: &mut JsonMap,
+    key: &UserAPIKeyAuth,
     path: Option<&str>,
     proxy_logging: &ProxyLogging,
 ) -> LlmApiFailure {
@@ -177,12 +187,12 @@ async fn replaced(
         }
     };
     let hook = HookCall {
-        request_data: &mut call.data,
+        request_data: data,
         error: &raised,
-        auth: call.key,
+        auth: key,
         key: FailureKey {
             request_route: path.map(str::to_owned),
-            team_id: team_id(call.key).map(str::to_owned),
+            team_id: team_id(key).map(str::to_owned),
             logged_key_metadata: JsonMap::new(),
         },
         error_type: None,
@@ -222,4 +232,27 @@ fn failure_headers(failure: &LlmApiFailure, call: &FailureCall<'_>) -> BTreeMap<
         headers.extend(lowercased_headers(&custom_headers(&input, call.timing)));
     }
     headers
+}
+
+// maybe_get_model_id's logging object read: litellm_params at model_info, then at metadata.model_info
+#[must_use]
+pub fn logged_model_id(logging: &LoggingState) -> Option<String> {
+    let params = &logging.litellm_params;
+    if let Some(id) = info_id(params.get("model_info")) {
+        return Some(id);
+    }
+    let Some(ModelJson::Object(metadata)) = params.get("metadata") else {
+        return None;
+    };
+    info_id(metadata.get("model_info"))
+}
+
+fn info_id(info: Option<&ModelJson>) -> Option<String> {
+    let Some(ModelJson::Object(fields)) = info else {
+        return None;
+    };
+    let Some(ModelJson::Text(id)) = fields.get("id") else {
+        return None;
+    };
+    (!id.is_empty()).then(|| id.clone())
 }

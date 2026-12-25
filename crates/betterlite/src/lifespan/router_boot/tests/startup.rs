@@ -2,6 +2,7 @@ use std::fs::{create_dir_all, write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use betterlite_cache::configuration::cache::Backend;
 use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_env::EnvError;
 use betterlite_models::decisions::Json;
@@ -296,7 +297,7 @@ fn deployment_debug_redacts_model_secrets_until_router_handoff() {
     assert!(!shown.contains("literal-token"), "{shown}");
     assert!(!shown.contains("listed-secret"), "{shown}");
     assert!(!shown.contains("nested-secret"), "{shown}");
-    let handed_off = deployment.into_entry();
+    let (handed_off, _generated) = deployment.into_entry();
     assert_eq!(
         handed_off.litellm_params.get("api_key"),
         Some(&Json::Text("env-secret-key".to_owned()))
@@ -810,4 +811,27 @@ async fn startup_logs_omit_configured_redis_password() {
     let logs = captured.contents();
     assert!(!logs.contains("configured-cache-secret"), "{logs}");
     assert!(logs.contains("Set Cache on LiteLLM Proxy"), "{logs}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn boot_cache_reads_redis_names_through_live_secrets() {
+    let port_guard = refused_port();
+    let port = port_guard.address.port().to_string();
+    let config =
+        config_from("litellm_settings:\n  cache: true\n  cache_params:\n    type: redis\n");
+    let env = BootEnv::new(environment(&[]));
+    env.live_secrets
+        .environment
+        .lock()
+        .await
+        .extend(environment(&[
+            ("REDIS_HOST", "127.0.0.1"),
+            ("REDIS_PORT", port.as_str()),
+        ]));
+    let boot = env
+        .boot(&config)
+        .expect("the cache boots over the live secrets");
+    let slot = boot.runtime.slot.get().expect("the response cache is set");
+    assert!(matches!(&slot.backend, Backend::Redis(_)));
+    assert!(boot.usage_redis.is_some());
 }

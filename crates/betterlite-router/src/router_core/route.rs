@@ -5,12 +5,9 @@ use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::message_content::Message;
 
 use crate::catalog_updates::catalog::DeploymentCatalog;
-use crate::context::{self, RouteStage};
 use crate::deployment_catalog::types::{AliasStep, Authority};
 use crate::deployment_clients::clients::{CachedClients, ClientKind};
-use crate::deployment_identity::spec::DeploymentSpec;
 use crate::responses_affinity::history::AffinityRequest;
-use crate::router_core::candidates::CandidateSet;
 use crate::router_core::error::RoutingError;
 use crate::router_core::no_deployment::NoDeployment;
 use crate::router_core::services::RouteServices;
@@ -48,6 +45,15 @@ pub struct RoutePolicy<'request> {
     pub enable_pre_call_checks: bool,
     pub drop_params: bool,
     pub prompt: PromptInputs<'request>,
+    pub kind: RouteKind,
+}
+
+// async_get_healthy_deployments' health_check_probe: an eligibility probe keeps no unhealthy deployment as a last resort
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RouteKind {
+    #[default]
+    Selection,
+    HealthProbe,
 }
 
 // The client store a route acquires the selected deployment's client from; absent means the attempt carries none.
@@ -78,21 +84,6 @@ pub(crate) struct ResolvedRoute {
     pub(crate) resolution: Resolution,
     pub(crate) override_pre_call: Option<SelectorId>,
     pub(crate) bindings: RequestBindings,
-}
-
-// One deployment through a stage that may drop it: what survived, or none, which the caller answers as no deployment.
-pub(crate) async fn stage_single(
-    route: &RouteContext<'_>,
-    stage: RouteStage,
-    deployment: DeploymentSpec,
-) -> Result<Option<DeploymentSpec>, RoutingError> {
-    let candidates = CandidateSet {
-        deployments: vec![deployment],
-    };
-    Ok(context::run(stage, candidates, route)
-        .await?
-        .deployments
-        .pop())
 }
 
 // async_raise_no_deployment_exception, in the fields the proxy and the caller read back

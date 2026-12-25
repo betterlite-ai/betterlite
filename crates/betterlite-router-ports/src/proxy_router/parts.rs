@@ -17,6 +17,8 @@ use serde_json::Number;
 // Everything the proxy hands Router(...): the model list entries, the router settings, the alias map, the routing groups, the search tools and the cache flag.
 pub struct RouterParts {
     pub entries: Vec<ModelEntry>,
+    // index-aligned with entries: the id a builder already generated for a row without one, never counted as declared
+    pub generated_ids: Vec<Option<String>>,
     pub settings: RouterSettings,
     pub model_group_alias: IndexMap<String, GroupAlias>,
     pub routing_groups: Option<Box<RoutingGroupsSettings>>,
@@ -38,6 +40,7 @@ impl RouterParts {
     ) -> Self {
         Self {
             entries: config.model_list.iter().map(model_entry).collect(),
+            generated_ids: Vec::new(),
             settings: config.router_settings.as_ref().clone(),
             model_group_alias: config.sections.deployment_catalog.model_group_alias.clone(),
             routing_groups: config.sections.routing_groups.clone(),

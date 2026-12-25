@@ -1838,6 +1838,7 @@ name = "betterlite-dashboard-browser"
 version = "0.1.0"
 dependencies = [
  "betterlite-postgres-fixture",
+ "chrono",
  "clap",
  "secrecy",
  "tempfile",
@@ -2764,6 +2765,7 @@ dependencies = [
  "betterlite-rate-limit",
  "betterlite-redact",
  "betterlite-redis",
+ "betterlite-redis-fixture",
  "betterlite-router",
  "betterlite-router-ports",
  "betterlite-sdk",
@@ -4456,6 +4458,7 @@ dependencies = [
  "betterlite-context",
  "betterlite-core",
  "betterlite-cost",
+ "betterlite-db",
  "betterlite-env",
  "betterlite-error",
  "betterlite-foundry",
@@ -4630,6 +4633,7 @@ version = "0.1.0"
 dependencies = [
  "betterlite-env",
  "betterlite-redact",
+ "betterlite-secret-managers",
  "betterlite-test-ports",
  "crc16",
  "futures-util",
@@ -5032,6 +5036,7 @@ dependencies = [
  "betterlite-tracing",
  "betterlite-transcribe",
  "betterlite-vertex",
+ "betterlite-websearch",
  "bytes",
  "chrono",
  "clap",
@@ -5651,6 +5656,8 @@ version = "0.1.0"
 dependencies = [
  "async-stream",
  "async-trait",
+ "aws-smithy-eventstream",
+ "aws-smithy-types",
  "axum",
  "base64 0.23.1",
  "betterlite-anthropic",

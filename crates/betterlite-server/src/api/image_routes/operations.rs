@@ -34,6 +34,7 @@ use super::{ImageCalls, error};
 pub(super) mod answer;
 pub(super) mod azure;
 mod bedrock;
+pub(super) mod bfl;
 mod generic;
 mod mapper;
 mod openai;
@@ -52,6 +53,8 @@ pub(crate) struct GenerationSetup {
     registry: JSONProviderRegistry,
     globals: GlobalCredentials,
     pub(super) drop_params: bool,
+    // litellm.constants.DEFAULT_MAX_RECURSE_DEPTH, the depth BFL's edit reads a nested image list to
+    pub(super) max_recurse_depth: i64,
     pub(super) secrets: LiveSecrets,
     // the model_list entries, whose litellm_params.api_version ChatDeployment does not carry
     model_list: Vec<ModelDeployment>,
@@ -85,6 +88,7 @@ impl GenerationSetup {
             registry: JSONProviderRegistry::load(),
             globals: GlobalCredentials::from(config),
             drop_params: config.sections.drop_params.policy.global_drop_params,
+            max_recurse_depth: config.sections.mistral_options.max_recurse_depth,
             secrets,
             model_list: config.model_list.clone(),
             azure_credentials: config.sections.azure_url_policy.deployments.clone(),

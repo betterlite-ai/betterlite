@@ -8,6 +8,7 @@ use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_billing::active_recorder::ActiveRecorderRegistry;
 use betterlite_cache::disk::Clock as CacheClock;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
+use betterlite_config::collector::TracebackPolicy;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::prometheus_budget_refresh::Settings as PrometheusBudgetSettings;
 use betterlite_config::sections::scheduled_job_stagger::Settings as StaggerSettings;
@@ -37,6 +38,7 @@ use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::health_readiness::shutdown_state::{InFlightCounter, ShutdownState};
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::cache::{
@@ -56,6 +58,8 @@ use futures_util::future::ready;
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::watch;
 use tokio::task::yield_now;
 use tokio_postgres::types::{FromSql, ToSql};
 use tokio_util::sync::CancellationToken;
@@ -459,6 +463,10 @@ pub(super) fn cache_runtime() -> Arc<CacheRuntime> {
     let clock: CacheClock = Arc::new(|| 0.0_f64);
     let env = CacheRuntimeEnv {
         environment: BTreeMap::new(),
+        secrets: LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+        },
         wiring: Arc::new(wiring),
         router: Arc::new(RouterHandle::default()),
         enable_redis_auth_cache: false,
@@ -567,6 +575,7 @@ pub(super) fn spend_runtime(
         failures: Arc::new(NoSpendWriterFailureSink),
         queue_events: Arc::new(NoSpendQueueEventSink),
         redis_events: Arc::new(NoRedisBufferEventSink),
+        tracebacks: watch::channel(TracebackPolicy::default()).1,
     };
     SpendRuntime::new(settings, parts).unwrap()
 }

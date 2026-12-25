@@ -9,7 +9,6 @@ use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::cooldown_decisions::failure::Seconds;
 use betterlite_router::cooldown_policy::direct::SetCooldown;
 use betterlite_router::deployment_catalog::lookup::CatalogResolver;
-use betterlite_router::deployment_catalog::types::Authority;
 use betterlite_router::fallback_attempts::metadata::request_metadata;
 use betterlite_router::fallback_categories::contracts::ContentPolicyResponse;
 use betterlite_router::fallback_categories::gates::raises_content_policy_error;
@@ -18,9 +17,7 @@ use betterlite_router::fallback_plans::groups::fallback_lookup_groups;
 use betterlite_router::responses_affinity::history::AffinityRequest;
 use betterlite_router::router_core::attempt::AttemptResult;
 use betterlite_router::router_core::pipeline::{self, Resolved, StrategyRoute};
-use betterlite_router::router_core::route::{
-    PromptInputs, RouteContext, RoutePolicy, RouteRequest,
-};
+use betterlite_router::router_core::route::RouteKind;
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_predicates::params::ParamSupport;
 use betterlite_router::static_eligibility::optional::DeploymentPreCallCheck;
@@ -36,6 +33,7 @@ use betterlite_sdk::router_completion::types::{Deployment, Picked, RouterError, 
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 
+use self::route_inputs::{RouteInputs, RouteShape, prepared_route, route_context};
 use super::affinity_parts::AffinityParts;
 use super::chains::{parse_chain, resolve};
 use super::error_classes::selection_error;
@@ -45,7 +43,9 @@ use super::routing_helpers::{self, RoutingView};
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
 
+mod eligibility;
 mod pre_call;
+mod route_inputs;
 
 // Everything B016's selection, B364's pre-call checks and B399's response gate need from the server.
 pub struct RoutingConfig {
@@ -75,31 +75,14 @@ pub struct RoutingAdapter {
 }
 
 impl RoutingAdapter {
-    fn policy(&self) -> RoutePolicy<'static> {
-        RoutePolicy {
-            enable_pre_call_checks: self.config.enable_pre_call_checks,
-            drop_params: self.config.drop_params,
-            prompt: PromptInputs::default(),
-        }
-    }
-
     fn prepare_route(
         &self,
         router: &ProxyRouter,
-        snapshot: &DeploymentCatalog,
-        request: &RouteRequest<'_>,
+        inputs: &RouteInputs<'_>,
     ) -> Result<(StrategyDispatch, Resolved), RouterError> {
-        let limits: &(dyn TokenLimits + Sync) = self.config.limits.as_ref();
-        let params: &(dyn ParamSupport + Sync) = self.config.params.as_ref();
-        let context = RouteContext {
-            request,
-            services: self.config.services.as_ref(),
-            limits,
-            params,
-            policy: self.policy(),
-            clients: None,
-            catalog: Some(snapshot),
-        };
+        let request = inputs.request();
+        let context = route_context(self, &request, inputs);
+        let snapshot = inputs.snapshot.as_ref();
         let aliases: BTreeMap<String, String> = router.model_group_aliases().into_iter().collect();
         let model_alias = BTreeMap::new();
         let view = RoutingView { router, snapshot };
@@ -122,28 +105,18 @@ impl RoutingAdapter {
             },
         };
         let resolved = pipeline::prepare(&catalog, &context, &mut strategy_route)
-            .map_err(|error| selection_error(error, Some(request.model)))?;
+            .map_err(|error| selection_error(error, Some(inputs.model)))?;
         Ok((dispatch, resolved))
     }
 
     async fn route_with(
         &self,
-        request: &RouteRequest<'_>,
-        snapshot: &DeploymentCatalog,
+        inputs: &RouteInputs<'_>,
         mut dispatch: StrategyDispatch,
         resolved: Resolved,
     ) -> Result<AttemptResult, RouterError> {
-        let limits: &(dyn TokenLimits + Sync) = self.config.limits.as_ref();
-        let params: &(dyn ParamSupport + Sync) = self.config.params.as_ref();
-        let context = RouteContext {
-            request,
-            services: self.config.services.as_ref(),
-            limits,
-            params,
-            policy: self.policy(),
-            clients: None,
-            catalog: Some(snapshot),
-        };
+        let request = inputs.request();
+        let context = route_context(self, &request, inputs);
         let mut random = StdRng::try_from_rng(&mut SysRng).map_err(|error| {
             RouterError::from(format!(
                 "the router could not seed its random source: {error}"
@@ -151,7 +124,7 @@ impl RoutingAdapter {
         })?;
         pipeline::route(&context, &mut dispatch, resolved, &mut random)
             .await
-            .map_err(|error| selection_error(error, Some(request.model)))
+            .map_err(|error| selection_error(error, Some(inputs.model)))
     }
 
     // One pick of the selection's group, with the request parts lent to the encrypted content affinity check when given
@@ -166,25 +139,13 @@ impl RoutingAdapter {
                 .arm(selection.0, selection.3, selection.1, selection.4)
                 .await?;
         }
-        let snapshot = router.catalog_snapshot();
-        let facts = self.route_facts(&snapshot, selection).await;
-        let skipped = routing_helpers::skipped_ids(selection.3);
-        let scoped = routing_helpers::scoped_weights(&router, selection);
-        let route_request = RouteRequest {
-            model: selection.0,
-            facts: &facts,
-            authority: Authority::default(),
-            environment: None,
+        let shape = RouteShape {
             specific_deployment: selection.2.is_some(),
             affinity,
-            excluded_deployment_ids: &[],
-            retry_skipped_deployment_ids: &skipped,
-            scoped_weights: scoped.as_ref(),
+            kind: RouteKind::Selection,
         };
-        let (dispatch, resolved) = self.prepare_route(&router, &snapshot, &route_request)?;
-        let attempt = self
-            .route_with(&route_request, &snapshot, dispatch, resolved)
-            .await?;
+        let (inputs, dispatch, resolved) = prepared_route(self, &router, selection, shape).await?;
+        let attempt = self.route_with(&inputs, dispatch, resolved).await?;
         Ok(sdk_deployment(&attempt.deployment))
     }
 
@@ -242,17 +203,17 @@ impl Routing for RoutingAdapter {
     async fn check(
         &self,
         deployment: &Deployment,
-        _request: &RequestMap,
+        request: &RequestMap,
     ) -> Result<(), RouterError> {
-        pre_call::run_check(self, deployment).await
+        pre_call::run_check(self, deployment, request).await
     }
 
     async fn check_sync(
         &self,
         deployment: &Deployment,
-        _request: &RequestMap,
+        request: &RequestMap,
     ) -> Result<(), RouterError> {
-        pre_call::run_sync_check(self, deployment)
+        pre_call::run_sync_check(self, deployment, request)
     }
 
     // _has_content_policy_fallback over the chain the request or the router sets, keyed as common_utils keys it

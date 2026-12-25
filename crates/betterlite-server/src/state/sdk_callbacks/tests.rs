@@ -139,9 +139,9 @@ fn list_views_skip_absent_hooks() {
 #[test]
 fn slot_replace_moves_to_end() {
     let slot = Slot {
-        current: RwLock::new(Arc::new(SdkCallbackList {
+        current: Arc::new(RwLock::new(Arc::new(SdkCallbackList {
             entries: vec![entry("web"), entry("one"), entry("web"), entry("two")],
-        })),
+        }))),
     };
     let before = slot.snapshot().unwrap();
     let replacement = entry("web");
@@ -162,9 +162,9 @@ fn slot_replace_moves_to_end() {
 #[test]
 fn slot_disable_removes_all() {
     let slot = Slot {
-        current: RwLock::new(Arc::new(SdkCallbackList {
+        current: Arc::new(RwLock::new(Arc::new(SdkCallbackList {
             entries: vec![entry("web"), entry("other"), entry("web")],
-        })),
+        }))),
     };
     slot.replace("web", None).unwrap();
     assert_eq!(slot.snapshot().unwrap().names(), ["other"]);

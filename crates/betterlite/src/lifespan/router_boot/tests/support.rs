@@ -1,12 +1,28 @@
 use std::collections::BTreeMap;
 use std::error::Error as StdError;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use axum::Router;
+use axum::extract::State;
+use axum::http::header;
+use axum::response::IntoResponse;
+use axum::routing::post;
+use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
+use betterlite_models::lemonade_model_metadata::LemonadeCredentials;
+use betterlite_models::ollama_model_metadata::{LiteLlmGlobals, OllamaSettings};
+use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
+use tokio::net::TcpListener;
+use tokio::sync::Notify;
+use tokio::task::JoinSet;
+
 use betterlite_cache::disk::Clock;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
-use betterlite_config::types::Config;
+use betterlite_config::types::{Config, ProxyTrust};
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_client_reuse::service_event::ServiceEvent;
 use betterlite_redis::redis_client_reuse::service_hooks::ServiceHooks;
@@ -21,17 +37,104 @@ use betterlite_router::routing_state_store::BreakerClock;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::cache::{CacheAttachTargets, ConfigCacheSlot};
 use betterlite_server_ops::coord_redis_boot::attach::{ConfigCacheTarget, UsageCacheTarget};
 use betterlite_server_ops::redis_cache_wiring::build::{RedisCacheRequest, RedisCacheWiring};
 use betterlite_test_ports::refused_port::RefusedPort;
 use jiff::tz::TimeZoneDatabase;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::super::plugins::BootPlugins;
 use super::super::{
     CacheBoot, CacheBootInputs, RouterBootError, RouterBootInputs, boot_cache, boot_router,
 };
+
+const OLLAMA_REPLY: &str = r#"{"model_info":{"llama.context_length":8192},"template":"{{ if .Tools }}Use the supplied functions.{{ end }}"}"#;
+
+async fn ollama_show(State(calls): State<Arc<AtomicU64>>) -> impl IntoResponse {
+    calls.fetch_add(1, Ordering::SeqCst);
+    ([(header::CONTENT_TYPE, "application/json")], OLLAMA_REPLY)
+}
+
+pub(crate) async fn ollama_server() -> (String, Arc<AtomicU64>, JoinSet<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let calls = Arc::new(AtomicU64::new(0));
+    let app = Router::new()
+        .route("/api/show", post(ollama_show))
+        .with_state(Arc::clone(&calls));
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{address}"), calls, tasks)
+}
+
+#[derive(Clone)]
+struct HeldShow {
+    calls: Arc<AtomicU64>,
+    received: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
+async fn held_ollama_show(State(state): State<HeldShow>) -> impl IntoResponse {
+    if state.calls.fetch_add(1, Ordering::SeqCst) > 0 {
+        return ([(header::CONTENT_TYPE, "application/json")], OLLAMA_REPLY);
+    }
+    state.received.notify_one();
+    state.release.notified().await;
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        r#"{"model_info":{"llama.context_length":2048},"template":"{{ if .Tools }}Use the supplied functions.{{ end }}"}"#,
+    )
+}
+
+pub(crate) async fn held_ollama_server() -> (
+    String,
+    Arc<AtomicU64>,
+    Arc<Notify>,
+    Arc<Notify>,
+    JoinSet<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let calls = Arc::new(AtomicU64::new(0));
+    let received = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let state = HeldShow {
+        calls: Arc::clone(&calls),
+        received: Arc::clone(&received),
+        release: Arc::clone(&release),
+    };
+    let app = Router::new()
+        .route("/api/show", post(held_ollama_show))
+        .with_state(state);
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{address}"), calls, received, release, tasks)
+}
+
+pub(crate) fn ollama_lookups(base: String) -> SelfHostedLookups {
+    SelfHostedLookups {
+        client: test_client(),
+        credentials: SelfHostedCredentials {
+            ollama: OllamaSettings {
+                api_key: None,
+                api_base: Some(base),
+            },
+            globals: LiteLlmGlobals {
+                api_key: None,
+                openai_key: None,
+                secret_manager_api_key: None,
+            },
+            lemonade: LemonadeCredentials {
+                api_base: None,
+                api_key: None,
+                lemonade_key: None,
+            },
+        },
+    }
+}
 
 pub(crate) fn config_with_lookup(source: &str, pairs: &[(&str, &str)]) -> Config {
     let lookup = environment(pairs);
@@ -317,6 +420,12 @@ pub(crate) fn refused_port() -> RefusedPort {
     RefusedPort::bind().expect("a refused port")
 }
 
+pub(crate) fn test_client() -> ProxiedClient {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())
+        .expect("the proxy policy resolves");
+    ProxiedClient::outbound(&Arc::new(policy)).expect("the outbound client builds")
+}
+
 pub(crate) fn redis_params(port: u16, password: Option<&str>) -> ConfigValue {
     let mut entries = vec![
         ("type", text("redis")),
@@ -354,26 +463,34 @@ pub(crate) struct BootEnv {
     pub(crate) references: BTreeMap<String, String>,
     pub(crate) environment: BTreeMap<String, String>,
     pub(crate) secrets: SecretLookup,
+    pub(crate) live_secrets: LiveSecrets,
     pub(crate) caches: Arc<RecordingCaches>,
     pub(crate) router: Arc<RouterHandle>,
     pub(crate) wiring: Arc<RedisCacheWiring>,
     pub(crate) usage: Option<Arc<RedisCache>>,
     pub(crate) clock: Clock,
     pub(crate) timezones: TimeZoneDatabase,
+    pub(crate) client: ProxiedClient,
 }
 
 impl BootEnv {
     pub(crate) fn new(environment: BTreeMap<String, String>) -> Self {
+        let live_secrets = LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(environment.clone())),
+        };
         Self {
             references: environment.clone(),
             environment,
             secrets: SecretLookup::environment_only(),
+            live_secrets,
             caches: RecordingCaches::new(false),
             router: Arc::new(RouterHandle::new(None)),
             wiring: Arc::new(wiring()),
             usage: None,
             clock: cache_clock(),
             timezones: TimeZoneDatabase::from_env(),
+            client: test_client(),
         }
     }
 
@@ -403,6 +520,7 @@ impl BootEnv {
             secrets: &self.secrets,
             references: &self.references,
             environment: &self.environment,
+            live_secrets: &self.live_secrets,
             usage_redis: self.usage.as_ref().map(Arc::clone),
             attach: self.caches.targets(),
             wiring: Arc::clone(&self.wiring),
@@ -427,6 +545,7 @@ impl BootEnv {
             references: &self.references,
             environment: &self.environment,
             timezones: &self.timezones,
+            client: &self.client,
             cache,
             handle: self.router.as_ref(),
             plugins,

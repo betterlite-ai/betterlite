@@ -1,0 +1,15 @@
+# nothing listens on port 1, so the test answers failed
+name: cache-settings-test-post-redis-unreachable
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request: {method: POST, path: /cache/settings/test, headers: {Authorization: Bearer oracle-master, content-type: application/json}, body: {cache_settings: {type: redis, host: 127.0.0.1, port: 1}}}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /message, why: "the text carries the Redis client's own connection error"}
+    - {pointer: /error, why: "the text carries the Redis client's own connection error"}

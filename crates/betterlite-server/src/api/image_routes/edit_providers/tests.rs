@@ -1,14 +1,18 @@
 #![cfg(test)]
 
+use betterlite_core::api::fal::edit::error::FalEditError;
+use betterlite_core::api::fal::images::error::FalImageError;
+use betterlite_core::api::image_edit_call::error::ImageEditError;
 use betterlite_core::operation::image_edit::{
     ImageEditCall as EditPort, ImageEditFiles, ImageEditResult,
 };
 use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_models::decisions::Json;
-use betterlite_openai::api::image_contracts::records::ImageParams;
+use betterlite_openai::api::image_contracts::records::{ImageHeaders, ImageParams};
 use betterlite_openai::image_edits::file::ImageEditFile;
 use serde_json::Number;
 
+use super::fal::FalCallError;
 use crate::api::image_routes::ImageCalls;
 use crate::api::image_routes::operations::tests::{
     STABILITY_REPLY, answering, body, loaded, parsed, reads, recorded,
@@ -17,7 +21,14 @@ use crate::routing::simple_shuffle::pick_deployment;
 
 const OPENAI_REPLY: &str =
     r#"{"created":7,"data":[{"b64_json":"aGVsbG8="}],"usage":{"total_tokens":3}}"#;
+// the SDK's model_dump of OPENAI_REPLY, which the route answers: every declared field the reply left out is null
+const OPENAI_ANSWER: &str = r#"{"created":7,"data":[{"b64_json":"aGVsbG8=","revised_prompt":null,"url":null}],"usage":{"total_tokens":3,"output_tokens_details":null},"background":null,"output_format":null,"quality":null,"size":null}"#;
 const BEDROCK_REPLY: &str = r#"{"images": ["c3RhYg=="]}"#;
+const RECRAFT_REPLY: &str = r#"{"data":[{"url":"https://images.example/7.png"}]}"#;
+const FAL_REPLY: &str = r#"{"images":[{"url":"https://fal.media/1.png","width":1024,"height":768,"content_type":"image/png"}]}"#;
+// a submission whose polling URL is plain http on a host outside bfl.ai
+const BFL_SUBMITTED: &str =
+    r#"{"id":"task-1","polling_url":"http://127.0.0.1:9/v1/get_result?id=task-1"}"#;
 
 async fn edited(
     calls: &ImageCalls,
@@ -57,7 +68,7 @@ async fn edit_route_openai_edit_sends_the_sdk_multipart_request() {
     options.insert(String::from("quality"), Json::Text(String::from("hd")));
     let answer = edited(&route, &options).await.expect("the edit");
     assert!(reads(&reader).is_empty());
-    assert_eq!(answer.body, body(OPENAI_REPLY));
+    assert_eq!(answer.body, body(OPENAI_ANSWER));
     let sent = serving.finish().expect("the request");
     assert_eq!(sent.line, "POST /v1/images/edits HTTP/1.1");
     let head = sent.head.to_lowercase();
@@ -84,7 +95,7 @@ async fn edit_route_azure_edit_posts_to_the_deployment_images_edits_url() {
     ));
     let (route, reader) = recorded(&config, &[]);
     let answer = edited(&route, &one_image()).await.expect("the edit");
-    assert_eq!(answer.body, body(OPENAI_REPLY));
+    assert_eq!(answer.body, body(OPENAI_ANSWER));
     let sent = serving.finish().expect("the request");
     assert_eq!(
         sent.line,
@@ -169,21 +180,344 @@ async fn edit_route_bedrock_edit_reaches_the_invoke_path() {
 
 // a tag the route has no provider for answers B999's missing-config error before any send
 #[tokio::test]
-async fn edit_route_recraft_edit_answers_the_missing_config_error() {
+async fn edit_route_gemini_edit_answers_the_missing_config_error() {
     let config = loaded(
-        "recraft/recraftv3",
+        "gemini/gemini-2.5-flash-image",
         Some("http://127.0.0.1:9"),
-        Some("sk-recraft"),
+        Some("sk-gemini"),
     );
     let (route, _reader) = recorded(&config, &[]);
     let Err(failure) = edited(&route, &one_image()).await else {
-        panic!("recraft edits are not wired");
+        panic!("gemini edits are not on this route");
     };
     assert!(
         failure
             .message
-            .contains("image edit is not supported for recraft"),
+            .contains("image edit is not supported for gemini"),
         "{}",
         failure.message
     );
+}
+
+// with no key or base of its own the Recraft edit reads RECRAFT_API_KEY, then RECRAFT_API_BASE, and posts the first upload with the default strength to imageToImage
+#[tokio::test]
+async fn edit_route_recraft_edit_reads_its_key_and_base_and_posts_the_form() {
+    let serving = answering(RECRAFT_REPLY);
+    let base = format!("http://{}/", serving.address);
+    let answers = [
+        ("RECRAFT_API_KEY", "sk-recraft"),
+        ("RECRAFT_API_BASE", base.as_str()),
+    ];
+    let (route, reader) = recorded(&loaded("recraft/recraftv3", None, None), &answers);
+    let mut options = one_image();
+    options.insert(
+        String::from("style"),
+        Json::Text(String::from("digital_illustration")),
+    );
+    let answer = edited(&route, &options).await.expect("the edit");
+    assert_eq!(
+        answer.reply.data[0].url.as_deref(),
+        Some("https://images.example/7.png")
+    );
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /v1/images/imageToImage HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("authorization: bearer sk-recraft"), "{head}");
+    assert!(head.contains("multipart/form-data"), "{head}");
+    assert!(sent.body.contains(&field("model", "recraftv3")));
+    assert!(sent.body.contains(&field("strength", "0.2")));
+    assert!(sent.body.contains(&field("prompt", "repaint the door")));
+    assert!(sent.body.contains(&field("n", "1")));
+    assert!(sent.body.contains(&field("style", "digital_illustration")));
+    assert!(
+        sent.body.contains("name=\"image\"; filename=\"image.png\""),
+        "{}",
+        sent.body
+    );
+    assert!(!sent.body.contains("sk-recraft"));
+    assert_eq!(reads(&reader), ["RECRAFT_API_KEY", "RECRAFT_API_BASE"]);
+}
+
+// without RECRAFT_API_KEY the config's ValueError answers before the base is read or anything is sent
+#[tokio::test]
+async fn edit_route_recraft_edit_without_a_key_raises_before_the_base_read() {
+    let (route, reader) = recorded(&loaded("recraft/recraftv3", None, None), &[]);
+    let Err(failure) = edited(&route, &one_image()).await else {
+        panic!("no key is set");
+    };
+    assert!(
+        failure.message.contains("RECRAFT_API_KEY is not set"),
+        "{}",
+        failure.message
+    );
+    assert_eq!(reads(&reader), ["RECRAFT_API_KEY"]);
+}
+
+// a named upload still goes out as image.png: the proxy hands the transform BytesIO, which has no name, and not a BufferedReader
+#[tokio::test]
+async fn edit_route_recraft_edit_sends_a_named_upload_as_image_png() {
+    let serving = answering(RECRAFT_REPLY);
+    let base = format!("http://{}", serving.address);
+    let answers = [
+        ("RECRAFT_API_KEY", "sk-recraft"),
+        ("RECRAFT_API_BASE", base.as_str()),
+    ];
+    let (route, _reader) = recorded(&loaded("recraft/recraftv3", None, None), &answers);
+    let image = [ImageEditFile {
+        content: b"abc".to_vec(),
+        name: Some(String::from("a.png")),
+    }];
+    let deployment = pick_deployment(&route.executor, "image-model")
+        .expect("the deployment")
+        .clone();
+    let files = ImageEditFiles {
+        image: Some(&image),
+        mask: None,
+    };
+    EditPort::edit(
+        &route,
+        deployment,
+        Some("repaint the door"),
+        files,
+        &one_image(),
+    )
+    .await
+    .expect("the edit");
+    let sent = serving.finish().expect("the request");
+    assert!(
+        sent.body.contains("name=\"image\"; filename=\"image.png\""),
+        "{}",
+        sent.body
+    );
+    assert!(!sent.body.contains("a.png"), "{}", sent.body);
+}
+
+// a Fal reply that is JSON but not an object fails at response_json.get, outside get_error_class, so the reply's status is not the failure's
+#[test]
+fn fal_reply_that_is_not_an_object_raises_a_plain_exception() {
+    let failure = FalCallError::Edit(FalEditError::Reply {
+        source: FalImageError::ReplyNotAnObject {
+            status: 200,
+            headers: ImageHeaders::new(),
+        },
+    });
+    assert!(matches!(
+        ImageEditError::from(failure),
+        ImageEditError::Raised(_)
+    ));
+}
+
+// a hosted vLLM edit posts OpenAI's form under the base's /v1 with the deployment's key, and reads no secret
+#[tokio::test]
+async fn edit_route_hosted_vllm_edit_posts_the_openai_form_under_v1() {
+    let serving = answering(OPENAI_REPLY);
+    let base = format!("http://{}", serving.address);
+    let config = loaded("hosted_vllm/qwen-image-edit", Some(&base), Some("vllm-key"));
+    let (route, reader) = recorded(&config, &[]);
+    let answer = edited(&route, &one_image()).await.expect("the edit");
+    assert_eq!(answer.body, body(OPENAI_ANSWER));
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /v1/images/edits HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("authorization: bearer vllm-key"), "{head}");
+    assert!(head.contains("multipart/form-data"), "{head}");
+    assert!(sent.body.contains(&field("model", "qwen-image-edit")));
+    assert!(sent.body.contains(&field("prompt", "repaint the door")));
+    assert!(sent.body.contains(&field("n", "1")));
+    assert!(
+        sent.body
+            .contains("name=\"image[]\"; filename=\"image.png\"")
+    );
+    assert!(reads(&reader).is_empty());
+}
+
+// without a base of its own the edit reads HOSTED_VLLM_API_BASE, appends no second /v1, and sends the placeholder key the deployment resolved to
+#[tokio::test]
+async fn edit_route_hosted_vllm_edit_reads_its_base_from_the_secret() {
+    let serving = answering(OPENAI_REPLY);
+    let base = format!("http://{}/v1/", serving.address);
+    let answers = [("HOSTED_VLLM_API_BASE", base.as_str())];
+    let config = loaded("hosted_vllm/qwen-image-edit", None, None);
+    let (route, reader) = recorded(&config, &answers);
+    edited(&route, &one_image()).await.expect("the edit");
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /v1/images/edits HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(
+        head.contains("authorization: bearer fake-api-key"),
+        "{head}"
+    );
+    assert_eq!(reads(&reader), ["HOSTED_VLLM_API_BASE"]);
+}
+
+// with no base anywhere the config's ValueError answers before anything is sent
+#[tokio::test]
+async fn edit_route_hosted_vllm_edit_without_a_base_raises() {
+    let config = loaded("hosted_vllm/qwen-image-edit", None, Some("vllm-key"));
+    let (route, reader) = recorded(&config, &[]);
+    let Err(failure) = edited(&route, &one_image()).await else {
+        panic!("no base is set");
+    };
+    assert!(
+        failure
+            .message
+            .contains("api_base not set for Hosted VLLM images edits API"),
+        "{}",
+        failure.message
+    );
+    assert_eq!(reads(&reader), ["HOSTED_VLLM_API_BASE"]);
+}
+
+// quality is one of the names vLLM-Omni refuses, so the edit raises UnsupportedParamsError before any read or send
+#[tokio::test]
+async fn edit_route_hosted_vllm_edit_refuses_quality() {
+    let config = loaded(
+        "hosted_vllm/qwen-image-edit",
+        Some("http://127.0.0.1:9"),
+        Some("vllm-key"),
+    );
+    let (route, reader) = recorded(&config, &[]);
+    let mut options = one_image();
+    options.insert(String::from("quality"), Json::Text(String::from("high")));
+    let Err(failure) = edited(&route, &options).await else {
+        panic!("vLLM-Omni refuses quality");
+    };
+    assert!(
+        failure
+            .message
+            .contains("not supported for model qwen-image-edit: quality"),
+        "{}",
+        failure.message
+    );
+    assert!(reads(&reader).is_empty());
+}
+
+// a Fal edit posts JSON with the upload inline as a data URL to the model's /edit endpoint under Key auth, and the answer keeps each image's provider fields
+#[tokio::test]
+async fn edit_route_fal_edit_posts_json_with_the_uploads_as_data_urls() {
+    let serving = answering(FAL_REPLY);
+    let base = format!("http://{}", serving.address);
+    let config = loaded(
+        "fal_ai/openai/gpt-image-2.5/flare",
+        Some(&base),
+        Some("fal-key"),
+    );
+    let (route, reader) = recorded(&config, &[]);
+    let answer = edited(&route, &one_image()).await.expect("the edit");
+    let image = &answer.reply.data[0];
+    assert_eq!(image.url.as_deref(), Some("https://fal.media/1.png"));
+    let fields = image
+        .provider_specific_fields
+        .as_ref()
+        .expect("the provider fields");
+    assert_eq!(fields["width"], Json::Number(Number::from(1024_u16)));
+    assert_eq!(
+        fields["content_type"],
+        Json::Text(String::from("image/png"))
+    );
+    let answered = serde_json::to_string(&answer.body).expect("the answer serializes");
+    assert!(
+        answered.contains(
+            r#""provider_specific_fields":{"width":1024,"height":768,"content_type":"image/png"}"#
+        ),
+        "{answered}"
+    );
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /openai/gpt-image-2.5/flare/edit HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("authorization: key fal-key"), "{head}");
+    assert_eq!(
+        body(&sent.body),
+        body(
+            r#"{"prompt":"repaint the door","image_urls":["data:image/png;base64,YWJj"],"num_images":1}"#
+        )
+    );
+    assert!(reads(&reader).is_empty());
+}
+
+// the flux-lora-depth config reads FAL_AI_API_KEY, then FAL_AI_API_BASE, and posts its one control image to its fixed endpoint
+#[tokio::test]
+async fn edit_route_fal_depth_edit_reads_its_key_and_base_and_posts_one_image_url() {
+    let serving = answering(FAL_REPLY);
+    let base = format!("http://{}/", serving.address);
+    let answers = [
+        ("FAL_AI_API_KEY", "sk-fal"),
+        ("FAL_AI_API_BASE", base.as_str()),
+    ];
+    let config = loaded("fal_ai/fal-ai/flux-lora-depth", None, None);
+    let (route, reader) = recorded(&config, &answers);
+    edited(&route, &one_image()).await.expect("the edit");
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /fal-ai/flux-lora-depth HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("authorization: key sk-fal"), "{head}");
+    assert_eq!(
+        body(&sent.body),
+        body(
+            r#"{"prompt":"repaint the door","image_url":"data:image/png;base64,YWJj","num_images":1}"#
+        )
+    );
+    assert_eq!(reads(&reader), ["FAL_AI_API_KEY", "FAL_AI_API_BASE"]);
+}
+
+// without FAL_AI_API_KEY the config's ValueError answers before the base is read or anything is sent
+#[tokio::test]
+async fn edit_route_fal_edit_without_a_key_raises_before_the_base_read() {
+    let config = loaded("fal_ai/openai/gpt-image-2.5/flare", None, None);
+    let (route, reader) = recorded(&config, &[]);
+    let Err(failure) = edited(&route, &one_image()).await else {
+        panic!("no key is set");
+    };
+    assert!(
+        failure.message.contains("FAL_AI_API_KEY is not set"),
+        "{}",
+        failure.message
+    );
+    assert_eq!(reads(&reader), ["FAL_AI_API_KEY"]);
+}
+
+// a BFL edit posts the first upload as base64 with the deployment's own key and base, and refuses a polling URL outside bfl.ai
+#[tokio::test]
+async fn edit_route_bfl_edit_submits_the_upload_and_refuses_an_untrusted_poll() {
+    let serving = answering(BFL_SUBMITTED);
+    let base = format!("http://{}", serving.address);
+    let config = loaded(
+        "black_forest_labs/flux-kontext-pro",
+        Some(&base),
+        Some("bfl-own"),
+    );
+    let (route, reader) = recorded(&config, &[]);
+    let Err(failure) = edited(&route, &ImageParams::new()).await else {
+        panic!("the polling URL is not trusted");
+    };
+    assert!(
+        failure.message.contains("Rejected polling URL"),
+        "{}",
+        failure.message
+    );
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /v1/flux-kontext-pro HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("x-key: bfl-own"), "{head}");
+    assert_eq!(
+        body(&sent.body),
+        body(r#"{"prompt":"repaint the door","input_image":"YWJj","output_format":"png"}"#)
+    );
+    assert!(reads(&reader).is_empty());
+}
+
+// without a key of its own the BFL edit reads BFL_API_KEY, then BLACK_FOREST_LABS_API_KEY, and raises before the base read or any send
+#[tokio::test]
+async fn edit_route_bfl_edit_without_a_key_raises_before_the_base_read() {
+    let config = loaded("black_forest_labs/flux-kontext-pro", None, None);
+    let (route, reader) = recorded(&config, &[]);
+    let Err(failure) = edited(&route, &ImageParams::new()).await else {
+        panic!("no key is set");
+    };
+    assert!(
+        failure.message.contains("BFL_API_KEY is not set"),
+        "{}",
+        failure.message
+    );
+    assert_eq!(reads(&reader), ["BFL_API_KEY", "BLACK_FOREST_LABS_API_KEY"]);
 }

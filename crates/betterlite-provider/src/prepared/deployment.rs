@@ -15,6 +15,7 @@ use url::Url;
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::azure_dispatch::call::Composition;
 use crate::bedrock_dispatch::runtime::{BedrockRuntime, identity};
+use crate::legacy_dispatch::settings::LegacyInputs;
 use crate::operation::OperationError;
 use crate::provider::Provider;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
@@ -49,6 +50,8 @@ pub struct Deployment {
     pub subscription: Option<Arc<SubscriptionRuntime>>,
     // The model_list entry id, so the regional gateway keeps one uploader per deployment.
     pub model_id: Option<String>,
+    // the process settings and configured flags main.py's legacy arms read; None keeps B044's deployment-only values
+    pub legacy: Option<LegacyInputs>,
 }
 
 impl Deployment {
@@ -87,6 +90,7 @@ impl Deployment {
             self_hosted: None,
             subscription: None,
             model_id: Some(deployment.model_id.clone()),
+            legacy: None,
         }
     }
 
@@ -129,6 +133,7 @@ impl Deployment {
             self_hosted: None,
             subscription: None,
             model_id: None,
+            legacy: None,
         })
     }
 
