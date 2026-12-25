@@ -1,0 +1,23 @@
+# A PKCE login whose callback state differs from the litellm_oauth_state cookie is refused before any token request.
+name: sso-oauth-callback-pkce-cookie-mismatch
+config: |
+  general_settings:
+    master_key: sk-b8770-pkce-mismatch
+env:
+  PROXY_BASE_URL: https://proxy.example
+  GENERIC_CLIENT_ID: oracle-generic-client
+  GENERIC_CLIENT_SECRET: oracle-generic-secret
+  GENERIC_AUTHORIZATION_ENDPOINT: "{{upstream}}/authorize"
+  GENERIC_TOKEN_ENDPOINT: "{{upstream}}/token"
+  GENERIC_USERINFO_ENDPOINT: "{{upstream}}/userinfo"
+  GENERIC_CLIENT_USE_PKCE: "true"
+database:
+  seed: {}
+upstream: []
+steps:
+  - request: {method: GET, path: /sso/key/generate, headers: {}, body: null}
+    captures:
+      - {name: state, secret: true, source: {location_query: {name: state}}}
+    compare: {headers: [], headers_present: [location, set-cookie], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/sso/callback?code=browser-code&state=another-login", headers: {}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

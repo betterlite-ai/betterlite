@@ -1838,6 +1838,7 @@ name = "betterlite-dashboard-browser"
 version = "0.1.0"
 dependencies = [
  "betterlite-postgres-fixture",
+ "chrono",
  "clap",
  "secrecy",
  "tempfile",
