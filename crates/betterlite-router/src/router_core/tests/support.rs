@@ -175,6 +175,7 @@ pub(crate) fn route_request<'request>(
         affinity: None,
         excluded_deployment_ids: &[],
         retry_skipped_deployment_ids: &[],
+        scoped_weights: None,
     }
 }
 
@@ -407,14 +408,12 @@ impl RequestSetup {
 
     pub(super) fn request(&self) -> RouteRequest<'_> {
         RouteRequest {
-            model: &self.model,
-            facts: &self.facts,
-            authority: Authority::default(),
             environment: self.environment.as_deref(),
             specific_deployment: self.specific_deployment,
             affinity: self.affinity.as_ref(),
             excluded_deployment_ids: &self.excluded,
             retry_skipped_deployment_ids: &self.retry_skipped,
+            ..route_request(&self.model, &self.facts)
         }
     }
 
