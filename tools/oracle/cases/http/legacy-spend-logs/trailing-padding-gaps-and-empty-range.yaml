@@ -1,0 +1,32 @@
+name: b8663-legacy-logs-trailing-padding-gaps-and-empty-range
+config: |
+  general_settings:
+    master_key: oracle-b8663-legacy-padding
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: lp-u1}
+      - {user_id: lp-u2}
+    keys:
+      - {token: sk-b8663-legacy-padding-u1, user_id: lp-u1}
+      - {token: sk-b8663-legacy-padding-u2, user_id: lp-u2}
+    dashboard:
+      logs:
+        - {request_id: lp-1, call_type: acompletion, start_time: "2026-07-20 05:00:00", end_time: "2026-07-20 05:00:01", key_index: 0, user: lp-u1, model: gpt-a, spend: 0.5}
+        - {request_id: lp-2, call_type: acompletion, start_time: "2026-07-20 06:00:00", end_time: "2026-07-20 06:00:01", key_index: 1, user: lp-u2, model: gpt-b, spend: 0.75}
+        - {request_id: lp-3, call_type: acompletion, start_time: "2026-07-22 07:00:00", end_time: "2026-07-22 07:00:01", key_index: 1, user: lp-u2, model: gpt-a, spend: 2}
+steps:
+  - request: {method: GET, path: "/spend/logs?start_date=2026-07-18&end_date=2026-07-25", headers: {authorization: Bearer oracle-b8663-legacy-padding}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs?start_date=2026-07-18&end_date=2026-07-25&user_id=lp-u1", headers: {authorization: Bearer oracle-b8663-legacy-padding}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs?start_date=2026-07-20&end_date=2026-07-22", headers: {authorization: Bearer oracle-b8663-legacy-padding}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs?start_date=2026-08-01&end_date=2026-08-03", headers: {authorization: Bearer oracle-b8663-legacy-padding}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs?start_date=2026-07-23&end_date=2026-07-21", headers: {authorization: Bearer oracle-b8663-legacy-padding}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs?start_date=2026-07-20&end_date=2026/07/22", headers: {authorization: Bearer oracle-b8663-legacy-padding}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

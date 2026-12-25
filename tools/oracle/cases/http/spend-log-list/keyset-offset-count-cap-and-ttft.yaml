@@ -1,0 +1,54 @@
+name: b8663-log-list-keyset-offset-count-cap-and-ttft
+config: |
+  general_settings:
+    master_key: oracle-b8663-list-keyset
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: lk-u1}
+      - {user_id: lk-u2}
+    keys:
+      - {token: sk-b8663-list-keyset-u1, user_id: lk-u1}
+      - {token: sk-b8663-list-keyset-u2, user_id: lk-u2}
+    dashboard:
+      logs:
+        - {request_id: lk-1, call_type: acompletion, start_time: "2026-07-20 05:00:00", end_time: "2026-07-20 05:00:04", completion_start_time: "2026-07-20 05:00:01", request_duration_ms: 4000, key_index: 0, user: lk-u1, session_id: sess-k1, model: gpt-a, spend: 0.5}
+        - {request_id: lk-2, call_type: acompletion, start_time: "2026-07-20 04:30:00", end_time: "2026-07-20 04:30:02", completion_start_time: "2026-07-20 04:30:02", request_duration_ms: 2000, key_index: 0, user: lk-u1, session_id: sess-k1, model: gpt-a, spend: 0.25}
+        - {request_id: lk-3, call_type: acompletion, start_time: "2026-07-20 04:00:00", end_time: "2026-07-20 04:00:03", completion_start_time: "2026-07-20 04:00:00.250", request_duration_ms: 3000, key_index: 0, user: lk-u1, session_id: sess-k2, model: gpt-b, spend: 1}
+        - {request_id: lk-4, call_type: acompletion, start_time: "2026-07-20 03:00:00", end_time: "2026-07-20 03:00:01", request_duration_ms: 1000, key_index: 1, user: lk-u2, session_id: sess-k3, model: gpt-b, spend: 2}
+        - {request_id: lk-5, call_type: acompletion, start_time: "2026-07-20 02:00:00", end_time: "2026-07-20 02:00:05", completion_start_time: "2026-07-20 02:00:03", request_duration_ms: 5000, key_index: 1, user: lk-u2, session_id: sess-k1, model: gpt-a, spend: 4}
+        - {request_id: lk-6, call_type: acompletion, start_time: "2026-07-20 01:00:00", end_time: "2026-07-20 01:00:01", request_duration_ms: 6000, key_index: 0, user: lk-u1, model: gpt-c, spend: 8}
+        - {request_id: lk-7, call_type: acompletion, start_time: "2026-07-20 00:30:00", end_time: "2026-07-20 00:30:01", request_duration_ms: 7000, key_index: 0, user: lk-u1, session_id: "a|b", model: gpt-c, spend: 16}
+steps:
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&group_by_session=true&page_size=2", headers: {authorization: Bearer oracle-b8663-list-keyset}, body: null}
+    captures:
+      - {name: next-cursor, source: {body: {pointer: /next_session_cursor}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&group_by_session=true&page_size=2&session_cursor={{capture:next-cursor:query}}", headers: {authorization: Bearer oracle-b8663-list-keyset}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&group_by_session=true&page_size=2&session_cursor=2026-07-20%2004:00:00%7C3a8dbd45b2672c4d42ad8133579a212c504a8ef6fd40bfd1490a51aaeb792e00%7Csess-k2", headers: {authorization: Bearer oracle-b8663-list-keyset}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&group_by_session=true&page_size=2&session_cursor=2026-07-20%2001:00:00%7C3a8dbd45b2672c4d42ad8133579a212c504a8ef6fd40bfd1490a51aaeb792e00%7Clk-6", headers: {authorization: Bearer oracle-b8663-list-keyset}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&group_by_session=true&page_size=2&session_cursor=2026-07-20%2004:00:00%7C%7Csess-k2", headers: {authorization: Bearer oracle-b8663-list-keyset}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&group_by_session=true&page_size=2&session_cursor=garbage", headers: {authorization: Bearer oracle-b8663-list-keyset}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&group_by_session=true&page_size=2&page=2", headers: {authorization: Bearer oracle-b8663-list-keyset}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&group_by_session=true&page_size=2&page=9", headers: {authorization: Bearer oracle-b8663-list-keyset}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&group_by_session=true&sort_by=spend&page_size=2&page=2", headers: {authorization: Bearer oracle-b8663-list-keyset}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/v2?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&group_by_session=true&page_size=2&session_cursor=2026-07-20%2004:00:00%7C3a8dbd45b2672c4d42ad8133579a212c504a8ef6fd40bfd1490a51aaeb792e00%7Csess-k2", headers: {authorization: Bearer oracle-b8663-list-keyset}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&sort_by=request_duration_ms&page_size=3&page=2", headers: {authorization: Bearer oracle-b8663-list-keyset}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&sort_by=ttft_ms&sort_order=asc&page_size=3", headers: {authorization: Bearer oracle-b8663-list-keyset}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&sort_by=ttft_ms&sort_order=desc&page_size=3", headers: {authorization: Bearer oracle-b8663-list-keyset}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&page_size=1000", headers: {authorization: Bearer oracle-b8663-list-keyset}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

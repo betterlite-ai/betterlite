@@ -1,0 +1,62 @@
+name: b8663-log-list-team-permission-and-explicit-user-intersection
+config: |
+  general_settings:
+    master_key: oracle-b8663-list-teams
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: lt-u1}
+      - {user_id: lt-u2}
+      - {user_id: lt-lead}
+    teams:
+      - {team_id: lt-team-a}
+      - {team_id: lt-team-b}
+    memberships:
+      - {user_id: lt-u1, team_id: lt-team-a}
+      - {user_id: lt-u2, team_id: lt-team-a}
+      - {user_id: lt-lead, team_id: lt-team-a}
+    keys:
+      - {token: sk-b8663-list-teams-u1, user_id: lt-u1, team_id: lt-team-a, role: internal_user}
+      - {token: sk-b8663-list-teams-u2, user_id: lt-u2, team_id: lt-team-a, role: internal_user_viewer}
+      - {token: sk-b8663-list-teams-lead, user_id: lt-lead, team_id: lt-team-a, role: internal_user}
+    scim:
+      users:
+        - {user_id: lt-u1, teams: [lt-team-a]}
+        - {user_id: lt-u2, teams: [lt-team-a]}
+        - {user_id: lt-lead, teams: [lt-team-a]}
+      teams:
+        - team_id: lt-team-a
+          members_with_roles:
+            - {user_id: lt-u1, role: user}
+            - {user_id: lt-u2, role: user}
+            - {user_id: lt-lead, role: admin}
+    dashboard:
+      logs:
+        - {request_id: lt-1, call_type: acompletion, start_time: "2026-07-20 01:00:00", end_time: "2026-07-20 01:00:01", key_index: 0, user: lt-u1, team_id: lt-team-a, model: gpt-a, spend: 0.5}
+        - {request_id: lt-2, call_type: acompletion, start_time: "2026-07-20 02:00:00", end_time: "2026-07-20 02:00:01", key_index: 1, user: lt-u2, team_id: lt-team-a, model: gpt-a, spend: 0.25}
+        - {request_id: lt-3, call_type: acompletion, start_time: "2026-07-20 03:00:00", end_time: "2026-07-20 03:00:01", key_index: 1, user: lt-u2, team_id: lt-team-b, model: gpt-b, spend: 1}
+        - {request_id: lt-4, call_type: acompletion, start_time: "2026-07-20 04:00:00", end_time: "2026-07-20 04:00:01", key_index: 2, user: lt-lead, model: gpt-b, spend: 2}
+        - {request_id: lt-5, call_type: acompletion, start_time: "2026-07-20 05:00:00", end_time: "2026-07-20 05:00:01", key_index: 0, team_id: lt-team-a, model: gpt-c, spend: 4}
+steps:
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&team_id=lt-team-a", headers: {authorization: Bearer sk-b8663-list-teams-u1}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&team_id=lt-team-a", headers: {authorization: Bearer sk-b8663-list-teams-lead}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&team_id=lt-team-ghost", headers: {authorization: Bearer sk-b8663-list-teams-lead}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59", headers: {authorization: Bearer sk-b8663-list-teams-lead}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&user_id=lt-u2", headers: {authorization: Bearer sk-b8663-list-teams-lead}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59", headers: {authorization: Bearer sk-b8663-list-teams-u1}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&user_id=lt-u2", headers: {authorization: Bearer sk-b8663-list-teams-u1}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&user_id=lt-u1", headers: {authorization: Bearer sk-b8663-list-teams-u1}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/v2?start_date=2026-07-20&end_date=2026-07-20%2023:59:59", headers: {authorization: Bearer sk-b8663-list-teams-u2}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&team_id=lt-team-b", headers: {authorization: Bearer oracle-b8663-list-teams}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

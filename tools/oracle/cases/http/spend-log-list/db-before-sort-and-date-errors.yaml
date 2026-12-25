@@ -1,0 +1,27 @@
+name: b8663-log-list-db-before-sort-and-date-errors
+config: |
+  general_settings:
+    master_key: oracle-b8663-list-nodb
+env: {}
+upstream: []
+steps:
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59", headers: {authorization: Bearer oracle-b8663-list-nodb}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/v2?sort_by=cost&sort_order=up", headers: {authorization: Bearer oracle-b8663-list-nodb}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=yesterday&cache_hit_filter=maybe&span_type=tool", headers: {authorization: Bearer oracle-b8663-list-nodb}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?page_size=1001&sort_by=cost", headers: {authorization: Bearer oracle-b8663-list-nodb}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/v2?page=0", headers: {authorization: Bearer oracle-b8663-list-nodb}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?min_spend=lots", headers: {authorization: Bearer oracle-b8663-list-nodb}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui/any-id", headers: {authorization: Bearer oracle-b8663-list-nodb}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/session/ui?session_id=sess-1", headers: {authorization: Bearer oracle-b8663-list-nodb}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs?start_date=2026-07-20&end_date=2026-07-21", headers: {authorization: Bearer oracle-b8663-list-nodb}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui", headers: {}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

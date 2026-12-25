@@ -1,0 +1,39 @@
+name: b8663-log-list-colliding-call-id-primary-priority
+config: |
+  general_settings:
+    master_key: oracle-b8663-list-collide
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: lc-u1}
+      - {user_id: lc-u2}
+    keys:
+      - {token: sk-b8663-list-collide-u1, user_id: lc-u1, role: internal_user}
+      - {token: sk-b8663-list-collide-u2, user_id: lc-u2, role: internal_user}
+    dashboard:
+      logs:
+        - {request_id: lc-1, call_type: acompletion, start_time: "2026-07-20 01:00:00", end_time: "2026-07-20 01:00:01", key_index: 0, user: lc-u1, model: gpt-a, spend: 0.5}
+        - {request_id: lc-2, call_type: acompletion, start_time: "2026-07-20 05:00:00", end_time: "2026-07-20 05:00:01", key_index: 1, user: lc-u2, litellm_call_id: lc-1, model: gpt-b, spend: 0.25}
+        - {request_id: lc-3, call_type: acompletion, start_time: "2026-07-20 03:00:00", end_time: "2026-07-20 03:00:01", key_index: 0, user: lc-u1, litellm_call_id: lc-1, model: gpt-a, spend: 1}
+        - {request_id: lc-4, call_type: acompletion, start_time: "2025-03-01 03:00:00", end_time: "2025-03-01 03:00:01", key_index: 0, user: lc-u1, litellm_call_id: lc-1, model: gpt-a, spend: 2}
+steps:
+  - request: {method: GET, path: "/spend/logs/ui?request_id=lc-1&start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59", headers: {authorization: Bearer oracle-b8663-list-collide}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?request_id=lc-1&sort_by=spend&sort_order=asc", headers: {authorization: Bearer oracle-b8663-list-collide}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?request_id=lc-1", headers: {authorization: Bearer sk-b8663-list-collide-u1}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?request_id=lc-1", headers: {authorization: Bearer sk-b8663-list-collide-u2}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?request_id=lc-3", headers: {authorization: Bearer sk-b8663-list-collide-u2}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?request_id=lc-3&search=lc-3&start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59", headers: {authorization: Bearer sk-b8663-list-collide-u2}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?request_id=lc-missing", headers: {authorization: Bearer sk-b8663-list-collide-u1}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/v2?request_id=lc-1&start_date=2026-07-20&end_date=2026-07-20%2023:59:59", headers: {authorization: Bearer oracle-b8663-list-collide}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/v2?request_id=lc-1&start_date=2026-07-20&end_date=2026-07-20%2023:59:59", headers: {authorization: Bearer sk-b8663-list-collide-u2}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

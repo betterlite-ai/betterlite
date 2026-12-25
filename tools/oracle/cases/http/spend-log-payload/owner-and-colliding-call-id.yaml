@@ -1,0 +1,39 @@
+name: b8663-log-payload-owner-and-colliding-call-id
+config: |
+  general_settings:
+    master_key: oracle-b8663-payload-owner
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: pl-u1}
+      - {user_id: pl-u2}
+    keys:
+      - {token: sk-b8663-payload-owner-u1, user_id: pl-u1, role: internal_user}
+      - {token: sk-b8663-payload-owner-u2, user_id: pl-u2, role: internal_user}
+    dashboard:
+      logs:
+        - {request_id: pl-1, call_type: acompletion, start_time: "2026-07-20 01:00:00", end_time: "2026-07-20 01:00:01", key_index: 0, user: pl-u1, model: gpt-a, spend: 0.5, messages: [{role: user, content: hello from u1}], response: {id: resp-u1, object: chat.completion}, proxy_server_request: {model: gpt-a, messages: [{role: user, content: hello from u1}]}}
+        - {request_id: pl-foreign, call_type: acompletion, start_time: "2026-07-20 02:00:00", end_time: "2026-07-20 02:00:01", key_index: 1, user: pl-u2, litellm_call_id: pl-1, model: gpt-b, spend: 0.25, messages: [{role: user, content: secret from u2}], response: {id: resp-u2, object: chat.completion}, proxy_server_request: {model: gpt-b}}
+        - {request_id: pl-3, call_type: acompletion, start_time: "2026-07-20 03:00:00", end_time: "2026-07-20 03:00:01", key_index: 0, user: pl-u1, litellm_call_id: call-shared, model: gpt-a, messages: [{role: user, content: shared one}], response: {id: resp-3}}
+        - {request_id: pl-4, call_type: acompletion, start_time: "2026-07-20 04:00:00", end_time: "2026-07-20 04:00:01", key_index: 1, user: pl-u2, litellm_call_id: call-shared, model: gpt-b, messages: [{role: user, content: shared two}], response: {id: resp-4}}
+steps:
+  - request: {method: GET, path: /spend/logs/ui/pl-1, headers: {authorization: Bearer oracle-b8663-payload-owner}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /spend/logs/ui/pl-1, headers: {authorization: Bearer sk-b8663-payload-owner-u1}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /spend/logs/ui/pl-1, headers: {authorization: Bearer sk-b8663-payload-owner-u2}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /spend/logs/ui/call-shared, headers: {authorization: Bearer sk-b8663-payload-owner-u1}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /spend/logs/ui/call-shared, headers: {authorization: Bearer sk-b8663-payload-owner-u2}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /spend/logs/ui/pl-3, headers: {authorization: Bearer sk-b8663-payload-owner-u2}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /spend/logs/ui/pl-foreign, headers: {authorization: Bearer sk-b8663-payload-owner-u1}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /spend/logs/ui/pl-missing, headers: {authorization: Bearer sk-b8663-payload-owner-u1}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /spend/logs/ui/pl-1, headers: {}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

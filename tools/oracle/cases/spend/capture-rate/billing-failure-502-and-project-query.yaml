@@ -1,0 +1,24 @@
+name: b8663-capture-rate-billing-failure-502-and-project-query
+config: |
+  general_settings:
+    master_key: oracle-b8663-capture-failure
+env: {}
+capture_billing_fixture: provider_failure
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: cr-viewer}
+    keys:
+      - {token: sk-b8663-capture-failure-viewer, user_id: cr-viewer, role: proxy_admin_viewer}
+steps:
+  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18", headers: {authorization: Bearer oracle-b8663-capture-failure}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18&project_ids=proj-alpha", headers: {authorization: Bearer oracle-b8663-capture-failure}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18&project_ids=proj-alpha&project_ids=proj-beta", headers: {authorization: Bearer oracle-b8663-capture-failure}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-17&end_date=2026-09-17&threshold=0.5&provider=openai", headers: {authorization: Bearer sk-b8663-capture-failure-viewer}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-18&end_date=2026-09-17", headers: {authorization: Bearer oracle-b8663-capture-failure}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

@@ -1,0 +1,34 @@
+name: b8663-capture-rate-auth-admin-viewer-and-foreign-user
+config: |
+  general_settings:
+    master_key: oracle-b8663-capture-auth
+env: {}
+capture_billing_fixture: success
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: cr-admin}
+      - {user_id: cr-viewer}
+      - {user_id: cr-user}
+    keys:
+      - {token: sk-b8663-capture-admin, user_id: cr-admin, role: proxy_admin}
+      - {token: sk-b8663-capture-viewer, user_id: cr-viewer, role: proxy_admin_viewer}
+      - {token: sk-b8663-capture-user, user_id: cr-user, role: internal_user}
+    daily_usage:
+      - {table: user, id: cr-du-1, entity_id: cr-user, date: "2026-09-17", key_index: 2, model: gpt-4o, custom_llm_provider: openai, spend: 7.5, api_requests: 3, successful_requests: 3}
+steps:
+  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18", headers: {authorization: Bearer oracle-b8663-capture-auth}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18", headers: {authorization: Bearer sk-b8663-capture-admin}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18", headers: {authorization: Bearer sk-b8663-capture-viewer}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18", headers: {authorization: Bearer sk-b8663-capture-user}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-18&end_date=2026-09-17", headers: {authorization: Bearer sk-b8663-capture-user}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18", headers: {authorization: Bearer sk-b8663-capture-unknown}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18", headers: {}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

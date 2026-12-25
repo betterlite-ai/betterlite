@@ -1,0 +1,17 @@
+name: b8663-capture-rate-no-database-reversed-and-180-day-boundary
+config: |
+  general_settings:
+    master_key: oracle-b8663-capture-nodb
+env: {}
+upstream: []
+steps:
+  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18", headers: {authorization: Bearer oracle-b8663-capture-nodb}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-18&end_date=2026-09-17", headers: {authorization: Bearer oracle-b8663-capture-nodb}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-01-01&end_date=2026-06-29", headers: {authorization: Bearer oracle-b8663-capture-nodb}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-01-01&end_date=2026-06-30", headers: {authorization: Bearer oracle-b8663-capture-nodb}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-01-01&end_date=2026-06-30", headers: {}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

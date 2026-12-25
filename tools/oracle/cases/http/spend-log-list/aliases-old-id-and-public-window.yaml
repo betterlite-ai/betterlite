@@ -1,0 +1,39 @@
+name: b8663-log-list-aliases-old-id-and-public-window
+config: |
+  general_settings:
+    master_key: oracle-b8663-list-aliases
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: la-u1}
+    keys:
+      - {token: sk-b8663-list-aliases-u1, user_id: la-u1, role: internal_user}
+    dashboard:
+      logs:
+        - {request_id: la-old, call_type: acompletion, start_time: "2025-01-02 03:00:00", end_time: "2025-01-02 03:00:01", key_index: 0, user: la-u1, session_id: sess-old, model: gpt-a, spend: 0.5}
+        - {request_id: la-1, call_type: acompletion, start_time: "2026-07-20 01:00:00", end_time: "2026-07-20 01:00:01", key_index: 0, user: la-u1, session_id: sess-new, model: gpt-a, spend: 0.25}
+        - {request_id: la-2, call_type: acompletion, start_time: "2026-07-20 23:59:59", end_time: "2026-07-21 00:00:00", key_index: 0, user: la-u1, session_id: sess-new, model: gpt-b, spend: 1}
+        - {request_id: la-3, call_type: acompletion, start_time: "2026-07-21 00:00:01", end_time: "2026-07-21 00:00:02", key_index: 0, user: la-u1, model: gpt-b, spend: 2}
+steps:
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-21%2000:00:00", headers: {authorization: Bearer oracle-b8663-list-aliases}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/v2?start_date=2026-07-20%2000:00:00&end_date=2026-07-21%2000:00:00", headers: {authorization: Bearer oracle-b8663-list-aliases}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/v2?start_date=2026-07-20&end_date=2026-07-21", headers: {authorization: Bearer oracle-b8663-list-aliases}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20&end_date=2026-07-21", headers: {authorization: Bearer oracle-b8663-list-aliases}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?request_id=la-old&start_date=2026-07-20%2000:00:00&end_date=2026-07-21%2000:00:00", headers: {authorization: Bearer oracle-b8663-list-aliases}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?request_id=la-old", headers: {authorization: Bearer sk-b8663-list-aliases-u1}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/v2?request_id=la-old&start_date=2026-07-20%2000:00:00&end_date=2026-07-21%2000:00:00", headers: {authorization: Bearer oracle-b8663-list-aliases}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/v2?request_id=la-old", headers: {authorization: Bearer oracle-b8663-list-aliases}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui", headers: {authorization: Bearer oracle-b8663-list-aliases}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/v2?start_date=%202026-07-20%20&end_date=2026-07-21", headers: {authorization: Bearer oracle-b8663-list-aliases}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

@@ -1,0 +1,65 @@
+name: b8663-spend-session-own-user-permitted-team-and-collision
+config: |
+  general_settings:
+    master_key: oracle-b8663-session-scope
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: ss-u1}
+      - {user_id: ss-u2}
+      - {user_id: ss-lead}
+      - {user_id: ss-viewer}
+    teams:
+      - {team_id: ss-team-a}
+      - {team_id: ss-team-b}
+    memberships:
+      - {user_id: ss-u1, team_id: ss-team-a}
+      - {user_id: ss-u2, team_id: ss-team-b}
+      - {user_id: ss-lead, team_id: ss-team-a}
+    keys:
+      - {token: sk-b8663-session-scope-u1, user_id: ss-u1, team_id: ss-team-a, role: internal_user}
+      - {token: sk-b8663-session-scope-u2, user_id: ss-u2, team_id: ss-team-b, role: internal_user}
+      - {token: sk-b8663-session-scope-lead, user_id: ss-lead, team_id: ss-team-a, role: internal_user}
+      - {token: sk-b8663-session-scope-viewer, user_id: ss-viewer, role: proxy_admin_viewer}
+    scim:
+      users:
+        - {user_id: ss-u1, teams: [ss-team-a]}
+        - {user_id: ss-u2, teams: [ss-team-b]}
+        - {user_id: ss-lead, teams: [ss-team-a]}
+      teams:
+        - team_id: ss-team-a
+          members_with_roles:
+            - {user_id: ss-u1, role: user}
+            - {user_id: ss-lead, role: admin}
+        - team_id: ss-team-b
+          members_with_roles:
+            - {user_id: ss-u2, role: user}
+    dashboard:
+      logs:
+        - {request_id: ss-1, call_type: acompletion, start_time: "2026-07-20 01:00:00", end_time: "2026-07-20 01:00:01", key_index: 0, user: ss-u1, team_id: ss-team-a, session_id: sess-1, model: gpt-a, spend: 0.5}
+        - {request_id: ss-2, call_type: acompletion, start_time: "2026-07-20 02:00:00", end_time: "2026-07-20 02:00:01", key_index: 2, user: ss-lead, team_id: ss-team-a, session_id: sess-1, model: gpt-a, spend: 0.25}
+        - {request_id: ss-3, call_type: acompletion, start_time: "2026-07-20 03:00:00", end_time: "2026-07-20 03:00:01", key_index: 1, user: ss-u2, team_id: ss-team-b, session_id: sess-1, model: gpt-b, spend: 1}
+        - {request_id: ss-4, call_type: acompletion, start_time: "2026-07-20 04:00:00", end_time: "2026-07-20 04:00:01", key_index: 0, team_id: ss-team-a, session_id: sess-1, model: gpt-a, spend: 2}
+        - {request_id: ss-5, call_type: acompletion, start_time: "2026-07-20 05:00:00", end_time: "2026-07-20 05:00:01", key_index: 1, user: ss-u2, session_id: sess-1, model: gpt-b, spend: 4}
+        - {request_id: ss-6, call_type: acompletion, start_time: "2026-07-20 06:00:00", end_time: "2026-07-20 06:00:01", key_index: 0, user: ss-u1, team_id: ss-team-a, session_id: sess-10, model: gpt-a, spend: 8}
+steps:
+  - request: {method: GET, path: "/spend/logs/session/ui?session_id=sess-1", headers: {authorization: Bearer oracle-b8663-session-scope}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/session/ui?session_id=sess-1", headers: {authorization: Bearer sk-b8663-session-scope-viewer}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/session/ui?session_id=sess-1", headers: {authorization: Bearer sk-b8663-session-scope-u1}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/session/ui?session_id=sess-1", headers: {authorization: Bearer sk-b8663-session-scope-lead}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/session/ui?session_id=sess-1", headers: {authorization: Bearer sk-b8663-session-scope-u2}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/session/ui?session_id=sess-10", headers: {authorization: Bearer sk-b8663-session-scope-u2}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/session/ui?session_id=sess-%25", headers: {authorization: Bearer oracle-b8663-session-scope}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/session/ui", headers: {authorization: Bearer sk-b8663-session-scope-u1}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/session/ui?session_id=sess-1", headers: {}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

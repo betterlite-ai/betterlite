@@ -1,0 +1,33 @@
+name: b8663-capture-rate-report-success-and-zero-provider-bill
+config: |
+  general_settings:
+    master_key: oracle-b8663-capture-report
+env: {}
+capture_billing_fixture: success
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: cr-u1}
+      - {user_id: cr-u2}
+    keys:
+      - {token: sk-b8663-capture-report-u1, user_id: cr-u1}
+      - {token: sk-b8663-capture-report-u2, user_id: cr-u2}
+    daily_usage:
+      - {table: user, id: cr-r-1, entity_id: cr-u1, date: "2026-09-17", key_index: 0, model: gpt-4o, custom_llm_provider: openai, spend: 5, api_requests: 2, successful_requests: 2}
+      - {table: user, id: cr-r-2, entity_id: cr-u2, date: "2026-09-17", key_index: 1, model: gpt-4o-mini, custom_llm_provider: openai, spend: 4, api_requests: 1, successful_requests: 1}
+      - {table: user, id: cr-r-3, entity_id: cr-u1, date: "2026-09-18", key_index: 0, model: gpt-3.5-turbo-instruct, custom_llm_provider: text-completion-openai, spend: 2.5, api_requests: 1, successful_requests: 1}
+      - {table: user, id: cr-r-4, entity_id: cr-u2, date: "2026-09-18", key_index: 1, model: claude-sonnet, custom_llm_provider: anthropic, spend: 100, api_requests: 1, successful_requests: 1}
+      - {table: user, id: cr-r-5, entity_id: cr-u1, date: "2026-09-21", key_index: 0, model: gpt-4o, custom_llm_provider: openai, spend: 50, api_requests: 1, successful_requests: 1}
+      - {table: team, id: cr-r-6, entity_id: team-x, date: "2026-09-17", key_index: 0, model: gpt-4o, custom_llm_provider: openai, spend: 1000, api_requests: 1, successful_requests: 1}
+steps:
+  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-17&end_date=2026-09-19", headers: {authorization: Bearer oracle-b8663-capture-report}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-17&end_date=2026-09-19&threshold=0.3", headers: {authorization: Bearer oracle-b8663-capture-report}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-18&end_date=2026-09-18", headers: {authorization: Bearer oracle-b8663-capture-report}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-19&end_date=2026-09-20&project_ids=proj-beta", headers: {authorization: Bearer oracle-b8663-capture-report}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-17&end_date=2026-09-21&threshold=1", headers: {authorization: Bearer oracle-b8663-capture-report}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
