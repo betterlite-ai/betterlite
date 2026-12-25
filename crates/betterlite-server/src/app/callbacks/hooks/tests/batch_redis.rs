@@ -150,17 +150,18 @@ async fn startup_puts_the_hook_where_its_name_is_listed() {
     .load("litellm_settings:\n  callbacks: [batch_redis_requests]\n")
     .unwrap();
     let state = started_state(&config).await;
-    let callbacks = state
+    // clippy counts a borrowed named guard as held across the await even after drop()
+    let listed = state
         .shared
         .proxy_logging
         .callbacks
         .read()
-        .unwrap_or_else(PoisonError::into_inner);
-    let listed = callbacks.iter().any(|entry| match entry {
-        CallbackEntry::Built(callback) => callback.class_name() == "_PROXY_BatchRedisRequests",
-        CallbackEntry::Named(_) => false,
-    });
-    drop(callbacks);
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .any(|entry| match entry {
+            CallbackEntry::Built(callback) => callback.class_name() == "_PROXY_BatchRedisRequests",
+            CallbackEntry::Named(_) => false,
+        });
     assert!(listed);
     logging_wiring::Slot::wiring(&state)
         .unwrap()
