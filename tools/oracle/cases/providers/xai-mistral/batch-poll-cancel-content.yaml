@@ -1,0 +1,95 @@
+kind: http_scenario
+name: batch-poll-cancel-content
+config: |
+  general_settings: {master_key: sk-test}
+  environment_variables:
+    XAI_API_KEY: sk-xai
+    XAI_API_BASE: "{{upstream}}/v1"
+    OPENAI_API_KEY: sk-files
+    OPENAI_API_BASE: "{{upstream}}"
+env: {}
+steps:
+  - name: unauthenticated
+    request:
+      method: POST
+      path: /xai/v1/batches/batch_a/cancel
+      headers: {content-type: application/json}
+      body: {}
+    upstream: []
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: betterlite writes its own message}]}
+  - name: create
+    request:
+      method: POST
+      path: /xai/v1/batches
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {input_file_id: file-in, endpoint: /v1/chat/completions, completion_window: 24h}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {batch_id: batch_a, name: demo, input_file_id: file-in, create_time: "2025-01-01T00:00:00Z", state: {num_requests: 1, num_pending: 1}}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization, content-type], ignore: []}
+  - name: poll
+    request:
+      method: GET
+      path: /xai/v1/batches/batch_a
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {batch_id: batch_a, name: demo, input_file_id: file-in, create_time: "2025-01-01T00:00:00Z", state: {num_requests: 1, num_success: 1}}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization, content-type], ignore: []}
+  - name: cancel
+    request:
+      method: POST
+      path: /xai/v1/batches/batch_a/cancel
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {batch_id: batch_a, name: demo, input_file_id: file-in, create_time: "2025-01-01T00:00:00Z", cancel_time: "2025-01-01T00:01:00Z", state: {num_requests: 1, num_success: 1}}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization, content-type], ignore: []}
+  # The completed poll returns batch_a as output_file_id. The bare content alias uses the default Files service.
+  - name: read-output
+    request:
+      method: GET
+      path: /files/batch_a/content
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 200
+        headers: {content-type: text/plain}
+        body: '{"custom_id":"one","response":{"status_code":200}}'
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
+  - name: cancel-400
+    request:
+      method: POST
+      path: /xai/v1/batches/batch_a/cancel
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {}
+    upstream:
+      - status: 400
+        headers: {content-type: application/json}
+        body: {error: {message: fixture, type: invalid_request_error, param: null, code: "400"}}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization, content-type], ignore: [{pointer: /error/message, why: betterlite writes its own message}]}
+  - name: cancel-401
+    request:
+      method: POST
+      path: /xai/v1/batches/batch_a/cancel
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {}
+    upstream:
+      - status: 401
+        headers: {content-type: application/json}
+        body: {error: {message: fixture, type: authentication_error, param: null, code: "401"}}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization, content-type], ignore: [{pointer: /error/message, why: betterlite writes its own message}]}
+  - name: cancel-429
+    request:
+      method: POST
+      path: /xai/v1/batches/batch_a/cancel
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {}
+    upstream:
+      - status: 429
+        headers: {content-type: application/json, x-should-retry: "false"}
+        body: {error: {message: fixture, type: rate_limit_error, param: null, code: "429"}}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization, content-type], ignore: [{pointer: /error/message, why: betterlite writes its own message}]}

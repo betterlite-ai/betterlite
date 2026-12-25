@@ -1,0 +1,12 @@
+task: B086
+deviations:
+  - what: Executed batch cancellation returns 400 invalid_request_error with the database-required message even when connected. There is no cancellation or refund.
+    why: Open-source LiteLLM requires the managed store hook, which is absent in both MIT builds.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/endpoints.py#L89-L105
+  - what: The cancellation route reads custom_llm_provider from a bounded JSON body before the common pre-call step. It ignores client-supplied credentials and the body cannot override the path batch id.
+    why: B086 requires the body hint to take precedence over the header. LiteLLM tests the field on its prepared data but initializes that data with just the path id.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/endpoints.py#L1075-L1079
+  - what: Credentials merged for the provider call are removed from the request data passed to success and failure hooks.
+    why: Deployment and team secrets should never be disclosed to callbacks.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/endpoints.py#L1127-L1134
+kept_bugs: []

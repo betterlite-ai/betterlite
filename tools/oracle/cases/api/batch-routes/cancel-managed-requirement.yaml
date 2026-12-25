@@ -1,0 +1,23 @@
+kind: http_scenario
+name: cancel-managed-requirement
+config: |
+  general_settings: {master_key: sk-test}
+  litellm_settings: {require_managed_files: true}
+env: {}
+steps:
+  - name: raw
+    request:
+      method: POST
+      path: /batches/batch_a/cancel
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {}
+    upstream: []
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - name: unified
+    request:
+      method: POST
+      path: /v1/batches/bGl0ZWxsbV9wcm94eTttb2RlbF9pZDpkO2xsbV9iYXRjaF9pZDpiYXRjaF9h/cancel
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {}
+    upstream: []
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

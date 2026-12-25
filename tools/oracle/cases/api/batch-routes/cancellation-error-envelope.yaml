@@ -1,0 +1,18 @@
+kind: http_scenario
+name: cancellation-error-envelope
+config: |
+  general_settings: {master_key: sk-test}
+  litellm_settings: {api_base: "{{upstream}}", api_key: sk-env}
+env: {}
+steps:
+  - name: rate-limited
+    request:
+      method: POST
+      path: /batches/batch_a/cancel
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {}
+    upstream:
+      - status: 429
+        headers: {content-type: application/json, x-should-retry: "false"}
+        body: {error: {message: slow, type: rate_limit_error, param: null, code: "429"}}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: [{pointer: /error/message, why: betterlite writes its own message}]}

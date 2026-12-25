@@ -1,0 +1,30 @@
+kind: http_scenario
+name: unified-cancel-router-errors
+config: |
+  general_settings: {master_key: sk-test}
+env: {}
+steps:
+  - name: no-router
+    request:
+      method: POST
+      path: /batches/bGl0ZWxsbV9wcm94eTttb2RlbF9pZDpkO2xsbV9iYXRjaF9pZDpiYXRjaF9h/cancel
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {}
+    upstream: []
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [], ignore: []}
+  - name: no-executed-router
+    request:
+      method: POST
+      path: /batches/bGl0ZWxsbV9wcm94eTttb2RlbF9pZDpkO2xsbV9iYXRjaF9pZDpsaXRlbGxtX2JhdGNoX3g/cancel
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {}
+    upstream: []
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [], ignore: []}
+  - name: no-implicit-key
+    request:
+      method: POST
+      path: /batches/batch_a/cancel
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {}
+    upstream: []
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [], ignore: []}

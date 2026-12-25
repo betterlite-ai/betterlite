@@ -1,0 +1,32 @@
+kind: http_scenario
+name: executed-cancel-without-hook
+config: |
+  general_settings: {master_key: sk-test}
+  model_list:
+    - model_name: m
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: sk-model}
+      model_info: {id: d}
+  router_settings: {num_retries: 0}
+env: {}
+setup:
+  users: [{user_id: owner}]
+  keys:
+    - {token: sk-seeded, user_id: owner, role: internal_user, models: [m]}
+    - {token: sk-denied, user_id: owner, role: internal_user, models: [other]}
+steps:
+  - name: no-managed-store
+    request:
+      method: POST
+      path: /batches/bGl0ZWxsbV9wcm94eTttb2RlbF9pZDpkO2xsbV9iYXRjaF9pZDpsaXRlbGxtX2JhdGNoX3g/cancel
+      headers: {authorization: Bearer sk-seeded, content-type: application/json}
+      body: {}
+    upstream: []
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [], ignore: []}
+  - name: no-model
+    request:
+      method: POST
+      path: /batches/bGl0ZWxsbV9wcm94eTtsbG1fYmF0Y2hfaWQ6YmF0Y2hfYQ/cancel
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {}
+    upstream: []
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [], ignore: []}

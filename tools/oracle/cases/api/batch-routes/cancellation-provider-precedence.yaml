@@ -1,0 +1,55 @@
+kind: http_scenario
+name: cancellation-provider-precedence
+config: |
+  general_settings: {master_key: sk-test}
+  litellm_settings: {api_base: "{{upstream}}", api_key: sk-env}
+  environment_variables:
+    AZURE_API_BASE: "{{upstream}}/azure"
+    AZURE_API_KEY: sk-azure
+    AZURE_API_VERSION: "2024-10-21"
+env: {}
+steps:
+  - name: path-wins
+    request:
+      method: POST
+      path: /openai/v1/batches/batch_a/cancel?custom_llm_provider=azure
+      headers: {authorization: Bearer sk-test, content-type: application/json, custom-llm-provider: "azure"}
+      body: {custom_llm_provider: azure}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: batch_a, object: batch, endpoint: /v1/chat/completions, input_file_id: file-in, completion_window: 24h, status: cancelling, created_at: 1700000000}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+  - name: header-wins
+    request:
+      method: POST
+      path: /v1/batches/batch_a/cancel?custom_llm_provider=azure
+      headers: {authorization: Bearer sk-test, content-type: application/json, custom-llm-provider: "openai"}
+      body: {}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: batch_a, object: batch, endpoint: /v1/chat/completions, input_file_id: file-in, completion_window: 24h, status: cancelling, created_at: 1700000000}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+  - name: query-only
+    request:
+      method: POST
+      path: /v1/batches/batch_a/cancel?custom_llm_provider=openai
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: batch_a, object: batch, endpoint: /v1/chat/completions, input_file_id: file-in, completion_window: 24h, status: cancelling, created_at: 1700000000}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+  - name: empty-sources
+    request:
+      method: POST
+      path: /v1/batches/batch_a/cancel?custom_llm_provider=
+      headers: {authorization: Bearer sk-test, content-type: application/json, custom-llm-provider: ""}
+      body: {custom_llm_provider: ""}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: batch_a, object: batch, endpoint: /v1/chat/completions, input_file_id: file-in, completion_window: 24h, status: cancelling, created_at: 1700000000}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
