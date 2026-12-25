@@ -81,7 +81,7 @@ async fn close(state: &ServerState, tasks: &TaskTracker) {
 async fn runtime_install_adds_the_limiter_once_for_a_list_naming_it() {
     let (state, tasks) = booted(BOOT).await;
     assert!(state.routing_budgets.get().is_none());
-    let completion = router_completion(&state).unwrap();
+    let completion = router_completion(&state).unwrap().completion;
     let routing = &completion.parts.routing;
     let request = chat_request();
     let messages = request.get("messages").cloned().unwrap();
@@ -119,7 +119,7 @@ async fn runtime_install_adds_the_limiter_once_for_a_list_naming_it() {
 #[tokio::test]
 async fn runtime_install_keeps_the_limiter_through_a_list_without_it() {
     let (state, tasks) = booted(BOOT).await;
-    let completion = router_completion(&state).unwrap();
+    let completion = router_completion(&state).unwrap().completion;
     let routing = &completion.parts.routing;
     let request = chat_request();
     let messages = request.get("messages").cloned().unwrap();
@@ -143,7 +143,7 @@ async fn runtime_install_never_builds_a_second_limiter() {
     let listed = format!("{BOOT}  optional_pre_call_checks: [router_budget_limiting]\n");
     let (state, tasks) = booted(&listed).await;
     let startup = Arc::clone(state.routing_budgets.get().unwrap());
-    let completion = router_completion(&state).unwrap();
+    let completion = router_completion(&state).unwrap().completion;
     let request = chat_request();
     let messages = request.get("messages").cloned().unwrap();
     let selection = Selection("chat", &messages, None, &request, None, None);
