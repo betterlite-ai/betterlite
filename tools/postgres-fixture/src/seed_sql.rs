@@ -180,13 +180,19 @@ async fn seed_extensions(client: &Client, seed: &FixtureSeed) -> Result<(), Fixt
     if let Some(search) = &seed.search_tools {
         search_tools::seed(client, search).await?;
     }
+    seed_dashboard(client, seed).await?;
+    config_overrides::seed(client, &seed.config_overrides).await
+}
+
+// the governance rows need the dashboard seed, so they go in after it
+async fn seed_dashboard(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureError> {
     if let Some(dashboard_seed) = &seed.dashboard {
         dashboard::seed(client, dashboard_seed, seed).await?;
     }
     if let Some(governance) = &seed.dashboard_governance {
         dashboard_governance::seed(client, governance, seed).await?;
     }
-    config_overrides::seed(client, &seed.config_overrides).await
+    Ok(())
 }
 
 async fn seed_organization_memberships(
