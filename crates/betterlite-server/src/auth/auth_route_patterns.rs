@@ -9,6 +9,7 @@ use betterlite_auth::auth_route_patterns::canonical::{
     RequestRouteSource, ScopeFields, get_request_route,
 };
 use betterlite_auth::auth_route_patterns::public_routes::check_configured_public_routes;
+use betterlite_auth::route_match::templates::check_route_access;
 use betterlite_config::sections::auth_route_patterns::Settings;
 use betterlite_core::api::claude_gateway_policy::{
     ClaudeGatewayPolicyInput, ensure_gateway_enabled,
@@ -29,6 +30,8 @@ use crate::api::messages_token_route::{
 };
 use crate::app::cache_secrets::routes::CACHE_PATHS;
 use crate::app::management::KEYED_PATHS;
+use crate::app::management::memory_sso::MEMORY_ROUTES;
+use crate::app::management::workflows::WORKFLOW_ROUTES;
 use crate::cache_activity_routes::CACHE_ACTIVITY_PATH;
 use crate::error_body::AuthenticationFailure;
 use crate::error_body::unauthenticated;
@@ -163,6 +166,8 @@ fn failure_response_for(path: &str) -> fn(&StageFailure) -> Response {
     if path == CACHE_ACTIVITY_PATH
         || KEYED_PATHS.contains(&path)
         || CACHE_PATHS.contains(&path)
+        || check_route_access(path, &MEMORY_ROUTES)
+        || check_route_access(path, &WORKFLOW_ROUTES)
         || plugin_route
         || gateway_route
         || path == COUNT_TOKENS_PATH
