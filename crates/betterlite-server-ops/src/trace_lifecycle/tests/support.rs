@@ -2,7 +2,7 @@ use std::fs::read_to_string;
 use std::future::{Future, ready};
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
 use betterlite_logging::callback_logger::CallbackLogger;
@@ -324,14 +324,14 @@ impl CallbackLogger for OperatorLogger {
     }
 }
 
-pub(crate) fn register_operator(registry: &mut CallbackRegistry, lists: &[CallbackList]) {
+pub(crate) fn register_operator(registry: &RwLock<CallbackRegistry>, lists: &[CallbackList]) {
     let operator: Arc<dyn CallbackLogger> = Arc::new(OperatorLogger);
     let identity = CallbackIdentity {
         class_name: "clickhouse".to_owned(),
         attributes: IndexMap::new(),
     };
     for list in lists {
-        let registration = registry.register(
+        let registration = registry.write().unwrap().register(
             identity.clone(),
             CallbackSink::Logger(Arc::clone(&operator)),
             *list,
@@ -341,12 +341,13 @@ pub(crate) fn register_operator(registry: &mut CallbackRegistry, lists: &[Callba
 }
 
 pub(crate) fn assert_only_identity(
-    registry: &CallbackRegistry,
+    registry: &RwLock<CallbackRegistry>,
     lists: &[CallbackList],
     class_name: &str,
 ) {
     for list in lists {
-        let identities = registry.list_identities(*list);
+        let callbacks = registry.read().unwrap();
+        let identities = callbacks.list_identities(*list);
         assert_eq!(identities.len(), 1);
         assert_eq!(identities[0].class_name, class_name);
     }
@@ -409,10 +410,10 @@ pub(crate) fn event_with_session(
     })
 }
 
-pub(crate) fn setup() -> (FakeFactory, Arc<RecordingStorage>, CallbackRegistry) {
+pub(crate) fn setup() -> (FakeFactory, Arc<RecordingStorage>, RwLock<CallbackRegistry>) {
     let storage = Arc::new(RecordingStorage::default());
     let factory = FakeFactory::new(Arc::clone(&storage));
-    (factory, storage, CallbackRegistry::new(100))
+    (factory, storage, RwLock::new(CallbackRegistry::new(100)))
 }
 
 pub(crate) fn capture_log() -> (tempfile::NamedTempFile, DefaultGuard) {

@@ -356,7 +356,7 @@ async fn shared_policies_live_updates() {
 #[tokio::test]
 async fn shared_classes_offline_ports() {
     let outputs = StartupOutputs::in_memory().unwrap();
-    assert!(outputs.environment.lock().await.is_empty());
+    assert!(outputs.live_secrets.environment.lock().await.is_empty());
     let config = config_for("{}");
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(3)).unwrap();
     let logging = &outputs.proxy_logging;

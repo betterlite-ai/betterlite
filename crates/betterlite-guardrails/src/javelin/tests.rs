@@ -463,7 +463,8 @@ async fn rejection_stops_at_first_request_reject_assessment(
         | JavelinError::Request { .. }
         | JavelinError::HttpStatus { .. }
         | JavelinError::ResponseTooLarge { .. }
-        | JavelinError::ResponseJson { .. }) => panic!("unexpected error: {other}"),
+        | JavelinError::ResponseJson { .. }
+        | JavelinError::Secret(_)) => panic!("unexpected error: {other}"),
     }
     assert!(applied.recorded.is_empty());
     server.shutdown().await;
@@ -493,7 +494,8 @@ fn rejection_status_500_detail_includes_reject_prompt_and_response() {
         | JavelinError::Request { .. }
         | JavelinError::HttpStatus { .. }
         | JavelinError::ResponseTooLarge { .. }
-        | JavelinError::ResponseJson { .. }) => panic!("unexpected error: {other}"),
+        | JavelinError::ResponseJson { .. }
+        | JavelinError::Secret(_)) => panic!("unexpected error: {other}"),
     }
     assert!(error.to_string().contains("blocked"));
 }
