@@ -212,7 +212,13 @@ fn names(callbacks: &SessionCallbacks, phase: CallbackPhase) -> Vec<String> {
     "callbacks = [Recorder('first'), Recorder('first'), Recorder('second')]",
     &["Recorder", "Recorder"],
     &["Recorder", "Recorder"],
-    2
+    3
+)]
+#[case::one_logger_in_callbacks_and_input(
+    "shared = Recorder('first')\ncallbacks = [shared]\ninput_callback = [shared]",
+    &["Recorder"],
+    &["Recorder"],
+    1
 )]
 #[case::names_resolve_or_skip("callbacks = ['no_such_logger', 'known']", &["known"], &["known"], 0)]
 fn registers_each_object_in_the_phases_its_lists_give_it(

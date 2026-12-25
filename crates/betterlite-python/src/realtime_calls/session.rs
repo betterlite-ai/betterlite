@@ -45,13 +45,14 @@ use chrono::Utc;
 use indexmap::IndexMap;
 use pyo3_async_runtimes::tokio::get_runtime;
 use serde::Deserialize;
+use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use crate::completion::setup::runtime_config;
 
 use super::error::SessionError;
-use super::wiring::{self, ChainCredentials, SessionSections};
+use super::wiring::{self, ChainCredentials, LoggerTasks, SessionSections};
 use crate::cost::settings::SettingsWire;
 use crate::python_callbacks::registered::RegisteredCallbacks;
 
@@ -89,6 +90,7 @@ pub(crate) struct RealtimeSession {
     pub(crate) redactor: Arc<Redactor>,
     pub(crate) sink: SilentSink,
     pub(crate) tasks: TaskTracker,
+    pub(crate) loggers: LoggerTasks,
 }
 
 // B247's state for one call, with the correlation the record carries; the package registers no callbacks to hand records to
@@ -97,7 +99,7 @@ pub(crate) struct LoggedCall {
     pub(crate) correlation: CorrelationContext,
 }
 
-// the TLS check, the pooled client, the dialer, the catalog, the AWS chain and the configs one session builds over them
+// the TLS check, the pooled client, the dialer, the catalog, the AWS chain, the configs one session builds over them and its integration loggers' tasks
 pub(crate) struct SessionTransport {
     verification: Verification,
     pub(crate) client: ProxiedClient,
@@ -107,6 +109,7 @@ pub(crate) struct SessionTransport {
     configs: Arc<ProviderRealtimeConfigs>,
     tokens: Arc<VertexTokenSource>,
     bedrock_runtime: SdkRuntime,
+    pub(crate) loggers: LoggerTasks,
 }
 
 impl RealtimeSession {
@@ -150,6 +153,7 @@ impl RealtimeSession {
             redactor: logging.redactor,
             sink: SilentSink,
             tasks: TaskTracker::new(),
+            loggers: pieces.loggers,
         })
     }
 
@@ -257,6 +261,10 @@ fn transport(
         configs,
         tokens,
         bedrock_runtime,
+        loggers: LoggerTasks {
+            shutdown: CancellationToken::new(),
+            tracker: TaskTracker::new(),
+        },
     })
 }
 

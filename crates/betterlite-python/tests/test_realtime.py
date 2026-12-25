@@ -359,6 +359,15 @@ def test_calls_read_module_globals() -> None:
     assert DUMP.validate_json(ours.model_dump_json()) == CLIENT_SECRET_BODY
 
 
+# opik's catalog arm starts its flush loop while each call's session is built on this thread
+def test_named_callback_session() -> None:
+    betterlite.callbacks.append("opik")
+    try:
+        test_http_calls()
+    finally:
+        betterlite.callbacks.remove("opik")
+
+
 def test_realtime_calls() -> None:
     with closing(RealtimeServer()) as server:
         ours = asyncio.run(

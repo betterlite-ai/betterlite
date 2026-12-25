@@ -24,4 +24,14 @@ deviations:
       No catalog arm builds the supabase or sentry clients, so the pre-call phase has no logger to
       run; the same names in the success and failure lists resolve through the catalog.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L1420-L1450
+  - what: >-
+      An integration that a name in the lists builds, such as argilla or opik, lives for one
+      realtime call: once the success or failure work the call queued has run, its flush loop
+      stops, and a batch smaller than its batch size is sent only by an integration that flushes
+      at shutdown, such as opik or posthog. LiteLLM keeps one logger per name in
+      _in_memory_loggers for the process, and its periodic flush sends that batch later.
+    why: >-
+      The package keeps no process-wide state, so each realtime session builds its loggers from
+      its own catalog, and a flush loop left running would outlive the call that started it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L4565-L4573
 kept_bugs: []

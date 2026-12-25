@@ -53,6 +53,7 @@ struct Planned {
 
 struct Plan {
     objects: Vec<Planned>,
+    inputs: Vec<Planned>,
     names: Vec<(String, CallbackList)>,
 }
 
@@ -125,21 +126,59 @@ impl Plan {
             return Ok(());
         }
         let identity = entry::identity(callback.bind(py), kind)?;
-        let key = identity.key();
+        if handlers.contains(&Handler::Input) {
+            self.add_input(py, &callback, &identity, kind);
+        }
+        self.add_logged(Planned {
+            identity,
+            callback,
+            kind,
+            handlers: handlers
+                .iter()
+                .copied()
+                .filter(|handler| *handler != Handler::Input)
+                .collect(),
+        });
+        Ok(())
+    }
+
+    // function_setup's `callback not in litellm.input_callback` compares objects, so two loggers with one key both run pre_call
+    fn add_input(
+        &mut self,
+        py: Python<'_>,
+        callback: &Py<PyAny>,
+        identity: &CallbackIdentity,
+        kind: Kind,
+    ) {
+        if self
+            .inputs
+            .iter()
+            .any(|planned| planned.callback.is(callback))
+        {
+            return;
+        }
+        self.inputs.push(Planned {
+            identity: identity.clone(),
+            callback: callback.clone_ref(py),
+            kind,
+            handlers: BTreeSet::from([Handler::Input]),
+        });
+    }
+
+    // the success and failure lists add through _safe_add_callback_to_list, which skips a logger whose _get_custom_logger_key is there
+    fn add_logged(&mut self, logged: Planned) {
+        if logged.handlers.is_empty() {
+            return;
+        }
+        let key = logged.identity.key();
         match self
             .objects
             .iter_mut()
             .find(|planned| planned.identity.key() == key)
         {
-            Some(planned) => planned.handlers.extend(handlers.iter().copied()),
-            None => self.objects.push(Planned {
-                identity,
-                callback,
-                kind,
-                handlers: handlers.iter().copied().collect(),
-            }),
+            Some(planned) => planned.handlers.extend(logged.handlers),
+            None => self.objects.push(logged),
         }
-        Ok(())
     }
 }
 
@@ -156,6 +195,7 @@ fn plan(py: Python<'_>, registered: &RegisteredCallbacks) -> PyResult<Plan> {
     ];
     let mut plan = Plan {
         objects: Vec::new(),
+        inputs: Vec::new(),
         names: Vec::new(),
     };
     let custom_logger = registered.custom_logger.bind(py);
@@ -246,7 +286,7 @@ pub(crate) fn build_registry(
         registry: CallbackRegistry::new(MAX_CALLBACKS_PER_LIST),
         input: Vec::new(),
     };
-    for object in planned.objects {
+    for object in planned.objects.into_iter().chain(planned.inputs) {
         callbacks.add_object(object, &registered.shared);
     }
     for (name, list) in planned.names {

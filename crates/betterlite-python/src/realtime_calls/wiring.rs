@@ -51,6 +51,7 @@ use betterlite_vertex::credential_sources::sdk::{
 };
 use betterlite_vertex::genai::session::provider::LookupParts;
 use pyo3::Python;
+use pyo3_async_runtimes::tokio::get_runtime;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -237,6 +238,12 @@ pub(crate) fn logging_pieces(
     })
 }
 
+// The flush loops and sends the catalog's integrations start, which the session ends once its call's logs have run
+pub(crate) struct LoggerTasks {
+    pub(crate) shutdown: CancellationToken,
+    pub(crate) tracker: TaskTracker,
+}
+
 // A session built without Python lists keeps the empty registry; a name resolves through the catalog the proxy builds over the same inputs
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn callbacks(
@@ -252,13 +259,15 @@ pub(crate) fn callbacks(
         });
     };
     let callback_settings = &sections.config.sections.callback_settings;
+    // a catalog arm spawns its flush loop as a name resolves, and the session is built on the Python thread
+    let _entered = get_runtime().enter();
     let catalog = LoggerCatalog::new(CatalogInputs {
         config: Arc::clone(&sections.config),
         http: transport.client.clone(),
         env: Arc::new(environment.clone()),
         callback_settings: callback_settings.callback_settings.clone(),
-        tracker: TaskTracker::new(),
-        shutdown: CancellationToken::new(),
+        tracker: transport.loggers.tracker.clone(),
+        shutdown: transport.loggers.shutdown.clone(),
         aws: Arc::<AwsCredentialChain>::clone(&transport.chain),
     });
     Python::attach(|py| build_registry(py, python, &catalog)).map_err(SessionError::Callbacks)

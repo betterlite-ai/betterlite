@@ -124,17 +124,35 @@ async fn drive(
         scope,
     };
     match tasks
-        .spawn(run_session(
-            Arc::clone(&session),
-            arguments,
-            handle,
-            cancellation,
-        ))
+        .spawn(logged_session(session, arguments, handle, cancellation))
         .await
     {
         Ok(outcome) => outcome,
         Err(error) => Err(CallFailure::class("APIError", error.to_string()).exception()),
     }
+}
+
+// The call answers when its relay ends, as LiteLLM's does, and the loggers it built close on their own task
+#[cfg_attr(test, mutants::skip)]
+async fn logged_session(
+    session: Arc<RealtimeSession>,
+    arguments: ConnectArguments,
+    handle: ClientHandle,
+    cancellation: CancellationToken,
+) -> PyResult<()> {
+    let outcome = run_session(Arc::clone(&session), arguments, handle, cancellation).await;
+    let tasks = session.tasks.clone();
+    let _closing = tasks.spawn(close_loggers(session));
+    outcome
+}
+
+// LiteLLM keeps one logger per name for the process; a session's integrations stop once the success or failure work it queued has run
+#[cfg_attr(test, mutants::skip)]
+async fn close_loggers(session: Arc<RealtimeSession>) {
+    session.worker.flush().await;
+    session.loggers.shutdown.cancel();
+    session.loggers.tracker.close();
+    session.loggers.tracker.wait().await;
 }
 
 // B1011's connect, then B10213's relay with the logging object the session records through
@@ -186,7 +204,10 @@ async fn run_session(
 fn answer(py: Python<'_>, session: &Arc<RealtimeSession>, prepared: Prepared) -> Pending {
     let owned = Arc::clone(session);
     let future = async move {
-        match http::exchange(&owned, &prepared).await {
+        let exchanged = http::exchange(&owned, &prepared).await;
+        let tasks = owned.tasks.clone();
+        let _closing = tasks.spawn(close_loggers(owned));
+        match exchanged {
             Ok(response) => body_text(response),
             Err(error) => Err(convert::http_failure(&error).exception()),
         }
