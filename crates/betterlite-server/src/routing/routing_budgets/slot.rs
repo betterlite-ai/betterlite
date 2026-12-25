@@ -21,11 +21,11 @@ use crate::state::ServerState;
 pub struct Slot {
     // each selection, logger and provider read loads this per call, so a limiter started later is seen at once
     pub current: ArcSwapOption<Installed>,
-    pub(crate) later: Mutex<Later>,
+    pub later: Mutex<Later>,
 }
 
 #[derive(Default)]
-pub(crate) struct Later {
+pub struct Later {
     pub(crate) context: Option<Arc<Context>>,
     // Some while an install runs: the newest edit per deployment id, applied before the runtime is stored
     pub(crate) queued: Option<IndexMap<String, Edit>>,

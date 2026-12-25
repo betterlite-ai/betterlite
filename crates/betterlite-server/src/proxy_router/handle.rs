@@ -11,7 +11,8 @@ use crate::routing::routing_budgets::slot::Slot;
 // The proxy's llm_router slot: empty until a config file or the database rows fill it, and never replaced once it holds a router.
 #[derive(Debug, Default)]
 pub struct RouterHandle {
-    held: RwLock<Option<Arc<ProxyRouter>>>,
+    // pub only because budgets is, since partial_pub_fields refuses a mix; install is the one writer
+    pub held: RwLock<Option<Arc<ProxyRouter>>>,
     // the router's RouterBudgetLimiting, which a deployment the router adds later can start
     pub budgets: Arc<Slot>,
 }
