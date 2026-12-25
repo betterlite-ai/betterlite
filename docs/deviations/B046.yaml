@@ -10,3 +10,6 @@ kept_bugs:
   - what: A fal_ai image generation model that matches none of the profile markers posts to the base URL alone, with no model path, since the generic config names no endpoint.
     why: FalAIBaseConfig appends IMAGE_GENERATION_ENDPOINT only when it is set and FalAIImageGenerationConfig leaves it empty, so a working setup for such a model gives the full endpoint as its api_base or FAL_AI_API_BASE.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/fal_ai/image_generation/transformation.py#L84-L91
+  - what: An async Topaz image variation whose upstream answers a status of 400 or more raises a 500 TopazException carrying only the status's reason phrase, such as Unauthorized, and the upstream body is lost; the sync call keeps the upstream status and body text.
+    why: The aiohttp handler raises through response.raise_for_status() and sets the ClientResponseError text to its reason phrase, and _handle_error reads a status_code that error does not have, so it falls back to 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/aiohttp_handler.py#L177-L191

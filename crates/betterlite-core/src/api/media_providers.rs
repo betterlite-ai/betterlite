@@ -1,6 +1,7 @@
 pub mod error;
 pub mod reply;
 mod tests;
+pub mod topaz;
 
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_openai::api::image_contracts::records::ImageParams;
