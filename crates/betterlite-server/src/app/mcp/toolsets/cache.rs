@@ -1,3 +1,4 @@
+mod allowed;
 mod tests;
 
 use std::sync::Arc;
