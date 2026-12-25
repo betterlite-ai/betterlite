@@ -48,8 +48,9 @@ impl CallbackLogger for ModelRateLimitLogger {
 
     async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
         if let Some(check) = self.services.model_rate_limits() {
+            let mut fields = reservation_fields(&event);
             check
-                .async_reconcile_success(&mut reservation_fields(&event), reconcile_usage(&event))
+                .async_reconcile_success(&mut fields, reconcile_usage(&event))
                 .await;
             check.async_log_success_event(&success_usage(&event)).await;
         }
@@ -58,9 +59,8 @@ impl CallbackLogger for ModelRateLimitLogger {
 
     async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
         if let Some(check) = self.services.model_rate_limits() {
-            check
-                .async_log_failure_event(&mut reservation_fields(&event))
-                .await;
+            let mut fields = reservation_fields(&event);
+            check.async_log_failure_event(&mut fields).await;
         }
         Ok(())
     }
