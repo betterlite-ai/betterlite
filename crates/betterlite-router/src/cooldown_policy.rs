@@ -1,4 +1,5 @@
 pub mod alternatives;
+pub mod applied;
 pub mod counter;
 pub mod direct;
 pub mod error;

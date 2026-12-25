@@ -145,7 +145,7 @@ async fn run_rule_with(
     body: &'static str,
 ) -> (StatusCode, String, bool) {
     let reached = Arc::new(AtomicBool::new(false));
-    let application = routes::router(
+    let application = routes::tests::router(
         state_for(config),
         Router::new()
             .route(MODEL_ROUTE, post(mark_called))

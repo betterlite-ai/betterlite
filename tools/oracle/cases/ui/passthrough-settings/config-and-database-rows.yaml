@@ -1,0 +1,86 @@
+# A config-file row lists next to the saved rows with is_from_config true, which is what makes the page show it read-only,
+# so no step edits or deletes it. The list puts config rows first and the saved ones after, and a saved row on the same
+# path hides the config row until it is deleted. The config row carries its own id, since a config row without one gets
+# a fresh uuid at startup.
+name: ui-passthrough-settings-config-and-database-rows
+config: |
+  general_settings:
+    master_key: oracle-master
+    store_model_in_db: true
+    pass_through_endpoints:
+      - id: pt-config-row
+        path: /ui-pt-config
+        target: "{{upstream}}/config"
+        headers: {x-config-header: pt-config-dummy}
+        include_subpath: false
+env: {ORACLE_CASE_GROUP: ui-passthrough-settings-config-and-database-rows}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  - request: {method: GET, path: /config/pass_through_endpoint, headers: &admin {content-type: application/json, authorization: Bearer sk-ui-admin}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /endpoints/0/is_from_config
+          reference: true
+          rust: true
+          why: the read marks every config-file row, and the page renders such a row without edit or delete
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L3414-L3446
+  - request:
+      method: POST
+      path: /config/pass_through_endpoint
+      headers: *admin
+      body:
+        path: /ui-pt-db
+        target: https://db.example.invalid/v1
+        include_subpath: false
+        headers: {x-db-header: pt-db-dummy}
+    compare: &row0
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /endpoints/0/id, why: each gateway mints its own uuid for the saved row}]
+  # the config row first, then the saved one
+  - request: {method: GET, path: /config/pass_through_endpoint, headers: *admin, body: null}
+    compare: &config_then_saved
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /endpoints/1/id, why: each gateway mints its own uuid for the saved row}]
+  # a saved row on the config row's path
+  - request:
+      method: POST
+      path: /config/pass_through_endpoint
+      headers: *admin
+      body:
+        path: /ui-pt-config
+        target: https://shadow.example.invalid/v1
+        include_subpath: true
+        headers: {x-db-header: pt-shadow-dummy}
+    captures: [{name: shadow, source: {body: {pointer: /endpoints/0/id}}}]
+    compare: *row0
+  - request: {method: GET, path: /config/pass_through_endpoint, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /endpoints/0/id, why: each gateway mints its own uuid for the saved row}
+        - {pointer: /endpoints/1/id, why: each gateway mints its own uuid for the saved row}
+      expected_difference:
+        - pointer: /endpoints/1/target
+          reference: https://shadow.example.invalid/v1
+          rust: https://shadow.example.invalid/v1
+          why: a saved row hides the config row with the same path, so only the two saved rows list
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L3588-L3595
+  - request: {method: DELETE, path: "/config/pass_through_endpoint?endpoint_id={{capture:shadow:query}}", headers: *admin, body: null}
+    compare: *row0
+  # with the shadowing row gone the config row lists again
+  - request: {method: GET, path: /config/pass_through_endpoint, headers: *admin, body: null}
+    compare: *config_then_saved

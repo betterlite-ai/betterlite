@@ -12,6 +12,7 @@ use betterlite_core::api::batch_precall::ports::{
 };
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_models::decisions::Json;
+use betterlite_redis::redis_cache::RedisCache;
 use serde_json::Number;
 use std::convert::Infallible;
 use std::future::Future;
@@ -89,17 +90,7 @@ impl BatchPrecallRemote for UsageCachePorts {
             let Some(remote) = redis else {
                 return Ok(Vec::new());
             };
-            let scanned = remote.counters.async_scan_iter(pattern, count).await;
-            let keys = scanned.map_err(|error| BatchCacheError::Failed {
-                message: error.to_string(),
-            })?;
-            keys.into_iter()
-                .map(|bytes| {
-                    String::from_utf8(bytes).map_err(|error| BatchCacheError::Failed {
-                        message: error.to_string(),
-                    })
-                })
-                .collect()
+            scan_keys(&remote, pattern, count).await
         }
     }
     fn batch_get(
@@ -127,6 +118,24 @@ impl BatchPrecallRemote for UsageCachePorts {
         let cache = Arc::clone(&self.cache);
         async move { Ok(cache.async_get_cache(key, false).await) }
     }
+}
+// RedisCache.async_scan_iter as text keys, for the limiter's own Redis and the response cache's
+pub(crate) async fn scan_keys(
+    redis: &RedisCache,
+    pattern: &str,
+    count: usize,
+) -> Result<Vec<String>, BatchCacheError> {
+    let scanned = redis.counters.async_scan_iter(pattern, count).await;
+    let keys = scanned.map_err(|error| BatchCacheError::Failed {
+        message: error.to_string(),
+    })?;
+    keys.into_iter()
+        .map(|bytes| {
+            String::from_utf8(bytes).map_err(|error| BatchCacheError::Failed {
+                message: error.to_string(),
+            })
+        })
+        .collect()
 }
 impl BatchWindowCache for UsageCachePorts {
     type Error = Infallible;
