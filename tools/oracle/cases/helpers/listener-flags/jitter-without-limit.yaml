@@ -1,0 +1,5 @@
+kind: helper
+name: jitter-without-limit
+call: {"b121": {"args": [], "env": {"MAX_REQUESTS_BEFORE_RESTART_JITTER": "10"}}}
+env: {"MAX_REQUESTS_BEFORE_RESTART_JITTER": "10"}
+compare: {ignore: []}

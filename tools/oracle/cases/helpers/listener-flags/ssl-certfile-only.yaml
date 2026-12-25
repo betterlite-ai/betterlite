@@ -1,0 +1,5 @@
+kind: helper
+name: ssl-certfile-only
+call: {"b121": {"args": [], "env": {"SSL_CERTFILE_PATH": "/etc/betterlite/tls/proxy.crt"}}}
+env: {"SSL_CERTFILE_PATH": "/etc/betterlite/tls/proxy.crt"}
+compare: {ignore: []}

@@ -1,0 +1,5 @@
+kind: helper
+name: keepalive-flag-over-env
+call: {"b121": {"args": ["--keepalive_timeout", "12"], "env": {"KEEPALIVE_TIMEOUT": "30"}}}
+env: {"KEEPALIVE_TIMEOUT": "30"}
+compare: {ignore: []}
