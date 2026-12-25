@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
+use std::slice;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -32,9 +33,13 @@ const SLACK: Duration = Duration::from_millis(1);
 pub(super) const CURRENT: &str = "b9280-current";
 pub(super) const CANDIDATE: &str = "b9280-candidate";
 pub(super) const TWIN: &str = "b9280-twin";
+pub(super) const CURRENT_KEY: &str = "sk-ant-b9280-current";
+pub(super) const CANDIDATE_KEY: &str = "sk-ant-b9280-candidate";
 // a normal count transcript: the whole body, then the marked prefix
 pub(super) const TOTAL: u32 = 5000;
 pub(super) const PREFIX: u32 = 4096;
+// the current arm's counts, then the candidate's, for one comparison of two deployment ids
+pub(super) const TWO_ARMS: [u32; 4] = [TOTAL, PREFIX, TOTAL, PREFIX];
 // index 0 is the LiteLLM peer and 1 the betterlite peer, the order of every pair below
 pub(super) const BOTH: [usize; 2] = [0, 1];
 
@@ -54,6 +59,7 @@ pub(super) struct Call {
     pub(super) endpoint: Endpoint,
     pub(super) headers: HeaderMap,
     pub(super) body: Value,
+    pub(super) answered: bool,
 }
 
 // the wall clock around one peer's Messages call
@@ -66,6 +72,8 @@ pub(super) struct Window {
 pub(super) struct CachePeers {
     pub(super) script: Script,
     pair: ProxyPair,
+    // the LiteLLM and betterlite addresses, indexed like BOTH
+    base_urls: [String; 2],
     fixtures: [AnthropicFixture; 2],
     runtime: Runtime,
     client: Client,
@@ -79,6 +87,7 @@ pub(super) fn json_replies(status: StatusCode, bodies: &[Value]) -> Vec<Reply> {
             status,
             content_type: "application/json",
             body: Bytes::from(body.to_string()),
+            delay: Duration::ZERO,
         })
         .collect()
 }
@@ -91,23 +100,23 @@ pub(super) fn counts(tokens: &[u32]) -> Vec<Reply> {
     json_replies(StatusCode::OK, &bodies)
 }
 
-fn unix_seconds(time: SystemTime) -> f64 {
-    time.duration_since(UNIX_EPOCH).unwrap().as_secs_f64()
-}
-
 // observed_at falls between the request start and the poll that saw the evidence, and expires_at is the request start plus the 5-minute TTL
 pub(super) fn assert_evidence(evidence: &Value, window: &Window, settled: SystemTime) {
     let observed = evidence["observed_at"].as_f64().unwrap();
     let expires = evidence["expires_at"].as_f64().unwrap();
     let earliest = window.start.checked_sub(SLACK).unwrap();
     let latest = window.end.checked_add(SLACK).unwrap();
+    let bounds = [
+        earliest,
+        settled,
+        earliest.checked_add(TTL).unwrap(),
+        latest.checked_add(TTL).unwrap(),
+    ];
+    let [first, seen, first_expiry, last_expiry] =
+        bounds.map(|time| time.duration_since(UNIX_EPOCH).unwrap().as_secs_f64());
+    assert!(first <= observed && observed <= seen, "{evidence}");
     assert!(
-        unix_seconds(earliest) <= observed && observed <= unix_seconds(settled),
-        "{evidence}"
-    );
-    assert!(
-        unix_seconds(earliest.checked_add(TTL).unwrap()) <= expires
-            && expires <= unix_seconds(latest.checked_add(TTL).unwrap()),
+        first_expiry <= expires && expires <= last_expiry,
         "{evidence}"
     );
 }
@@ -131,10 +140,9 @@ fn request(path: &str, body: Value) -> Request {
 impl CachePeers {
     // edited test shards run the oracle without building the gateway, so a live pair test looks for it first
     pub(super) fn start() -> Option<Self> {
-        Path::new(GATEWAY_BINARY).exists().then(Self::boot)
-    }
-
-    fn boot() -> Self {
+        if !Path::new(GATEWAY_BINARY).exists() {
+            return None;
+        }
         let runtime = Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -158,14 +166,16 @@ impl CachePeers {
             },
         )
         .unwrap();
-        Self {
+        let base_urls = [&pair.litellm, &pair.betterlite].map(|gateway| gateway.base_url.clone());
+        Some(Self {
             script: serde_saphyr::from_str(SCRIPT).unwrap(),
             pair,
+            base_urls,
             fixtures,
             runtime,
             client: client().unwrap(),
             _config: config,
-        }
+        })
     }
 
     pub(super) fn predict(&self, current: &str, candidate: &str) -> Request {
@@ -197,11 +207,6 @@ impl CachePeers {
         }
     }
 
-    pub(super) fn send(&self, peer: usize, request: &Request) -> Response {
-        let gateway = [&self.pair.litellm, &self.pair.betterlite][peer];
-        send(&self.client, &gateway.base_url, request).unwrap()
-    }
-
     pub(super) fn calls(&self, peer: usize) -> Vec<Call> {
         let state = self.fixtures[peer].exchanges.lock().unwrap();
         state
@@ -211,6 +216,7 @@ impl CachePeers {
                 endpoint: recorded.endpoint,
                 headers: recorded.headers.clone(),
                 body: serde_json::from_slice(&recorded.body).unwrap(),
+                answered: recorded.answered,
             })
             .collect()
     }
@@ -234,7 +240,7 @@ impl CachePeers {
 
     // both peers answer one request, and a difference fails with both answers and both upstream captures
     pub(super) fn compared(&self, request: &Request) -> [Response; 2] {
-        let answers = BOTH.map(|peer| self.send(peer, request));
+        let answers = BOTH.map(|peer| send(&self.client, &self.base_urls[peer], request).unwrap());
         let [litellm, betterlite] = &answers;
         if let Err(found) = compare_responses(litellm, betterlite, &self.script.compare) {
             panic!(
@@ -257,24 +263,29 @@ impl CachePeers {
         BOTH.map(|peer| {
             self.queue(&[peer], Endpoint::Messages, replies);
             let start = SystemTime::now();
-            let answer = self.send(peer, request);
+            let answer = send(&self.client, &self.base_urls[peer], request).unwrap();
             let end = SystemTime::now();
             assert_eq!(answer.status, 200, "peer {peer}: {}", answer.body);
             Window { start, end }
         })
     }
 
-    // the success callback runs after the reply, so each peer is asked again until the deployment's own arm is warm
-    pub(super) fn settle(&self, deployment: &str) -> [SystemTime; 2] {
-        BOTH.map(|peer| self.settled(peer, deployment))
+    // the deployment's own buffered Messages call writes the prefix, and each peer is asked until that write is visible
+    pub(super) fn warm(&self, model: &str, deployment: &str) {
+        let written = json_replies(StatusCode::OK, slice::from_ref(&self.script.written));
+        self.observe(&self.message(model, false), &written);
+        for peer in BOTH {
+            self.settle(peer, deployment);
+        }
     }
 
-    fn settled(&self, peer: usize, deployment: &str) -> SystemTime {
+    // the success callback runs after the reply, so the peer is asked again until the deployment's own arm is warm
+    pub(super) fn settle(&self, peer: usize, deployment: &str) -> SystemTime {
         let poll = self.predict(deployment, deployment);
         let deadline = Instant::now().checked_add(SETTLE).unwrap();
         loop {
             self.queue(&[peer], Endpoint::CountTokens, &counts(&[TOTAL, PREFIX]));
-            let answer = self.send(peer, &poll);
+            let answer = send(&self.client, &self.base_urls[peer], &poll).unwrap();
             if answer.body["stay"]["cache_state"] == "warm" {
                 return SystemTime::now();
             }

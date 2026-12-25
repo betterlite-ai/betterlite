@@ -1,4 +1,5 @@
 use std::slice;
+use std::time::Duration;
 
 use bytes::Bytes;
 use http::StatusCode;
@@ -7,7 +8,7 @@ use serde_json::Value;
 
 use crate::insights_http::origin::{Endpoint, Reply};
 use crate::insights_http::tests::peers::{
-    BOTH, CANDIDATE, CURRENT, CachePeers, PREFIX, TOTAL, TWIN, assert_evidence, counts,
+    BOTH, CANDIDATE, CURRENT, CachePeers, PREFIX, TWIN, TWO_ARMS, assert_evidence, counts,
     json_replies,
 };
 
@@ -25,14 +26,9 @@ fn written(peers: &CachePeers, delivery: Delivery) -> Vec<Reply> {
             status: StatusCode::OK,
             content_type: "text/event-stream",
             body: Bytes::from(peers.script.stream.clone()),
+            delay: Duration::ZERO,
         }],
     }
-}
-
-// the current arm's counts, then the candidate's, for one comparison of two deployment ids
-fn count_both_arms(peers: &CachePeers) {
-    let script = counts(&[TOTAL, PREFIX, TOTAL, PREFIX]);
-    peers.queue(&BOTH, Endpoint::CountTokens, &script);
 }
 
 // the warmed deployment stays warm, and the other arm has no observation of its own to read
@@ -53,7 +49,7 @@ fn observed_prediction_http(#[case] delivery: Delivery) {
     let Some(peers) = CachePeers::start() else {
         return;
     };
-    count_both_arms(&peers);
+    peers.queue(&BOTH, Endpoint::CountTokens, &counts(&TWO_ARMS));
     let [cold, _] = peers.compared(&peers.predict(CURRENT, CANDIDATE));
     assert_eq!(
         cold.body["switch"]["cache_state"], "unknown",
@@ -65,8 +61,8 @@ fn observed_prediction_http(#[case] delivery: Delivery) {
         &peers.message("cache-candidate", stream),
         &written(&peers, delivery),
     );
-    let settled = peers.settle(CANDIDATE);
-    count_both_arms(&peers);
+    let settled = BOTH.map(|peer| peers.settle(peer, CANDIDATE));
+    peers.queue(&BOTH, Endpoint::CountTokens, &counts(&TWO_ARMS));
     let [litellm, betterlite] = peers.compared(&peers.predict(CURRENT, CANDIDATE));
     let switch = &litellm.body["switch"];
     assert_eq!(switch["cache_state"], "warm", "{switch}");
@@ -93,10 +89,8 @@ fn read_without_prior_write_http() {
     let read = json_replies(StatusCode::OK, slice::from_ref(&peers.script.read));
     peers.observe(&peers.message("cache-candidate", false), &read);
     // the twin's write comes after the read-only hit, so once the twin is warm the hit's callback has run too
-    let warming = written(&peers, Delivery::Buffered);
-    peers.observe(&peers.message("cache-twin", false), &warming);
-    peers.settle(TWIN);
-    count_both_arms(&peers);
+    peers.warm("cache-twin", TWIN);
+    peers.queue(&BOTH, Endpoint::CountTokens, &counts(&TWO_ARMS));
     let [litellm, _] = peers.compared(&peers.predict(TWIN, CANDIDATE));
     assert_only_stay_warm(&litellm.body);
     peers.close();
@@ -107,10 +101,8 @@ fn deployment_scope_http() {
     let Some(peers) = CachePeers::start() else {
         return;
     };
-    let warming = written(&peers, Delivery::Buffered);
-    peers.observe(&peers.message("cache-candidate", false), &warming);
-    peers.settle(CANDIDATE);
-    count_both_arms(&peers);
+    peers.warm("cache-candidate", CANDIDATE);
+    peers.queue(&BOTH, Endpoint::CountTokens, &counts(&TWO_ARMS));
     // the twin shares the candidate's model and provider key, so only the deployment id keeps it cold
     let [litellm, _] = peers.compared(&peers.predict(CANDIDATE, TWIN));
     assert_only_stay_warm(&litellm.body);

@@ -2,13 +2,14 @@ use http::StatusCode;
 use rstest::rstest;
 use serde_json::{Value, json};
 
-use super::peers::{BOTH, CANDIDATE, CURRENT, CachePeers, PREFIX, TOTAL, counts, json_replies};
+use super::peers::{
+    BOTH, CANDIDATE, CANDIDATE_KEY, CURRENT, CURRENT_KEY, CachePeers, PREFIX, TOTAL, TWO_ARMS,
+    counts, json_replies,
+};
 use crate::insights_http::origin::Endpoint;
 
 mod observed;
 
-const CURRENT_KEY: &str = "sk-ant-b9280-current";
-const CANDIDATE_KEY: &str = "sk-ant-b9280-candidate";
 // the cold and warm buckets of a 5000-token body with a 4096-token prefix: uncached, read, 5-minute write, 1-hour write
 const COLD_BUCKETS: [[u32; 4]; 2] = [[904, 0, 4096, 0], [904, 4096, 0, 0]];
 // counts under the 1024-token minimum the pinned model map gives this model through its default
@@ -79,8 +80,7 @@ fn cold_comparison_http() {
     let Some(peers) = CachePeers::start() else {
         return;
     };
-    let script = counts(&[TOTAL, PREFIX, TOTAL, PREFIX]);
-    peers.queue(&BOTH, Endpoint::CountTokens, &script);
+    peers.queue(&BOTH, Endpoint::CountTokens, &counts(&TWO_ARMS));
     let [litellm, _] = peers.compared(&peers.predict(CURRENT, CANDIDATE));
     let answer = &litellm.body;
     let cold = "no_compatible_observation";

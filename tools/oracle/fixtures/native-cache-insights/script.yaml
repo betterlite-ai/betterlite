@@ -10,7 +10,8 @@ prompt:
           cache_control: {type: ephemeral}
         - {type: text, text: Answer in one word.}
 compare:
-  headers: [content-type]
+  # the routing headers come only on a Messages answer, so a prediction answer compares them as absent
+  headers: [content-type, x-litellm-model-group, x-litellm-model-id, x-litellm-model-name, x-litellm-model-api-base, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
   headers_present: []
   upstream_headers: []
   ignore:

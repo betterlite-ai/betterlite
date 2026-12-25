@@ -41,3 +41,37 @@ model_list:
       id: b9280-twin
       max_input_tokens: 200000
       max_output_tokens: 64000
+  # the routing markers: SIMPLE is the current deployment and COMPLEX the candidate, so a cache choice can only move up a tier
+  - model_name: cache-router
+    litellm_params:
+      model: auto_router/complexity_router
+      # cache_aware_routing stays at its default, so this marker shows the classified route alone
+      complexity_router_config:
+        classifier_type: heuristic
+        classification_mode: every_request
+        context_compaction: false
+        max_tokens_from_tier_model: false
+        tiers: {SIMPLE: cache-current, COMPLEX: cache-candidate}
+  - model_name: cache-router-aware
+    litellm_params:
+      model: auto_router/complexity_router
+      complexity_router_config:
+        classifier_type: heuristic
+        classification_mode: every_request
+        context_compaction: false
+        max_tokens_from_tier_model: false
+        tiers: {SIMPLE: cache-current, COMPLEX: cache-candidate}
+        cache_aware_routing: true
+        # a loaded runner can spend seconds on four tunneled counts, so the comparison gets more than the 2000 ms default
+        cache_aware_routing_timeout_ms: 20000
+  - model_name: cache-router-deadline
+    litellm_params:
+      model: auto_router/complexity_router
+      complexity_router_config:
+        classifier_type: heuristic
+        classification_mode: every_request
+        context_compaction: false
+        max_tokens_from_tier_model: false
+        tiers: {SIMPLE: cache-current, COMPLEX: cache-candidate}
+        cache_aware_routing: true
+        cache_aware_routing_timeout_ms: 50
