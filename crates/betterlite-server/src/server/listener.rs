@@ -22,7 +22,7 @@ use super::connections::configure_connection_builder;
 use crate::admission_control::in_flight::InFlightRequests;
 
 // hyper adds the keep-alive to the current Instant, which panics on overflow; u32::MAX seconds outlasts any run
-const KEEP_ALIVE_CEILING: Duration = Duration::from_secs(4_294_967_295);
+const KEEP_ALIVE_CEILING: Duration = Duration::from_secs(0xFFFF_FFFF);
 
 // uvicorn's listener settings as LiteLLM's run_server hands them over
 #[derive(Debug, Clone, PartialEq, Eq)]
