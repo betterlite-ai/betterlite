@@ -26,6 +26,7 @@ use crate::state::entity_model_access::content::production_rule;
 
 pub(super) async fn grant<Catalog, Grants>(
     state: &FileContentState<Catalog, Grants>,
+    catalog: Option<&Catalog>,
     caller: &Caller<'_>,
     data: &JsonObject,
     request: &ContentRequest<'_>,
@@ -34,7 +35,6 @@ where
     Catalog: CredentialCatalog<Error = ProxyException> + Send + Sync,
     Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync,
 {
-    let catalog = state.catalog.as_deref();
     let hints = model_hints(request.parts, request.body);
     let routing = RoutingRequest {
         file_id: request.file_id,
@@ -71,8 +71,8 @@ where
 }
 
 // get_credentials_for_model fills the provider's credentials in place; a failure is the handler's 500
-pub(super) fn apply_team<Catalog, Grants>(
-    state: &FileContentState<Catalog, Grants>,
+pub(super) fn apply_team<Catalog>(
+    catalog: Option<&Catalog>,
     caller: &Caller<'_>,
     data: &mut JsonObject,
     provider: &str,
@@ -87,24 +87,18 @@ where
         credentials: &credentials,
         deployments: None,
     };
-    apply_team_trusted(
-        data,
-        state.catalog.as_deref(),
-        caller.principal,
-        provider,
-        &expansion,
-    )
-    .map_err(|error| Refusal {
-        data: Box::new(data.clone()),
-        envelope: ErrorEnvelope::new(500, error.to_string()),
+    apply_team_trusted(data, catalog, caller.principal, provider, &expansion).map_err(|error| {
+        Refusal {
+            data: Box::new(data.clone()),
+            envelope: ErrorEnvelope::new(500, error.to_string()),
+        }
     })
 }
 
 pub(super) fn stream_params<Catalog>(
-    catalog: Option<&Catalog>,
     data: &JsonObject,
     request: &ContentRequest<'_>,
-    chosen: &Chosen<'_>,
+    chosen: &Chosen<'_, Catalog>,
 ) -> Result<ResolvedStreamingParams, Refusal>
 where
     Catalog: CredentialCatalog,
@@ -125,7 +119,7 @@ where
         .outcome
         .model
         .as_deref()
-        .and_then(|model| catalog?.provider_secret(model, None));
+        .and_then(|model| chosen.catalog?.provider_secret(model, None));
     if let Some(key) = secret {
         let snapshot = resolved.trusted_credentials.get_or_insert_default();
         snapshot.values.insert(String::from("api_key"), key);
