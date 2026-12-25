@@ -1,7 +1,7 @@
 #![cfg(test)]
 mod bindings;
 mod contract;
-
+mod live_target;
 use super::*;
 use crate::{operation::EmbeddingOperation, xai_mistral::contract::XaiMistralAuth};
 use betterlite_http::proxy::UpstreamResponse;

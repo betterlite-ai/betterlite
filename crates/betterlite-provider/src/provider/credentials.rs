@@ -1,4 +1,5 @@
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::error::SecretTextError;
 use http::HeaderMap;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -46,6 +47,31 @@ impl Resolved {
         }
         if let Some(api_base) = self.api_base {
             deployment.api_base = api_base;
+        }
+    }
+}
+
+// main.py's two readers: get_secret turns "true" into a bool the str slot refuses, get_secret_str answers None for one
+#[derive(Debug, Clone, Copy)]
+pub enum Read {
+    Secret(&'static str),
+    SecretStr(&'static str),
+}
+
+impl Read {
+    // the variable's live answer through the reader its main.py arm calls, a failed read answering read_failure
+    pub async fn value(
+        self,
+        secrets: &LiveSecrets,
+    ) -> Result<Option<SecretString>, OperationError> {
+        match self {
+            Self::Secret(name) => secrets.secret_text(name).await.map_err(read_failure),
+            Self::SecretStr(name) => secrets.secret_str(name).await.map_err(|source| {
+                read_failure(SecretTextError::Lookup {
+                    name: name.to_owned(),
+                    source,
+                })
+            }),
         }
     }
 }

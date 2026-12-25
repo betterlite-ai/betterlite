@@ -151,6 +151,15 @@ impl Adapter for XaiMistral {
         }
     }
 
+    // the xai and codestral chat arms read XAI_ and CODESTRAL_ variables per call; mistral and the native requests keep prepare's paths
+    async fn credentials<'call>(
+        &'call self,
+        request: &'call OperationRequest,
+        deployment: &'call mut Deployment,
+    ) -> Result<(), OperationError> {
+        target::credentials(request, deployment).await
+    }
+
     async fn execute(
         &self,
         client: &ProxiedClient,

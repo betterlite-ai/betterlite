@@ -2,11 +2,10 @@ use betterlite_config::sections::hosted_platform_keys::Settings;
 use betterlite_openai::cloudflare_chat;
 use betterlite_openai::groq_chat;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use betterlite_secret_managers::secret_lookup::live::error::SecretTextError;
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::operation::OperationError;
-use crate::provider::credentials::{Passed, Purpose, Resolved, read_failure};
+use crate::provider::credentials::{Passed, Purpose, Read, Resolved};
 
 use super::context::{first_nonempty, first_secret};
 use super::gateway::HostedPlatform;
@@ -17,13 +16,6 @@ const CLOUDFLARE_API_KEY: &str = "CLOUDFLARE_API_KEY";
 const CLOUDFLARE_API_BASE: &str = "CLOUDFLARE_API_BASE";
 const CLOUDFLARE_ACCOUNT_ID: &str = "CLOUDFLARE_ACCOUNT_ID";
 const FIREWORKS_AI_API_KEY: &str = "FIREWORKS_AI_API_KEY";
-
-// main.py's two readers: get_secret turns "true" into a bool the str slot refuses, get_secret_str answers None for one
-#[derive(Debug, Clone, Copy)]
-enum Read {
-    Secret(&'static str),
-    SecretStr(&'static str),
-}
 
 // one call's sources for its chains: what the call passed, litellm's settings, and the live reader for the variables
 #[derive(Clone, Copy)]
@@ -43,15 +35,7 @@ impl Chain<'_> {
         if let Some(found) = first_secret(sources) {
             return Ok(Some(found));
         }
-        match read {
-            Read::Secret(name) => self.secrets.secret_text(name).await.map_err(read_failure),
-            Read::SecretStr(name) => self.secrets.secret_str(name).await.map_err(|source| {
-                read_failure(SecretTextError::Lookup {
-                    name: name.to_owned(),
-                    source,
-                })
-            }),
-        }
+        read.value(self.secrets).await
     }
 
     // the passed base, litellm.api_base, then the provider's own base variable
