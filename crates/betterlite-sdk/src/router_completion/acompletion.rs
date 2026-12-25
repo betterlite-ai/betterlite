@@ -174,7 +174,8 @@ pub(super) async fn finish_outcome(
                 hidden,
                 provider,
                 messages: context.messages.clone(),
-                run: router.fallback_run(context.stream_request.clone()),
+                run: router
+                    .fallback_run(context.stream_request.clone(), context.scope.caller.clone()),
                 stream,
                 model: model_name,
                 slot,

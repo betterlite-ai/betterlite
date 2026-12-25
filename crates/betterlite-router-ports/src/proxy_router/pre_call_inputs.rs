@@ -6,7 +6,10 @@ use betterlite_models::identity::declared::authenticating_provider;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::{ResolutionRequest, resolve};
+use betterlite_openai::chat::ChatMessage;
 use betterlite_provider::api::chat_params::ChatParams;
+use betterlite_router::context_placement::error::PlacementError;
+use betterlite_router::context_placement::request::RequestCounter;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
 use betterlite_router::deployment_model_info::router_info::{
@@ -15,7 +18,8 @@ use betterlite_router::deployment_model_info::router_info::{
 use betterlite_router::router_predicates::params::{ParamSupport, ResolvedProvider};
 use betterlite_router::static_eligibility::tokens::{TokenCountError, TokenCounter, TokenLimits};
 use betterlite_tokenizer::count::Counter;
-use betterlite_tokenizer::count::request::{Message, TokenRequest};
+use betterlite_tokenizer::count::error::CountError;
+use betterlite_tokenizer::count::request::{Message, TextInput, TokenRequest};
 use futures_util::FutureExt as _;
 
 use super::model_info::InstalledRouter;
@@ -66,7 +70,7 @@ impl ParamSupport for RouterParams {
         let resolution = router.lookup.resolution();
         let parameters = ChatParams {
             resolution: &resolution,
-            cost_map: &router.cost_map,
+            cost_map: &router.cost_map_snapshot(),
         };
         parameters.supported(model, Some(custom_llm_provider), base_model)
     }
@@ -134,5 +138,48 @@ impl TokenCounter for RouterTokenCounter {
             tool_choice: None,
         };
         Ok(self.counter.count(&request).await?)
+    }
+}
+
+// _counted_request_tokens: litellm.token_counter over the resolved messages, then over the out-of-band text when there is some
+#[async_trait]
+impl RequestCounter for RouterTokenCounter {
+    async fn count(&self, messages: &[ChatMessage], text: &str) -> Result<u64, PlacementError> {
+        let counted = self.request_tokens(messages, text).await;
+        counted.map_err(|error| PlacementError::Count {
+            message: error.to_string(),
+        })
+    }
+}
+
+impl RouterTokenCounter {
+    async fn request_tokens(
+        &self,
+        messages: &[ChatMessage],
+        text: &str,
+    ) -> Result<u64, TokenCountError> {
+        let mut wire: Vec<Message> = Vec::with_capacity(messages.len());
+        for message in messages {
+            wire.push(serde_json::from_value(serde_json::to_value(message)?)?);
+        }
+        let mut counted = self.count_messages(&wire, &[]).await?;
+        if !text.is_empty() {
+            let input = TextInput::One(text.to_owned());
+            let request = TokenRequest {
+                model: "",
+                custom_tokenizer: None,
+                text: Some(&input),
+                messages: None,
+                count_response_tokens: Some(false),
+                tools: None,
+                tool_choice: None,
+            };
+            let out_of_band = self.counter.count(&request).await?;
+            counted = counted
+                .checked_add(out_of_band)
+                .ok_or(CountError::Overflow)?;
+        }
+        let total = u64::try_from(counted).map_err(|_overflow| CountError::Overflow)?;
+        Ok(total)
     }
 }
