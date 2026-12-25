@@ -25,6 +25,7 @@ pub fn mount(mut router: Router, state: &Arc<ServerState>) -> Router {
     router = debugging::mount(router, state);
     router = models::mount_models(router, state, &edge::docs_urls(&process_environment()));
     router = prompts::mount_prompts(router, state);
+    router = roi::mount_roi(router, state);
     search_usage::mount_search_usage(router, state)
 }
 

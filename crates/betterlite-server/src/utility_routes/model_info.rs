@@ -4,16 +4,13 @@ use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
-use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::self_hosted_metadata::{SelfHostedCredentials, SelfHostedMetadata};
 use betterlite_models::decisions::Json as JsonValue;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::hf_config::HF_CONFIG_BASE_URL;
 use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
-use betterlite_models::model_metadata_resolution::{
-    MetadataEnvironment, MetadataRequest, get_model_info_helper,
-};
+use betterlite_models::model_metadata_resolution::{MetadataRequest, get_model_info_helper};
 use betterlite_models::provider_metadata_factory::selection::{MetadataQuery, get_provider_info};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -109,13 +106,7 @@ async fn model_info_fields(
     request: &MetadataRequest<'_>,
 ) -> Result<IndexMap<String, JsonValue>, UtilityRouteError> {
     let resolution = metadata.resolution();
-    let environment = MetadataEnvironment {
-        model_cost: &metadata.cost_map.entries,
-        vertex: &metadata.cost_map.vertex,
-        generalizations: &metadata.catalog.generalizations,
-        resolution: &resolution,
-        normalizers: name_normalizers(),
-    };
+    let environment = metadata.environment(&resolution);
     let client = HfConfigClient {
         client: NoHfConfig,
         base_url: HF_CONFIG_BASE_URL.to_owned(),

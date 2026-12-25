@@ -1,9 +1,10 @@
 use std::time::Duration;
 
+use http::Request as HttpRequest;
 use reqwest::header::{
     AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, PROXY_AUTHORIZATION,
 };
-use reqwest::{Client, Method, Request, Url};
+use reqwest::{Body, Client, Method, Request, Url};
 
 use crate::proxy::multipart::{MultipartPart, encode};
 use crate::proxy::transport_error::TransportError;
@@ -58,8 +59,17 @@ pub fn merge_query(url: &mut Url, explicit: &[(String, String)]) {
     url.query_pairs_mut().clear().extend_pairs(&merged);
 }
 
+// the method, URL, headers and body bytes a request sends once its body is encoded
+struct Encoded {
+    method: Method,
+    url: Url,
+    headers: HeaderMap,
+    data: Vec<u8>,
+    deadline: Duration,
+}
+
 impl OutboundRequest {
-    pub(super) fn build(self, client: &Client) -> Result<Request, TransportError> {
+    fn encoded(self) -> Result<Encoded, TransportError> {
         let mut url = self.url;
         merge_query(&mut url, &self.query);
         let mut headers = self.headers;
@@ -92,13 +102,33 @@ impl OutboundRequest {
                 value.set_sensitive(true);
             }
         }
+        Ok(Encoded {
+            method: self.method,
+            url,
+            headers,
+            data,
+            deadline: self.deadline,
+        })
+    }
+
+    pub(super) fn build(self, client: &Client) -> Result<Request, TransportError> {
+        let encoded = self.encoded()?;
         client
-            .request(self.method, url)
-            .timeout(self.deadline)
-            .headers(headers)
-            .body(data)
+            .request(encoded.method, encoded.url)
+            .timeout(encoded.deadline)
+            .headers(encoded.headers)
+            .body(encoded.data)
             .build()
             .map_err(TransportError::Build)
+    }
+
+    // the same request for a transport that answers inside this process, so it carries no deadline
+    pub fn into_http(self) -> Result<HttpRequest<Vec<u8>>, TransportError> {
+        let encoded = self.encoded()?;
+        let mut request = Request::new(encoded.method, encoded.url);
+        *request.headers_mut() = encoded.headers;
+        let target = HttpRequest::<Body>::try_from(request).map_err(TransportError::Build)?;
+        Ok(target.map(|_empty| encoded.data))
     }
 }
 

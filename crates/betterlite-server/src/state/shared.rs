@@ -73,6 +73,7 @@ use tokio::sync::RwLock as AsyncRwLock;
 
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::app::admin::roi::RoiSlot;
+use crate::app::admin::roi::gateway::GatewayApp;
 use crate::app::mcp::state::McpState;
 use crate::app::spend::cli_writer_store;
 use crate::budget_services::BudgetServices;
@@ -166,8 +167,10 @@ pub struct Shared {
     pub gateway_requests: Arc<GatewayRequestAccumulator>,
     pub vantage_loggers: Arc<VantageLoggers>,
     pub spend_producer: Arc<OnceLock<SpendProducerHandle>>,
-    // the one ROI state, which mount_roi sets for the routes and the lifespan's refresh job
+    // the one ROI state: mount_roi sets it for the routes and the lifespan's refresh job
     pub roi: Arc<RoiSlot>,
+    // the served application the ROI estimator calls in process, installed by server launch
+    pub roi_gateway: Arc<GatewayApp>,
     pub failure_alerts: Arc<DbFailureAlerts>,
     pub spend_counter_cache: Arc<DualCache<LocalMemoryOps>>,
     pub proxy_config: Arc<ProxyConfigState>,
