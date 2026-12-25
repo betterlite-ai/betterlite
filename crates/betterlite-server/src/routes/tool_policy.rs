@@ -11,14 +11,14 @@ use chrono::Utc;
 use secrecy::ExposeSecret as _;
 use tokio_postgres::NoTls;
 
-use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let canceller = statement_canceller(state);
     mount_tool_policy(ToolPolicyState {
-        store: cli_writer_store(state),
+        store: routed_stores(state),
         registry: Arc::new(Mutex::new(ToolPolicyRegistry::default())),
         canceller,
         deadline: STATEMENT_DEADLINE,

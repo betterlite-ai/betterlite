@@ -101,11 +101,11 @@ impl CredentialStore for Store {
         actor: Option<&str>,
     ) -> Result<(), CredentialStoreError> {
         let changes = write(credential, actor);
-        let saved = self
-            .repository()
-            .update_by_name(credential_name, changes)
-            .await
-            .map_err(|source| CredentialStoreError::Repository { source })?;
+        let saved =
+            CredentialsRepository::new(Some(self.stores.client()), Arc::clone(&self.publish))
+                .update_by_name(credential_name, changes)
+                .await
+                .map_err(|source| CredentialStoreError::Repository { source })?;
         // A concurrent delete must not leave the registry with a successful-looking patch.
         if saved.is_none() {
             return Err(CredentialStoreError::Repository {
@@ -116,8 +116,7 @@ impl CredentialStore for Store {
     }
 
     async fn delete(&self, credential_name: &str) -> Result<bool, CredentialStoreError> {
-        let row = self
-            .repository()
+        let row = CredentialsRepository::new(Some(self.stores.client()), Arc::clone(&self.publish))
             .delete_by_name(credential_name)
             .await
             .map_err(|source| CredentialStoreError::Repository { source })?;

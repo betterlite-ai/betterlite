@@ -99,7 +99,7 @@ impl Stores {
                 settings: studio::settings(&state.config, &state.shared.environment),
                 local: LocalTimeContext { zone: TimeZone::UTC },
             },
-            database: db.map(|stores| PostgresVectorDatabase::new(stores.writer)),
+            database: db.map(|stores| PostgresVectorDatabase { stores }),
             credentials: Arc::clone(&credentials),
             next_id: state.executor.next_id,
             deadline: Duration::try_from_secs_f64(state.config.sections.database_failures.deadline_seconds).unwrap_or(Duration::MAX),
@@ -202,7 +202,7 @@ impl ManagedVectorStoreRows for Stores {
             .database
             .as_ref()
             .ok_or_else(|| failure(DbError::NoDbConnected))?;
-        let client = db.client().reader.session().await.map_err(|error| {
+        let client = db.stores.read_target().session().await.map_err(|error| {
             if let DbError::Pool { source } = error {
                 failure(DbError::Pool { source })
             } else {
