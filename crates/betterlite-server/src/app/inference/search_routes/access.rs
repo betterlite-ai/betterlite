@@ -168,11 +168,13 @@ impl SearchTeamLookup for ServerTeams {
         team_id: &str,
     ) -> Result<LiteLLMTeamTableCachedObj, TeamLookupError> {
         let state = &self.server;
-        let ports = state
-            .virtual_key_auth
-            .central_ports
-            .install(state, || routed_stores(state), &state.auth_key_lookup.tasks)
-            .ok_or(TeamLookupError::NoDatabase)?;
-        default_team_read(&ports.team_lookup, team_id).await
+        match state.virtual_key_auth.central_ports.install(
+            state,
+            || routed_stores(state),
+            &state.auth_key_lookup.tasks,
+        ) {
+            Some(ports) => default_team_read(&ports.team_lookup, team_id).await,
+            None => Err(TeamLookupError::NoDatabase),
+        }
     }
 }
