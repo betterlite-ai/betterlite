@@ -11,22 +11,22 @@ use rstest::rstest;
 
 use crate::support::{GUARDRAIL_NAME, lookup, params};
 
-fn resolved(configured: &RepelloAIParams) -> RepelloAISettings {
+async fn resolved(configured: &RepelloAIParams) -> RepelloAISettings {
     let env = lookup(&[("ARGUS_API_KEY", "env-key")]);
-    RepelloAISettings::resolve(configured, &env).unwrap()
+    RepelloAISettings::resolve(configured, &env).await.unwrap()
 }
 
-#[test]
-fn the_default_request_timeout_is_thirty_seconds() {
-    let settings = resolved(&params());
+#[tokio::test]
+async fn the_default_request_timeout_is_thirty_seconds() {
+    let settings = resolved(&params()).await;
     assert_eq!(settings.request_timeout, Duration::from_secs(30));
 }
 
-#[test]
-fn a_configured_timeout_is_the_request_timeout() {
+#[tokio::test]
+async fn a_configured_timeout_is_the_request_timeout() {
     let mut configured = params();
     configured.timeout = Some(2.5_f64);
-    let settings = resolved(&configured);
+    let settings = resolved(&configured).await;
     assert_eq!(settings.request_timeout, Duration::from_millis(2_500));
 }
 
@@ -34,11 +34,14 @@ fn a_configured_timeout_is_the_request_timeout() {
 #[case::negative(-1.0_f64)]
 #[case::not_a_number(f64::NAN)]
 #[case::infinite(f64::INFINITY)]
-fn a_timeout_that_is_not_a_duration_is_rejected(#[case] seconds: f64) {
+#[tokio::test]
+async fn a_timeout_that_is_not_a_duration_is_rejected(#[case] seconds: f64) {
     let mut configured = params();
     configured.timeout = Some(seconds);
     let env = lookup(&[("ARGUS_API_KEY", "env-key")]);
-    let error = RepelloAISettings::resolve(&configured, &env).unwrap_err();
+    let error = RepelloAISettings::resolve(&configured, &env)
+        .await
+        .unwrap_err();
     assert!(matches!(error, RepelloLifecycleError::Timeout { .. }));
 }
 
