@@ -20,6 +20,8 @@ use super::capabilities::ServerCapabilities;
 use super::gateway::{GatewayApp, GatewayTransport};
 use super::mount_roi;
 use crate::roi_github::transport::Transport as _;
+use crate::roi_routes::SYNC_PATH;
+use crate::roi_routes::tests::support::{Harness, admin, call, post, ready_stored, running_status};
 use crate::roi_sync::capabilities::CapabilityLookup as _;
 use crate::routes;
 use crate::routes::tests::{empty_config, state_for};
@@ -96,6 +98,26 @@ async fn oneshot_mount_roi_fills_the_slot_once() {
     let held = state.shared.roi.get().unwrap();
     assert!(Arc::ptr_eq(&first, held));
     assert!(!held.manager.current_status().running);
+}
+
+// a slot the lifespan already filled keeps its state, and the mounted sync route starts that state's manager
+#[tokio::test]
+async fn oneshot_mounted_sync_route_starts_the_slot_state() {
+    let state = state_for(&empty_config());
+    let harness = Harness::new();
+    harness.seed_settings(&ready_stored());
+    harness.manager.accept_start(running_status());
+    let seeded = Arc::new(harness.state());
+    let preset = state.shared.roi.get_or_init(|| Arc::clone(&seeded));
+    assert!(Arc::ptr_eq(preset, &seeded));
+    let mounted = mount_roi(Router::new(), &state);
+    let held = state.shared.roi.get().unwrap();
+    assert!(!held.manager.current_status().running);
+    let reply = call(mounted, post(SYNC_PATH, Some(&admin()))).await;
+    assert_eq!(reply.status, StatusCode::ACCEPTED);
+    assert!(Arc::ptr_eq(held, &seeded));
+    assert!(held.manager.current_status().running);
+    assert_eq!(harness.manager.runs().len(), 1);
 }
 
 #[tokio::test]
