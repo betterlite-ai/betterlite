@@ -1,7 +1,7 @@
 name: ui-skills-search-plugin-source-create-list-delete
 config: |
   general_settings: {master_key: oracle-master}
-env: {}
+env: {ORACLE_CASE_GROUP: ui-skills-search-plugin-source-create-list-delete}
 upstream: []
 database:
   seed:

@@ -1,0 +1,36 @@
+name: passthrough-common-routes-gemini-key-in-query
+# The proxy key rides in the key query value, the route authenticates it without the global auth stage, and Google gets the GEMINI_API_KEY in its place.
+config: |
+  general_settings:
+    master_key: oracle-master
+env:
+  GEMINI_API_BASE: "{{upstream}}"
+  GEMINI_API_KEY: oracle-gemini-upstream-key
+request:
+  method: POST
+  path: /gemini/v1beta/models/gemini-2.0-flash:generateContent?key=oracle-master
+  headers:
+    content-type: application/json
+  body:
+    contents:
+      - role: user
+        parts:
+          - text: Say hello.
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      candidates:
+        - content:
+            role: model
+            parts:
+              - text: Hello!
+          finishReason: STOP
+          index: 0
+      usageMetadata: {promptTokenCount: 3, candidatesTokenCount: 2, totalTokenCount: 5}
+      modelVersion: gemini-2.0-flash
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, x-goog-api-key]
+  ignore: []

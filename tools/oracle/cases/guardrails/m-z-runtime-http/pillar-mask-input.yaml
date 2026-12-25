@@ -1,0 +1,59 @@
+# on_flagged_action mask replaces the request messages with Pillar's masked_session_messages before the model call
+name: guardrails-m-z-runtime-http-pillar-mask-input
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: pillar-mask
+      litellm_params:
+        guardrail: pillar
+        mode: pre_call
+        api_base: "{{upstream}}"
+        api_key: oracle-pillar-key
+        on_flagged_action: mask
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: chat
+    guardrails: [pillar-mask]
+    messages:
+      - {role: user, content: My card number is 4111 1111 1111 1111. Is it valid?}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      flagged: true
+      session_id: pillar-session-mask
+      scanners: {pii: true}
+      evidence:
+        - {category: pii, type: credit_card, evidence: 4111 1111 1111 1111, metadata: {}}
+      masked_session_messages:
+        - {role: user, content: "My card number is [CREDIT_CARD]. Is it valid?"}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-pillar-mask
+      object: chat.completion
+      created: 1700000000
+      model: gpt-oracle-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: I cannot check a masked card number., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 11, completion_tokens: 7, total_tokens: 18}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [authorization, content-type, plr_scanners, plr_evidence]
+  ignore: []
