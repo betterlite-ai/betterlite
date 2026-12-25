@@ -3,9 +3,10 @@ use std::sync::Arc;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_secret_managers::secret_lookup::live::fake::RecordingReader;
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use super::{CaptureRuns, CapturedTarget, Fixture, azure_call, call, json, run_params};
+use crate::api::assistant_run_sdk::call::{RunClient, RunClientClass};
 use crate::api::assistant_run_sdk::error::AssistantRunError;
 use crate::api::resource_sdk_settings::live_chains::fixtures::{answer, managed, reads, recording};
 
@@ -103,4 +104,63 @@ async fn live_an_openai_run_reads_no_azure_name() {
     let sdk = fixture.sdk(CaptureRuns::default());
     sdk.run_thread(call("openai")).await.unwrap();
     assert_eq!(reads(&reader), Vec::<String>::new());
+}
+
+// the constructor arguments of a supplied client of the given class
+fn supplied(class: RunClientClass) -> RunClient {
+    RunClient {
+        class,
+        api_key: Some(SecretString::from("client-key")),
+        base_url: Some(String::from("https://client.test/v1")),
+        api_version: Some(String::from("2024-02-15-preview")),
+        azure_ad_token: Some(SecretString::from("client-token")),
+        timeout: None,
+        max_retries: None,
+        organization: None,
+    }
+}
+
+// main.py's openai arm reads neither extra_body nor any Azure name, whatever client it is handed
+#[rstest]
+#[case::sync(RunClientClass::Azure)]
+#[case::asynchronous(RunClientClass::AsyncAzure)]
+#[tokio::test]
+async fn live_a_supplied_azure_client_under_openai_reads_no_azure_name(
+    #[case] class: RunClientClass,
+) {
+    let reader = recording(&[("AZURE_API_VERSION", "true")]);
+    let fixture = reading(&reader, &AZURE_NAMES);
+    let sdk = fixture.sdk(CaptureRuns::default());
+    let mut input = call("openai");
+    input.params.extra_body = Some(JsonValue::Null);
+    input.client = Some(supplied(class));
+    sdk.run_thread(input).await.unwrap();
+    assert_eq!(reads(&reader), Vec::<String>::new());
+    assert_eq!(
+        azure_secrets(sdk.operations.targets().remove(0)),
+        (None, None)
+    );
+}
+
+// main.py's azure arm reads its names and the null extra_body's token before it looks at the client
+#[rstest]
+#[case::sync(RunClientClass::OpenAi)]
+#[case::asynchronous(RunClientClass::AsyncOpenAi)]
+#[tokio::test]
+async fn live_a_supplied_openai_client_under_azure_still_reads_the_azure_names(
+    #[case] class: RunClientClass,
+) {
+    let reader = recording(&[]);
+    let fixture = reading(&reader, &AZURE_NAMES);
+    let sdk = fixture.sdk(CaptureRuns::default());
+    let mut params = run_params();
+    params.extra_body = Some(JsonValue::Null);
+    let mut input = azure_call(params);
+    input.client = Some(supplied(class));
+    sdk.run_thread(input).await.unwrap();
+    assert_eq!(reads(&reader), AZURE_NAMES);
+    assert!(matches!(
+        sdk.operations.targets().remove(0),
+        CapturedTarget::OpenAi { .. }
+    ));
 }

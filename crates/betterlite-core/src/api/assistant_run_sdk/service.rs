@@ -14,8 +14,11 @@ use betterlite_openai::thread_runs::records::{RunReply, RunRequest};
 use betterlite_openai::thread_runs::stream::RunEventHandler;
 use betterlite_redact::secret::Redactor;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use secrecy::SecretString;
 
-use crate::api::resource_sdk_settings::live_chains::assistant_reads::{AssistantReads, AzureOrder};
+use crate::api::resource_sdk_settings::live_chains::assistant_reads::{
+    AssistantCredentials, AssistantReads, AzureOrder,
+};
 use crate::api::resource_sdk_settings::{ResourceSdkRequestOptions, ResourceSdkSettings};
 
 use super::call::RunClientClass::{AsyncAzure, Azure};
@@ -190,6 +193,8 @@ where
             let run = self.azure_run(call, kind, handler, timeout).await?;
             return Ok(RunTarget::Azure(Box::new(run)));
         }
+        // the azure arm reads extra_body and its secrets before it hands a supplied OpenAI client the call
+        self.azure_reads(call).await?;
         Ok(RunTarget::OpenAi(Box::new(OpenAiRun {
             request: run_request(call),
             kind,
@@ -200,7 +205,7 @@ where
         })))
     }
 
-    // the azure provider branch is the only one that reads extra_body, stringifies and forwards litellm_params
+    // an Azure-class target: the azure provider's own, or a supplied Azure client under openai, which carries no reads
     async fn azure_run(
         &self,
         call: &RunThreadCall,
@@ -210,17 +215,7 @@ where
     ) -> Result<AzureRun<'data>, AssistantRunError> {
         let client_timeout = supplied_timeout(call)?;
         let params = litellm_params(&call.params)?;
-        // an extra_body the facade refuses fails before any secret is read
-        let (ad_token, body_token) = facade_token(call)?;
-        let options = ResourceSdkRequestOptions::from(&call.params);
-        let reads = AssistantReads {
-            order: AzureOrder::VersionThenKey,
-            ad_token,
-        };
-        let credentials = self
-            .settings
-            .azure_assistant_credentials(&options, self.secrets, reads)
-            .await?;
+        let (credentials, body_token) = self.azure_reads(call).await?;
         Ok(AzureRun {
             request: run_request(call),
             kind,
@@ -243,5 +238,27 @@ where
             supplied: call.client.clone(),
             supplied_timeout: client_timeout,
         })
+    }
+
+    // only main.py's azure arm reads extra_body and the Azure names; the openai arm reads neither
+    async fn azure_reads(
+        &self,
+        call: &RunThreadCall,
+    ) -> Result<(AssistantCredentials, Option<SecretString>), AssistantRunError> {
+        if call.provider != "azure" {
+            return Ok((AssistantCredentials::default(), None));
+        }
+        // an extra_body the facade refuses fails before any secret is read
+        let (ad_token, body_token) = facade_token(call)?;
+        let options = ResourceSdkRequestOptions::from(&call.params);
+        let reads = AssistantReads {
+            order: AzureOrder::VersionThenKey,
+            ad_token,
+        };
+        let credentials = self
+            .settings
+            .azure_assistant_credentials(&options, self.secrets, reads)
+            .await?;
+        Ok((credentials, body_token))
     }
 }
