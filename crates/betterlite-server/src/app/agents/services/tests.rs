@@ -163,21 +163,25 @@ impl TeamCache for Groups {
 
 #[async_trait]
 impl TeamStore for Groups {
-    async fn find_team(&self, team_id: &str, writer: bool) -> StoreAnswer<Option<JsonData>> {
+    async fn find_team(&self, team_id: &str, use_writer: bool) -> StoreAnswer<Option<JsonData>> {
         self.team_reads
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push((team_id.to_owned(), writer));
+            .push((team_id.to_owned(), use_writer));
         Ok(None)
     }
     async fn find_by_alias(&self, _alias: &str) -> StoreAnswer<Vec<JsonData>> {
         Ok(Vec::new())
     }
-    async fn find_access_group(&self, id: &str, writer: bool) -> StoreAnswer<Option<JsonData>> {
+    async fn find_access_group(
+        &self,
+        access_group_id: &str,
+        use_writer: bool,
+    ) -> StoreAnswer<Option<JsonData>> {
         self.store_reads
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push((id.to_owned(), writer));
+            .push((access_group_id.to_owned(), use_writer));
         let row = serde_json::from_str(
             r#"{"access_group_id": "group-1", "access_group_name": "stored", "access_agent_ids": ["agent-2"]}"#,
         )

@@ -229,12 +229,12 @@ async fn empty_litellm_params_are_refused_before_any_request(#[case] config: A2A
 
 #[tokio::test]
 async fn watsonx_calls_share_one_token_from_the_process_cache() {
-    let answers = [
+    let scripted = [
         respond(StatusCode::OK, "application/json", TOKEN_ANSWER),
         respond(StatusCode::OK, "application/json", RUN_TEXT),
         respond(StatusCode::OK, "application/json", RUN_TEXT),
     ];
-    let (answers, seen) = exchange(answers, Duration::ZERO, async |base: String| {
+    let (answers, seen) = exchange(scripted, Duration::ZERO, async |base: String| {
         let params = hello();
         let wxo = texts(&[
             ("cp4d_host", base.as_str()),
