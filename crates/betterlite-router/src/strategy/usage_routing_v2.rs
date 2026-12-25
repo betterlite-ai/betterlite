@@ -79,7 +79,7 @@ fn windows(
             .collect()
     };
     Some(Windows {
-        tpm: read(&keys.tpm),
-        rpm: read(&keys.rpm),
+        tpm: read(keys.tpm.as_slice()),
+        rpm: read(keys.rpm.as_slice()),
     })
 }
