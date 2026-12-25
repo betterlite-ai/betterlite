@@ -245,6 +245,7 @@ fn native_bindings_build_message_only_errors(#[case] model: &str, #[case] messag
     assert_eq!(matches!(kind, ErrorBodyKind::MessageOnly), message_only);
 }
 
+mod credentials;
 mod foreign_operation;
 mod openai;
 mod resolution;

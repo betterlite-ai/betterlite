@@ -35,7 +35,14 @@ pub(super) fn apply_pair(
             pass.rebuild_routing_groups = true;
             return Ok(());
         }
-        "optional_pre_call_checks" => return target.set_optional_pre_call_checks(value),
+        "optional_pre_call_checks" => {
+            target.set_optional_pre_call_checks(value)?;
+            // set_optional_pre_call_checks returns on None, so a null keeps the list the running router last reconciled
+            if value.is_null() {
+                return Ok(());
+            }
+            value.clone()
+        }
         "retry_policy" => match retry_policy_value(value)? {
             Some(policy) => policy,
             None => return Ok(()),

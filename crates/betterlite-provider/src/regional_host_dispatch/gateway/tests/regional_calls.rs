@@ -4,30 +4,29 @@ use std::str::from_utf8;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::regional_host_keys::Environment;
-use betterlite_config::types::Config;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use http::{HeaderMap, HeaderValue};
 use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::timeout;
 use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::MakeWriter;
 
 use crate::bedrock_dispatch::frames::projection::{self, UsageMode};
-use crate::hosted_platform_dispatch::call::CompletionCall;
 use crate::operation::{
     ChatCompletion, ChatOperation, OperationError, OperationRequest, OperationResult,
 };
@@ -38,36 +37,40 @@ use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use crate::stream_frames;
 use crate::stream_frames::{ProviderOrigin, StreamUsageState};
 
-use super::super::execute::upload_credentials;
 use super::super::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use super::super::{Call, Regional, RegionalResult};
 use super::{catalog, client, config, deployment};
 
-fn built_runtime(config: &Config) -> Arc<RegionalRuntime> {
+// The runtime the deployments carry, over a live environment the test picks.
+fn built_runtime(environment: BTreeMap<String, String>) -> Arc<RegionalRuntime> {
+    let loaded = config();
     Arc::new(
         RegionalRuntime::new(
-            config,
+            &loaded,
             &client(),
             Arc::new(ModelCatalog::default()),
-            Arc::new(config.sections.user_url_policy.clone()),
+            Arc::new(loaded.sections.user_url_policy.clone()),
+            LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(AsyncMutex::new(environment)),
+            },
         )
         .expect("the runtime"),
     )
 }
 
 fn token_runtime() -> Arc<RegionalRuntime> {
-    let loaded = ConfigLoader {
-        lookup: BTreeMap::from([(
-            String::from("GIGACHAT_ACCESS_TOKEN"),
-            String::from("route-token"),
-        )]),
-    }
-    .load("model_list: []\n")
-    .expect("the config");
-    built_runtime(&loaded)
+    built_runtime(BTreeMap::from([(
+        String::from("GIGACHAT_ACCESS_TOKEN"),
+        String::from("route-token"),
+    )]))
 }
 
-fn regional_entry(model: &str, api_base: &str, runtime: Arc<RegionalRuntime>) -> Deployment {
+pub(super) fn regional_entry(
+    model: &str,
+    api_base: &str,
+    runtime: Arc<RegionalRuntime>,
+) -> Deployment {
     let mut entry = deployment();
     entry.model = String::from(model);
     entry.api_base = String::from(api_base);
@@ -77,12 +80,12 @@ fn regional_entry(model: &str, api_base: &str, runtime: Arc<RegionalRuntime>) ->
     entry
 }
 
-const CHAT: &[u8] =
+pub(super) const CHAT: &[u8] =
     br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"temperature":0.2}"#;
 const STREAM_CHAT: &[u8] =
     br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
 
-fn chat_request(body: &'static [u8], stream: bool) -> OperationRequest {
+pub(super) fn chat_request(body: &'static [u8], stream: bool) -> OperationRequest {
     let operation = Box::new(ChatOperation {
         model: String::from("up"),
         request: ChatRequest::parse(body).expect("a chat request"),
@@ -108,7 +111,7 @@ fn sent_body(chat: &PreparedChat) -> String {
 // GigaChat's OpenAI names run through map_openai_params, and the call keeps the deployment's own base.
 #[test]
 fn a_gigachat_call_maps_its_options_and_keeps_the_deployment_base() {
-    let entry = regional_entry("GigaChat-2", "https://host", built_runtime(&config()));
+    let entry = regional_entry("GigaChat-2", "https://host", built_runtime(BTreeMap::new()));
     let prepared = Provider::Regional(Regional::Gigachat)
         .prepare(&chat_request(CHAT, false), &entry, &catalog())
         .expect("the prepared GigaChat call");
@@ -123,7 +126,7 @@ fn a_gigachat_call_maps_its_options_and_keeps_the_deployment_base() {
 
 #[test]
 fn gigachat_prepared_debug_redacts_supplied_authorization() {
-    let entry = regional_entry("GigaChat-2", "https://host", built_runtime(&config()));
+    let entry = regional_entry("GigaChat-2", "https://host", built_runtime(BTreeMap::new()));
     let prepared = Provider::Regional(Regional::Gigachat)
         .prepare(
             &chat_request(
@@ -154,7 +157,11 @@ fn gigachat_prepared_debug_redacts_supplied_authorization() {
 
 #[test]
 fn nlp_cloud_prepared_debug_redacts_the_deployment_token() {
-    let entry = regional_entry("chatdolphin", "https://host/", built_runtime(&config()));
+    let entry = regional_entry(
+        "chatdolphin",
+        "https://host/",
+        built_runtime(BTreeMap::new()),
+    );
     let prepared = Provider::Regional(Regional::NlpCloud)
         .prepare(&chat_request(CHAT, false), &entry, &catalog())
         .expect("the prepared NLP Cloud call");
@@ -171,7 +178,7 @@ fn nlp_cloud_prepared_debug_redacts_the_deployment_token() {
 // A buffered MiniMax body carries the router's stream flag and gains no usage options.
 #[test]
 fn a_buffered_minimax_call_carries_the_stream_flag_and_no_options() {
-    let entry = regional_entry("MiniMax-M2", "https://host", built_runtime(&config()));
+    let entry = regional_entry("MiniMax-M2", "https://host", built_runtime(BTreeMap::new()));
     let prepared = Provider::Regional(Regional::Minimax)
         .prepare(&chat_request(CHAT, false), &entry, &catalog())
         .expect("the prepared MiniMax call");
@@ -188,7 +195,7 @@ fn a_buffered_minimax_call_carries_the_stream_flag_and_no_options() {
 // A streaming MiniMax body adds the usage options its config asks for.
 #[test]
 fn a_streaming_minimax_call_adds_usage_to_its_stream_options() {
-    let entry = regional_entry("MiniMax-M2", "https://host", built_runtime(&config()));
+    let entry = regional_entry("MiniMax-M2", "https://host", built_runtime(BTreeMap::new()));
     let prepared = Provider::Regional(Regional::Minimax)
         .prepare(&chat_request(STREAM_CHAT, true), &entry, &catalog())
         .expect("the prepared MiniMax stream");
@@ -203,63 +210,7 @@ fn a_streaming_minimax_call_adds_usage_to_its_stream_options() {
     );
 }
 
-fn credentials_call(api_key: Option<&str>) -> CompletionCall {
-    CompletionCall {
-        model: String::from("GigaChat-2"),
-        stream: None,
-        acompletion: true,
-        api_base: None,
-        api_key: api_key.map(SecretString::from),
-        custom_llm_provider: String::from("gigachat"),
-        headers: None,
-        litellm_params: Object::new(),
-        optional_params: Object::new(),
-        messages: Vec::new(),
-        timeout: None,
-        provider_config: None,
-    }
-}
-
-// validate_environment's chain gives the uploader the first credential that is not empty.
-#[test]
-fn the_first_non_empty_gigachat_credential_is_the_uploader_credential() {
-    let keys = Environment {
-        gigachat_api_key: Some(SecretString::from("api-key")),
-        gigachat_credentials: Some(SecretString::from("credential")),
-        nlp_cloud_api_key: None,
-        nlp_cloud_api_base: None,
-        minimax_api_key: None,
-        minimax_api_base: None,
-        ark_api_key: None,
-        volcengine_api_key: None,
-        volcengine_api_base: None,
-        ark_api_base: None,
-        dashscope_api_key: None,
-        dashscope_base: None,
-        dashscope_rerank_base: None,
-        dashscope_image_base: None,
-        qwencloud_key: None,
-        qwencloud_base: None,
-        qwencloud_rerank_base: None,
-        qwencloud_image_base: None,
-        qwen_ai_platform_key: None,
-        qwen_ai_platform_base: None,
-        qwen_ai_platform_rerank_base: None,
-        qwen_ai_platform_image_base: None,
-        modelscope_api_base: None,
-        modelscope_api_key: None,
-        tencent_api_base: None,
-        tencent_api_key: None,
-    };
-    let call = credentials_call(Some("call-key"));
-    let chosen = upload_credentials(&call, &keys).expect("the call credential");
-    assert_eq!(chosen.expose_secret(), "call-key");
-    let empty = credentials_call(Some(""));
-    let fallback = upload_credentials(&empty, &keys).expect("the environment credential");
-    assert_eq!(fallback.expose_secret(), "credential");
-}
-
-async fn loopback() -> (TcpListener, String) {
+pub(super) async fn loopback() -> (TcpListener, String) {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("the listener");
@@ -286,7 +237,7 @@ async fn read_request(stream: &mut TcpStream) -> (String, Vec<u8>) {
     (text, body)
 }
 
-async fn serve_once(listener: TcpListener, response: &str) -> (String, Vec<u8>) {
+pub(super) async fn serve_once(listener: TcpListener, response: &str) -> (String, Vec<u8>) {
     let (mut stream, _peer) = timeout(Duration::from_secs(5), listener.accept())
         .await
         .expect("the connection wait")
@@ -299,7 +250,7 @@ async fn serve_once(listener: TcpListener, response: &str) -> (String, Vec<u8>) 
     (head, body)
 }
 
-fn reply(status: u16, content_type: &str, body: &str) -> String {
+pub(super) fn reply(status: u16, content_type: &str, body: &str) -> String {
     format!(
         "HTTP/1.1 {status} X\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
@@ -724,7 +675,7 @@ fn header_map_keeps_readable_values_and_drops_binary_ones() {
 #[tokio::test]
 async fn a_compatible_call_posts_the_raw_response_only_on_an_error() {
     let (failed_listener, failed_base) = loopback().await;
-    let failed_entry = regional_entry("qwen-plus", &failed_base, built_runtime(&config()));
+    let failed_entry = regional_entry("qwen-plus", &failed_base, built_runtime(BTreeMap::new()));
     let provider = Provider::Regional(Regional::Dashscope);
     let failed_prepared = provider
         .prepare(&chat_request(CHAT, false), &failed_entry, &catalog())
@@ -750,7 +701,8 @@ async fn a_compatible_call_posts_the_raw_response_only_on_an_error() {
     let posts = captured.count("RAW RESPONSE");
 
     let (answered_listener, answered_base) = loopback().await;
-    let answered_entry = regional_entry("qwen-plus", &answered_base, built_runtime(&config()));
+    let answered_entry =
+        regional_entry("qwen-plus", &answered_base, built_runtime(BTreeMap::new()));
     let answered_prepared = provider
         .prepare(&chat_request(CHAT, false), &answered_entry, &catalog())
         .expect("the prepared DashScope call");
@@ -779,7 +731,7 @@ const GIGACHAT_REPLY: &str = r#"{"id":"reply-1","created":123,"choices":[{"index
 // The buffered reply is named for the model the client asked for, not for the deployment's provider model.
 #[test]
 fn a_buffered_gigachat_reply_is_named_for_the_model_the_client_asked_for() {
-    let entry = regional_entry("GigaChat-2", "https://host", built_runtime(&config()));
+    let entry = regional_entry("GigaChat-2", "https://host", built_runtime(BTreeMap::new()));
     let provider = Provider::Regional(Regional::Gigachat);
     let prepared = provider
         .prepare(&chat_request(CHAT, false), &entry, &catalog())
@@ -802,7 +754,7 @@ fn a_buffered_gigachat_reply_is_named_for_the_model_the_client_asked_for() {
 // The text route's marker keeps an unnamed stream out of a buffered call and never reaches the provider's options.
 #[test]
 fn the_text_route_marker_keeps_a_buffered_stream_absent() {
-    let entry = regional_entry("GigaChat-2", "https://host", built_runtime(&config()));
+    let entry = regional_entry("GigaChat-2", "https://host", built_runtime(BTreeMap::new()));
     let OperationRequest::Chat(mut operation) = chat_request(CHAT, false) else {
         panic!("a chat operation");
     };
@@ -831,7 +783,7 @@ fn the_text_route_marker_keeps_a_buffered_stream_absent() {
 // A chat client that sends the bridge's marker by hand never turns its stream buffered.
 #[test]
 fn a_chat_client_marker_never_turns_a_gigachat_stream_buffered() {
-    let entry = regional_entry("GigaChat-2", "https://host", built_runtime(&config()));
+    let entry = regional_entry("GigaChat-2", "https://host", built_runtime(BTreeMap::new()));
     let OperationRequest::Stream(mut streamed) = chat_request(STREAM_CHAT, true) else {
         panic!("a stream operation");
     };
@@ -850,7 +802,7 @@ fn a_chat_client_marker_never_turns_a_gigachat_stream_buffered() {
 
 #[test]
 fn minimax_chat_keeps_the_key_over_extra_headers() {
-    let entry = regional_entry("MiniMax-M2", "https://host", built_runtime(&config()));
+    let entry = regional_entry("MiniMax-M2", "https://host", built_runtime(BTreeMap::new()));
     let request = chat_request(
         br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two","Authorization":"Bearer caller","content-type":"text/plain"}}"#,
         false,
@@ -879,7 +831,7 @@ const COMPATIBLE_HEADERS_CHAT: &[u8] = br#"{"model":"g","messages":[{"role":"use
 
 #[test]
 fn dashscope_chat_sends_the_supplied_headers_and_keeps_the_caller_authorization() {
-    let entry = regional_entry("qwen-plus", "https://host", built_runtime(&config()));
+    let entry = regional_entry("qwen-plus", "https://host", built_runtime(BTreeMap::new()));
     let prepared = Provider::Regional(Regional::Dashscope)
         .prepare(
             &chat_request(COMPATIBLE_HEADERS_CHAT, false),
@@ -915,7 +867,7 @@ fn dashscope_url_userinfo_authorization_is_applied_after_caller_headers() {
     let mut entry = regional_entry(
         "qwen-plus",
         "https://user:password@host",
-        built_runtime(&config()),
+        built_runtime(BTreeMap::new()),
     );
     entry.authorization = Some(SecretString::from("Basic dXNlcjpwYXNzd29yZA=="));
     let prepared = Provider::Regional(Regional::Dashscope)
@@ -935,7 +887,7 @@ fn dashscope_url_userinfo_authorization_is_applied_after_caller_headers() {
 
 #[test]
 fn dashscope_chat_keeps_the_route_key_over_the_caller_in_the_base_handler() {
-    let mut entry = regional_entry("qwen-plus", "https://host", built_runtime(&config()));
+    let mut entry = regional_entry("qwen-plus", "https://host", built_runtime(BTreeMap::new()));
     Arc::get_mut(entry.regional.as_mut().unwrap())
         .unwrap()
         .hosted

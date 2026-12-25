@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use betterlite_config::sections::compatible_embedding_settings;
 use betterlite_config::sections::self_hosted_dispatch::Settings as SectionSettings;
 use betterlite_config::types::Config;
 use betterlite_context::local_ttl_cache::CacheError;
@@ -23,8 +22,6 @@ use crate::bedrock_dispatch::runtime::media_fetcher;
 // One server's self-hosted settings, environment and redactor, built once and shared by every deployment.
 pub struct SelfHostedRuntime {
     pub settings: SectionSettings,
-    pub compatible: compatible_embedding_settings::Settings,
-    pub globals: compatible_embedding_settings::Globals,
     pub environment: BTreeMap<String, String>,
     pub redactor: Redactor,
     // the token counter the self-hosted replies fall back to when the upstream sends no usage of its own
@@ -52,17 +49,8 @@ impl SelfHostedRuntime {
         catalog: &Arc<ModelCatalog>,
         urls: Arc<dyn UserUrlPolicySource>,
     ) -> Result<Self, SelfHostedRuntimeError> {
-        let settings = config.sections.self_hosted_dispatch.clone();
-        let globals = compatible_embedding_settings::Globals {
-            api_base: settings.api_base.clone(),
-            api_key: settings.api_key.clone(),
-            openai_like_key: None,
-            cometapi_key: None,
-        };
         Ok(Self {
-            settings,
-            compatible: config.sections.compatible_embedding_settings.clone(),
-            globals,
+            settings: config.sections.self_hosted_dispatch.clone(),
             environment,
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
             counter: Arc::new(runtime_counter(config, client, catalog)?),

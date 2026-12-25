@@ -11,6 +11,8 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::Headers;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -59,6 +61,10 @@ fn regional_runtime(experimental: bool) -> Arc<RegionalRuntime> {
         &client,
         Arc::new(ModelCatalog::default()),
         Arc::new(config.sections.user_url_policy.clone()),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
     )
     .expect("runtime");
     built.hosted.experimental_handler = experimental;

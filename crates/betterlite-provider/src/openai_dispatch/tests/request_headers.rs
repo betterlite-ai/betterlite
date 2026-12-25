@@ -10,6 +10,8 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::params::ParameterError;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::SecretString;
@@ -53,6 +55,10 @@ fn runtime(experimental: bool) -> Arc<RegionalRuntime> {
         &client,
         Arc::new(ModelCatalog::default()),
         Arc::new(config.sections.user_url_policy.clone()),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
     )
     .expect("runtime");
     runtime.hosted.experimental_handler = experimental;

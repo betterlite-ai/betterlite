@@ -19,10 +19,11 @@ use crate::app::inference::success_logging::SuccessExit;
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
 use crate::keepalive_interval::{PingSetting, ttft_interval_for};
-use crate::messages_call::MessagesCallSteps;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
+use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
+use crate::router_views::RouterViews;
 use crate::server::ServerError;
 use crate::shared_stream::generator::SharedStreamGenerator;
 use crate::shared_stream::passthrough::PassThroughHooks;
@@ -43,8 +44,8 @@ const CLIENT_MODEL_KEY: &str = "_litellm_client_requested_model";
 pub(crate) struct MessagesPipeline {
     pub(crate) pre_call: Arc<dyn PreCall<MessagesKey>>,
     pub(crate) generator: SharedStreamGenerator<MessagesKey, PassThroughHooks>,
-    pub(crate) calls: Arc<MessagesCallSteps>,
-    pub(crate) routing: Option<Arc<dyn MessagesRouting>>,
+    pub(crate) calls: MessagesCallParts,
+    pub(crate) router_slot: Option<Arc<RouterViews>>,
     pub(crate) hooks: Arc<dyn MessagesHooks>,
     pub(crate) settings: Arc<MessagesSettings>,
     // built once with the route; a logging wiring that failed to start fails each request before its call
@@ -67,6 +68,12 @@ struct AnswerInputs {
     log: RequestLog,
 }
 
+// What respond reads before the keepalive wrap starts the call: the client's model name and the call steps over the routing it saw
+struct RequestCall {
+    client_model: Option<String>,
+    steps: Arc<MessagesCallSteps>,
+}
+
 impl MessagesPipeline {
     pub(crate) async fn respond(
         self: &Arc<Self>,
@@ -84,18 +91,23 @@ impl MessagesPipeline {
                     .map(str::to_owned)
             });
         let request_value = JsonValue::Object(data.clone());
-        let routing_port = self.routing.as_deref();
+        let (routing, steps) = self.call_steps();
         let keepalive = self.settings.keepalive.as_ref();
-        let interval = routing_port
+        let interval = routing
+            .as_deref()
             .map_or_else(
                 || ttft_interval_for(None, &request_value, keepalive),
                 |port| ttft_interval_for(Some(port), &request_value, keepalive),
             )
             .map(|duration| PingSetting::Seconds(duration.as_secs_f64()));
+        let call = RequestCall {
+            client_model,
+            steps: Arc::new(steps),
+        };
         let pipeline = Arc::clone(self);
         let produced = async move {
             Ok::<ProducedResponse, SseFailure>(
-                pipeline.produce(parts, key, data, client_model).await,
+                Box::pin(pipeline.produce(parts, key, data, call)).await,
             )
         };
         match open_sse_before_first_byte(Box::pin(produced), interval, MEDIA_TYPE, None).await {
@@ -109,37 +121,39 @@ impl MessagesPipeline {
         parts: Parts,
         key: MessagesKey,
         request_data: JsonMap,
-        client_model: Option<String>,
+        call: RequestCall,
     ) -> ProducedResponse {
         let (request_parts, caller, prepared) = Arc::clone(&self)
             .run_pre_call(parts, key, request_data)
             .await;
         let output = match prepared {
             Ok(ready) => ready,
-            Err(failure) => return fail(self, caller, failure, request_parts).await,
+            Err(failure) => return Box::pin(fail(self, caller, failure, request_parts)).await,
         };
         let call_id = output.logging.litellm_call_id.clone();
-        let data = output.data;
-        let (outcome, log) = match self.call(&caller, &data, output.logging).await {
+        let (outcome, data, log) = match self
+            .call(&caller, call.steps, output.data, output.logging)
+            .await
+        {
             Ok(answered) => answered,
-            Err(failure) => return fail(self, caller, failure, request_parts).await,
+            Err(failure) => return Box::pin(fail(self, caller, failure, request_parts)).await,
         };
         self.hooks.update_request_status(&call_id, "success");
         let base = AnswerInputs {
             data,
             hidden: JsonMap::new(),
-            client_model,
+            client_model: call.client_model,
             call_id,
             log,
         };
         match outcome {
             MessagesOutcome::Stream { source, hidden } => {
                 let answer = AnswerInputs { hidden, ..base };
-                stream_answer(self, caller, answer, source, request_parts).await
+                Box::pin(stream_answer(self, caller, answer, source, request_parts)).await
             }
             MessagesOutcome::Message { body, hidden } => {
                 let answer = AnswerInputs { hidden, ..base };
-                message_answer(self, caller, body, answer, request_parts).await
+                Box::pin(message_answer(self, caller, body, answer, request_parts)).await
             }
         }
     }
@@ -148,9 +162,10 @@ impl MessagesPipeline {
     async fn call(
         &self,
         caller: &MessagesKey,
-        data: &JsonMap,
+        steps: Arc<MessagesCallSteps>,
+        data: JsonMap,
         logging: LoggingState,
-    ) -> Result<(MessagesOutcome, RequestLog), MessagesFailure> {
+    ) -> Result<(MessagesOutcome, JsonMap, RequestLog), MessagesFailure> {
         let exit = self.success.as_ref().map_err(|error| MessagesFailure {
             kind: FailureKind::Ordinary(Box::new(OrdinaryFailure {
                 status: 500_u16,
@@ -164,11 +179,11 @@ impl MessagesPipeline {
         let state = Arc::new(Mutex::new(logging));
         let streaming = data.get("stream") == Some(&JsonValue::Bool(true));
         exit.defer_for_guardrails(&state, streaming).await;
-        let outcome = run_call(
+        let (outcome, hooked) = run_call(
             Arc::clone(&self.hooks),
-            Arc::clone(&self.calls),
+            steps,
             caller.clone(),
-            data.clone(),
+            data,
             Arc::clone(&state),
         )
         .await?;
@@ -177,7 +192,7 @@ impl MessagesPipeline {
             state,
             answered_at: Utc::now().fixed_offset(),
         };
-        Ok((outcome, log))
+        Ok((outcome, hooked, log))
     }
 
     async fn run_pre_call(
@@ -202,30 +217,54 @@ impl MessagesPipeline {
             .map_err(MessagesFailure::from_pre_call);
         (parts, key, output)
     }
+
+    // route_request reads llm_router on every call, so a router installed after startup reaches the next request
+    fn call_steps(&self) -> (Option<Arc<dyn MessagesRouting>>, MessagesCallSteps) {
+        let installed = self
+            .router_slot
+            .as_ref()
+            .is_none_or(|views| views.current().is_some());
+        let routing = if installed {
+            self.calls.routing.clone()
+        } else {
+            None
+        };
+        let parts = MessagesCallParts {
+            dispatch: Arc::clone(&self.calls.dispatch),
+            routing: routing.clone(),
+            read_through: self.calls.read_through.clone(),
+            mock: self.calls.mock,
+            user_model: self.calls.user_model.clone(),
+        };
+        (routing, MessagesCallSteps::new(ROUTE_TYPE, parts))
+    }
 }
 
-// LiteLLM's gather(next(during), next(route_request)): the first failure cancels the other. Only the call side holds the request's state.
+// LiteLLM's gather(next(during), next(route_request)) over self.data: the first failure cancels the other, and what the hook writes stays on the data. Only the call side holds the request's state.
 async fn run_call(
     hooks: Arc<dyn MessagesHooks>,
     calls: Arc<MessagesCallSteps>,
     key: MessagesKey,
     data: JsonMap,
     logging: Arc<Mutex<LoggingState>>,
-) -> Result<MessagesOutcome, MessagesFailure> {
+) -> Result<(MessagesOutcome, JsonMap), MessagesFailure> {
     let is_proxy_admin = key.is_proxy_admin;
-    let during_data = data.clone();
+    let mut during_data = data.clone();
     let during = async move {
-        hooks
+        let hooked = hooks
             .during_call_hook(DuringCall {
                 key: &key,
-                data: &during_data,
+                data: &mut during_data,
                 route_type: ROUTE_TYPE,
             })
-            .await
-            .map_err(|error| MessagesFailure {
+            .await;
+        match hooked {
+            Ok(()) => Ok(during_data),
+            Err(error) => Err(MessagesFailure {
                 kind: FailureKind::from(error),
                 data: during_data,
-            })
+            }),
+        }
     };
     let call = async move {
         calls
@@ -233,6 +272,6 @@ async fn run_call(
             .await
             .map_err(|error| MessagesFailure::from_call(error, data))
     };
-    let ((), outcome) = try_join(Box::pin(during), Box::pin(call)).await?;
-    Ok(outcome)
+    let (hooked, outcome) = try_join(Box::pin(during), Box::pin(call)).await?;
+    Ok((outcome, hooked))
 }

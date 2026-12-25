@@ -8,6 +8,8 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -33,6 +35,10 @@ async fn host_capabilities_follow_the_catalog(#[case] supported: bool) {
         &client,
         Arc::new(catalog),
         Arc::new(config.sections.user_url_policy.clone()),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
     )
     .unwrap();
     let mut selected =

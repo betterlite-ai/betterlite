@@ -1,3 +1,4 @@
+pub(crate) mod deferred;
 pub(crate) mod dispatch;
 pub(crate) mod tests;
 pub(crate) mod write_back;

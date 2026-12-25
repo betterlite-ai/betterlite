@@ -6,8 +6,8 @@ use tokio::sync::OnceCell;
 
 use crate::api::responses_read_routes::state::ResponsesReadState;
 use crate::api::responses_routes::handler::{CreateState, create};
-use crate::api::responses_routes::processing::Admission;
 use crate::api::responses_routes::stream::StreamState;
+use crate::app::inference::pre_call::pre_call_step;
 use crate::shared_stream::passthrough::PassThroughHooks;
 use crate::sse_data_generator::types::SseDataGenerator;
 use crate::state::ServerState;
@@ -15,7 +15,7 @@ use crate::state::ServerState;
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let read = ResponsesReadState::from_server(state);
     let services = Arc::new(CreateState {
-        pre_call: Arc::new(Admission(Arc::clone(&read.pre_call))),
+        pre_call: pre_call_step(state),
         server: Arc::clone(state),
         read,
         guardrail: None,

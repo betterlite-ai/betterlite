@@ -1,5 +1,5 @@
 use super::*;
-use crate::router_completion::tests::TestLookup;
+use crate::router_completion::tests::{NoMetadata, TestLookup};
 
 pub(crate) fn harness() -> Harness {
     let fakes = fakes();
@@ -145,6 +145,7 @@ fn completion_parts(fakes: &Fakes) -> RouterCompletionParts {
             runtime: Handle::current(),
         },
         clock: Arc::new(FixedClock),
+        metadata: Arc::new(NoMetadata),
         bridge: Arc::new(Unused),
         async_target: Arc::new(Unused),
         sync_target: Arc::new(Unused),

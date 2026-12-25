@@ -2,7 +2,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use betterlite_config::sections::model_rate_limits as section;
 use betterlite_router::io_token_reservations::clock::IoClock;
 use betterlite_router::model_rate_limits::cache::{RateLimitCache, RemoteRead};
 use betterlite_router::model_rate_limits::service::{IoTokenReservationHook, ModelRateLimits};
@@ -12,7 +11,8 @@ use betterlite_router::routing_value_store::{
     RouteIncrement, RouteKey, RouteValue, RoutingValueStore, StoreRead,
 };
 
-mod tests;
+pub mod logger;
+pub(crate) mod tests;
 
 // The stores a router already owns: its in-memory routing values and, when redis_settings is set, the Redis tier
 pub struct ModelRateLimitStores {
@@ -20,22 +20,21 @@ pub struct ModelRateLimitStores {
     pub remote: Option<Arc<RoutingStateStore>>,
 }
 
-// Router.add_optional_pre_call_checks registers ModelRateLimitingCheck only when the config names enforce_model_rate_limits
+// What ModelRateLimitingCheck(dual_cache=self.cache) is built from: the router's stores, its io reservation hook and the clock
+pub struct ModelRateLimitInputs {
+    pub stores: ModelRateLimitStores,
+    pub io: Option<Arc<dyn IoTokenReservationHook>>,
+    pub clock: IoClock,
+}
+
+// ModelRateLimitingCheck(dual_cache=self.cache), the one check the router answers while a list names enforce_model_rate_limits
 #[must_use]
-pub fn build(
-    section: &section::Settings,
-    stores: ModelRateLimitStores,
-    io: Option<Arc<dyn IoTokenReservationHook>>,
-    clock: IoClock,
-) -> Option<ModelRateLimits> {
-    if !section.enforce_model_rate_limits {
-        return None;
-    }
+pub fn build(inputs: ModelRateLimitInputs) -> ModelRateLimits {
     let cache = Arc::new(RoutingRateLimitCache {
-        local: stores.local,
-        remote: stores.remote,
+        local: inputs.stores.local,
+        remote: inputs.stores.remote,
     });
-    Some(ModelRateLimits::new(cache, io, clock))
+    ModelRateLimits::new(cache, inputs.io, inputs.clock)
 }
 
 struct RoutingRateLimitCache {

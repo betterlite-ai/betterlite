@@ -45,9 +45,7 @@ use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::keepalive_interval::DeploymentLookup;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
-use crate::messages_call::{
-    CallFailure, Context, MessagesCallError, MessagesCallParts, MessagesCallSteps,
-};
+use crate::messages_call::{CallFailure, Context, MessagesCallError, MessagesCallParts};
 use crate::pre_call::failure::PreCallError;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
@@ -605,7 +603,7 @@ impl MessagesHooks for FakeHooks {
     async fn post_call_response_headers_hook(
         &self,
         _key: &MessagesKey,
-        _route_type: &str,
+        _data: &JsonMap,
         body: Option<&JsonMap>,
         _request_headers: &HeaderMap,
     ) -> Result<Option<HeaderMap>, HookError> {
@@ -666,21 +664,18 @@ pub(crate) fn harness_with(
     let server = state_for(&auth_config());
     let seen = Arc::new(SeenSuccesses::default());
     record_successes(&server, &seen);
-    let calls = MessagesCallSteps::new(
-        ROUTE_TYPE,
-        MessagesCallParts {
-            dispatch: dispatch_port,
-            routing: routing.clone(),
-            read_through: None,
-            mock: MockTestingParams::default(),
-            user_model,
-        },
-    );
+    let calls = MessagesCallParts {
+        dispatch: dispatch_port,
+        routing,
+        read_through: None,
+        mock: MockTestingParams::default(),
+        user_model,
+    };
     let parts = MessagesRouteParts {
         pre_call: pre_call_port,
         generator: SharedStreamGenerator::<MessagesKey, StreamPassThroughHooks>::standalone(None),
         calls,
-        routing,
+        router_slot: None,
         hooks: hooks_port,
         success: SuccessExit::for_server(&server),
     };

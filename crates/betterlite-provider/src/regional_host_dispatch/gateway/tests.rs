@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+pub(crate) mod live_gigachat;
 mod regional_calls;
 
 use indexmap::IndexMap;
@@ -18,6 +19,8 @@ use betterlite_openai::chat::response::{
     AssistantMessage, ChatChoice, ChatResponse, ChatUsage, MessageProviderFields,
 };
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
 use url::Url;
 
@@ -140,6 +143,10 @@ fn built_members_prepare_a_chat_call(#[case] member: Regional) {
             &client(),
             Arc::new(ModelCatalog::default()),
             Arc::new(config().sections.user_url_policy.clone()),
+            LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::default(),
+            },
         )
         .expect("the runtime"),
     );
@@ -161,6 +168,10 @@ fn gigachat_without_an_id_answers_unavailable() {
             &client(),
             Arc::new(ModelCatalog::default()),
             Arc::new(config().sections.user_url_policy.clone()),
+            LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::default(),
+            },
         )
         .expect("the runtime"),
     );
@@ -183,6 +194,10 @@ fn one_uploader_per_deployment() {
         &client(),
         Arc::new(ModelCatalog::default()),
         Arc::new(config().sections.user_url_policy.clone()),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
     )
     .expect("the runtime");
     let settings = GigachatFilesSettings {
@@ -205,6 +220,10 @@ fn debug_text_names_only_the_runtime() {
         &client(),
         Arc::new(ModelCatalog::default()),
         Arc::new(config().sections.user_url_policy.clone()),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
     )
     .expect("the runtime");
     assert_eq!(format!("{runtime:?}"), "RegionalRuntime { .. }");
@@ -226,6 +245,10 @@ fn the_cost_map_answers_supports_reasoning() {
         &client(),
         Arc::new(catalog),
         Arc::new(config().sections.user_url_policy.clone()),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
     )
     .expect("the runtime");
     let reasoning = runtime.reasoning_flags("MiniMax-M2", "minimax");
