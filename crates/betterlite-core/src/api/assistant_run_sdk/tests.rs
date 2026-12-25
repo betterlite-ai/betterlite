@@ -515,6 +515,7 @@ fn failure(error: &AssistantRunError) -> &RunFailure {
         | AssistantRunError::InvalidTimeout { .. }
         | AssistantRunError::InvalidTimeoutText { .. }
         | AssistantRunError::InvalidExtraBody
+        | AssistantRunError::Secret(_)
         | AssistantRunError::Dispatch(_) => panic!("the call did not map its failure: {error}"),
     }
 }
