@@ -195,7 +195,10 @@ impl VertexTokenSource for Vertex {
     }
 }
 
-fn auth_failure<Source: Error>(source: Source) -> OcrError {
+fn auth_failure<Source>(source: Source) -> OcrError
+where
+    Source: Error,
+{
     OcrError::Auth(OcrAuthError::InvalidConfiguration {
         detail: source.to_string(),
     })

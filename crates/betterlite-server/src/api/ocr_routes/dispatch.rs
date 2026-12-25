@@ -23,14 +23,13 @@ pub(super) async fn execute(
     mut data: Object,
     upload: Option<OcrDocumentInput>,
 ) -> Result<OCRResponse, RouteError> {
-    let document = match upload {
-        Some(file) => file,
-        None => {
-            let inline = data
-                .remove("document")
-                .ok_or(OcrError::MissingField("document"))?;
-            OcrDocumentInput::Document(decode_document(&to_json(&inline)?)?)
-        }
+    let document = if let Some(file) = upload {
+        file
+    } else {
+        let inline = data
+            .remove("document")
+            .ok_or(OcrError::MissingField("document"))?;
+        OcrDocumentInput::Document(decode_document(&to_json(&inline)?)?)
     };
     let (request, slot) = sdk_request(server, &data, document)?;
     let ports = client(server, slot, request.config).await?;
@@ -120,7 +119,7 @@ pub(super) fn connection_inputs(
     let timeout = data
         .get("timeout")
         .and_then(JsonValue::as_f64)
-        .or_else(|| params.and_then(|row| row.timeout));
+        .or_else(|| params?.timeout);
     let duration = timeout
         .map(Duration::try_from_secs_f64)
         .transpose()

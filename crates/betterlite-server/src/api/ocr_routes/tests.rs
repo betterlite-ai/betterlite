@@ -92,7 +92,7 @@ async fn send(
 ) -> (HeaderMap, JsonValue) {
     let app = router(Arc::clone(server), Router::new(), Router::new());
     let (parts, stream) = app.oneshot(request).await.unwrap().into_parts();
-    let bytes = to_bytes(stream, 65_536).await.unwrap();
+    let bytes = to_bytes(stream, 0x0001_0000).await.unwrap();
     assert_eq!(parts.status, status, "{bytes:?}");
     (parts.headers, serde_json::from_slice(&bytes).unwrap())
 }
@@ -486,7 +486,7 @@ async fn response_byte_limit(#[case] limit: usize, #[case] expected: StatusCode)
 
 #[rstest]
 #[case::zero_limit("max_response_bytes", json!(0_u64))]
-#[case::oversize_limit("max_response_bytes", json!(67_108_865_u64))]
+#[case::oversize_limit("max_response_bytes", json!(0x0400_0001_u64))]
 #[case::null_limit("max_response_bytes", json!(null))]
 #[case::invalid_limit_type("max_response_bytes", json!("small"))]
 #[case::invalid_headers("extra_headers", json!(["bad"]))]

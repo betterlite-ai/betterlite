@@ -20,9 +20,8 @@ use betterlite_ocr::request_format::{
 };
 use betterlite_ocr::response::OCRResponse;
 use betterlite_openai::openai_base_config::Object;
-use serde_json::json;
 
-use self::failure::RouteError;
+use self::failure::{RouteError, failed};
 use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::ocr_request::{
     OcrDocument, ParsedForm, ParsedOcrRequest, RawOcrRequest, native_response, parse_ocr_request,
@@ -56,7 +55,7 @@ struct Call<'request> {
     parts: &'request Parts,
     key: &'request UserAPIKeyAuth,
     data: Object,
-    call_id: Option<String>,
+    id: Option<String>,
 }
 
 async fn handle(
@@ -70,11 +69,11 @@ async fn handle(
         parts: &parts,
         key: &key,
         data: Object::new(),
-        call_id: None,
+        id: None,
     };
     match Box::pin(call.process(pipeline.step.as_ref(), &body)).await {
         Ok(response) => response,
-        Err(error) => Box::pin(call.failed(error)).await,
+        Err(error) => Box::pin(failed(call, error)).await,
     }
 }
 
@@ -95,7 +94,7 @@ impl Call<'_> {
             CallType::Aocr,
         );
         let (id, hooked) = hooks.attach(prepared);
-        self.call_id = Some(id.clone());
+        self.id = Some(id.clone());
         self.data = hooked.data;
         let dispatch = dispatch::execute(self.server, self.data.clone(), upload);
         let response = Box::pin(hooked.hooks.during(&mut self.data, &id, dispatch))
@@ -122,7 +121,7 @@ impl Call<'_> {
         };
         let mut prepared = step.pre_call(input).await.map_err(|error| {
             self.data = error.data;
-            self.call_id = self
+            self.id = self
                 .data
                 .get("litellm_call_id")
                 .and_then(JsonValue::as_str)
@@ -130,12 +129,18 @@ impl Call<'_> {
             LlmApiFailure::from(error.failure)
         })?;
         // Post-call guardrails use this projection when the route has no response kind.
+        let mut projection = Object::new();
+        projection.insert(
+            "call_type".to_owned(),
+            JsonValue::String(prepared.logging.call_type.clone()),
+        );
+        projection.insert(
+            "litellm_call_id".to_owned(),
+            JsonValue::String(prepared.logging.litellm_call_id.clone()),
+        );
         prepared.data.insert(
             "litellm_logging_obj".to_owned(),
-            json!({
-                "call_type":prepared.logging.call_type,
-                "litellm_call_id":prepared.logging.litellm_call_id,
-            }),
+            JsonValue::Object(projection),
         );
         Ok(prepared)
     }
@@ -161,8 +166,10 @@ impl Call<'_> {
                 filename,
                 mime_type,
             }) => {
+                let mut document = Object::new();
+                document.insert("type".to_owned(), JsonValue::from("file"));
                 self.data
-                    .insert("document".to_owned(), json!({"type":"file"}));
+                    .insert("document".to_owned(), JsonValue::Object(document));
                 Some(OcrDocumentInput::Bytes {
                     bytes,
                     file_name: filename,
@@ -186,7 +193,7 @@ impl Call<'_> {
         let view = KeyHeaderView::from_key(self.key).map_err(RouteError::from)?;
         let hidden = Object::new();
         let cost = header_cost(&hidden, &self.data);
-        let mut input = header_input(view, self.call_id.as_deref(), &hidden, &self.data, cost);
+        let mut input = header_input(view, self.id.as_deref(), &hidden, &self.data, cost);
         input.version = Some(VERSION.to_owned());
         let mut custom = custom_headers(&input, self.server.config.sections.detailed_timing);
         custom.extend(headers);
