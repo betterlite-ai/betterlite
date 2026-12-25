@@ -229,7 +229,7 @@ fn edit_call(
         extra_headers: None,
         extra_query: None,
         extra_body: None,
-        timeout: deployment.timeout_seconds,
+        timeout: Some(deployment.timeout_seconds),
         custom_llm_provider: None,
         kwargs,
         client: None,
