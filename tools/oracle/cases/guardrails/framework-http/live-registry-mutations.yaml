@@ -1,0 +1,111 @@
+# create, replace and delete change direct apply in the same process: the new guardrail scans at once, the rename and new key take over the next scan, the old name and the deleted one answer 404
+name: guardrails-framework-http-live-registry-mutations
+config: |
+  general_settings: {master_key: oracle-master}
+env:
+  GENERIC_GUARDRAIL_API_BASE: "{{upstream}}"
+database:
+  seed: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: GUARDRAIL_INTERVENED, texts: ["first [scrubbed]"]}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: GUARDRAIL_INTERVENED, texts: ["second [scrubbed]"]}
+steps:
+  - request:
+      method: POST
+      path: /guardrails
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        guardrail:
+          guardrail_name: live-scan
+          litellm_params:
+            guardrail: generic_guardrail_api
+            mode: pre_call
+            api_key: oracle-live-key-1
+            additional_provider_specific_params: {tier: first}
+          guardrail_info: {description: first version}
+    captures:
+      - {name: live-guardrail-id, source: {body: {pointer: /guardrail_id}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /guardrail_id, why: each proxy's database assigns its own guardrail id}
+  - request:
+      method: POST
+      path: /apply_guardrail
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {guardrail_name: live-scan, text: first secret}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [content-type, x-api-key]
+      ignore: []
+  - request:
+      method: PUT
+      path: /guardrails/{{capture:live-guardrail-id:query}}
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        guardrail:
+          guardrail_name: live-scan-v2
+          litellm_params:
+            guardrail: generic_guardrail_api
+            mode: pre_call
+            api_key: oracle-live-key-2
+            additional_provider_specific_params: {tier: second}
+          guardrail_info: {description: second version}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /guardrail_id, why: each proxy's database assigns its own guardrail id}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+  - request:
+      method: POST
+      path: /apply_guardrail
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {guardrail_name: live-scan, text: first secret}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error message}
+  - request:
+      method: POST
+      path: /guardrails/apply_guardrail
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {guardrail_name: live-scan-v2, text: second secret}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [content-type, x-api-key]
+      ignore: []
+  - request:
+      method: DELETE
+      path: /guardrails/{{capture:live-guardrail-id:query}}
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /message, why: the message names the guardrail id each proxy's database assigned}
+  - request:
+      method: POST
+      path: /apply_guardrail
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {guardrail_name: live-scan-v2, text: second secret}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error message}

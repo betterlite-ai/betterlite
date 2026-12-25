@@ -34,7 +34,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub(super) struct Ports;
+pub(crate) struct Ports;
 
 #[async_trait]
 impl SamlLogin for Ports {
