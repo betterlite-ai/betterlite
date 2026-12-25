@@ -1,5 +1,6 @@
-use super::{master_view, provider_exchange};
+use super::{MOCK_KEY, master_view, provider_exchange};
 use crate::api::responses_routes::{continuation::Continuation, provider::Provider};
+use crate::auth_context::testing::caller_through_key_stage;
 use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::tests::{router, state_for};
@@ -156,7 +157,7 @@ async fn mock_fields_follow_configuration(#[case] allowed: bool, #[case] status:
     let response = app
         .oneshot(
             Request::post("/v1/responses")
-                .header("authorization", "Bearer sk-test-master")
+                .extension(caller_through_key_stage(MOCK_KEY))
                 .header("content-type", "application/json")
                 .body(Body::from(
                     r#"{"model":"gpt-4o","input":"hello","mock_response":"mocked","mock_delay":0}"#,
