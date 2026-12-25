@@ -9,6 +9,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::stream::{BodyStream, Lease};
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_server_management::kill_switch_management::client::{
     KillSwitchHttpClient, KillSwitchResponse, KillSwitchSendOptions,
 };
@@ -139,7 +140,7 @@ impl KillSwitchResponse for KillSwitchReply {
             let Some(chunk) = stream.next().await else {
                 // a body that ends inside a character still reads its bytes, as the decoder's final flush does
                 let rest = mem::take(&mut self.pending);
-                return (!rest.is_empty()).then(|| Ok(String::from_utf8_lossy(&rest).into_owned()));
+                return (!rest.is_empty()).then(|| Ok(decode_replacing_invalid(&rest)));
             };
             match chunk {
                 Ok(bytes) => self.pending.extend_from_slice(&bytes),
@@ -161,12 +162,15 @@ impl KillSwitchResponse for KillSwitchReply {
 
 // the text of every whole character in the buffer; an unfinished last character stays behind for the next chunk
 fn complete_text(pending: &mut Vec<u8>) -> String {
-    let cut = match from_utf8(pending) {
-        Err(error) if error.error_len().is_none() => error.valid_up_to(),
-        Ok(_) | Err(_) => pending.len(),
-    };
-    let rest = pending.split_off(cut);
-    let text = String::from_utf8_lossy(pending).into_owned();
+    // only the final invalid run can be a character the next chunk finishes, any earlier one is a U+FFFD already
+    let unfinished = pending
+        .utf8_chunks()
+        .last()
+        .map(|chunk| chunk.invalid())
+        .filter(|invalid| from_utf8(invalid).is_err_and(|error| error.error_len().is_none()))
+        .map_or(0, <[u8]>::len);
+    let rest = pending.split_off(pending.len().saturating_sub(unfinished));
+    let text = decode_replacing_invalid(pending);
     *pending = rest;
     text
 }

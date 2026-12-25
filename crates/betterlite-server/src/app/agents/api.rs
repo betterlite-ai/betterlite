@@ -22,7 +22,6 @@ use crate::app::agents::services::AgentServices;
 use crate::state::ServerState;
 
 // The identity and write routes; the admin action routes need the live config B10314 shares, the read routes B4780's resolver over B8621's human sources
-#[must_use]
 pub fn routes(state: &ServerState, services: &AgentServices) -> Router {
     let identity = identity_settings(&state.config);
     let status = StoreIdentityStatus {

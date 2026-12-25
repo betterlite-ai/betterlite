@@ -5,10 +5,12 @@ use std::collections::BTreeMap;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_core::agents::json::AgentJson;
 use betterlite_core::agents::{AgentKillSwitchAuth, AgentKillSwitchConfig, AgentKillSwitchMethod};
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_server_management::kill_switch_management::delivery::{
     DEFAULT_TIMEOUT, fire_kill_switch,
 };
 use betterlite_test_ports::refused_port::RefusedPort;
+use rstest::rstest;
 use secrecy::SecretString;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -53,7 +55,7 @@ async fn answer_once(listener: TcpListener, reply: &'static [u8]) -> String {
         let read = socket.read(&mut buffer).await.unwrap();
         assert_ne!(read, 0, "the client closed before its request ended");
         received.extend_from_slice(buffer.get(..read).unwrap());
-        let text = String::from_utf8_lossy(&received).into_owned();
+        let text = decode_replacing_invalid(&received);
         if let Some((head, body)) = text.split_once("\r\n\r\n") {
             // header names may arrive title-cased, so the length is looked up case-insensitively
             let lowered = head.to_lowercase();
@@ -185,19 +187,27 @@ async fn a_header_name_a_request_cannot_carry_fails_before_any_connection() {
     );
 }
 
-#[test]
-fn an_unfinished_character_waits_for_the_next_chunk() {
-    let mut pending = b"ab\xc3".to_vec();
-    assert_eq!(complete_text(&mut pending), "ab");
-    assert_eq!(pending, b"\xc3");
-    pending.extend_from_slice(b"\xa9");
-    assert_eq!(complete_text(&mut pending), "\u{e9}");
-    assert!(pending.is_empty());
+// httpx's incremental decoder with errors="replace": an invalid byte reads as U+FFFD at once, only an unfinished last character waits
+#[rstest]
+#[case::unfinished_character(b"ab\xc3", "ab", b"\xc3")]
+#[case::invalid_byte(b"a\xffb", "a\u{fffd}b", b"")]
+#[case::invalid_last_byte(b"ab\xff", "ab\u{fffd}", b"")]
+#[case::invalid_then_unfinished(b"a\xffb\xc3", "a\u{fffd}b", b"\xc3")]
+fn the_buffer_keeps_only_an_unfinished_last_character(
+    #[case] buffer: &[u8],
+    #[case] text: &str,
+    #[case] kept: &[u8],
+) {
+    let mut pending = buffer.to_vec();
+    assert_eq!(complete_text(&mut pending), text);
+    assert_eq!(pending, kept);
 }
 
 #[test]
-fn an_invalid_byte_reads_as_the_replacement_character() {
-    let mut pending = b"a\xffb".to_vec();
+fn a_character_held_after_an_invalid_byte_reads_whole_with_the_next_chunk() {
+    let mut pending = b"a\xffb\xc3".to_vec();
     assert_eq!(complete_text(&mut pending), "a\u{fffd}b");
+    pending.extend_from_slice(b"\xa9");
+    assert_eq!(complete_text(&mut pending), "\u{e9}");
     assert!(pending.is_empty());
 }
