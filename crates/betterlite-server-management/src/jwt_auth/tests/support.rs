@@ -237,6 +237,7 @@ struct TeamSeen {
     agent_id: Option<String>,
     managed: bool,
     model: Option<String>,
+    provisioning: Option<bool>,
 }
 
 pub(super) struct RecordingTeam {
@@ -295,6 +296,14 @@ impl RecordingTeam {
             .first()
             .is_some_and(|seen| seen.managed)
     }
+
+    pub(super) fn first_provisioning(&self) -> Option<bool> {
+        self.seen
+            .lock()
+            .unwrap()
+            .first()
+            .and_then(|seen| seen.provisioning)
+    }
 }
 
 #[async_trait]
@@ -310,6 +319,7 @@ impl TeamStage for RecordingTeam {
             agent_id: input.agent_id.clone(),
             managed: input.managed.is_some(),
             model: request.requested_model.clone(),
+            provisioning: input.provisioning,
         });
         let mut result = self.answer.clone().map_err(Box::new)?;
         result.agent_id = input.agent_id;

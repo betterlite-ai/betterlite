@@ -1,16 +1,19 @@
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, OnceLock, PoisonError};
 
 use self::admin::AdminReaders;
 use crate::state::auth_key_lookup::Slot as KeySlot;
 use crate::state::jwt_provisioning::build::build;
 use crate::state::jwt_team_authorization::backend::TeamBackend;
 use betterlite_auth::auth_backend_dispatch::errors;
-use betterlite_auth::auth_backend_dispatch::ports::{ClaimsVerification, JwtKeyMapping, Ports};
+use betterlite_auth::auth_backend_dispatch::ports::{
+    AuthBackend, ClaimsVerification, JwtKeyMapping, Ports,
+};
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::jwt_permissions::role::role_permissions;
 use betterlite_config::sections::jwt_settings::Settings;
 use betterlite_config::types::Config;
 use betterlite_server_management::jwt_auth::backend::Backend;
+use betterlite_server_management::jwt_auth::identity::{ClaimReaders, ObjectReaders};
 use betterlite_server_management::jwt_auth::mapping::Mapping;
 use betterlite_server_management::jwt_auth::settings::ClaimSettings;
 use betterlite_server_management::jwt_auth::verification::{
@@ -28,6 +31,8 @@ const KEYS_MISSING: &str =
 
 pub struct Slot {
     installed: Mutex<bool>,
+    // the builder itself, so the MCP credential reads can run authorize_jwt without provisioning
+    pub builder: OnceLock<Arc<Backend>>,
 }
 
 impl Slot {
@@ -35,6 +40,7 @@ impl Slot {
     pub fn new(_config: &Config, _shared: &Shared) -> Self {
         Self {
             installed: Mutex::new(false),
+            builder: OnceLock::new(),
         }
     }
 
@@ -53,7 +59,7 @@ impl Slot {
             key_resolution::install(state).await?;
         }
         let server = Arc::clone(state);
-        let ports = state
+        let (ports, builder) = state
             .auth_key_lookup
             .tasks
             .spawn_blocking(move || compose(&server))
@@ -63,17 +69,18 @@ impl Slot {
             .auth_backend_dispatch
             .install(ports)
             .map_err(|error| errors::missing(&error.to_string()))?;
+        self.builder
+            .set(builder)
+            .map_err(|_installed| errors::missing("the JWT builder was installed twice"))?;
         *installed = true;
         drop(installed);
         Ok(())
     }
 }
 
-// JWTAuthManager.authenticate_jwt's verifier over the JWKS source, for the builder and the MCP identity reads alike
-pub(crate) fn authenticator(
-    state: &ServerState,
-    settings: &Settings,
-) -> Result<Arc<dyn Authenticator>, Box<AuthFailure>> {
+fn compose(state: &Arc<ServerState>) -> Result<(Ports, Arc<Backend>), Box<AuthFailure>> {
+    let settings = Arc::new(state.jwt_permissions.settings.clone());
+    let claims = ClaimSettings::from_config(&settings);
     let authenticator: Arc<dyn Authenticator> = Arc::new(JwtAuthentication {
         verifier: state
             .jwt_verification
@@ -85,27 +92,27 @@ pub(crate) fn authenticator(
             .resolver
             .clone()
             .ok_or_else(|| errors::missing(KEYS_MISSING))?,
-        settings: ClaimSettings::from_config(settings),
+        settings: claims.clone(),
         oidc_userinfo_enabled: settings.userinfo.oidc_userinfo_enabled,
     });
-    Ok(authenticator)
-}
-
-fn compose(state: &Arc<ServerState>) -> Result<Ports, Box<AuthFailure>> {
-    let settings = Arc::new(state.jwt_permissions.settings.clone());
-    let claims = ClaimSettings::from_config(&settings);
-    let authenticator = authenticator(state, &settings)?;
     let mut installed = state.auth_backend_dispatch.ports();
     dispatch::complete(state, &mut installed)?;
-    let backend = backend(state, &settings, claims, &authenticator, &installed)?;
+    let backend = Arc::new(backend(
+        state,
+        &settings,
+        claims,
+        &authenticator,
+        &installed,
+    )?);
     let mapping = mapping(state, &settings)?;
     let verification = mapping
         .as_ref()
         .map(|_mapping| -> Arc<dyn ClaimsVerification> {
             Arc::new(VerificationPort(authenticator))
         });
-    Ok(Ports {
-        backend: Some(Arc::new(backend)),
+    let erased: Arc<dyn AuthBackend> = Arc::<Backend>::clone(&backend);
+    let ports = Ports {
+        backend: Some(erased),
         mapping,
         agents: installed.agents,
         verification,
@@ -113,7 +120,8 @@ fn compose(state: &Arc<ServerState>) -> Result<Ports, Box<AuthFailure>> {
         projects: installed.projects,
         models: installed.models,
         budgets: installed.budgets,
-    })
+    };
+    Ok((ports, backend))
 }
 
 fn mapping(
@@ -155,7 +163,7 @@ fn backend(
         .map_err(|error| errors::missing(&error.to_string()))?;
     let built = build(state)?;
     let team = state.jwt_team_authorization.compose(state, &built);
-    Ok(Backend {
+    let mut backend = Backend {
         settings: Arc::clone(settings),
         claims,
         authentication: Arc::clone(authenticator),
@@ -167,7 +175,18 @@ fn backend(
         admin_identity: None,
         permissions,
         database: state.auth_backend_dispatch.database,
-    })
+    };
+    // the MCP credential reads skip provisioning, so their admin path loads the claim identity with the same agent lookup
+    backend.admin_identity = Some(Arc::new(ClaimReaders {
+        settings: Arc::clone(settings),
+        readers: ObjectReaders {
+            orgs: Arc::clone(&built.services.orgs),
+            identity: Arc::clone(&built.services.identity),
+            end_users: Arc::clone(&built.services.end_users),
+        },
+        agents: backend.agent_lookup.clone(),
+    }));
+    Ok(backend)
 }
 
 mod admin;

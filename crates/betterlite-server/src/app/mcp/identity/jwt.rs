@@ -5,19 +5,21 @@ use std::sync::{Arc, Weak};
 use betterlite_auth::auth_admission::destinations::safe_headers;
 use betterlite_auth::auth_backend_dispatch::ports::{AuthError, MappingOutcome, RequestContext};
 use betterlite_auth::auth_errors::conversion::AuthFailure;
-use betterlite_auth::jwt_keys::agent::NoRegisteredAgents;
+use betterlite_auth::resolved_key::credential::is_jwt;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_server_management::jwt_auth::identity::{ObjectReaders, resolve_claim_identity};
+use betterlite_server_management::jwt_auth::admin::ClaimIdentitySource as _;
+use betterlite_server_management::jwt_auth::verification::Authenticator as _;
 use betterlite_server_mcp::mcp::credential_write::{
     AuthRequest, AuthorizedJwt, JwtAdmission, JwtFault, JwtIdentity, JwtKeyMapping,
 };
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::state::ServerState;
-use crate::state::jwt_auth::authenticator;
 
 // LiteLLM logs only the class of what stopped the JWT, so a fault keeps that name and no detail
 const EXCEPTION: &str = "Exception";
+// jwt.get_unverified_header raises it for a token that is not three dot-separated segments
+const DECODE_ERROR: &str = "DecodeError";
 
 // _resolve_jwt_auth over the proxy's own JWT stage: its verifier, its virtual key mapping and authorize_jwt
 #[derive(Clone)]
@@ -30,7 +32,7 @@ pub struct ServerJwt {
 }
 
 impl ServerJwt {
-    // the JWT stage installs its ports on first use, as user_api_key_auth's builder does
+    // the JWT stage installs its ports and its builder on first use, as user_api_key_auth's builder does
     async fn installed(&self) -> Result<Arc<ServerState>, JwtFault> {
         let state = self.state.upgrade().ok_or_else(|| JwtFault::Validation {
             kind: EXCEPTION.to_owned(),
@@ -53,8 +55,13 @@ impl JwtAdmission for ServerJwt {
         self.mapping
     }
 
-    // custom_validate cannot be set here: the config load refuses one until B054 adds its loader
+    // jwt_handler.auth_jwt alone, never authenticate_jwt's userinfo branch; custom_validate cannot be set until B054
     async fn map_to_key(&self, token: &SecretString) -> Result<JwtKeyMapping, JwtFault> {
+        if !is_jwt(Some(token.expose_secret())) {
+            return Err(JwtFault::Validation {
+                kind: DECODE_ERROR.to_owned(),
+            });
+        }
         let state = self.installed().await?;
         let ports = state.auth_backend_dispatch.ports();
         let (Some(verification), Some(mapping)) = (ports.verification, ports.mapping) else {
@@ -78,45 +85,42 @@ impl JwtAdmission for ServerJwt {
         })
     }
 
-    // JWTAuthManager.resolve_identity: authenticate_jwt, then _resolve_claim_identity over get_objects' readers
+    // JWTAuthManager.resolve_identity: authenticate_jwt, then _resolve_claim_identity with the builder's readers
     async fn resolve_identity(&self, token: &SecretString) -> Result<JwtIdentity, JwtFault> {
         let state = self.installed().await?;
-        let settings = &state.jwt_permissions.settings;
-        let verified = authenticator(&state, settings)
-            .map_err(|failure| fault(&failure))?
+        let Some(builder) = state.jwt_auth.builder.get() else {
+            return Err(JwtFault::Validation {
+                kind: EXCEPTION.to_owned(),
+            });
+        };
+        let Some(source) = builder.admin_identity.as_deref() else {
+            return Err(JwtFault::Validation {
+                kind: EXCEPTION.to_owned(),
+            });
+        };
+        let verified = builder
+            .authentication
             .authenticate(token)
             .await
             .map_err(|failure| fault(&failure))?;
-        let services = state
-            .jwt_provisioning
-            .services()
-            .ok_or_else(|| JwtFault::Validation {
-                kind: EXCEPTION.to_owned(),
-            })?;
-        let readers = ObjectReaders {
-            orgs: Arc::clone(&services.orgs),
-            identity: Arc::clone(&services.identity),
-            end_users: Arc::clone(&services.end_users),
-        };
-        // the proxy binds no agent registry to the JWT handler, as the builder's own stage reads it
-        let identity =
-            resolve_claim_identity(&verified.view(), settings, &readers, &NoRegisteredAgents)
-                .await
-                .map_err(|failure| fault(&failure))?;
+        let identity = source
+            .identity(&verified)
+            .await
+            .map_err(|failure| fault(&failure))?;
         Ok(JwtIdentity {
             user_id: identity.user_id,
             user_object: identity.user_object,
         })
     }
 
-    // authorize_jwt with empty request data, then user_api_key_auth_from_result
+    // authorize_jwt with empty request data and no provisioning, then user_api_key_auth_from_result
     async fn authorize(
         &self,
         token: &SecretString,
         request: AuthRequest<'_>,
     ) -> Result<AuthorizedJwt, JwtFault> {
         let state = self.installed().await?;
-        let Some(backend) = state.auth_backend_dispatch.ports().backend else {
+        let Some(builder) = state.jwt_auth.builder.get() else {
             return Err(JwtFault::Validation {
                 kind: EXCEPTION.to_owned(),
             });
@@ -131,8 +135,8 @@ impl JwtAdmission for ServerJwt {
             query: &empty,
             body: &empty,
         };
-        let authenticated = backend
-            .jwt(token.clone(), context)
+        let authenticated = builder
+            .authorize(token.clone(), context, false)
             .await
             .map_err(|error| backend_fault(&error))?;
         Ok(AuthorizedJwt {

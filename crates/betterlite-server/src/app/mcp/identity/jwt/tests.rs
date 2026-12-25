@@ -83,3 +83,15 @@ async fn a_dropped_server_faults_the_key_mapping_read() {
     let mapped = jwt.map_to_key(&token()).await;
     assert!(matches!(mapped, Err(JwtFault::Validation { kind }) if kind == "Exception"));
 }
+
+// auth_jwt's get_unverified_header raises on an opaque token, so the mapping never reaches the userinfo branch or a read
+#[tokio::test]
+async fn an_opaque_token_faults_the_key_mapping_before_any_read() {
+    let jwt = ServerJwt {
+        state: Weak::new(),
+        enabled: true,
+        mapping: true,
+    };
+    let mapped = jwt.map_to_key(&SecretString::from("opaque-token")).await;
+    assert!(matches!(mapped, Err(JwtFault::Validation { kind }) if kind == "DecodeError"));
+}
