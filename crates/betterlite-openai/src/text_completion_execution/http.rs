@@ -96,6 +96,10 @@ impl HttpCompletionSdk {
         let mut payload = data.clone();
         // the SDK reads extra_headers as request options, so they never become part of the JSON body
         let extra = payload.remove("extra_headers");
+        // the SDK merges extra_body over the JSON body it builds, so its fields reach the provider at the top level
+        if let Some(Value::Object(fields)) = payload.remove("extra_body") {
+            payload.extend(fields);
+        }
         let url = Url::parse(&format!(
             "{}/completions",
             self.base_url.trim_end_matches('/')

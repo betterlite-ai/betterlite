@@ -1,0 +1,12 @@
+task: B7892
+deviations:
+  - what: "MILVUS_API_BASE is read through the injected secret reader and environment map the port is built with, not from the process environment"
+    why: "Tests need a controlled environment, and the gateway reads the environment only through the config seam. A user sees the same values and messages"
+    link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/milvus/vector_stores/transformation.py#L110"
+  - what: "The Milvus base URL port reads MILVUS_API_BASE on every call, also when the store's litellm_params carry an api_base, where LiteLLM reads it only when api_base is missing or empty"
+    why: "B7810's get_complete_url takes the environment base as a value and decides which base wins, so the port does not repeat its empty-string rule. The URL is the same, since the store's own base still wins; only a configured secret manager sees the extra read"
+    link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/milvus/vector_stores/transformation.py#L110"
+  - what: "The task adds no oracle cases"
+    why: "B7810 carries the helper cases for get_auth_credentials and get_complete_url, and B3624's HTTP cases reach this port through the booted proxy once the pass-through adapter is wired"
+    link: ""
+kept_bugs: []
