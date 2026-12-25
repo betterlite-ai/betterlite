@@ -54,15 +54,16 @@ fn steps_and_env_name_the_tls_side_of_the_mock() {
         sent[0].body.pointer("/nested/1").and_then(Value::as_str),
         Some("{{upstream}}")
     );
-    let starts = harness.factory.starts();
+    let first_start = &harness.factory.starts()[0];
+    let second_start = &harness.factory.starts()[1];
     assert_eq!(
-        starts[0].env.get("SSL_CERT_FILE").map(String::as_str),
+        first_start.env.get("SSL_CERT_FILE").map(String::as_str),
         Some("/fixture/upstream-ca.pem")
     );
     assert_eq!(
-        starts[0].env.get("OTHER").map(String::as_str),
+        first_start.env.get("OTHER").map(String::as_str),
         Some("/fixture/upstream-ca.pem-kept")
     );
-    assert_eq!(starts[1].env, starts[0].env);
-    assert!(starts[0].config.contains("api_base: \"http://upstream\""));
+    assert_eq!(second_start.env, first_start.env);
+    assert!(first_start.config.contains("api_base: \"http://upstream\""));
 }

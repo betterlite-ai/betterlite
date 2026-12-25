@@ -169,7 +169,7 @@ impl Placeholders<'_> {
     fn append(&self, output: &mut String, segment: Segment<'_>) -> Result<(), ScenarioError> {
         match segment {
             Segment::Text(chunk) => {
-                output.push_str(&chunk.replace(UPSTREAM_HTTPS, self.upstream_https))
+                output.push_str(&chunk.replace(UPSTREAM_HTTPS, self.upstream_https));
             }
             Segment::Capture(name) => {
                 let value =
