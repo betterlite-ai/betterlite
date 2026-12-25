@@ -289,6 +289,8 @@ pub(super) struct FakeRouting {
     pub(super) sync_selections: Mutex<Vec<String>>,
     pub(super) checks: Mutex<Vec<String>>,
     pub(super) sync_checks: Mutex<VecDeque<(String, usize)>>,
+    // whether each selection, async or blocking, carried a compaction handle
+    pub(super) handles: Mutex<Vec<bool>>,
 }
 
 impl FakeRouting {
@@ -316,12 +318,20 @@ impl Routing for FakeRouting {
     async fn select(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
         lock(&self.selections).push(selection.0.to_owned());
         lock(&self.specifics).push(selection.2.map(str::to_owned));
+        lock(&self.handles).push(selection.5.is_some());
+        // the routing adapter arms the handle a selection carries before it picks
+        if let Some(handle) = selection.5 {
+            handle
+                .arm(selection.0, selection.3, selection.1, selection.4)
+                .await?;
+        }
         self.pick()
     }
 
     async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
         lock(&self.sync_selections).push(selection.0.to_owned());
         lock(&self.specifics).push(selection.2.map(str::to_owned));
+        lock(&self.handles).push(selection.5.is_some());
         self.pick()
     }
 
@@ -425,20 +435,35 @@ impl DeploymentSlot for FakeSlot {
 pub(super) struct FakeCompaction {
     pub(super) calls: Arc<Mutex<Vec<(String, RequestMap)>>>,
     pub(super) fail_with: Arc<Mutex<Option<RouterError>>>,
+    pub(super) log: Arc<CompactionLog>,
+}
+
+// A handle's id is its place in begins; armed and compacted name the handle each arm and compaction ran through.
+#[derive(Default)]
+pub(super) struct CompactionLog {
+    pub(super) begins: Mutex<Vec<String>>,
+    pub(super) armed: Mutex<Vec<usize>>,
+    pub(super) compacted: Mutex<Vec<usize>>,
 }
 
 struct FakeCall {
     calls: Arc<Mutex<Vec<(String, RequestMap)>>>,
     fail_with: Arc<Mutex<Option<RouterError>>>,
     surface: String,
+    id: usize,
+    log: Arc<CompactionLog>,
 }
 
 impl Compaction for FakeCompaction {
     fn begin(&self, surface: &str) -> Arc<dyn CallCompaction> {
+        let id = lock(&self.log.begins).len();
+        lock(&self.log.begins).push(surface.to_owned());
         Arc::new(FakeCall {
             calls: Arc::clone(&self.calls),
             fail_with: Arc::clone(&self.fail_with),
             surface: surface.to_owned(),
+            id,
+            log: Arc::clone(&self.log),
         })
     }
 }
@@ -452,6 +477,7 @@ impl CallCompaction for FakeCall {
         _messages: &Json,
         _caller: Option<&UserAPIKeyAuth>,
     ) -> Result<(), RouterError> {
+        lock(&self.log.armed).push(self.id);
         Ok(())
     }
 
@@ -464,6 +490,7 @@ impl CallCompaction for FakeCall {
         _deployment: &Deployment,
         mut request: RequestMap,
     ) -> Result<RequestMap, RouterError> {
+        lock(&self.log.compacted).push(self.id);
         lock(&self.calls).push((self.surface.clone(), request.clone()));
         let failure = lock(&self.fail_with).clone();
         if let Some(error) = failure {

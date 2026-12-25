@@ -242,17 +242,17 @@ impl Routing for RoutingAdapter {
     async fn check(
         &self,
         deployment: &Deployment,
-        _request: &RequestMap,
+        request: &RequestMap,
     ) -> Result<(), RouterError> {
-        pre_call::run_check(self, deployment).await
+        pre_call::run_check(self, deployment, request).await
     }
 
     async fn check_sync(
         &self,
         deployment: &Deployment,
-        _request: &RequestMap,
+        request: &RequestMap,
     ) -> Result<(), RouterError> {
-        pre_call::run_sync_check(self, deployment)
+        pre_call::run_sync_check(self, deployment, request)
     }
 
     // _has_content_policy_fallback over the chain the request or the router sets, keyed as common_utils keys it

@@ -1,0 +1,27 @@
+name: live-router-row-fields
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: gpt-4o-mini
+        custom_llm_provider: openai
+        api_key: oracle-key
+      model_info: {id: id-chat}
+env: {}
+database: {seed: {}}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /model/info
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /v2/model/info
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

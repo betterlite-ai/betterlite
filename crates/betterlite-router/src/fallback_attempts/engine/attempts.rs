@@ -8,7 +8,7 @@ use crate::fallback_attempts::engine::{
 };
 use crate::fallback_attempts::error::FallbackError;
 use crate::fallback_attempts::hops::{
-    FallbackAccessCheck, FallbackBudgetCheck, HopSource, handler_name,
+    FallbackAccessCheck, FallbackBudgetCheck, HopCheck, HopSource, handler_name,
 };
 use crate::fallback_attempts::metadata;
 use crate::fallback_attempts::targets::{
@@ -186,10 +186,14 @@ async fn eligible(
     if level.same_model_group_only && level.original_model_group.as_deref() != Some(group) {
         return false;
     }
-    if !authorized(walk.run.access, target, level, request).await {
+    let hop = HopCheck {
+        request,
+        caller: walk.run.caller,
+    };
+    if !authorized(walk.run.access, target, level, &hop).await {
         return false;
     }
-    if !within_budget(walk.run.budget, target, level, request).await {
+    if !within_budget(walk.run.budget, target, level, &hop).await {
         return false;
     }
     walk.state.attempted.keys.insert(attempt_key(target))
@@ -233,7 +237,7 @@ async fn authorized(
     check: Option<&dyn FallbackAccessCheck>,
     target: &FallbackTarget,
     level: &Level,
-    request: &JsonMap,
+    hop: &HopCheck<'_>,
 ) -> bool {
     let Some(access) = check else {
         return true;
@@ -244,7 +248,7 @@ async fn authorized(
     {
         return true;
     }
-    access.authorized(group, request).await
+    access.authorized(group, hop).await
 }
 
 // _is_fallback_target_within_budget: only a repeat of the failed group skips the recheck
@@ -252,12 +256,12 @@ async fn within_budget(
     check: Option<&dyn FallbackBudgetCheck>,
     target: &FallbackTarget,
     level: &Level,
-    request: &JsonMap,
+    hop: &HopCheck<'_>,
 ) -> bool {
     let group = target_model_group(target);
     let repeat = level.original_model_group.as_deref() == Some(group);
     match check {
-        Some(budget) => repeat || budget.within_budget(group, request).await,
+        Some(budget) => repeat || budget.within_budget(group, hop).await,
         None => true,
     }
 }
