@@ -1,7 +1,7 @@
 pub mod contract_hook;
 mod tests;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -17,6 +17,7 @@ use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_selection::error::GuardrailSelectionError;
 use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
+use betterlite_logging::callback_logger::CallbackLogger;
 use futures_util::future::BoxFuture;
 
 use super::stream::VendorStream;
@@ -42,6 +43,10 @@ pub trait VendorHook: Send + Sync {
 
     fn messages_cover_full_request(&self) -> bool {
         false
+    }
+
+    fn streaming_attributes(&self) -> BTreeMap<String, GuardrailValue> {
+        BTreeMap::new()
     }
 
     fn pre_call<'call>(
@@ -94,6 +99,25 @@ pub trait VendorHook: Send + Sync {
         _log: Option<&'call mut GuardrailLogTarget>,
     ) -> HookFuture<'call, GuardrailApiInputs> {
         Box::pin(async move { Ok(inputs) })
+    }
+
+    fn logging_hook<'call>(
+        &'call self,
+        _kwargs: &'call mut Object,
+        _result: &'call mut GuardrailValue,
+        _call_type: &'call str,
+    ) -> HookFuture<'call, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    // a class that defines its own async_logging_hook; every other apply_guardrail class runs CustomGuardrail's logging_only scan
+    fn own_logging_hook(&self) -> bool {
+        false
+    }
+
+    // the CustomLogger the guardrail also is, whose success, failure and MCP tool events the held logger forwards
+    fn callback_logger(&self) -> Option<Arc<dyn CallbackLogger>> {
+        None
     }
 }
 

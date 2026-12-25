@@ -16,7 +16,7 @@ use crate::operation::{ChatOperation, OperationError, OperationRequest, RequestK
 use crate::prepared::PreparedRequest;
 use crate::prepared::body::{
     drop_nested_paths,
-    headers::{mark_sensitive, supplied_error},
+    headers::{mark_sensitive, sdk_accept, supplied_error},
 };
 use crate::prepared::deployment::Deployment;
 use crate::regional_host_dispatch::compatible_gateway::{
@@ -180,6 +180,9 @@ fn complete_url(context: &Context<'_>) -> Result<Url, OperationError> {
 fn headers(context: &Context<'_>, mut headers: Headers) -> Result<http::HeaderMap, OperationError> {
     if context.provider == ProviderId::Maritalk && context.deployment.api_key.is_none() {
         return Err(OperationError::MissingApiKey);
+    }
+    if !NATIVE_CHAT.contains(&context.provider) {
+        sdk_accept(&mut headers, context.deployment);
     }
     if context.provider == ProviderId::Novita {
         let validated =

@@ -1,11 +1,16 @@
 mod attempt;
+mod callback_filters;
 mod clients;
+mod encrypted_affinity;
 mod filters;
+
+use std::sync::PoisonError;
 
 use betterlite_models::deployment_filters::get_order_filtered_deployments;
 use rand::Rng;
 
 use self::attempt::attempt;
+use self::callback_filters::callback_filters;
 use self::filters::{pre_call_pool, static_pool};
 use crate::context::{self, RouteStage};
 use crate::deployment_catalog::lookup::CatalogResolver;
@@ -130,6 +135,10 @@ pub fn resolve_catalog(
         specific_deployment: request.specific_deployment,
         authority: request.authority,
     };
+    // an armed request still names the marker group until the pre-routing hook lands
+    if request.facts.compaction_pending {
+        return Ok(resolver.resolve_compaction(&lookup)?);
+    }
     Ok(resolver.resolve(&lookup)?)
 }
 
@@ -182,7 +191,11 @@ where
         return Err(no_deployment_error(context, &resolved));
     }
     // an encrypted-content affinity pin names one deployment, so nothing is left for a strategy to pick
-    if context.request.affinity_pinned && set.deployments.len() == 1 {
+    let pinned = context
+        .request
+        .affinity
+        .is_some_and(|parts| parts.lock().unwrap_or_else(PoisonError::into_inner).pinned);
+    if pinned && set.deployments.len() == 1 {
         let Some(deployment) = set.deployments.into_iter().next() else {
             return Err(no_deployment_error(context, &resolved));
         };
@@ -216,9 +229,7 @@ async fn narrowed_pool(
         deployments: without_blocked(set.deployments),
     };
     set.deployments = context.services.filter_deployments(set.deployments)?;
-    // the affinity callback is registered before the prompt caching one, and the callback list keeps its order
-    set = context::run(RouteStage::DeploymentAffinity, set, context).await?;
-    set = context::run(RouteStage::PromptAffinity, set, context).await?;
+    set = callback_filters(context, group, set).await?;
     set = CandidateSet {
         deployments: pre_call_pool(context, group, set.deployments)?,
     };

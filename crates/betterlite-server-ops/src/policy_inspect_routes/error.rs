@@ -4,8 +4,8 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::resolved_key::auth::AuthError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
-use serde::Serialize;
 use thiserror::Error;
 
 use betterlite_server_base::error_body::ModelError;
@@ -94,11 +94,6 @@ impl PolicyInspectError {
         };
         failure_facts(self.exception_class(), self.to_string(), status)
     }
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
 }
 
 impl IntoResponse for PolicyInspectError {

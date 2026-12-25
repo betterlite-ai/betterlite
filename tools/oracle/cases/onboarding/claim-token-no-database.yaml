@@ -1,0 +1,15 @@
+name: onboarding-claim-token-no-database
+config: |
+  general_settings: {master_key: oracle-master, disable_budget_reservation: true}
+env: {}
+request:
+  method: POST
+  path: /onboarding/claim_token
+  headers: {content-type: application/json}
+  body: {invitation_link: invite, user_id: alice, password: "PassWord!123456"}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: [content-type]
+  upstream_headers: []
+  ignore: []

@@ -10,6 +10,7 @@ mod context;
 mod effects;
 pub(in crate::routes) mod events;
 mod grants;
+pub(in crate::routes) mod hooks;
 mod http;
 pub(in crate::routes) mod support;
 mod wiring;

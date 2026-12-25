@@ -5,7 +5,7 @@ use tokio_postgres::{Client, types::ToSql};
 
 use crate::dashboard::payload::JsonPayload;
 use crate::{
-    daily_usage, dashboard, dashboard_governance, discovery_skills,
+    credentials, daily_usage, dashboard, dashboard_governance, discovery_skills,
     error::FixtureError,
     finops, pinned_schema, scim, search_tools,
     seed::{CallerRole, FixtureSeed, JwtMappingRow, TeamRow},
@@ -72,6 +72,9 @@ pub(crate) async fn seed_database(client: &Client, seed: &FixtureSeed) -> Result
     seed_keys(client, seed).await?;
     seed_jwt_mappings(client, seed).await?;
     seed_pinned_columns(client, seed).await?;
+    if let Some(rows) = &seed.credentials {
+        credentials::seed(client, rows).await?;
+    }
     seed_extensions(client, seed).await?;
     // the organizations the memberships name come from the finops seed, which runs above
     seed_organization_memberships(client, seed).await

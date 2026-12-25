@@ -136,7 +136,9 @@ async fn repeated_target_is_checked_before_it_is_skipped() {
     let services = Services {
         access: Some(&access),
         budget: Some(&budget),
+        caller: None,
         observers: &[],
+        cooldown: None,
     };
     let mut request = request(GROUP);
     one_hop(&harness, &mut source, &mut request, &services)
@@ -166,7 +168,9 @@ async fn repeat_of_failed_group_never_reaches_the_checks() {
     let services = Services {
         access: Some(&access),
         budget: Some(&budget),
+        caller: None,
         observers: &[],
+        cooldown: None,
     };
     let mut request = request(GROUP);
     one_hop(&harness, &mut source, &mut request, &services)
@@ -199,7 +203,9 @@ async fn parameterized_retarget_of_the_failed_group_is_attempted() {
     let services = Services {
         access: Some(&access),
         budget: None,
+        caller: None,
         observers: &[],
+        cooldown: None,
     };
     let mut request = request(GROUP);
     one_hop(&harness, &mut source, &mut request, &services)
@@ -231,17 +237,17 @@ async fn provider_scoped_retarget_of_its_group_is_attempted() {
     let services = Services {
         access: None,
         budget: Some(&budget),
+        caller: None,
         observers: &[],
+        cooldown: None,
     };
     let mut request = request(GROUP);
-    request.insert(
-        String::from("original_function"),
-        Json::Text(String::from("_acreate_batch")),
-    );
-    request.insert(
-        String::from("batch_id"),
-        Json::Text(String::from("batch-1")),
-    );
+    for (key, value) in [
+        ("original_function", "_acreate_batch"),
+        ("batch_id", "batch-1"),
+    ] {
+        request.insert(key.to_owned(), Json::Text(value.to_owned()));
+    }
     let error = one_hop(&harness, &mut source, &mut request, &services)
         .await
         .unwrap_err();

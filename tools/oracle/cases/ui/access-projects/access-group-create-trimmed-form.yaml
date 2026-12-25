@@ -1,0 +1,49 @@
+name: ui-access-group-create-trimmed-form
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-access-group-create}
+upstream: []
+database:
+  seed:
+    users: [{user_id: creator}]
+    keys: [{token: sk-admin, user_id: creator, role: proxy_admin}]
+steps:
+  - request:
+      method: POST
+      path: /v1/access_group
+      headers: &admin {authorization: Bearer sk-admin, content-type: application/json}
+      body: {access_group_name: Readers, description: Reports}
+    captures: [{name: group, source: {body: {pointer: /access_group_id}}}]
+    compare: &record
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore:
+        - {pointer: /access_group_id, why: Each database generates a group ID}
+        - {pointer: /created_at, why: Each database timestamps creation}
+        - {pointer: /updated_at, why: Each database timestamps the write}
+      expected_difference:
+        - pointer: /access_group_name
+          reference: Readers
+          rust: Readers
+          why: The submitted name is already trimmed
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/access-groups/_components/access-group-create/mapper.ts#L16
+        - pointer: /created_by
+          reference: creator
+          rust: creator
+          why: Creation records the authenticated user
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/access_group_endpoints.py#L542
+  - request: {method: GET, path: "/v1/access_group/{{capture:group:query}}", headers: *admin, body: null}
+    compare: *record
+  - request: {method: POST, path: /v1/access_group, headers: *admin, body: {access_group_name: Readers}}
+    compare:
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /detail
+          reference: "Access group 'Readers' already exists"
+          rust: "Access group 'Readers' already exists"
+          why: Reusing a name conflicts with the existing group
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/access_group_endpoints.py#L529

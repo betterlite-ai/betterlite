@@ -161,7 +161,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "The store and CatalogDerived: B10410 and B10411. The CompletionExecutor's derived sets: B10412. The runtimes that call runtime_counter: B10413."
+  - "The store and CatalogDerived: B10410. The CompletionExecutor's derived sets: B10412. The runtimes that call runtime_counter: B10413."
   - "The private bundled copies outside the completion sets, the remaining holders and ClassPorts: B10427. The proxy router's registry: B10428."
 pitfalls:
   - "Load the snapshot once per count and pass the catalog down; Counter::count calls message_params and the encoding lookup in one request, and two loads can pair two maps."

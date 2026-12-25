@@ -684,6 +684,29 @@ fn a_client_reply_drops_the_reasoning_content_it_decoded() {
     );
 }
 
+#[test]
+fn a_compatible_reply_ignores_non_string_reasoning_content() {
+    let body = br#"{"id":"c","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"hi","reasoning_content":{"private":true}}}]}"#;
+    let reply = decode_compatible_chat_reply(
+        body,
+        &ReplyOptions {
+            json_mode: false,
+            provider: None,
+            base_model: None,
+            identifier: Uuid::nil,
+            clock: i64::default,
+        },
+    )
+    .expect("a converted reply");
+    let converted = serde_json::to_value(&reply.response).expect("a reply value");
+    assert_eq!(converted["choices"][0]["message"]["content"], json!("hi"));
+    assert!(
+        converted["choices"][0]["message"]
+            .get("reasoning_content")
+            .is_none()
+    );
+}
+
 #[rstest]
 fn replays_mistral_chat_corpus(#[files("fuzz/corpus/mistral_chat/*")] path: PathBuf) {
     let bytes = fs::read(path).expect("a seed");

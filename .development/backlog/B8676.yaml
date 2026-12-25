@@ -1,8 +1,8 @@
 id: B8676
 milestone: M8 platform
-title: Mount the model admin and public provider routes and pass the auto-router catalog
+title: Mount the root, adaptive router state, reload and model metrics routes
 status: todo
-depends_on: [B8610, B8611, B8597, B8586, B10055, B8386, B3190, B10375]
+depends_on: [B8610, B8611, B8597, B8586, B10055, B8386, B10375, B8681, B10634, B10636]
 file: tasks/B8676-model-admin-mount.yaml
 covers: []
 parent: null

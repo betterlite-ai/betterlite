@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod live_data;
 mod support;
 
 use std::collections::BTreeMap;

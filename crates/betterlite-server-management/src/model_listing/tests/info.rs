@@ -337,6 +337,7 @@ fn fallback_settings() -> Settings {
         context_window_fallbacks: window,
         content_policy_fallbacks: Vec::new(),
         max_fallbacks: 1,
+        expose_router_debug_in_errors: false,
     }
 }
 

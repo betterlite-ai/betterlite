@@ -1,0 +1,13 @@
+id: B10634
+milestone: M2 routing
+title: The gateway keeps one live strategy registration from the loaded config, and its adaptive routers give their snapshots
+status: todo
+depends_on: [B400, B8350, B327, B8631, B8352]
+file: tasks/B10634-live-strategy-registration.yaml
+covers: []
+parent: null
+split_from: B8676
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

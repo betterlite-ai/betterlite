@@ -1,55 +1,17 @@
 use std::future::{Future, ready};
 use std::sync::Arc;
 
-use betterlite_models::resolution::ResolutionError;
-use betterlite_openai::chat::deployment::DeploymentError;
-use betterlite_openai::stream::SseError;
-use betterlite_redact::error::RedactionError;
-use betterlite_sdk::call_wrapper::error::CallError;
 use futures_util::Stream;
-use rand::rngs::SysError;
-use thiserror::Error;
 
+use crate::app::inference::completion_target::{Client, CompletionError, SetupError};
 use crate::routes::chat::streaming::ChatCalls;
-use crate::server::error::ChatCallsError;
 use crate::usage_ai_chat::model::{ModelReply, ModelRequest, UsageChatModel};
 
-use super::client::Client;
 use super::{stream, wire};
 
 #[derive(Clone)]
 pub(super) struct SdkUsageChatModel {
     pub(super) client: Result<Arc<Client>, Arc<SetupError>>,
-}
-
-#[derive(Debug, Error)]
-pub(super) enum SetupError {
-    #[error("provider initialization failed")]
-    Transport(#[from] Box<ChatCallsError>),
-    #[error("could not initialize the random source")]
-    Random(#[from] SysError),
-    #[error("could not initialize redaction")]
-    Redaction(#[from] RedactionError),
-}
-
-#[derive(Debug, Error)]
-pub(super) enum CompletionError {
-    #[error("the usage chat client is unavailable")]
-    Setup(#[from] Arc<SetupError>),
-    #[error("could not initialize redaction")]
-    Redaction(#[from] RedactionError),
-    #[error("the requested model could not be resolved")]
-    Resolve(#[from] ResolutionError),
-    #[error("the provider could not be configured")]
-    Deployment(#[from] DeploymentError),
-    #[error("the SDK completion failed")]
-    Call(#[from] Box<CallError>),
-    #[error("invalid usage chat completion data")]
-    Json(#[from] serde_json::Error),
-    #[error("invalid provider stream")]
-    Event(#[from] SseError),
-    #[error("the model returned an unexpected completion")]
-    Unexpected,
 }
 
 impl UsageChatModel for SdkUsageChatModel {

@@ -47,7 +47,7 @@ description: >-
   (it refuses a routing_strategy other than simple-shuffle until B10431 deletes reject_other_strategies) is Build.
   io_token_limits::Runtime::new over the user's Config (routing/io_token_limits.rs) gives local stores and no shared
   store, since step 3 refuses every Redis key, and the cooldown service B10403 adds to it is in memory; never call its
-  `start`, so no background task outlives the request. B8630's router_completion and B8631's router_calls, as B9946
+  `start`, so no background task outlives the request. B10548's router_completion and B8631's router_calls, as B9946
   leaves them, read state.shared.router, the loaded config, the routing Runtime and B9946's ChatCalls from
   ServerState; split each at that seam into one function that takes the four, called by B9946's slot for the proxy
   router and by build for the user router, so nothing is copied and every stateful service the assembly builds from
@@ -173,7 +173,7 @@ pitfalls:
   - "B9946's ChatTarget looks a request's model_info.id up in its ChatCalls' deployments first; give the user router's target the ChatCalls built from the user's Config, or a crafted id calls a config.yaml deployment with the proxy's key."
   - "Keep the user router out of B9946's slot and ServerState; the slot must still hand every proxy route the one shared RouterCalls."
   - "ConfigLoader::load runs on its own thread with a 64 MiB stack; call it once per build, not once per key."
-  - "The RouterGeneric executor list grows as B7430, B6460, B8636 and B10196 land; build it in the split function so the user router always gets the same list as the proxy's."
+  - "The RouterGeneric executor list grows as B7430, B6460, B8636, B10196 and B10602 (adecisions and asystemone) land; build it in the split function so the user router always gets the same list as the proxy's."
 review_level: security
 budget:
   max_changed_lines: 1500

@@ -1,0 +1,48 @@
+name: ollama-generate
+config: |
+  general_settings: {master_key: sk-test, background_health_checks: false, disable_budget_reservation: true}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: arithmetic
+      litellm_params: {model: ollama/llama3.1, api_base: "{{upstream}}", api_key: ollama-generate-key}
+      model_info: {id: native-generate}
+env: {DISABLE_AIOHTTP_TRANSPORT: "True"}
+request:
+  method: POST
+  path: /openai/deployments/arithmetic/chat/completions
+  headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: generate-thinking}
+  body:
+    messages: [{role: user, content: Add 1 + 1}]
+    max_tokens: 7
+    reasoning_effort: high
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      model: llama3.1
+      thinking: &thinking Add the two numbers.
+      response: &answer Two
+      done: true
+      done_reason: stop
+      prompt_eval_count: 12
+      eval_count: 4
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization, content-type]
+  expected_difference:
+    - pointer: /choices/0/message/reasoning_content
+      reference: *thinking
+      rust: *thinking
+      why: A successful answer must retain the separate generate reasoning.
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/ollama/completion/transformation.py#L348
+    - pointer: /choices/0/message/content
+      reference: *answer
+      rust: *answer
+      why: The generated answer stays separate from the reasoning text.
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/ollama/completion/transformation.py#L346-L348
+  ignore:
+    - {pointer: /id, why: Each proxy generates its own completion ID.}
+    - {pointer: /created, why: Each proxy timestamps its reply.}
+    - {pointer: /choices/0/provider_specific_fields, why: "betterlite always writes the empty map its shared choice type carries, and the Ollama transform never sets one."}
+    - {pointer: /choices/0/message/provider_specific_fields, why: "betterlite always writes the refusal holder its shared message type carries, and the Ollama transform never sets one."}

@@ -1,7 +1,9 @@
-use super::provider_exchange;
+use super::{MOCK_KEY, master_view, provider_exchange};
 use crate::api::responses_routes::{continuation::Continuation, provider::Provider};
+use crate::auth_context::testing::caller_through_key_stage;
+use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
 use crate::routes::chat::streaming::ChatCalls;
-use crate::routes::{router, tests::state_for};
+use crate::routes::tests::{router, state_for};
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -77,7 +79,7 @@ async fn bridge_shares_the_tool_calls_cache() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert!(state.shared.tool_calls.get("call_1").is_some());
+    assert!(master_view(&state).get("call_1").is_some());
     upstream.finish().unwrap();
 }
 
@@ -155,7 +157,7 @@ async fn mock_fields_follow_configuration(#[case] allowed: bool, #[case] status:
     let response = app
         .oneshot(
             Request::post("/v1/responses")
-                .header("authorization", "Bearer sk-test-master")
+                .extension(caller_through_key_stage(MOCK_KEY))
                 .header("content-type", "application/json")
                 .body(Body::from(
                     r#"{"model":"gpt-4o","input":"hello","mock_response":"mocked","mock_delay":0}"#,
@@ -227,6 +229,11 @@ fn continuation_for(address: SocketAddr) -> Continuation {
         "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{address}/v1', api_key: sk-provider}}\n"
     )).unwrap();
     let server = state_for(&config);
+    let tool_calls = caller_tool_calls(
+        &server.shared.tool_calls,
+        server.config.general_settings.master_key.is_some(),
+        None,
+    );
     let deployment = server.executor.deployments.first().unwrap().clone();
     let chat = ChatCalls::new(&server.config, Arc::clone(&server.executor), &server)
         .map(Arc::new)
@@ -236,6 +243,8 @@ fn continuation_for(address: SocketAddr) -> Continuation {
             server,
             deployment,
             chat,
+            tool_calls,
+            bridged: Arc::default(),
         },
         call_id: String::from("recursive-a"),
     }

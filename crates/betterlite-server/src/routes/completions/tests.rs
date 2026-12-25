@@ -28,13 +28,14 @@ use super::bridge::{ChatChunks, ChunkUsage};
 use super::routes;
 use crate::route_read_through::ModelReadThrough;
 use crate::routes::completions::streaming::pump::FrameSource as _;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
 
 mod anthropic;
+mod call_hooks;
 mod hosted;
 mod regional;
 mod self_hosted;

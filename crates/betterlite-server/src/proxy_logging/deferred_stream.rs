@@ -1,6 +1,6 @@
 pub mod arming;
 pub mod guardrail_run;
-mod tests;
+pub(crate) mod tests;
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -107,6 +107,15 @@ pub fn has_post_call_guardrails(
     })
 }
 
+// _has_post_call_guardrails over litellm.callbacks; without installed stream parts no callback has a base to answer it
+pub async fn post_call_guardrails_active(logging: &ProxyLogging) -> bool {
+    let Some(parts) = stream_parts(logging) else {
+        return false;
+    };
+    let listed = callbacks::callbacks(logging).await;
+    has_post_call_guardrails(&listed, parts.pipelines.hooks.bases.as_ref())
+}
+
 // dispatch_success_handlers(response, cache_hit, start_time=None, end_time=None, prefer_async_handlers=True)
 fn logged_success(
     success: &Arc<dyn DeferredSuccess>,
@@ -134,6 +143,8 @@ pub struct RequestParking {
     pub state: Arc<Mutex<LoggingState>>,
     pub parked_job: Mutex<Option<StreamLoggingJob>>,
     pub costs: Arc<dyn ResponseCostService>,
+    // the request data the stream guardrails write into; the armed closure reads it when it fires
+    pub request_data: SharedRequestData,
     // LiteLLM's create_task: the fired work runs on the server's tracker, so shutdown drains it
     pub tasks: TaskTracker,
 }

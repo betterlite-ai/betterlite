@@ -13,9 +13,9 @@ use tokio_util::task::TaskTracker;
 
 use self::world::RequestWorld;
 use crate::auth::auth_identity::AuthContext;
+use crate::error_body::unauthenticated;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::state::ServerState;
-use crate::tracing_routes::router::unauthenticated;
 
 mod effects;
 mod health;
@@ -59,11 +59,12 @@ async fn model_info(
         query: &query,
     };
     let request_world = RequestWorld {
+        router: world.routers.get(),
         world: Arc::clone(&world),
         tasks,
         agents: agent_sources.map(|Extension(rows)| rows),
     };
-    let rows = world.rows();
+    let rows = request_world.rows();
     match list(rows, &request, &request_world, world.overlay.as_ref()).await {
         Ok(body) => (StatusCode::OK, Json(body)).into_response(),
         Err(error) => error.into_response(),

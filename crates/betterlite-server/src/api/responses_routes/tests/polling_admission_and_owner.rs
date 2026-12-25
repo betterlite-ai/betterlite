@@ -1,16 +1,19 @@
 use super::RESPONSE;
 use crate::api::responses_routes::handler::create;
+use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::auth::auth_key_lookup::tests::caller_through_key_stage;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput};
+use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
+use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::routes::tests::state_for;
+use crate::state::ServerState;
 use async_trait::async_trait;
 use axum::routing::post;
 use axum::{
     Extension, Router,
     body::{Body, to_bytes},
-    http::Request,
+    http::{HeaderValue, Request},
 };
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
@@ -70,7 +73,7 @@ impl PollingCache for Cache {
 // A worker that never yields starves a runtime it shares with the test, so the run gets its own.
 #[test]
 fn queued_owner_ttl_and_detached_provider() {
-    let (app, upstream, cache, tasks) = polling_fixture();
+    let (app, upstream, cache, tasks, _server) = polling_fixture();
     let (request, fingerprint) = owner_request();
     let (sender, receiver) = mpsc::sync_channel(1);
     let _runner = thread::Builder::new()
@@ -102,6 +105,41 @@ fn queued_owner_ttl_and_detached_provider() {
     };
     assert_eq!(fields.get("stream"), Some(&Json::Bool(true)));
     assert!(!fields.contains_key("background"));
+}
+
+// The worker runs the same handler and stream as a foreground create, so its terminal event logs on the request's state.
+#[test]
+fn responses_success_log_background_create_logs_once_when_its_stream_completes() {
+    let (app, upstream, _cache, tasks, server) = polling_fixture();
+    let seen = Arc::new(SeenSuccesses::default());
+    let (mut request, _fingerprint) = owner_request();
+    request.headers_mut().insert(
+        "x-litellm-call-id",
+        HeaderValue::from_static("call-background"),
+    );
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let _runner = thread::Builder::new()
+        .name("polling-log".to_owned())
+        .spawn(move || {
+            let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(async move {
+                // the wiring's first read starts the logging worker, which needs this runtime running
+                record_successes(&server, &seen);
+                let response = app.oneshot(request).await.unwrap();
+                assert_eq!(response.status().as_u16(), 200);
+                tasks.close();
+                timeout(Duration::from_secs(5), tasks.wait()).await.unwrap();
+                drain_tasks(&server).await;
+                sender.send(seen.logged()).unwrap();
+            });
+        })
+        .unwrap();
+    let logged = receiver
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the background worker never logged");
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert_eq!(logged[0].call_id, "call-background");
+    upstream.finish().unwrap();
 }
 
 struct RejectAdmission;
@@ -312,7 +350,7 @@ async fn detached_inbound_never_observes_client_disconnect() {
     assert!(Disconnected.receive().now_or_never().is_none());
 }
 
-fn polling_fixture() -> (Router, Serving, Arc<Cache>, TaskTracker) {
+fn polling_fixture() -> (Router, Serving, Arc<Cache>, TaskTracker, Arc<ServerState>) {
     let stream = format!(
         "data: {{\"type\":\"response.completed\",\"response\":{RESPONSE}}}\n\ndata: [DONE]\n\n"
     );
@@ -333,12 +371,12 @@ fn polling_fixture() -> (Router, Serving, Arc<Cache>, TaskTracker) {
     });
     let tasks = TaskTracker::new();
     let mut services = super::blocked_create_body_and_stream::services(&config);
-    services.server = state;
+    services.server = Arc::clone(&state);
     let app = Router::new()
         .route("/v1/responses", post(create))
         .with_state(Arc::new(services))
         .layer(Extension(tasks.clone()));
-    (app, upstream, cache, tasks)
+    (app, upstream, cache, tasks, state)
 }
 
 fn owner_request() -> (Request<Body>, String) {

@@ -18,6 +18,7 @@ use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_logging::registry::error::RegistryError;
 use betterlite_logging::worker::Admission;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::{DateTime, FixedOffset, TimeDelta};
 use indexmap::IndexMap;
@@ -133,6 +134,7 @@ pub(crate) fn chat_stream(body: Json, converted_from_mock: bool) -> CallOutcome 
         model_response: body,
         json_mode: false,
         converted_from_mock,
+        additional_headers: IndexMap::new(),
     })
 }
 
@@ -659,9 +661,12 @@ impl MaxTokensModifier for FakeTokens {
     }
 }
 
+// each update's call type, whether hidden params were handed, and the answer handed beside them
+type MetadataRecord = (String, bool, Option<Json>);
+
 #[derive(Default)]
 pub(crate) struct RecordingMetadata {
-    updates: Mutex<Vec<(Option<String>, RequestMap)>>,
+    updates: Mutex<Vec<MetadataRecord>>,
 }
 
 impl RecordingMetadata {
@@ -671,14 +676,26 @@ impl RecordingMetadata {
             .expect("the metadata lock is free")
             .len()
     }
-}
 
-impl ResponseMetadataUpdater for RecordingMetadata {
-    fn update(&self, _logging: &LoggingHandle, update: MetadataUpdate<'_>) {
+    pub(crate) fn updates(&self) -> Vec<MetadataRecord> {
         self.updates
             .lock()
             .expect("the metadata lock is free")
-            .push((update.model.map(str::to_owned), update.request.clone()));
+            .clone()
+    }
+}
+
+#[async_trait]
+impl ResponseMetadataUpdater for RecordingMetadata {
+    async fn update(&self, hidden: Option<&mut JsonObject>, update: MetadataUpdate<'_>) {
+        let handed = hidden.is_some();
+        if let Some(params) = hidden {
+            params.insert(String::from("stamped"), Json::Bool(true));
+        }
+        self.updates
+            .lock()
+            .expect("the metadata lock is free")
+            .push((update.call_type.to_owned(), handed, update.answer.cloned()));
     }
 }
 

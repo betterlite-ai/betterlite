@@ -2,7 +2,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_core::agents::{AgentKillSwitchConfig, AgentKillSwitchResult};
-use serde::Serialize;
+use betterlite_error::envelope::DetailBody;
 
 use super::AgentAdminState;
 use super::caller::AdminCaller;
@@ -14,12 +14,6 @@ use betterlite_server_base::audit_events::identity::CallerIdentity;
 use betterlite_server_management::kill_switch_management::audit::{
     KillSwitchAuditContext, build_kill_switch_audit_log,
 };
-
-// FastAPI renders HTTPException(detail=result.model_dump()) as {"detail": ...}, so the 502 carries the same result under detail
-#[derive(Serialize)]
-struct FailureBody {
-    detail: AgentKillSwitchResult,
-}
 
 // what the lookup found: no such agent answers 404, no switch answers 400, and a switch fires under the resolved id
 enum Resolution {
@@ -61,7 +55,7 @@ pub(super) async fn trigger(
     if result.succeeded() {
         return Json(result).into_response();
     }
-    let body = FailureBody { detail: result };
+    let body = DetailBody { detail: result };
     (StatusCode::BAD_GATEWAY, Json(body)).into_response()
 }
 

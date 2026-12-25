@@ -10,19 +10,26 @@ pub mod telemetry;
 pub mod tenant_destinations;
 pub mod third_party_legacy;
 
-use std::future::{Ready, ready};
 use std::sync::Arc;
 
 use axum::Router;
 
+use crate::proxy_logging::hooks_service::install_hooks;
 use crate::proxy_logging::startup::init_callbacks;
 use crate::server::ServerError;
 use crate::state::ServerState;
+use crate::tracing_routes::TraceRoutesState;
+use crate::tracing_routes::access::SystemClock;
+use crate::tracing_routes::router::router as trace_router;
 
-#[cfg_attr(test, mutants::skip)]
-pub fn mount(router: Router, _state: &Arc<ServerState>) -> Router {
-    // the area owner adds its keyed routes
-    router.merge(Router::new())
+pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
+    // the routes only read the receiver Shared holds and never start or close it
+    let traces = trace_router(TraceRoutesState {
+        receiver: state.shared.trace_receiver.clone(),
+        master_key: state.config.general_settings.master_key.clone(),
+        clock: Arc::new(SystemClock),
+    });
+    router.merge(traces)
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -31,15 +38,14 @@ pub fn mount_public(router: Router, _state: &Arc<ServerState>) -> Router {
     router.merge(Router::new())
 }
 
-// install awaits nothing and an async fn without an await fails clippy::unused_async, so start returns a ready future
-pub fn start(state: &Arc<ServerState>) -> Ready<Result<(), ServerError>> {
+pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
     // this module has an alerting of its own, so the server's alerting is named from the crate root
-    let started = super::super::alerting::bindings::install(state)
-        .map_err(ServerError::from)
-        // init_callbacks must find the alert loggers installed, so it runs after the bindings
-        .and_then(|()| {
-            let configured = hooks::configured(state)?;
-            init_callbacks(&state.shared.proxy_logging, configured).map_err(ServerError::from)
-        });
-    ready(started)
+    super::super::alerting::bindings::install(state)?;
+    // init_callbacks must find the alert loggers installed, so it runs after the bindings
+    let configured = hooks::configured(&state.config, &mut |name, args| {
+        hooks::hook_for(name, args, state)
+    })?;
+    init_callbacks(&state.shared.proxy_logging, configured)?;
+    install_hooks(state).await?;
+    state.sdk_callbacks.install(&state.config, &state.shared)
 }

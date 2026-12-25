@@ -1,0 +1,11 @@
+# A generic client id with only its token endpoint set lists the other three required variables in the secret, authorization, userinfo order.
+name: sso-status-debug-generic-required-variable-order
+config: |
+  general_settings:
+    master_key: sk-b8771-status-generic
+env:
+  GENERIC_CLIENT_ID: oracle-generic-client
+  GENERIC_TOKEN_ENDPOINT: https://idp.example/token
+upstream: []
+request: {method: GET, path: /sso/readiness, headers: {authorization: Bearer sk-b8771-status-generic}, body: null}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

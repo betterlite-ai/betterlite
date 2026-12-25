@@ -141,6 +141,7 @@ dod:
     proof: [regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^api::rerank_routes::/) | test(/^app::inference::route_ports::/) | test(/^app::inference::search_routes::/) | test(/^app::inference::user_router::/) | test(/^search_tool_routing::/)'
   commands:
     - id: rerank-branch
       why: The rerank handler ignores user_config, keeps it in the args, or calls the proxy's router or the SDK.

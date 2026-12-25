@@ -2,7 +2,7 @@ id: B10485
 milestone: M8 platform
 title: The vector store file calls run on the router's call types, and the call steps follow route_request's two route-type lists
 status: todo
-depends_on: [B10199, B10196, B10418, B8354, B8631, B10434, B10435, B10467]
+depends_on: [B10199, B10196, B10418, B8354, B8631, B10434, B10435]
 file: tasks/B10485-vector-file-router-calls.yaml
 covers: []
 parent: null

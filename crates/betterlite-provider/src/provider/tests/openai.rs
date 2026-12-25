@@ -1,12 +1,19 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Duration;
 
-use betterlite_http::proxy::UpstreamResponse;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::types::ProxyTrust;
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::embedding::{EmbeddingInput, EmbeddingRequest};
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use http::HeaderMap;
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -14,6 +21,7 @@ use secrecy::SecretString;
 use tokio::runtime::Builder as RuntimeBuilder;
 use url::Url;
 
+use crate::hosted_platform_dispatch::gateway::HostedPlatform;
 use crate::openai_dispatch::OpenAi;
 use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
@@ -21,7 +29,11 @@ use crate::operation::{
 };
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
-use crate::provider::Adapter as _;
+use crate::provider::{Adapter as _, Provider};
+use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
+use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
+
+const STREAM_GIVEN: &str = r#"{"model":"g","messages":[],"stream":true}"#;
 
 fn deployment() -> Deployment {
     Deployment {
@@ -45,6 +57,30 @@ fn deployment() -> Deployment {
     }
 }
 
+fn experimental_deployment() -> Deployment {
+    let proxy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("a policy");
+    let client = ProxiedClient::outbound(&Arc::new(proxy)).expect("a client");
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("model_list: []\n")
+    .expect("a config");
+    let mut runtime = RegionalRuntime::new(
+        &config,
+        &client,
+        Arc::new(ModelCatalog::default()),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
+    )
+    .expect("runtime");
+    runtime.hosted.experimental_handler = true;
+    let mut entry = deployment();
+    entry.regional = Some(Arc::new(runtime));
+    entry
+}
+
 fn catalog() -> CatalogCapabilities {
     CatalogCapabilities {
         chat_models: BTreeSet::new(),
@@ -60,7 +96,7 @@ fn header<'headers>(headers: &'headers HeaderMap, name: &str) -> Option<&'header
     headers.get(name)?.to_str().ok()
 }
 
-fn chat_prepared(given: &str, stream: bool) -> PreparedRequest {
+fn chat_prepared(entry: &Deployment, given: &str, stream: bool) -> PreparedRequest {
     let operation = if stream {
         OperationRequest::Stream(Box::new(ChatOperation {
             model: String::from("up"),
@@ -75,12 +111,19 @@ fn chat_prepared(given: &str, stream: bool) -> PreparedRequest {
         }))
     };
     OpenAi
-        .prepare(&operation, &deployment(), &catalog())
+        .prepare(&operation, entry, &catalog())
         .expect("prepared")
 }
 
+fn prepared_body(prepared: &PreparedRequest) -> JsonValue {
+    let (PreparedRequest::Chat(sent) | PreparedRequest::Stream(sent)) = prepared else {
+        panic!("a chat request prepares the chat request");
+    };
+    serde_json::from_slice(&sent.http.body).expect("body")
+}
+
 fn assert_body(given: &str, expected: &str) {
-    let prepared = chat_prepared(given, false);
+    let prepared = chat_prepared(&deployment(), given, false);
     let PreparedRequest::Chat(chat) = &prepared else {
         panic!("a buffered chat prepares the chat request");
     };
@@ -94,7 +137,7 @@ fn plain_chat() {
         r#"{"model":"g","messages":[{"role":"user","content":"hi"}]}"#,
         r#"{"model":"up","messages":[{"role":"user","content":"hi"}]}"#,
     );
-    let prepared = chat_prepared(r#"{"model":"g","messages":[]}"#, false);
+    let prepared = chat_prepared(&deployment(), r#"{"model":"g","messages":[]}"#, false);
     let PreparedRequest::Chat(chat) = &prepared else {
         panic!("a buffered chat prepares the chat request");
     };
@@ -139,6 +182,7 @@ fn control_not_forwarded() {
 
 fn stream_request() {
     let prepared = chat_prepared(
+        &deployment(),
         r#"{"model":"g","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
         true,
     );
@@ -147,14 +191,102 @@ fn stream_request() {
     };
     let body: JsonValue = serde_json::from_slice(&stream.http.body).expect("body");
     let wanted: JsonValue = serde_json::from_str(
-        r#"{"model":"up","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#,
+        r#"{"model":"up","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
     )
     .expect("expected");
     assert_eq!(body, wanted);
     assert_eq!(
         header(&stream.http.headers, "accept"),
-        Some("text/event-stream")
+        Some("application/json")
     );
+}
+
+fn openai_backed(mut entry: Deployment) -> Deployment {
+    entry.api_base = String::from("https://api.openai.com/v1");
+    entry.endpoint = Url::parse("https://api.openai.com/v1/chat/completions").expect("url");
+    entry
+}
+
+fn stream_options_follow_the_base() {
+    let openai = openai_backed(deployment());
+    let experimental = openai_backed(experimental_deployment());
+    let wanted =
+        |expected: &str| -> JsonValue { serde_json::from_str(expected).expect("expected") };
+    assert_eq!(
+        prepared_body(&chat_prepared(&openai, STREAM_GIVEN, true)),
+        wanted(
+            r#"{"model":"up","messages":[],"stream":true,"stream_options":{"include_usage":true}}"#
+        )
+    );
+    assert_eq!(
+        prepared_body(&chat_prepared(
+            &openai,
+            r#"{"model":"g","messages":[],"stream":true,"stream_options":{"include_usage":false}}"#,
+            true,
+        )),
+        wanted(
+            r#"{"model":"up","messages":[],"stream":true,"stream_options":{"include_usage":false}}"#
+        )
+    );
+    assert_eq!(
+        prepared_body(&chat_prepared(
+            &openai,
+            r#"{"model":"g","messages":[]}"#,
+            false,
+        )),
+        wanted(r#"{"model":"up","messages":[]}"#)
+    );
+    assert_eq!(
+        prepared_body(&chat_prepared(&experimental, STREAM_GIVEN, true)),
+        wanted(r#"{"model":"up","messages":[],"stream":true}"#)
+    );
+}
+
+fn experimental_buffered_chat_sends_the_stream_flag() {
+    let body = prepared_body(&chat_prepared(
+        &experimental_deployment(),
+        r#"{"model":"g","messages":[{"role":"user","content":"hi"}]}"#,
+        false,
+    ));
+    let wanted: JsonValue = serde_json::from_str(
+        r#"{"model":"up","messages":[{"role":"user","content":"hi"}],"stream":false}"#,
+    )
+    .expect("expected");
+    assert_eq!(body, wanted);
+}
+
+fn experimental_text_bridge_chat_omits_the_stream_flag() {
+    let body = prepared_body(&chat_prepared(
+        &experimental_deployment(),
+        r#"{"model":"g","messages":[{"role":"user","content":"hi"}],"text_completion_stream_absent":true}"#,
+        false,
+    ));
+    let JsonValue::Object(object) = body else {
+        panic!("the body is a json object");
+    };
+    assert!(!object.contains_key("stream"));
+    assert!(!object.contains_key(TEXT_COMPLETION_STREAM_ABSENT));
+    assert_eq!(
+        object.get("model"),
+        Some(&JsonValue::Text(String::from("up")))
+    );
+}
+
+fn experimental_hosted_chat_has_no_accept() {
+    let mut entry = experimental_deployment();
+    entry.model = String::from("sonar");
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        model: String::from("sonar"),
+        request: parse(r#"{"model":"sonar","messages":[]}"#),
+        control: ControlOptions::default(),
+    }));
+    let prepared = Provider::HostedPlatform(HostedPlatform::Perplexity)
+        .prepare(&operation, &entry, &catalog())
+        .expect("prepared hosted chat");
+    let PreparedRequest::HostedPlatform(hosted) = prepared else {
+        panic!("a hosted chat prepares the hosted request");
+    };
+    assert!(hosted.chat.http.headers.get("accept").is_none());
 }
 
 fn embedding_request() {
@@ -196,7 +328,7 @@ fn answer(status: u16, body: &str) -> Upstream {
 }
 
 fn decode_chat() {
-    let prepared = chat_prepared(r#"{"model":"g","messages":[]}"#, false);
+    let prepared = chat_prepared(&deployment(), r#"{"model":"g","messages":[]}"#, false);
     let decoded = OpenAi
         .decode(
             &prepared,
@@ -214,7 +346,7 @@ fn decode_chat() {
 }
 
 fn decode_error() {
-    let prepared = chat_prepared(r#"{"model":"g","messages":[]}"#, false);
+    let prepared = chat_prepared(&deployment(), r#"{"model":"g","messages":[]}"#, false);
     let refused = match OpenAi.decode(&prepared, answer(429, r#"{"error":{"message":"slow"}}"#)) {
         Ok(_answer) => panic!("an error status is a provider error"),
         Err(error) => error,
@@ -229,7 +361,7 @@ fn decode_error() {
 fn the_debug_text_hides_the_key() {
     let shown = format!(
         "{:?}",
-        chat_prepared(r#"{"model":"g","messages":[]}"#, false)
+        chat_prepared(&deployment(), r#"{"model":"g","messages":[]}"#, false)
     );
     assert!(!shown.contains("configured-key"));
     assert!(shown.contains("Sensitive"));
@@ -244,12 +376,14 @@ fn parallel_prepares_do_not_share_state() {
         tokio::join!(
             async {
                 chat_prepared(
+                    &deployment(),
                     r#"{"model":"client-a","messages":[{"role":"user","content":"a"}]}"#,
                     false,
                 )
             },
             async {
                 chat_prepared(
+                    &deployment(),
                     r#"{"model":"client-b","messages":[{"role":"user","content":"b"}]}"#,
                     false,
                 )
@@ -273,6 +407,10 @@ fn parallel_prepares_do_not_share_state() {
 #[case::forwarded_params(forwarded_params)]
 #[case::control_not_forwarded(control_not_forwarded)]
 #[case::stream_request(stream_request)]
+#[case::stream_options_follow_the_base(stream_options_follow_the_base)]
+#[case::experimental_stream_flag(experimental_buffered_chat_sends_the_stream_flag)]
+#[case::experimental_text_bridge(experimental_text_bridge_chat_omits_the_stream_flag)]
+#[case::experimental_hosted_accept(experimental_hosted_chat_has_no_accept)]
 #[case::embedding_request(embedding_request)]
 #[case::decode_chat(decode_chat)]
 #[case::decode_error(decode_error)]

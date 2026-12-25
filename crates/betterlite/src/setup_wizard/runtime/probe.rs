@@ -20,7 +20,7 @@ use betterlite_openai::chat::{
 };
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
-use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
+use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, beta_config};
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_sdk::completion_call::bridge_facts::ModelBridgeFacts;
@@ -108,7 +108,13 @@ fn calls(
     let client = ProxiedClient::outbound(&Arc::new(policy)).ok()?;
     let anthropic = if provider == ProviderId::Anthropic {
         Some(Arc::new(
-            AnthropicRuntime::new(config, &client, Arc::clone(catalog)).ok()?,
+            AnthropicRuntime::new(
+                config,
+                &client,
+                Arc::clone(catalog),
+                Arc::new(beta_config(config, &client)),
+            )
+            .ok()?,
         ))
     } else {
         None

@@ -4,24 +4,33 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::body::{Body, to_bytes};
+use axum::Router;
+use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_auth::agent_access::error::AgentAccessError;
 use betterlite_auth::agent_access_groups::access::AgentAccess;
 use betterlite_auth::agent_policy::AgentResponse as PolicyAgent;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_server_management::model_deprecation::types::ModelDeprecationResponse;
 use betterlite_server_mcp::agent_endpoints::agent_models::AgentModelRows;
 use betterlite_server_mcp::agent_endpoints::agent_reads::access::{
     AgentAccessPolicy, AgentRegistryAccess,
 };
+use rstest::rstest;
 use tower::ServiceExt as _;
 
 use super::routes;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
 
 const CONFIG: &str = "
@@ -32,13 +41,49 @@ model_list:
     litellm_params: {model: openai/gpt-4o-mini}
 ";
 
-fn state_of() -> Arc<ServerState> {
+const SECRET: &str = "sk-live-secret";
+
+// The config file loaded, with no router in the handle yet, as a proxy before its first install.
+fn loaded_state() -> Arc<ServerState> {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
     .load(CONFIG)
     .expect("config");
     state_for(&config)
+}
+
+// The routes build no router, so the config one goes in the handle the way startup installs it.
+fn state_of() -> Arc<ServerState> {
+    let state = loaded_state();
+    let installed = state
+        .shared
+        .router
+        .install_from_config(&state.config, false, RouterConstruction::default())
+        .expect("the config router builds");
+    assert!(installed);
+    state
+}
+
+// The router a database sync installs: the config deployments plus one stored row the config file lacks.
+fn stored_router(config: &Config) -> ProxyRouter {
+    let mut parts = RouterParts::from_config(config, false, RouterConstruction::default());
+    let mut params = JsonObject::new();
+    params.insert("model".to_owned(), Json::Text("openai/gpt-4o".to_owned()));
+    params.insert("api_key".to_owned(), Json::Text(SECRET.to_owned()));
+    let mut info = JsonObject::new();
+    info.insert("id".to_owned(), Json::Text("stored-id".to_owned()));
+    info.insert(
+        "deprecation_date".to_owned(),
+        Json::Text("2020-01-01".to_owned()),
+    );
+    parts.entries.push(ModelEntry {
+        model_name: "stored".to_owned(),
+        litellm_params: params,
+        model_info: info,
+        extra: JsonObject::new(),
+    });
+    ProxyRouter::build(parts).expect("the stored router builds")
 }
 
 struct FakeAccess {
@@ -120,12 +165,12 @@ fn names(body: &Json) -> Vec<String> {
     rows.iter().map(row_name).collect()
 }
 
-async fn call_with_agents(
-    state: &Arc<ServerState>,
+async fn send(
+    app: Router,
     caller: Option<&AuthContext>,
     uri: &str,
     agents: Option<AgentModelRows>,
-) -> (StatusCode, Json) {
+) -> (StatusCode, Bytes) {
     let mut request = Request::builder()
         .uri(uri)
         .body(Body::empty())
@@ -136,12 +181,37 @@ async fn call_with_agents(
     if let Some(sources) = agents {
         request.extensions_mut().insert(sources);
     }
-    let response = routes(state).oneshot(request).await.expect("response");
+    let response = app.oneshot(request).await.expect("response");
     let status = response.status();
     let bytes = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("body");
+    (status, bytes)
+}
+
+async fn call_with_agents(
+    state: &Arc<ServerState>,
+    caller: Option<&AuthContext>,
+    uri: &str,
+    agents: Option<AgentModelRows>,
+) -> (StatusCode, Json) {
+    let (status, bytes) = send(routes(state), caller, uri, agents).await;
     (status, serde_json::from_slice(&bytes).expect("json body"))
+}
+
+fn group_names(bytes: &Bytes) -> Vec<String> {
+    names(&serde_json::from_slice(bytes).expect("json body"))
+}
+
+fn stored_dates(bytes: &Bytes) -> Vec<String> {
+    let report: ModelDeprecationResponse =
+        serde_json::from_slice(bytes).expect("the deprecation body");
+    report
+        .deprecated
+        .iter()
+        .filter(|info| info.model_name == "stored")
+        .map(|info| info.deprecation_date.to_string())
+        .collect()
 }
 
 #[tokio::test]
@@ -175,4 +245,79 @@ async fn agent_rows_append_after_the_model_group_filter() {
     .await;
     assert_eq!(failed_status, StatusCode::OK);
     assert_eq!(names(&failed_body), vec!["first"]);
+}
+
+// A deployment only the installed router holds is listed and dated, as LiteLLM's llm_router after a database sync.
+#[tokio::test]
+async fn live_router_lists_and_dates_a_stored_deployment() {
+    let state = loaded_state();
+    assert!(state.shared.router.install(stored_router(&state.config)));
+    let master = master_caller();
+    let (status, groups) = send(routes(&state), Some(&master), "/model_group/info", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(group_names(&groups), vec!["first", "second", "stored"]);
+    let (dated_status, dated) =
+        send(routes(&state), Some(&master), "/model/deprecations", None).await;
+    assert_eq!(dated_status, StatusCode::OK);
+    assert_eq!(stored_dates(&dated), vec!["2020-01-01"]);
+}
+
+// LiteLLM answers {"data": []} before the agent rows when llm_router is None or lists no model, whatever the config file says.
+#[rstest]
+#[case::no_router(false)]
+#[case::router_without_deployments(true)]
+#[tokio::test]
+async fn live_router_absent_or_empty_answers_no_groups(#[case] install_empty: bool) {
+    let state = loaded_state();
+    if install_empty {
+        let parts = RouterParts::from_config(&empty_config(), false, RouterConstruction::default());
+        let empty = ProxyRouter::build(parts).expect("the empty router builds");
+        assert!(state.shared.router.install(empty));
+    }
+    let (status, body) = call_with_agents(
+        &state,
+        Some(&master_caller()),
+        "/model_group/info",
+        Some(agent_sources(false)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(names(&body), Vec::<String>::new());
+}
+
+// The routes read the handle per request, so a router installed after they were built answers the next call.
+#[tokio::test]
+async fn live_router_installed_after_mount_answers_the_next_request() {
+    let state = loaded_state();
+    let app = routes(&state);
+    let master = master_caller();
+    let (_, groups_before) = send(app.clone(), Some(&master), "/model_group/info", None).await;
+    let (_, dated_before) = send(app.clone(), Some(&master), "/model/deprecations", None).await;
+    assert_eq!(group_names(&groups_before), Vec::<String>::new());
+    assert_eq!(stored_dates(&dated_before), Vec::<String>::new());
+    assert!(state.shared.router.install(stored_router(&state.config)));
+    let (_, groups_after) = send(app.clone(), Some(&master), "/model_group/info", None).await;
+    let (_, dated_after) = send(app, Some(&master), "/model/deprecations", None).await;
+    assert_eq!(
+        group_names(&groups_after),
+        vec!["first", "second", "stored"]
+    );
+    assert_eq!(stored_dates(&dated_after), vec!["2020-01-01"]);
+}
+
+// The live router keeps the resolved api_key the old copy stripped, and no group or deprecation field reads it.
+#[rstest]
+#[case::group_info("/model_group/info")]
+#[case::one_group("/model_group/info?model_group=stored")]
+#[case::deprecations("/model/deprecations")]
+#[case::v1_deprecations("/v1/model/deprecations")]
+#[tokio::test]
+async fn live_router_bodies_never_carry_the_api_key(#[case] uri: &str) {
+    let state = loaded_state();
+    assert!(state.shared.router.install(stored_router(&state.config)));
+    let (status, bytes) = send(routes(&state), Some(&master_caller()), uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let text = String::from_utf8(bytes.to_vec()).expect("a utf-8 body");
+    assert!(text.contains("stored"));
+    assert!(!text.contains(SECRET));
 }

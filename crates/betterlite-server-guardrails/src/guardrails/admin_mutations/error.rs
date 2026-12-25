@@ -1,8 +1,8 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_guardrails::guardrail_registry::error::RegistryError;
-use serde::Serialize;
 use thiserror::Error;
 
 use super::body::BodyError;
@@ -40,11 +40,6 @@ pub(super) enum MutationError {
     ReviewRows { source: ReviewRowsError },
     #[error("Guardrail with ID {guardrail_id} not found after the update")]
     MissingAfterUpdate { guardrail_id: String },
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
 }
 
 // LiteLLM's ValueError and TypeError from a guardrail constructor, and nothing else

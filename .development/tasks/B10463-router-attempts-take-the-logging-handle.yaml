@@ -24,6 +24,14 @@ description: >-
   state, and betterlite-python's router_call if B6022 or B8355 landed, which pass None.
 
 
+
+  The caller. Next to the handle, acompletion and completion take `caller: Option<&UserAPIKeyAuth>` (betterlite-auth
+  resolved_key::auth), the authenticated key the route resolved, and put it in every Selection they build (B8630's fifth
+  Selection field), so B8630's pre-call count reads the tool-call view of that caller through ToolCallViews (B10570
+  keeps each caller's tool calls apart). The batch helpers pass the caller they were given and the mirror passes the
+  same one; every caller on main passes None, as for the handle. Tests router_completion::tests::caller_: a caller
+  handed to acompletion reaches the Selection of the first attempt and of a fallback attempt.
+
   The environment step. B9946's ChatTarget writes each attempt's litellm_params into the handle's state the way
   function_setup does. Move the litellm_params builder of call_setup/function_setup/environment.rs (api_base, metadata
   and litellm_metadata, the stream options) into one pub function in that module, which apply_environment and the
@@ -80,6 +88,8 @@ references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/core_helpers.py#L453-L500
   why: process_response_headers, which fills _hidden_params additional_headers.
 dod:
+- text: RouterCompletion's acompletion and completion take the authenticated caller and put it in every attempt's Selection.
+  proof: [caller-tests]
 - text: >-
     RouterCompletion hands the request's logging handle to every attempt's target and metadata port, the batch
     helpers forward it and the mirror passes None.
@@ -96,6 +106,9 @@ checks:
   - id: handle-tests
     why: An attempt still calls its target or its metadata port without the request's logging handle, or the mirror keeps it.
     run: cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_completion::tests::logging_handle::/)'
+  - id: caller-tests
+    why: An attempt's selection loses the caller the route handed the router call.
+    run: cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_completion::tests::caller_/)'
   - id: dispatch-tests
     why: The chat dispatch still keys a router attempt by the model text and misses the gateway deployment.
     run: cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^completion_call::tests::dispatch_key::/)'

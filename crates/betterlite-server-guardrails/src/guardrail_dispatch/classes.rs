@@ -1,43 +1,42 @@
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::callback::LiveCallback;
+use super::decisions::DecisionsSlot;
 use super::live::LiveGuardrail;
-use super::ports::ClassPorts;
+use super::ports::{ClassPorts, CustomCodeHosts};
+use super::router_kinds::completion::CompletionSlot;
 use super::semantic::EmbedderSlot;
 use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSource};
 use crate::guardrails::pipeline_executor::hooks::{RegisteredEntry, RegisteredGuardrails};
 use betterlite_config::sections::guardrail_params::records::Guardrail;
 use betterlite_guardrails::guardrail_registry::callback::GuardrailCallback;
 use betterlite_guardrails::guardrail_registry::classes::{ClassBuildError, ClassBuilder};
-use betterlite_guardrails::guardrail_registry::integrations::PRESIDIO;
 use betterlite_guardrails::guardrail_registry::rows::GuardrailRows;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
-use betterlite_guardrails::hook_registry::wire::SEMANTIC_GUARD;
 use futures_util::future::BoxFuture;
-use tokio::runtime::{Handle, RuntimeFlavor};
-use tokio::task::block_in_place;
+use indexmap::IndexMap;
 
 type Group = Vec<Arc<LiveCallback>>;
 
 pub struct ClassStore {
     pub(super) ports: ClassPorts,
-    groups: Mutex<BTreeMap<String, Group>>,
+    // build order, which the logging pipeline lists without the registry handler's async lock
+    pub(super) groups: Mutex<IndexMap<String, Group>>,
 }
 
 impl ClassStore {
     #[must_use]
-    pub const fn new(ports: ClassPorts) -> Self {
+    pub fn new(ports: ClassPorts) -> Self {
         Self {
             ports,
-            groups: Mutex::new(BTreeMap::new()),
+            groups: Mutex::new(IndexMap::new()),
         }
     }
 
-    fn construct(&self, callbacks: &[GuardrailCallback]) -> Result<Group, ClassBuildError> {
+    async fn construct(&self, callbacks: &[GuardrailCallback]) -> Result<Group, ClassBuildError> {
         let mut group = Vec::with_capacity(callbacks.len());
         for callback in callbacks {
-            let live = LiveGuardrail::build(callback, &self.ports)?;
+            let live = LiveGuardrail::build(callback, &self.ports).await?;
             group.push(Arc::new(LiveCallback {
                 live: Arc::new(live),
                 base: Arc::new(callback.base.clone()),
@@ -52,32 +51,24 @@ impl ClassStore {
 }
 
 impl ClassBuilder for ClassStore {
-    fn build(
-        &self,
-        guardrail: &Guardrail,
-        callbacks: &[GuardrailCallback],
-    ) -> Result<(), ClassBuildError> {
-        let id = guardrail
-            .guardrail_id
-            .as_ref()
-            .ok_or(ClassBuildError::MissingId)?;
-        let provider = guardrail.litellm_params.guardrail.as_str();
-        let group = if matches!(provider, PRESIDIO | SEMANTIC_GUARD)
-            && Handle::try_current()
-                .is_ok_and(|handle| handle.runtime_flavor() == RuntimeFlavor::MultiThread)
-        {
-            // Tokio hands off the server worker before the synchronous registry transaction reads files.
-            let _tracked = self.ports.client.tracker.token();
-            block_in_place(|| self.construct(callbacks))?
-        } else {
-            self.construct(callbacks)?
-        };
-        // Publish the primary and every sibling together after the last constructor succeeds.
-        self.groups
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(id.clone(), group);
-        Ok(())
+    fn build<'build>(
+        &'build self,
+        guardrail: &'build Guardrail,
+        callbacks: &'build [GuardrailCallback],
+    ) -> BoxFuture<'build, Result<(), ClassBuildError>> {
+        Box::pin(async move {
+            let id = guardrail
+                .guardrail_id
+                .as_ref()
+                .ok_or(ClassBuildError::MissingId)?;
+            let group = self.construct(callbacks).await?;
+            // Publish the primary and every sibling together after the last constructor succeeds.
+            self.groups
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(id.clone(), group);
+            Ok(())
+        })
     }
 
     fn remove(&self, guardrail_id: &str) {
@@ -85,7 +76,7 @@ impl ClassBuilder for ClassStore {
             self.groups
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .remove(guardrail_id),
+                .shift_remove(guardrail_id),
         );
     }
 }
@@ -115,6 +106,24 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
     // ast-grep-ignore: no-one-line-functions - the task names GuardrailClasses::embedder so the lifespan can set the slot
     pub fn embedder(&self) -> &EmbedderSlot {
         &self.store.ports.embedder
+    }
+
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - the task names GuardrailClasses::completion so B8790's start can set the slot
+    pub fn completion(&self) -> &CompletionSlot {
+        &self.store.ports.completion
+    }
+
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - the task names GuardrailClasses::decisions so B10603's start can set the slot
+    pub fn decisions(&self) -> &DecisionsSlot {
+        &self.store.ports.decisions
+    }
+
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - the task names GuardrailClasses::custom_code so B8668 mounts the test route over the held guardrails' host
+    pub fn custom_code(&self) -> &CustomCodeHosts {
+        &self.store.ports.custom_code
     }
 
     #[must_use]
@@ -179,19 +188,9 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
         {
             return Vec::new();
         }
-        let mut primaries = Vec::new();
-        let mut siblings = Vec::new();
-        for id in handler.guardrail_ids() {
-            let Some((primary, others)) = groups.get(id).and_then(|group| group.split_first())
-            else {
-                continue;
-            };
-            primaries.push(Arc::clone(primary));
-            siblings.extend_from_slice(others);
-        }
+        let mut primaries = ordered(&groups, handler.guardrail_ids());
         drop(groups);
         drop(handler);
-        primaries.extend(siblings);
         if let Lookup::Name(name) = lookup {
             primaries
                 .retain(|callback| callback.base.settings.guardrail_name.as_deref() == Some(name));
@@ -208,6 +207,24 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
         }
         listed
     }
+}
+
+// every group's primary in the given order, then the siblings, the order LiteLLM's callback list holds them in
+pub(super) fn ordered<'id, I>(groups: &IndexMap<String, Group>, ids: I) -> Group
+where
+    I: IntoIterator<Item = &'id str>,
+{
+    let mut primaries = Vec::new();
+    let mut siblings = Vec::new();
+    for id in ids {
+        let Some((primary, others)) = groups.get(id).and_then(|group| group.split_first()) else {
+            continue;
+        };
+        primaries.push(Arc::clone(primary));
+        siblings.extend_from_slice(others);
+    }
+    primaries.extend(siblings);
+    primaries
 }
 
 async fn ready(callback: &LiveCallback) -> bool {

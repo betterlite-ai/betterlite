@@ -1,8 +1,11 @@
+pub mod active;
 pub mod catalog;
 pub mod error;
 pub mod identity;
+pub mod live;
 pub mod phases;
 pub mod sink;
+pub mod startup;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,6 +15,7 @@ use indexmap::IndexMap;
 
 use error::RegistryError;
 use identity::CallbackIdentity;
+use live::{LiveLoggers, registered_loggers};
 use phases::{CallbackList, CallbackPhase, CallbackSelection};
 use sink::{CallbackEvent, CallbackSink};
 
@@ -52,6 +56,7 @@ pub struct CallbackRegistry {
     lists: BTreeMap<CallbackList, Vec<CallbackIdentity>>,
     configured_vars: Vec<CallbackVars>,
     resolver: Option<Arc<dyn LoggerResolver>>,
+    live: Option<Arc<dyn LiveLoggers>>,
 }
 
 impl CallbackRegistry {
@@ -63,6 +68,7 @@ impl CallbackRegistry {
             lists: BTreeMap::new(),
             configured_vars: Vec::new(),
             resolver: None,
+            live: None,
         }
     }
 
@@ -202,24 +208,14 @@ impl CallbackRegistry {
                 (false, false) => {}
             }
         }
-        selection.success = selection
-            .success
-            .into_iter()
-            .collect::<BTreeSet<String>>()
-            .into_iter()
-            .collect();
-        selection.failure = selection
-            .failure
-            .into_iter()
-            .collect::<BTreeSet<String>>()
-            .into_iter()
-            .collect();
-        selection.success_and_failure = selection
-            .success_and_failure
-            .into_iter()
-            .collect::<BTreeSet<String>>()
-            .into_iter()
-            .collect();
+        for names in [
+            &mut selection.success,
+            &mut selection.failure,
+            &mut selection.success_and_failure,
+        ] {
+            names.sort();
+            names.dedup();
+        }
         selection
     }
 
@@ -265,14 +261,11 @@ impl CallbackRegistry {
 
     #[must_use]
     pub fn loggers(&self, phase: CallbackPhase) -> Vec<Arc<dyn CallbackLogger>> {
-        self.entries
-            .iter()
-            .filter(|entry| entry.phases.contains(&phase))
-            .filter_map(|entry| match &entry.sink {
-                CallbackSink::Logger(logger) => Some(Arc::clone(logger)),
-                CallbackSink::Tracing | CallbackSink::Channel(_) => None,
-            })
-            .collect()
+        let mut loggers = registered_loggers(self, phase);
+        if let Some(live) = &self.live {
+            loggers.extend(live.loggers());
+        }
+        loggers
     }
 
     #[must_use]

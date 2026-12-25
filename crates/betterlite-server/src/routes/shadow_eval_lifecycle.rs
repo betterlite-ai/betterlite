@@ -11,6 +11,7 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_config::loader::startup::process_environment;
+use betterlite_error::envelope::DetailBody;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::judge_primitives::provider_qualified::ProviderCache;
@@ -20,12 +21,12 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_secret_managers::secret_helpers::SecretManagerReadState;
 use betterlite_secret_managers::secret_types::SecretAccessMode;
 use chrono::Utc;
-use serde::Serialize;
 use uuid::Uuid;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::caller_identity::caller_identity;
 use crate::cost_estimate_route::deployments::DeploymentSet;
+use crate::error_body::unauthenticated;
 use crate::judge_targets::resolution::JudgeResolution;
 use crate::shadow_eval_lifecycle::access::require_writer;
 use crate::shadow_eval_lifecycle::body::decode_shadow_body;
@@ -38,7 +39,6 @@ use crate::shadow_eval_results::{START_PATH, STOP_PATH};
 use crate::shadow_eval_validation::request::StartShadowEvalRequest;
 use crate::shadow_eval_validation::router_view::{AnthropicCredentials, ShadowEvalRouter};
 use crate::state::ServerState;
-use crate::tracing_routes::router::unauthenticated;
 use betterlite_server_base::caller_identity::Identity;
 
 // the database and the configured-deployment view start-time validation reads, resolved once when the router is built
@@ -52,11 +52,6 @@ struct LifecycleState {
     store: Option<Arc<LifecycleDeps>>,
     globals: GlobalCredentials,
     anthropic: AnthropicSettings,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
 }
 
 #[cfg_attr(test, mutants::skip)]

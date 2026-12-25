@@ -162,6 +162,7 @@ dod:
     proof: [transcription-tests, audio-regression]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^watsonx_auth::/) | test(/^watsonx_chat::/) | test(/^watsonx_audio::/) | test(/^api::rerank_provider_plan::/) | test(/^api::rerank_call::/) | test(/^api::rerank_operations::/) | test(/^watsonx_rerank::/) | test(/^api::rerank_routes::/) | test(/^rerank::/) | test(/^api::audio_routes::/)'
   commands:
     - id: live-reads-tests
       why: a Watsonx chain reads past a set value or param, or in another order than LiteLLM's

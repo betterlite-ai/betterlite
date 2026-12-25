@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use betterlite_interactions::types::response::InteractionsStreamChunk;
 use betterlite_models::api_base_lookup::{
     ApiBaseContext, ApiBaseError, ApiBaseParams, get_api_base,
@@ -30,8 +32,8 @@ pub struct InteractionsSuccessCall {
 
 pub struct InteractionsStreamSetup<'setup, Config, Logging> {
     pub model: Option<&'setup str>,
-    pub config: &'setup Config,
-    pub logging: &'setup mut Logging,
+    pub config: Arc<Config>,
+    pub logging: Logging,
     pub litellm_metadata: Option<&'setup Params>,
     pub custom_llm_provider: Option<&'setup str>,
     pub api_base: &'setup dyn InteractionsApiBase,

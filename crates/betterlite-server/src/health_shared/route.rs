@@ -9,8 +9,8 @@ use axum::routing::get;
 use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
+use crate::error_body::unauthenticated;
 use crate::health_access_and_connections::connection_error::{Rejection, RejectionDetail};
-use crate::tracing_routes::router::unauthenticated;
 
 use super::status_view::{SharedHealthStatus, SharedHealthStatusError, SharedHealthStatusSource};
 

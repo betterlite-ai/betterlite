@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::genai_chat_input::TranslationContext;
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_core::schema::SchemaLimits;
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::decisions::Json;
@@ -19,6 +19,7 @@ use betterlite_rate_limit::token_estimation::services::{
     TranslatedChat,
 };
 
+use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
 use crate::proxy_router::handle::RouterHandle;
 
 pub(super) struct OwnedTranslation {
@@ -123,14 +124,16 @@ fn translate<'context>(
 }
 
 pub(super) struct OwnedResponsesInput {
-    pub(super) cache: Arc<DualLocalCache>,
+    pub(super) cache: Arc<ToolCallStore>,
+    pub(super) master_key: bool,
     pub(super) limits: ApiLimits,
 }
 
 impl ResponsesInput for OwnedResponsesInput {
     fn transform_responses_api_input(&self, request: &ResponsesInputRequest<'_>) -> Vec<Json> {
+        let tool_calls = caller_tool_calls(&self.cache, self.master_key, Some(request.auth));
         let cached = CachedResponsesInput {
-            cache: self.cache.as_ref(),
+            cache: tool_calls.as_ref(),
             limits: self.limits,
         };
         cached.transform_responses_api_input(request)

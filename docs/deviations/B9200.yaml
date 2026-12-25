@@ -1,0 +1,55 @@
+task: B9200
+deviations:
+  - what: >-
+      On streamed POST requests to /api/chat and /api/generate, betterlite sends
+      Content-Type: application/json. With DISABLE_AIOHTTP_TRANSPORT=True, LiteLLM
+      sends the serialized JSON without a Content-Type header.
+    why: >-
+      B10234 keeps these requests on the shared streaming transport, which follows
+      redirects and labels JSON bodies. The raw POST path buffers the response
+      and disables redirects. Both Ollama stream cases compare only Authorization
+      upstream because the oracle requires matching header presence and value.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L461-L464
+  - what: >-
+      A buffered Ollama, Ollama chat, Triton or Petals chat answer writes provider_specific_fields as
+      an empty object on each choice, where LiteLLM leaves the key off a choice whose transform sets
+      no provider fields.
+    why: >-
+      betterlite's shared choice type always writes its provider_specific_fields map, while the
+      Ollama, Triton and Petals transforms never fill it. The ollama-chat, ollama-generate,
+      triton-generate and triton-infer oracle cases ignore that pointer, and the shared reply test
+      sends_the_mapped_body_and_answers_with_the_requested_model pins the empty holder. This follows
+      docs/deviations/B10233.yaml and docs/deviations/B10235.yaml.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L1700-L1702
+  - what: >-
+      A buffered Ollama, Ollama chat, Triton or Petals chat answer writes provider_specific_fields as
+      {"refusal": null} on each message, where LiteLLM leaves the key off a message whose transform
+      adds no provider-specific fields.
+    why: >-
+      betterlite's shared assistant message always writes its refusal holder, whose refusal field
+      serializes as null when the provider sent none. The same four oracle cases ignore that pointer,
+      and the shared reply test sends_the_mapped_body_and_answers_with_the_requested_model pins the
+      holder. This follows docs/deviations/B10233.yaml and docs/deviations/B10235.yaml.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L1384-L1387
+  - what: >-
+      A streamed reply counts its reasoning tokens with one bundled cl100k_base encode of the combined
+      reasoning_content. LiteLLM's count_reasoning_tokens calls token_counter(text=..., count_response_tokens=True),
+      which returns 0 when litellm_settings.disable_token_counter is true
+      (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/token_counter.py#L436-L437),
+      encodes the text in TIKTOKEN_ENCODE_CHUNK_SIZE_CHARS slices
+      (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/token_counter.py#L364-L371),
+      and extrapolates from 16 samples above TOKEN_COUNTER_MAX_EXACT_CHARS
+      (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/token_counter.py#L584-L595).
+      A deployment with disable_token_counter: true or TIKTOKEN_ENCODE_CHUNK_SIZE_CHARS or
+      TOKEN_COUNTER_MAX_EXACT_CHARS set, and any reasoning content longer than one 1024-character
+      slice or 4,000,000 characters, can therefore get a different reasoning_tokens or text_tokens
+      count.
+    why: >-
+      stream_frames::frames is the shared frame writer for the native, Anthropic, regional, subscription
+      and hosted provider streams and receives only chunks, provider, request and model. The configured
+      token counter lives on SelfHostedRuntime, and passing it into the frame writer changes callers
+      outside this task's scope. For default settings, reasoning content of at most 1024 characters counts
+      the same as LiteLLM, the oracle fixtures stream "Add", and
+      native_stream_reasoning_counts_multiple_tokens pins the combined-text count.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_chunk_builder_utils.py#L818-L832
+kept_bugs: []

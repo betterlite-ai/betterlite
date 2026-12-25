@@ -1,0 +1,16 @@
+name: guardrails-admin-reject-no-database
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: guardrails-admin-empty}
+upstream: []
+request:
+  method: POST
+  path: /guardrails/submissions/tools-1/reject
+  headers: {authorization: Bearer oracle-master}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}

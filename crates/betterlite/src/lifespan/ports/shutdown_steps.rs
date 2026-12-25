@@ -1,15 +1,22 @@
+use std::time::Duration;
+
 use betterlite_auth::jwt_claims::handler::JwtHandler;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_ops::database_startup::native::Running;
+use tokio::time::timeout;
 
 use super::{
     Db, Env, GatewayRef, Job, ProducerRef, RegistryRef, RuntimeRef, SchedRef, StepFuture, StepUnit,
     SyncRef,
 };
+use crate::db_config_overlay::environ::Workers;
+use crate::lifespan::error::StepError;
 use crate::startup_checks::database_steps::lifecycle::DatabaseLifecycle;
+
+const CONFIG_WORKER_JOIN_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub trait ShutdownSteps: Send + Sync {
     fn remove_info_job<'run>(&'run self, job: Job<'run>, sched: SchedRef<'run>) -> StepUnit<'run>;
@@ -36,6 +43,20 @@ pub trait ShutdownSteps: Send + Sync {
     fn drain_spend_logs<'run>(&'run self, runtime: RuntimeRef<'run>) -> StepUnit<'run>;
     fn stop_config_sync<'run>(&'run self, sync: SyncRef<'run>) -> StepUnit<'run>;
     fn stop_auth_invalidation<'run>(&'run self, sync: SyncRef<'run>) -> StepUnit<'run>;
+    fn join_config_workers<'run>(&'run self, workers: &'run Workers) -> StepUnit<'run> {
+        Box::pin(async move {
+            match timeout(CONFIG_WORKER_JOIN_TIMEOUT, workers.shutdown()).await {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(error)) => Err(StepError::new("join_config_workers", error)),
+                Err(_elapsed) => {
+                    tracing::warn!(
+                        "the config overlay worker threads did not finish joining within 300 seconds"
+                    );
+                    Ok(())
+                }
+            }
+        })
+    }
     fn deregister_heartbeat<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run>;
     fn flush_gateway_requests<'run>(
         &'run self,

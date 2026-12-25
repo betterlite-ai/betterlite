@@ -7,7 +7,7 @@ use std::sync::{Arc, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
 use axum::http::StatusCode;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::batch_enqueued_reserve::response::BatchResponseView;
 use betterlite_core::routes::CallType;
@@ -325,9 +325,11 @@ async fn limiter_fixture_falls_back_to_input_estimates() {
             .translate_generate_content(&generation)
             .is_none()
     );
+    let auth = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
     let response = ResponsesInputRequest {
         input: &text,
         instructions: None,
+        auth: &auth,
     };
     assert!(
         hook.responses

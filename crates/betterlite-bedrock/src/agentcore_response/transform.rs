@@ -77,6 +77,7 @@ where
             annotations: None,
             audio: None,
             refusal: None,
+            reasoning_content: None,
             provider_specific_fields: MessageProviderFields { refusal: None },
         },
         finish_reason: Some("stop".to_owned()),

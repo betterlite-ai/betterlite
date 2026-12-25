@@ -75,13 +75,9 @@ description: >-
   without OPENAI_API_KEY sends the environment value and the reader records no read; a row naming its api_key sends
   it and the reader records no read; changing the reader's answer between two calls changes the second call's
   header; a groq row reads GROQ_API_KEY from the reader; with OPENAI_ORGANIZATION in hosted_keys, a row naming its
-  key and base reads it from the reader on each of two calls and the upstream sees it as OpenAI-Organization. HTTP case
-  tools/oracle/cases/secret-managers/default-keys/vault-held-openai-key.yaml: model_list secret-model, model
-  openai/gpt-4o, api_base "{{upstream}}", no api_key; general_settings.key_management_system hashicorp_vault,
-  key_management_settings.hosted_keys [OPENAI_API_KEY]; env HCP_VAULT_ADDR "{{upstream}}" (case env gets the
-  same substitution, runner/native_feature_eligibility.rs child_environment) and a fixture HCP_VAULT_TOKEN, with no
-  OPENAI_API_KEY; upstream answers the KV v2 read with {"data": {"data": {"key": "vault-default-secret"}}} and then
-  the chat completion; POST /v1/chat/completions compares the upstream authorization header.
+  key and base reads it from the reader on each of two calls and the upstream sees it as OpenAI-Organization. The
+  booted-proxy case for a Vault-held chat key (vault-held-openai-key.yaml) runs in B10471: POST /v1/chat/completions
+  reaches ChatTarget only after B10418 moves the chat route onto the router, and B10471 waits for that.
 scope:
   paths:
     - crates/betterlite-models/src/provider_defaults_a/**
@@ -99,7 +95,6 @@ scope:
     - crates/betterlite-server/src/app/inference/router_completion/chat_target.rs
     - crates/betterlite-server/src/app/inference/router_completion/chat_target/default_keys.rs
     - crates/betterlite-server/src/app/inference/router_completion/chat_target/default_keys/**
-    - tools/oracle/cases/secret-managers/default-keys/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L577-L936
@@ -120,13 +115,14 @@ dod:
   - text: The OpenAI chain asks for OPENAI_API_KEY, OPENAI_BASE_URL, OPENAI_API_BASE and OPENAI_ORGANIZATION only where LiteLLM's chain reaches them.
     proof: [chain-tests, builders]
   - text: Every router chat attempt reads the defaults its row leaves to the chain through Shared.secrets, so a manager-held key is sent and a changed one reaches the next call.
-    proof: [default-key-tests, oracle]
+    proof: [default-key-tests]
   - text: A name the chain does not reach, and a name outside hosted_keys, never reach the manager.
     proof: [chain-tests, default-key-tests]
   - text: The resolution, provider defaults, chat setup, router completion and other resolution and OpenAiDefaults builders' tests still pass.
     proof: [regressions, builders]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^resolution::/) | test(/^provider_defaults_a::/) | test(/^provider_defaults_b::/) | test(/^server::chat_setup::/) | test(/^app::inference::router_completion::/) | test(/^app::callbacks::alerting::/) | test(/^chat::/) | test(/^api::passthrough_call::/) | test(/^api::subscription_dispatch::/) | test(/^cost::completion::/) | test(/^fallback_plans::/) | test(/^genai::/) | test(/^model_visibility::/) | test(/^policy_catalog_routes::/) | test(/^vector_store_contracts::/) | test(/^completion::/) | test(/^moderation::/) | test(/^rag_calls::/) | test(/^setup_wizard::/)'
   commands:
     - id: lookup-tests
       why: the defaults still read a concrete map, keep a second trait, or ask for names out of order
@@ -156,11 +152,10 @@ checks:
         && cargo nextest run --locked -p betterlite-transcribe --no-tests=fail -E 'test(/^vector_store_contracts::/)'
         && cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^completion::/) | test(/^moderation::/) | test(/^rag_calls::/)'
         && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^setup_wizard::/)'
-oracle_cases:
-  - tools/oracle/cases/secret-managers/default-keys/vault-held-openai-key.yaml
+oracle_cases: []
 deviations: []
 out_of_scope:
-  - "The async SecretLookup and its manager dispatch: B10205. Shared.secrets: B8610. ChatTarget, the per-entry function and ChatExecutor's resolution inputs: B9946. The chat route on the router: B10418."
+  - "The async SecretLookup and its manager dispatch: B10205. Shared.secrets: B8610. ChatTarget, the per-entry function and ChatExecutor's resolution inputs: B9946. The chat route on the router: B10418. The Vault-held chat key HTTP case, which needs that route: B10471."
   - "Completions and embeddings attempts: B10419's text and embedding executors resolve rows on their own path; they can take ManagedEnvironment the same way, unowned."
   - "Default reads outside get_llm_provider and the OpenAI chain: ANTHROPIC_API_KEY on the Anthropic chat path (B10495), the Azure composition (B10044's row), Bedrock (B10503) and Vertex chat (B10517) credential chains, guardrails and loggers (B3731, B3794, B4004), GIGACHAT_API_BASE (B10157) and the other config sections that read get_secret names at load: unowned."
   - "Routes that do not go through the router's chat target (images, moderations, the Anthropic gateway): unowned. Audio attempts: B10508, over B10471's step."

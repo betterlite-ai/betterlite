@@ -12,6 +12,7 @@ use super::support::response;
 use super::support::run_sync;
 use super::support::started_logging;
 use super::support::value;
+use crate::call_setup::correlation::CallOutcome;
 use crate::call_setup::hooks::DeploymentHook;
 use crate::call_wrapper::state::WrapperOptions;
 
@@ -322,4 +323,66 @@ fn sync_async_flagged_stream_without_complete_response_is_not_assembled() {
     let request = chat_request(r#"{"acompletion":true,"stream":true}"#);
     let outcome = run_sync(&mut fixture, &stub, request).expect("the short path answers");
     assert_eq!(outcome, stream);
+}
+
+#[test]
+fn sync_call_hands_the_answers_hidden_params_to_the_metadata_step() {
+    let mut fixture = fixture();
+    let body =
+        value(r#"{"id":"chat-1","_hidden_params":{"model_id":"m-1"},"object":"chat.completion"}"#);
+    let stub = Stub::responding("completion", response(body));
+    let outcome = run_sync(&mut fixture, &stub, chat_request("{}")).expect("the call succeeds");
+    let CallOutcome::Response(Json::Object(fields)) = &outcome else {
+        panic!("the call answers a response body");
+    };
+    let keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+    assert_eq!(keys, ["id", "_hidden_params", "object"]);
+    let stamped = value(
+        r#"{"id":"chat-1","_hidden_params":{"model_id":"m-1","stamped":true},"object":"chat.completion"}"#,
+    );
+    assert_eq!(outcome, response(stamped));
+    let answer = value(r#"{"id":"chat-1","object":"chat.completion"}"#);
+    assert_eq!(
+        fixture.metadata.updates(),
+        vec![(String::from("completion"), true, Some(answer))]
+    );
+}
+
+#[tokio::test]
+async fn async_call_with_null_hidden_params_hands_the_step_an_empty_map() {
+    let mut fixture = fixture();
+    let body = value(r#"{"id":"chat-1","_hidden_params":null}"#);
+    let stub = Stub::responding("acompletion", response(body));
+    let outcome = fixture
+        .wrapper
+        .call(&stub, chat_request("{}"), WrapperOptions::default())
+        .await
+        .expect("the call succeeds");
+    let stamped = value(r#"{"id":"chat-1","_hidden_params":{"stamped":true}}"#);
+    assert_eq!(outcome, response(stamped));
+    assert_eq!(
+        fixture.metadata.updates(),
+        vec![(
+            String::from("acompletion"),
+            true,
+            Some(value(r#"{"id":"chat-1"}"#))
+        )]
+    );
+}
+
+#[tokio::test]
+async fn async_call_without_hidden_params_hands_the_step_none() {
+    let mut fixture = fixture();
+    let body = value(r#"{"id":"msg-1","type":"message"}"#);
+    let stub = Stub::responding("acompletion", response(body.clone()));
+    let outcome = fixture
+        .wrapper
+        .call(&stub, chat_request("{}"), WrapperOptions::default())
+        .await
+        .expect("the call succeeds");
+    assert_eq!(outcome, response(body));
+    assert_eq!(
+        fixture.metadata.updates(),
+        vec![(String::from("acompletion"), false, None)]
+    );
 }

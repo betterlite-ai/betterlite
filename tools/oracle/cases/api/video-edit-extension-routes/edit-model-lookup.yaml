@@ -1,0 +1,30 @@
+kind: http_scenario
+name: video-edit-model-lookup
+config: |-
+  model_list:
+    - model_name: cinema
+      litellm_params:
+        model: openai/sora-2
+        api_base: "{{upstream}}"
+        api_key: sk-upstream
+      model_info: {id: film}
+  general_settings: {master_key: sk-test}
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: replace-body-model
+    request:
+      method: POST
+      path: /v1/videos/edits
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: wrong, prompt: paint, video: video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDpmaWxtO3ZpZGVvX2lkOnZpZGVvXzE=}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: job, object: video, status: queued}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore: []

@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, StreamItem};
 use betterlite_core::guardrails::streaming_rewrite::traits::UserApiKey;
 use betterlite_core::routes::CallType;
@@ -779,6 +780,7 @@ pub(crate) struct Harness {
     pub(crate) registry: TranslationRegistry<FakeTranslation>,
     pub(crate) routes: RouteCatalog,
     pub(crate) principal: Principal,
+    pub(crate) tool_calls: Arc<DualLocalCache>,
     pub(crate) logging: FakeLogging,
     pub(crate) api_key: UserApiKey,
     pub(crate) request_data: RequestData,
@@ -855,6 +857,7 @@ impl Harness {
             registry: translations,
             routes,
             principal,
+            tool_calls: Arc::new(DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap()),
             logging: FakeLogging::default(),
             api_key,
             request_data: BTreeMap::new(),
@@ -914,8 +917,10 @@ impl Harness {
             registry: &self.registry,
             routes: &self.routes,
             principal: &self.principal,
+            tool_calls: &self.tool_calls,
             request_route: route,
             logging: Some(&self.logging),
+            live_data: None,
         }
     }
 
@@ -948,6 +953,7 @@ impl Harness {
             source: &self.pipelines,
             pipelines: self.pipelines.pipelines.clone(),
             principal: &self.principal,
+            tool_calls: &self.tool_calls,
             call_type,
             translation: &translation.translation,
             shared: SharedRequestData::clone(&shared),

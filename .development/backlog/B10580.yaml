@@ -1,0 +1,13 @@
+id: B10580
+milestone: M8 platform
+title: The Responses configs read OPENAI_API_KEY, the OpenAI bases, the hosted_vllm names and a JSON provider's names per call through LiveSecrets
+status: todo
+depends_on: [B10470, B10282]
+file: tasks/B10580-responses-configs-read-names-live.yaml
+covers: []
+parent: null
+split_from: B10510
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

@@ -31,6 +31,7 @@ use crate::proxy_logging::adapters::prompt_cache::PromptCacheHook;
 use crate::proxy_logging::adapters::skills::SkillsHook;
 use crate::proxy_logging::session_hooks::{SensitiveRoutingHook, SessionBudgetHook, SessionHooks};
 use crate::proxy_router::handle::RouterHandle;
+use crate::routing::routing_baselines::AutoRouterBaselineCache;
 
 pub(super) const PRE_CALL_OVERRIDES: HookOverrides = HookOverrides {
     apply_guardrail: false,
@@ -61,6 +62,7 @@ pub struct BuiltinHookInputs {
     pub session_hooks: SessionHooks,
     pub skills_hook: Arc<SkillsHook>,
     pub prompt_cache_hook: PromptCacheHook,
+    pub autorouter_baseline_cache: AutoRouterBaselineCache,
 }
 
 pub struct BuiltinHooks {
@@ -165,7 +167,7 @@ fn entry(callback: Arc<dyn ProxyCallback>) -> BuiltinProxyHook {
 }
 
 fn proxy_entries(
-    callbacks: [(&str, Arc<dyn ProxyCallback>); 7],
+    callbacks: [(&str, Arc<dyn ProxyCallback>); 8],
 ) -> BTreeMap<String, BuiltinProxyHook> {
     let mut entries = BTreeMap::new();
     for (name, callback) in callbacks {
@@ -187,6 +189,7 @@ pub fn builtin_hooks(inputs: BuiltinHookInputs) -> BuiltinHooks {
         inputs.environment.as_ref(),
     ));
     let skills_callback: Arc<dyn ProxyCallback> = Arc::<SkillsHook>::clone(&inputs.skills_hook);
+    let baseline_cache: Arc<dyn ProxyCallback> = Arc::new(inputs.autorouter_baseline_cache);
     let entries = proxy_entries([
         ("cache_control_check", cache_control),
         ("responses_id_security", responses_id),
@@ -204,6 +207,7 @@ pub fn builtin_hooks(inputs: BuiltinHookInputs) -> BuiltinHooks {
             "prompt_cache_prediction",
             Arc::clone(&prompt_cache.callback),
         ),
+        ("autorouter_baseline_cache", baseline_cache),
     ]);
     let loggers = hook_loggers(&sessions, &prompt_cache);
     BuiltinHooks {

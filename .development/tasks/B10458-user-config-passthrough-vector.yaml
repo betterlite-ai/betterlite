@@ -47,7 +47,8 @@ description: >-
   router with UserRouterSource::build and run the call through B8636's VectorStoreRouter implementation
   (app::inference::route_ports) over the user router's RouterCalls instead of the startup ones, whether the startup
   router has deployments or not; if B8636's constructor reads the RouterCalls from the state, change it to take the
-  RouterCalls it runs on. The answer and a router failure go through the same projection and provider error response
+  RouterCalls it runs on. B10484 may land first and write this user-router helper as a pub(crate) function in
+  processing.rs for the update; then call it for search and create instead of writing a second one. The answer and a router failure go through the same projection and provider error response
   B8636's router branch uses. A refusal answers the route's detail response with the refusal's status and message.
 
 

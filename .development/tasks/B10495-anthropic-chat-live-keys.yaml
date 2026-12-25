@@ -152,6 +152,7 @@ dod:
     proof: [regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^sections::claude_platform_inputs::/) | test(/^sections::anthropic_credentials::/) | test(/^anthropic_dispatch::/) | test(/^bedrock_dispatch::/) | test(/^server::chat_setup::/) | test(/^routes::chat::/) | test(/^setup_wizard::/)'
   commands:
     - id: anthropic-live-tests
       why: the chat path still reads the load-time section, lets the manager beat os.environ in stage one, or reads a name its chain does not reach

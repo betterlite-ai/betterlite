@@ -10,6 +10,7 @@ use betterlite_config::sections::guardrail_params::params::LitellmParams;
 use betterlite_config::sections::guardrail_params::records::Guardrail;
 use betterlite_config::sections::guardrail_params::routes::PatchGuardrailRequest;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_error::envelope::DetailBody;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde::Serialize;
@@ -62,11 +63,6 @@ pub struct BodyError {
 enum Location {
     Field(String),
     Position(usize),
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: [BodyError; 1],
 }
 
 pub fn decode_write_request(bytes: &[u8]) -> Result<WriteRequest, BodyError> {
@@ -287,7 +283,7 @@ fn value_at(bytes: &[u8], loc: &[Location]) -> JsonData {
 
 impl IntoResponse for BodyError {
     fn into_response(self) -> Response {
-        let body = ValidationBody { detail: [self] };
+        let body = DetailBody { detail: [self] };
         (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
     }
 }

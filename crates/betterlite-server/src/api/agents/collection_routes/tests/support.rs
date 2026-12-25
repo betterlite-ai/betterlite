@@ -29,14 +29,17 @@ use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use tower::ServiceExt as _;
 
-use crate::api::agents::collection_routes::processing::{AgentCall, AgentRequestProcessing};
+use crate::api::agents::collection_routes::processing::{
+    AgentCall, AgentOperation, AgentRequestProcessing,
+};
 use crate::api::agents::collection_routes::{AgentCollectionState, routes};
+use crate::api::llm_api_exception::LlmApiFailure;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::key::PreCallKey;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput};
+use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 
 pub(crate) const VERSION: &str = "1.105.1";
 pub(crate) const TEAM: &str = "team-1";
@@ -254,13 +257,13 @@ impl PreCall<TestKey> for FakePreCall {
 #[derive(Clone)]
 enum ProcessReply {
     Answer { status: u16, body: JsonValue },
-    Fail(PreCallFailure),
+    Fail(LlmApiFailure),
 }
 
 #[derive(Clone)]
 pub(crate) struct RecordedCall {
     pub(crate) data: JsonMap,
-    pub(crate) route_type: RouteType,
+    pub(crate) operation: AgentOperation,
     pub(crate) version: String,
     pub(crate) method: String,
     pub(crate) path: String,
@@ -269,7 +272,7 @@ pub(crate) struct RecordedCall {
 
 #[derive(Clone)]
 pub(crate) struct RecordedFailure {
-    pub(crate) failure: PreCallFailure,
+    pub(crate) failure: LlmApiFailure,
     pub(crate) data: JsonMap,
 }
 
@@ -292,7 +295,7 @@ impl FakeProcessing {
         Self::new(ProcessReply::Answer { status: 200, body })
     }
 
-    pub(crate) fn failing(failure: PreCallFailure) -> Arc<Self> {
+    pub(crate) fn failing(failure: LlmApiFailure) -> Arc<Self> {
         Self::new(ProcessReply::Fail(failure))
     }
 
@@ -311,23 +314,15 @@ impl FakeProcessing {
     }
 }
 
-fn failure_message(failure: &PreCallFailure) -> String {
-    match failure {
-        PreCallFailure::Proxy(proxy) => proxy.message.clone(),
-        PreCallFailure::RateLimited(limited) => limited.message.clone(),
-        PreCallFailure::Http { detail, .. } => detail.to_string(),
-    }
-}
-
 #[async_trait]
 impl AgentRequestProcessing<TestKey> for FakeProcessing {
-    async fn process(&self, call: AgentCall<'_, TestKey>) -> Result<Response, PreCallFailure> {
+    async fn process(&self, call: AgentCall<'_, TestKey>) -> Result<Response, LlmApiFailure> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(RecordedCall {
                 data: call.data.clone(),
-                route_type: call.route_type,
+                operation: call.operation,
                 version: call.version.to_owned(),
                 method: call.request.method.as_str().to_owned(),
                 path: call.request.uri.path().to_owned(),
@@ -344,7 +339,7 @@ impl AgentRequestProcessing<TestKey> for FakeProcessing {
 
     async fn handle_exception(
         &self,
-        failure: PreCallFailure,
+        failure: LlmApiFailure,
         data: &JsonMap,
         key: &TestKey,
     ) -> Response {
@@ -362,7 +357,7 @@ impl AgentRequestProcessing<TestKey> for FakeProcessing {
         body.insert(String::from("handled"), JsonValue::Bool(true));
         body.insert(
             String::from("message"),
-            JsonValue::String(failure_message(&failure)),
+            JsonValue::String(failure.to_string()),
         );
         body.insert(String::from("team"), team);
         (StatusCode::BAD_GATEWAY, Json(body)).into_response()

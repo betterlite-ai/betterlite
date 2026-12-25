@@ -79,6 +79,7 @@ fn text_retries(calls: &RouterSingleCalls, request: &RequestMap) -> Result<i64, 
                 },
                 failed_deployment_id: None,
                 retry_skip_deployment_id: None,
+                response_headers: None,
             })))
         },
         Ok,
@@ -94,7 +95,7 @@ async fn choose_text(
 ) -> Result<Deployment, GenericError> {
     let specific = take_specific(request).map_err(|error| generic_from_router(error, None))?;
     let messages = user_message(prompt);
-    let selection = Selection(model, &messages, specific.as_deref(), request);
+    let selection = Selection(model, &messages, specific.as_deref(), request, None, None);
     let routing = calls.completion.parts.routing.as_ref();
     Routing::select_sync(routing, &selection)
         .await
@@ -129,7 +130,7 @@ pub(crate) async fn run_blocking_call(
         call,
         executor,
     });
-    let run = calls.completion.fallback_run(request);
+    let run = calls.completion.fallback_run(request, None);
     let answered = BlockingFallbacks::run(calls.blocking.as_ref(), Box::new(run), attempt).await;
     answered.map_err(|error| generic_from_router(error, retry_skip))
 }

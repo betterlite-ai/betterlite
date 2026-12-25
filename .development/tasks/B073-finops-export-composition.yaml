@@ -245,8 +245,8 @@ checks:
       why: No new booted-proxy FinOps case was added or a mutable handler was tested through a helper adapter.
       run: >-
         test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/http/finops-composition)" &&
-        grep -rlq '^kind: http$' tools/oracle/cases/http/finops-composition &&
-        ! grep -rlq '^kind: helper$' tools/oracle/cases/http/finops-composition
+        grep -rlq '^config: ' tools/oracle/cases/http/finops-composition &&
+        ! grep -rlq '^kind: ' tools/oracle/cases/http/finops-composition
 oracle_cases:
   - tools/oracle/cases/http/finops-composition/vantage-role-and-missing-key.yaml
   - tools/oracle/cases/http/finops-composition/vantage-body-validation.yaml

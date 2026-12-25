@@ -5,55 +5,57 @@ use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
+use super::answer_metadata::{ASYNC_CALL, Answered, stamped, timed_call};
 use super::mirror::silent_mirrors;
+use super::ports::CallCompaction;
 use super::support::{
-    AttemptContext, ClientKind, content_policy_error, debug_value, finish_arguments,
-    initial_hidden_params, message_list, optional_text_removed, provider_name, release_slot,
-    text_field,
+    AttemptContext, ClientKind, content_policy_error, debug_value, finish_arguments, message_list,
+    optional_text_removed, provider_name, release_slot, text_field,
 };
 use super::types::{
-    AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, RouterError, RouterService, Selection,
-    StreamTakeover,
+    AsyncAnswer, AsyncAttempt, AttemptScope, Deployment, DeploymentSlot, PromptCalls, RouterError,
+    RouterService, Selection, StreamTakeover,
 };
-use super::{CHAT_SURFACE, CountKind, INCLUDE_FALLBACK_ERRORS, RouterCompletion, SILENT_MODEL};
+use super::{CountKind, INCLUDE_FALLBACK_ERRORS, RouterCompletion, SILENT_MODEL};
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::CallOutcome;
 
-pub(crate) struct RouterAsyncAttempt(pub(crate) RouterCompletion);
+// Every retry, fallback hop and stream fallback of one call runs through the same compaction handle.
+pub(crate) struct RouterAsyncAttempt {
+    pub(crate) router: RouterCompletion,
+    pub(crate) compaction: Arc<dyn CallCompaction>,
+    pub(crate) scope: AttemptScope,
+}
 
 #[async_trait]
 impl AsyncAttempt for RouterAsyncAttempt {
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        self.0.acompletion_attempt(request).await
+        self.router
+            .acompletion_attempt(request, &self.compaction, &self.scope)
+            .await
     }
 }
 
-pub(crate) struct QueuedCompletion(pub(crate) RouterCompletion);
+pub(crate) struct QueuedCompletion {
+    pub(crate) router: RouterCompletion,
+    pub(crate) scope: AttemptScope,
+}
 
 #[async_trait]
 impl AsyncAttempt for QueuedCompletion {
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        run_queued(&self.0, request).await
+        run_queued(&self.router, &self.scope, request).await
     }
-}
-
-// async_function_with_fallbacks' body here: B310 walking an attempt that runs one deployment.
-pub(crate) async fn run_fallback_chain(
-    router: &RouterCompletion,
-    request: RequestMap,
-) -> Result<AsyncAnswer, RouterError> {
-    let attempt: Arc<dyn AsyncAttempt> = Arc::new(RouterAsyncAttempt(router.clone()));
-    let run = router.fallback_run(request);
-    router.parts.fallbacks.run(Box::new(run), attempt).await
 }
 
 // The queued call never reads a priority again, so a default_priority cannot send it round the queue.
 async fn run_queued(
     router: &RouterCompletion,
+    scope: &AttemptScope,
     request: RequestMap,
 ) -> Result<AsyncAnswer, RouterError> {
     let started = router.parts.clock.now();
-    let answer = run_fallback_chain(router, request).await?;
+    let answer = PromptCalls(router, scope).with_fallbacks(request).await?;
     router.parts.metrics.service_success(
         RouterService::ACompletion,
         started,
@@ -65,14 +67,24 @@ async fn run_queued(
 // _acompletion's deployment pick over the group, with its service hook and the effort drop.
 pub(crate) async fn begin_attempt(
     router: &RouterCompletion,
+    compaction: &Arc<dyn CallCompaction>,
+    scope: &AttemptScope,
     mut request: RequestMap,
 ) -> Result<AttemptContext, RouterError> {
     let parts = router.parts.as_ref();
-    let (group, messages, stream_request, specific) = attempt_request(&mut request)?;
-    let selection = Selection(&group, &messages, specific.as_deref(), &request);
+    let (group, mut messages, stream_request, specific) = attempt_request(&mut request)?;
+    let handle = Some(compaction.as_ref());
+    let selection = Selection(
+        &group,
+        &messages,
+        specific.as_deref(),
+        &request,
+        scope.caller.as_deref(),
+        handle,
+    );
     let started = parts.clock.now();
-    let deployment = match parts.routing.select(&selection).await {
-        Ok(deployment) => deployment,
+    let deployment = match parts.routing.select_editing(&selection).await {
+        Ok(picked) => picked.apply(&mut request, &mut messages),
         Err(error) => return Err(attempt_error(router, error, None, None, &request)),
     };
     parts
@@ -89,15 +101,17 @@ pub(crate) async fn begin_attempt(
         deployment,
         request,
         model_name: None,
+        scope: scope.clone(),
     })
 }
 
 pub(crate) async fn complete_attempt(
     router: &RouterCompletion,
+    compaction: &Arc<dyn CallCompaction>,
     context: &mut AttemptContext,
 ) -> Result<AsyncAnswer, RouterError> {
     let parts = router.parts.as_ref();
-    let (arguments, slot) = attempt_arguments(router, context).await?;
+    let (arguments, slot) = attempt_arguments(router, compaction, context).await?;
     if let Err(error) = parts
         .routing
         .check(&context.deployment, &context.request)
@@ -106,25 +120,41 @@ pub(crate) async fn complete_attempt(
         release_slot(slot);
         return Err(error);
     }
-    let outcome = match parts.async_target.call(arguments, None).await {
-        Ok(outcome) => outcome,
+    let target = parts.async_target.as_ref();
+    let logging = context.scope.logging.as_ref();
+    let answered = match timed_call(parts, target, ASYNC_CALL, arguments, logging).await {
+        Ok(answered) => answered,
         Err(error) => {
             release_slot(slot);
             return Err(RouterError::from(error));
         }
     };
-    finish_outcome(router, context, slot, outcome)
+    finish_outcome(router, context, compaction, slot, answered).await
+}
+
+fn async_attempt(
+    router: &RouterCompletion,
+    compaction: &Arc<dyn CallCompaction>,
+    scope: &AttemptScope,
+) -> Arc<RouterAsyncAttempt> {
+    Arc::new(RouterAsyncAttempt {
+        router: router.clone(),
+        compaction: Arc::clone(compaction),
+        scope: scope.clone(),
+    })
 }
 
 // The three shapes a provider answer takes, each releasing or handing on the deployment slot.
-fn finish_outcome(
+pub(super) async fn finish_outcome(
     router: &RouterCompletion,
     context: &AttemptContext,
+    compaction: &Arc<dyn CallCompaction>,
     slot: Option<Box<dyn DeploymentSlot>>,
-    outcome: CallOutcome,
+    answered: Answered,
 ) -> Result<AsyncAnswer, RouterError> {
     let parts = router.parts.as_ref();
     let model_name = context.model_name.clone().unwrap_or_default();
+    let (outcome, hidden) = stamped(parts, context, answered).await;
     match outcome {
         CallOutcome::Response(response) => {
             release_slot(slot);
@@ -139,16 +169,17 @@ fn finish_outcome(
         }
         CallOutcome::ChatStream(stream) => {
             router.record_count(&model_name, CountKind::Success);
-            let hidden = initial_hidden_params(&context.deployment);
             let provider = provider_name(&context.deployment.litellm_params, &model_name);
             let takeover = StreamTakeover {
                 hidden,
                 provider,
                 messages: context.messages.clone(),
-                run: router.fallback_run(context.stream_request.clone()),
+                run: router
+                    .fallback_run(context.stream_request.clone(), context.scope.caller.clone()),
                 stream,
                 model: model_name,
                 slot,
+                attempt: async_attempt(router, compaction, &context.scope),
             };
             Ok(AsyncAnswer::Stream(parts.streams.wrap(Box::new(takeover))))
         }
@@ -163,6 +194,7 @@ fn finish_outcome(
 // litellm_params, the silent mirrors, the deployment's kwargs update and compaction, then the slot.
 async fn attempt_arguments(
     router: &RouterCompletion,
+    compaction: &Arc<dyn CallCompaction>,
     context: &mut AttemptContext,
 ) -> Result<(RequestMap, Option<Box<dyn DeploymentSlot>>), RouterError> {
     let parts = router.parts.as_ref();
@@ -181,11 +213,8 @@ async fn attempt_arguments(
     router.record_count(&model_name, CountKind::Total);
     arguments.shift_remove(SILENT_MODEL);
     arguments.shift_remove(INCLUDE_FALLBACK_ERRORS);
-    let compacted = parts
-        .compaction
-        .compact(&deployment, arguments, CHAT_SURFACE)
-        .await?;
-    let slot = parts.clients.slot(&deployment, &context.request);
+    let compacted = compaction.compact(&deployment, arguments).await?;
+    let slot = parts.clients.slot(&deployment, &context.request)?;
     Ok((compacted, slot))
 }
 
@@ -194,7 +223,7 @@ fn start_async_mirrors(
     params: &mut JsonObject,
     context: &AttemptContext,
 ) -> Result<(), RouterError> {
-    for invocation in silent_mirrors(router, params, &context.messages, &context.request)? {
+    for invocation in silent_mirrors(router, params, context)? {
         let _mirror = router.parts.silent.start(invocation);
     }
     Ok(())

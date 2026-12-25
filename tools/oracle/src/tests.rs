@@ -36,9 +36,12 @@ use betterlite_oracle_runner::case::helper::{HelperCase, validate_helper};
 use betterlite_oracle_runner::case::{Ignore, UpstreamAnswer};
 use betterlite_oracle_runner::compare::compare_helper;
 use betterlite_oracle_runner::compare::helper::{HelperOutput, HelperWarning};
+use betterlite_oracle_runner::helpers::sync_litellm;
 use betterlite_oracle_runner::mock::{MAX_BODY, MockProvider, ProviderRequest};
-use betterlite_oracle_runner::routing_mock_scripts::MockScript;
+use betterlite_oracle_runner::routing_mock_scripts::{MockScript, Wait};
 
+pub(crate) mod booted_pair;
+pub(crate) mod case_corpus;
 mod multipart;
 
 fn response(body: Value) -> Response {
@@ -126,6 +129,8 @@ fn comparison_cases(#[case] name: &str) {
 #[case::no_answer("no_answer", "exactly one")]
 #[case::bad_pointer("bad_pointer", "JSON pointers")]
 #[case::no_reason("no_reason", "need a why")]
+#[case::lone_barrier("lone_barrier", "upstream_barrier holds two or more")]
+#[case::short_barrier("short_barrier", "upstream_barrier holds two or more")]
 fn invalid_cases(#[case] name: &str, #[case] message: &str) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("fixtures/{name}.case"));
     let temporary = temporary_case_path(name);
@@ -178,6 +183,24 @@ fn a_case_says_its_kind_wherever_it_lives() {
 fn exit_status_maps_success_and_difference() {
     assert_eq!(runner::exit_status(false), process::ExitCode::SUCCESS);
     assert_eq!(runner::exit_status(true), process::ExitCode::from(1));
+}
+
+#[test]
+fn a_case_barrier_holds_its_first_answers_and_serves_the_rest_at_once() {
+    let mut plain = test_case();
+    plain.upstream = vec![answer()];
+    let mut parallel = test_case();
+    parallel.name = "parallel".to_owned();
+    parallel.upstream = vec![answer(), answer(), answer()];
+    parallel.upstream_barrier = 2;
+    let barrier = Wait::Barrier {
+        name: "parallel-upstream-barrier".to_owned(),
+    };
+    let waits = runner::group_replies(&[plain, parallel])
+        .into_iter()
+        .map(|reply| reply.wait)
+        .collect::<Vec<_>>();
+    assert_eq!(waits, [Wait::None, barrier.clone(), barrier, Wait::None]);
 }
 
 #[test]
@@ -398,9 +421,12 @@ fn gateway_spec_picks_command_arguments_and_log(
         config_path: Path::new("/group/config.yaml"),
         case_env: &case_env,
     };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    if !self_check && !first {
+        sync_litellm(&root).unwrap();
+    }
     let spec = gateway::spec(&input, first, 7).unwrap();
     let flags = "--config /group/config.yaml --host 127.0.0.1 --port 7";
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let expected = if self_check || first {
         root.join("tools/oracle/litellm/.venv/bin/litellm")
     } else {
@@ -411,7 +437,7 @@ fn gateway_spec_picks_command_arguments_and_log(
     assert_eq!(spec.log_path, Path::new("/group").join(log));
     let cost_map = ("LITELLM_LOCAL_MODEL_COST_MAP".to_owned(), "True".to_owned());
     assert_eq!(spec.env.first(), Some(&cost_map));
-    assert_eq!(spec.env.last(), Some(&("CASE".to_owned(), "1".to_owned())));
+    assert_eq!(spec.env.get(2), Some(&("CASE".to_owned(), "1".to_owned())));
 }
 
 #[cfg(unix)]
@@ -444,12 +470,21 @@ fn gateway_spec_keeps_required_environment_without_case_overrides() {
         config_path: Path::new("/group/config.yaml"),
         case_env: &BTreeMap::new(),
     };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    sync_litellm(&root).unwrap();
     let spec = gateway::spec(&input, false, 7).unwrap();
     assert_eq!(
         spec.env,
         vec![
             ("LITELLM_LOCAL_MODEL_COST_MAP".to_owned(), "True".to_owned()),
             ("LITELLM_MASTER_KEY".to_owned(), "oracle-master".to_owned()),
+            (
+                "PYTHONPATH".to_owned(),
+                root.join("target/oracle-restricted-python")
+                    .to_str()
+                    .unwrap()
+                    .to_owned(),
+            ),
         ]
     );
 }

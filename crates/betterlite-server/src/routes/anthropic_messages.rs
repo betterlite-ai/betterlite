@@ -3,7 +3,6 @@ use std::sync::{Arc, Mutex, Weak};
 use async_trait::async_trait;
 use axum::Router;
 use betterlite_config::tls::Verification;
-use betterlite_config::types::Config;
 use betterlite_core::api::messages_advisor::handler::AdvisorOrchestrationHandler;
 use betterlite_core::api::messages_advisor::settings::AdvisorSettings;
 use betterlite_core::api::messages_advisor::sub_call::{
@@ -11,7 +10,6 @@ use betterlite_core::api::messages_advisor::sub_call::{
 };
 use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
 use betterlite_core::api::messages_native_transform::error::TransformError;
-use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -21,18 +19,19 @@ use uuid::Uuid;
 
 use crate::api::anthropic_messages_routes::errors::diagnostics::TracingDiagnostics;
 use crate::api::anthropic_messages_routes::handler;
-use crate::api::anthropic_messages_routes::hooks::PassThroughHooks;
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{
     MessagesRouteParts, MessagesRouteServices, MessagesSettings,
 };
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 
+use crate::app::inference::pre_call::pre_call_step;
+use crate::app::inference::route_pre_call::MessagesStep;
+use crate::app::inference::route_pre_call::messages_hooks::ProxyMessagesHooks;
+use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::router_routing::router_routing;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
-use crate::messages_call::standalone::standalone_routing;
-use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
-use crate::pre_call::rewrites::CliOverrides;
-use crate::pre_call_step::{PreCall, PreCallSettings, PreCallStep};
+use crate::messages_call::{MessagesCallError, MessagesCallParts};
 use crate::shared_stream::generator::SharedStreamGenerator;
 use crate::shared_stream::passthrough::PassThroughHooks as StreamPassThroughHooks;
 use crate::state::ServerState;
@@ -42,29 +41,28 @@ use self::gateway::GatewayMessagesDispatch;
 pub(crate) mod gateway;
 mod tests;
 
-// B10246 swaps the unbuilt dispatch, the routing and the pre-call step for their production ports here
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let config = &state.config;
     let (dispatch, routing) = dispatch_and_routing(state);
-    let calls = MessagesCallSteps::new(
-        "anthropic_messages",
-        MessagesCallParts {
-            dispatch,
-            routing: routing.clone(),
-            read_through: None,
-            mock: config.sections.mock_testing_params,
-            user_model: None,
-        },
-    );
+    let calls = MessagesCallParts {
+        dispatch,
+        routing,
+        read_through: state.model_read_through.read_through.clone(),
+        mock: config.sections.mock_testing_params,
+        user_model: None,
+    };
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).ok().map(Arc::new);
     let generator =
         SharedStreamGenerator::<MessagesKey, StreamPassThroughHooks>::standalone(redactor);
     let parts = MessagesRouteParts {
-        pre_call: pre_call_step(config),
+        pre_call: Arc::new(MessagesStep(pre_call_step(state))),
         generator,
         calls,
-        routing,
-        hooks: Arc::new(PassThroughHooks),
+        router_slot: Some(Arc::clone(&state.shared.router_views)),
+        hooks: Arc::new(ProxyMessagesHooks {
+            logging: Arc::clone(&state.shared.proxy_logging),
+            tasks: state.shared.http.tracker.clone(),
+        }),
     };
     let route_services = MessagesRouteServices::new(
         parts,
@@ -100,19 +98,26 @@ fn dispatch_and_routing(
     let dispatch: Arc<dyn MessagesDispatch> =
         Arc::new(GatewayMessagesDispatch::new(state, interceptors, clock));
     install(&dispatch_slot, Arc::downgrade(&dispatch));
-    let routing = if state.config.model_list.is_empty() {
-        None
-    } else {
-        Some(standalone_routing(
-            "anthropic_messages",
-            Arc::clone(&state.executor),
-            Arc::clone(&dispatch),
-        ))
-    };
+    let routing = messages_routing(state);
     if let Some(active) = &routing {
         install(&routing_slot, Arc::downgrade(active));
     }
     (dispatch, routing)
+}
+
+// B6021 sends the router's anthropic_messages call to B312's entry, which refreshes the headers of an adopted fallback
+fn messages_routing(state: &Arc<ServerState>) -> Option<Arc<dyn MessagesRouting>> {
+    match router_calls(state) {
+        Ok(calls) => Some(router_routing(
+            "anthropic_messages",
+            Arc::clone(&state.shared.router),
+            calls.generic,
+        )),
+        Err(error) => {
+            tracing::warn!(%error, "the router calls did not build, so /v1/messages has no router");
+            None
+        }
+    }
 }
 
 type DispatchSlot = Arc<Mutex<Option<Weak<dyn MessagesDispatch>>>>;
@@ -168,7 +173,7 @@ impl AdvisorGateway {
         }
         let outcome = match path {
             SubCallPath::Dispatch => wired(&self.dispatch)?.dispatch(data).await,
-            SubCallPath::Router => wired(&self.routing)?.anthropic_messages(data, false).await,
+            SubCallPath::Router => wired(&self.routing)?.route_call(data, false).await,
         }
         .map_err(sub_call_failure)?;
         response_json(outcome)
@@ -237,14 +242,4 @@ fn response_json(outcome: MessagesOutcome) -> Result<Json, MessagesExecuteError>
             Some(500_u16),
         )),
     }
-}
-
-fn pre_call_step(config: &Config) -> Arc<dyn PreCall<MessagesKey>> {
-    Arc::new(PreCallStep::<MessagesKey>::standalone(PreCallSettings {
-        fallback_errors: config.sections.fallback_errors.clone(),
-        pre_call: config.sections.pre_call.clone(),
-        overrides: CliOverrides::default(),
-        user_model: None,
-        model_defaults: ModelDefaults::default(),
-    }))
 }

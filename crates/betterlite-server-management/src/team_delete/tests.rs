@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod models;
+
 use std::sync::Arc;
 use std::time::Duration;
 

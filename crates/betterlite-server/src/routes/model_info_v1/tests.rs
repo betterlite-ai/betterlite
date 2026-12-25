@@ -7,13 +7,14 @@ use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-use betterlite_config::loader::ConfigLoader;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::compatible_models::TokenLimits;
+use betterlite_router::cooldown_state::health::{HealthSnapshot, HealthState};
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
+use betterlite_server_management::model_info_v1::error::MODEL_LIST_MISSING;
 use betterlite_server_management::model_info_v1::pipeline::Effects as _;
 use betterlite_server_management::model_team_assignment::json::object_field;
 use rstest::rstest;
@@ -22,7 +23,7 @@ use tower::ServiceExt as _;
 
 use super::ports::RouterPorts;
 use super::routes;
-use super::world::World;
+use super::world::{RequestWorld, World};
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::guardrails::callback_caps::caps::CallbackCapabilities;
@@ -33,7 +34,10 @@ use crate::guardrails::callback_caps::traits::{
 };
 use crate::model_info_search::enrich::RouterSource as _;
 use crate::routes::model_info_shared::spec_of_row;
-use crate::routes::tests::state_for;
+use crate::routes::model_info_shared::tests::{
+    STORED_SECRET, install_live_router, install_stored, loaded_state, state_of,
+};
+use crate::routing::routing_value_store::wall_clock;
 use crate::state::ServerState;
 use crate::utility_routes::listing::ListingFilters;
 
@@ -101,13 +105,12 @@ fn deployment(name: &str, params: &[(&str, &str)], info: &[(&str, &str)]) -> Jso
     .collect()
 }
 
-fn state_of(source: &str) -> Arc<ServerState> {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
+// One request's view, reading the handle once as the handler does.
+fn view_of(world: World) -> RequestWorld {
+    RequestWorld {
+        router: world.routers.get(),
+        world: Arc::new(world),
     }
-    .load(source)
-    .expect("config");
-    state_for(&config)
 }
 
 fn name_of(row: &Json) -> String {
@@ -183,6 +186,34 @@ async fn model_info_answers_both_paths(#[case] path: &str) {
     assert_eq!(listed_names(&body), vec!["first", "second", "alias-first"]);
 }
 
+// a probe marked id-first unhealthy: healthy_only hides "first", whose only deployment it is, and keeps the alias row
+#[rstest]
+#[case::healthy_only("/v1/model/info?healthy_only=true", &["second", "alias-first"])]
+#[case::every_model("/v1/model/info", &["first", "second", "alias-first"])]
+#[tokio::test]
+async fn healthy_only_hides_a_model_whose_every_deployment_is_unhealthy(
+    #[case] uri: &str,
+    #[case] listed: &[&str],
+) {
+    let state = state_of(CONFIG);
+    let verdict = HealthState {
+        is_healthy: false,
+        timestamp: wall_clock()(),
+        reason: String::from("probe failed"),
+    };
+    let states = HealthSnapshot::from([(String::from("id-first"), verdict)]);
+    let runtime = state.token_limits.as_ref().expect("routing runtime");
+    runtime
+        .health
+        .set_states(&states)
+        .await
+        .expect("health write");
+    let master = master_caller();
+    let (status, body) = call(&state, Some(&master), uri).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed_names(&body), listed);
+}
+
 #[tokio::test]
 async fn listing_keeps_the_credential_name() {
     let state = state_of(CONFIG);
@@ -234,12 +265,12 @@ async fn model_info_answers_one_id_and_a_missing_id() {
     );
 }
 
-// The router's row: the config's declared params, the section's overlaid keys, and the deployment dump's false defaults.
+// The installed router's row: every raw key the config declares and the deployment dump's false defaults.
 #[test]
 fn world_rows_carry_config_params_and_aliases() {
     let state = state_of(CONFIG);
-    let world = World::new(&state);
-    let (rows, aliases) = world.rows().expect("router rows");
+    let view = view_of(World::new(&state));
+    let (rows, aliases) = view.rows().expect("router rows");
     assert_eq!(rows.len(), 2);
     assert_first_row(&rows[0]);
     assert_second_row(&rows[1]);
@@ -254,10 +285,7 @@ fn first_row_parts() -> (JsonObject, JsonObject) {
     params.insert("model".to_owned(), text("openai/gpt-4o"));
     params.insert("ssl_verify".to_owned(), Json::Bool(false));
     params.insert("api_key".to_owned(), text("sk-first"));
-    params.insert(
-        "timeout".to_owned(),
-        Json::Number(Number::from_f64(30.0).expect("timeout")),
-    );
+    params.insert("timeout".to_owned(), Json::Number(Number::from(30_i64)));
     params.insert("litellm_credential_name".to_owned(), text("cred-a"));
     params.insert(
         "default_api_key_tpm_limit".to_owned(),
@@ -305,12 +333,12 @@ fn assert_second_row(row: &JsonObject) {
     assert_eq!(row.get("model_info"), Some(&Json::Object(info)));
 }
 
-// The model_info and litellm_params keys this route reads from its own section reach the router rows by model_list position.
+// The raw model_info and litellm_params keys RouterParts::from_config leaves out reach the rows through the installed router.
 #[test]
 fn router_rows_carry_the_section_keys() {
     let state = state_of(TEAM_CONFIG);
-    let world = World::new(&state);
-    let (rows, _) = world.rows().expect("router rows");
+    let view = view_of(World::new(&state));
+    let (rows, _) = view.rows().expect("router rows");
     assert_eq!(rows.len(), 1);
     let info = object_field(&rows[0], "model_info").expect("model_info object");
     assert_eq!(info.get("id"), Some(&text("id-team-a")));
@@ -362,8 +390,8 @@ async fn team_public_name_is_translated() {
 #[test]
 fn router_rows_generate_missing_ids() {
     let state = state_of(GENERATED_CONFIG);
-    let world = World::new(&state);
-    let (rows, _) = world.rows().expect("router rows");
+    let view = view_of(World::new(&state));
+    let (rows, _) = view.rows().expect("router rows");
     let info = object_field(&rows[0], "model_info").expect("model_info object");
     let Some(Json::Text(id)) = info.get("id") else {
         panic!("generated id text");
@@ -375,7 +403,7 @@ fn router_rows_generate_missing_ids() {
 #[tokio::test]
 async fn enrich_uses_the_router_model_info() {
     let state = state_of(CONFIG);
-    let world = World::new(&state);
+    let view = view_of(World::new(&state));
     let row = deployment(
         "first",
         &[
@@ -385,7 +413,7 @@ async fn enrich_uses_the_router_model_info() {
         ],
         &[("id", "id-first")],
     );
-    let enriched = world.enrich(row).await.expect("enriched");
+    let enriched = view.enrich(row).await.expect("enriched");
     let info = object_field(&enriched, "model_info").expect("model_info object");
     assert!(matches!(
         info.get("input_cost_per_token"),
@@ -408,8 +436,7 @@ async fn enrich_uses_the_router_model_info() {
 #[test]
 fn router_ports_read_the_router_discovery_cache() {
     let state = state_of(CONFIG);
-    let world = World::new(&state);
-    let router = world.router.expect("router");
+    let router = state.shared.router.get().expect("router");
     let catalog = router.catalog_snapshot();
     let index = catalog.id_index.get("id-first").copied().expect("id index");
     router.discovery.store(
@@ -444,7 +471,7 @@ async fn scope_returns_rows_without_a_database() {
     let state = state_of(CONFIG);
     let mut world = World::new(&state);
     world.store = None;
-    let scoped = world
+    let scoped = view_of(world)
         .scope(
             vec![deployment("first", &[("model", "gpt-4o")], &[])],
             &caller_without_grants(),
@@ -470,7 +497,7 @@ async fn scope_keeps_the_enriched_nulls_in_the_answer() {
         panic!("the fixture row carries model_info");
     };
     info.insert("annotation_cost_per_page".to_owned(), Json::Null);
-    let scoped = world
+    let scoped = view_of(world)
         .scope(vec![row], &caller_without_grants(), false)
         .await
         .expect("scoped");
@@ -505,12 +532,13 @@ async fn byok_scope_drops_foreign_teams() {
         deployment("own", &[("model", "gpt-4o")], &[("team_id", "team-a")]),
         deployment("unscoped", &[("model", "gpt-4o")], &[]),
     ];
-    let kept = world
+    let view = view_of(world);
+    let kept = view
         .without_foreign_byok(models, &caller_with_team("team-a"))
         .await
         .expect("byok rows");
     assert_eq!(row_names(&kept), vec!["own", "unscoped"]);
-    assert!(world.database_connected());
+    assert!(view.database_connected());
 }
 
 #[test]
@@ -518,24 +546,23 @@ fn database_connected_without_a_store() {
     let state = state_of(CONFIG);
     let mut world = World::new(&state);
     world.store = None;
-    assert!(!world.database_connected());
+    assert!(!view_of(world).database_connected());
 }
 
 #[tokio::test]
 async fn hidden_sets_and_callback_visibility() {
     let state = state_of(CONFIG);
-    let world = World::new(&state);
+    let view = view_of(World::new(&state));
     let caller = caller_without_grants();
-    assert!(world.hidden_unhealthy(true).await.unwrap().is_empty());
+    assert!(view.hidden_unhealthy(true).await.unwrap().is_empty());
     assert!(
-        world
-            .hidden_by_callbacks(&caller, &["first".to_owned()])
+        view.hidden_by_callbacks(&caller, &["first".to_owned()])
             .await
             .unwrap()
             .is_empty()
     );
     assert!(
-        !world
+        !view
             .row_hidden_by_callbacks(&caller, &deployment("first", &[("model", "gpt-4o")], &[]))
             .await
             .unwrap()
@@ -545,8 +572,7 @@ async fn hidden_sets_and_callback_visibility() {
 #[tokio::test]
 async fn redact_strips_credentials() {
     let state = state_of(CONFIG);
-    let world = World::new(&state);
-    let redacted = world
+    let redacted = view_of(World::new(&state))
         .redact(deployment(
             "first",
             &[("model", "gpt-4o"), ("api_key", "sk-secret")],
@@ -565,7 +591,7 @@ async fn filter_by_team_without_authorization_answers_forbidden() {
     let state = state_of(CONFIG);
     let mut world = World::new(&state);
     world.store = Some(Arc::new(PostgresStore { pool: None }));
-    let error = world
+    let error = view_of(world)
         .filter_by_team(
             vec![deployment("first", &[("model", "gpt-4o")], &[])],
             "team-a",
@@ -648,16 +674,130 @@ async fn callback_filters_hide_the_names_they_return() {
         &state.config.sections.deployment_catalog.model_group_alias,
     );
     let caller = caller_without_grants();
-    let hidden = world
+    let view = view_of(world);
+    let hidden = view
         .hidden_by_callbacks(&caller, &["first".to_owned(), "second".to_owned()])
         .await
         .expect("hidden names");
     assert!(hidden.contains("first"));
     assert!(!hidden.contains("second"));
     assert!(
-        world
-            .row_hidden_by_callbacks(&caller, &deployment("first", &[("model", "gpt-4o")], &[]))
+        view.row_hidden_by_callbacks(&caller, &deployment("first", &[("model", "gpt-4o")], &[]))
             .await
             .expect("row visibility")
     );
+}
+
+// A router installed after the routes mounted serves the next request: the view read before it has none, the one after enriches from it.
+#[tokio::test]
+async fn live_router_model_info_answers_enrichment() {
+    let state = loaded_state(CONFIG);
+    let world = Arc::new(World::new(&state));
+    let row = deployment(
+        "first",
+        &[("model", "openai/gpt-4o")],
+        &[("id", "id-first")],
+    );
+    let before = RequestWorld {
+        router: world.routers.get(),
+        world: Arc::clone(&world),
+    };
+    let missing = before
+        .enrich(row.clone())
+        .await
+        .expect_err("no router before the install");
+    assert_eq!(missing.status, StatusCode::INTERNAL_SERVER_ERROR);
+    let limit = Json::Number(Number::from(4096_u64));
+    install_live_router(&state, &limit);
+    let after = RequestWorld {
+        router: world.routers.get(),
+        world,
+    };
+    let enriched = after.enrich(row).await.expect("enriched after install");
+    let info = object_field(&enriched, "model_info").expect("model_info object");
+    assert_eq!(info.get("max_input_tokens"), Some(&limit));
+}
+
+fn first_listed(body: &Json) -> &JsonObject {
+    let Json::Object(fields) = body else {
+        panic!("object body");
+    };
+    let Some(Json::List(rows)) = fields.get("data") else {
+        panic!("data list");
+    };
+    let Some(Json::Object(row)) = rows.first() else {
+        panic!("first row");
+    };
+    row
+}
+
+// A deployment only the installed router holds lists on /model/info and answers its litellm_model_id.
+#[tokio::test]
+async fn live_rows_list_and_find_a_router_only_deployment() {
+    let state = loaded_state("");
+    let id = install_stored(&state);
+    let master = master_caller();
+    let (status, body) = call(&state, Some(&master), "/model/info").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed_names(&body), vec!["stored"]);
+    let by_id = format!("/model/info?litellm_model_id={id}");
+    let (found_status, found) = call(&state, Some(&master), &by_id).await;
+    assert_eq!(found_status, StatusCode::OK);
+    assert_eq!(listed_names(&found), vec!["stored"]);
+}
+
+// The live router generates a missing id over every litellm_params key, the organization included, and keeps the row's description.
+#[tokio::test]
+async fn live_rows_carry_the_generated_id_and_description() {
+    let state = loaded_state("");
+    let id = install_stored(&state);
+    let (status, body) = call(&state, Some(&master_caller()), "/model/info").await;
+    assert_eq!(status, StatusCode::OK);
+    let row = first_listed(&body);
+    let info = object_field(row, "model_info").expect("model_info object");
+    assert_eq!(info.get("id"), Some(&text(&id)));
+    assert_eq!(
+        info.get("description"),
+        Some(&text("synced from the database"))
+    );
+    let params = object_field(row, "litellm_params").expect("litellm_params object");
+    assert_eq!(params.get("organization"), Some(&text("org-a")));
+}
+
+// The live router's rows hold the resolved key, and neither the listing nor the by-id answer shows it.
+#[rstest]
+#[case::listing(false)]
+#[case::by_id(true)]
+#[tokio::test]
+async fn live_rows_never_carry_the_api_key(#[case] by_id: bool) {
+    let state = loaded_state("");
+    let id = install_stored(&state);
+    let uri = if by_id {
+        format!("/model/info?litellm_model_id={id}")
+    } else {
+        "/model/info".to_owned()
+    };
+    let (status, body) = call(&state, Some(&master_caller()), &uri).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed_names(&body), vec!["stored"]);
+    let answer = serde_json::to_string(&body).expect("body text");
+    assert!(!answer.contains(STORED_SECRET));
+}
+
+// LiteLLM checks llm_model_list first on both branches, and an empty handle is a proxy whose list never loaded.
+#[rstest]
+#[case::listing("/model/info")]
+#[case::by_id("/model/info?litellm_model_id=id-first")]
+#[tokio::test]
+async fn live_rows_empty_handle_answers_model_list_missing(#[case] uri: &str) {
+    let state = loaded_state(CONFIG);
+    let (status, body) = call(&state, Some(&master_caller()), uri).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let Json::Object(fields) = &body else {
+        panic!("object body");
+    };
+    let Some(Json::Object(detail)) = fields.get("detail") else {
+        panic!("detail object");
+    };
+    assert_eq!(detail.get("error"), Some(&text(MODEL_LIST_MISSING)));
 }

@@ -8,6 +8,7 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::key_policy_fields::model_budget::validate_model_max_budget;
 use betterlite_server_management::proxy_request_contracts::budget::{
     BudgetDeleteRequest, BudgetNewRequest, BudgetRequest,
@@ -41,12 +42,6 @@ pub(crate) fn mount(state: Arc<BudgetApiState>) -> Router {
         .with_state(state)
 }
 
-// FastAPI's 422 body for an unreadable body, as the other management routes answer a decode failure.
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: String,
-}
-
 #[derive(Debug, Deserialize)]
 struct BudgetSettingsQuery {
     budget_id: Option<String>,
@@ -63,7 +58,7 @@ fn validation_error<E>(error: &E) -> Response
 where
     E: Display + ?Sized,
 {
-    let body = ValidationBody {
+    let body = DetailBody {
         detail: error.to_string(),
     };
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()

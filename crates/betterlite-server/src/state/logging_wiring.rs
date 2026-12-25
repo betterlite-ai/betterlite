@@ -4,7 +4,7 @@ use betterlite_config::types::Config;
 use betterlite_logging::logging_service_events::wiring::LoggingWiring;
 
 use crate::server::ServerError;
-use crate::server::start_logging_empty;
+use crate::server::logging_start::start_logging;
 use crate::state::ServerState;
 use crate::state::shared::Shared;
 
@@ -28,10 +28,17 @@ impl Slot {
             .installed
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&stored));
+        let events = &state.shared.model_sync.lock_events;
+        if events.set(Arc::clone(&stored.pipeline)).is_err() {
+            tracing::warn!(
+                slot = "model_sync.lock_events",
+                "the lock events already hold a service pipeline, so this install keeps it and the PodLockManager events stay split from the new one"
+            );
+        }
         stored
     }
 
-    // Reads what the one install stored; a state built in a test starts its own over an empty registry, as audit_sink builds its parts.
+    // Reads what the one install stored; a state built in a test starts its own over the shared registry, as audit_sink builds its parts.
     pub(crate) fn wiring(state: &Arc<ServerState>) -> Result<Arc<LoggingWiring>, ServerError> {
         let slot = &state.logging;
         let mut installed = slot
@@ -41,8 +48,9 @@ impl Slot {
         if let Some(installed_wiring) = installed.as_ref() {
             return Ok(Arc::clone(installed_wiring));
         }
-        let built = Arc::new(start_logging_empty(
-            &state.config,
+        let built = Arc::new(start_logging(
+            state,
+            Arc::clone(&state.shared.callbacks),
             Arc::clone(&state.shared.stream_assembler),
         )?);
         *installed = Some(Arc::clone(&built));
@@ -50,3 +58,5 @@ impl Slot {
         Ok(built)
     }
 }
+
+mod tests;

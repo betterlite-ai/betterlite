@@ -1,6 +1,8 @@
 #![cfg(test)]
 
-use crate::routes::router;
+mod cache_route_auth;
+
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use serde::Deserialize;
 use std::collections::BTreeMap;

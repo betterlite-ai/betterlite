@@ -38,7 +38,9 @@ pub(super) fn optional_params(
     let fields = chat_request_fields(&chat.request)?.params;
     let (policy, _call_drop) = parameter_policy(&fields, deployment)?;
     let supports = deployment.regional.as_deref().is_some_and(|runtime| {
-        runtime.supports_reasoning(model, if xai { "xai" } else { "mistral" })
+        runtime
+            .reasoning_flags(model, if xai { "xai" } else { "mistral" })
+            .supports_reasoning
     });
     let mut supported = supported_names(deployment, model, supports);
     supported.extend(extra_allowed.iter().copied());

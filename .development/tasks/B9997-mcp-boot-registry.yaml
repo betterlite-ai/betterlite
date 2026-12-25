@@ -10,7 +10,7 @@ description: >-
   value to Shared, and replaces each of those stubs.
 
 
-  Server side, module `server_registries::mcp`: crates/betterlite-server/src/server_registries/mcp.rs and
+  Server side, module `server_registries::mcp`: crates/betterlite-server-ops/src/server_registries/mcp.rs and
   server_registries/mcp/. Add `pub mod mcp;` to server_registries.rs, which B8614 wrote. Error enum McpRegistryError in
   mcp/error.rs, constructors `pub` because the binary calls them.
 
@@ -98,8 +98,8 @@ description: >-
 scope:
   paths:
     - crates/betterlite-server/Cargo.toml
-    - crates/betterlite-server/src/server_registries/mcp.rs
-    - crates/betterlite-server/src/server_registries/mcp/**
+    - crates/betterlite-server-ops/src/server_registries/mcp.rs
+    - crates/betterlite-server-ops/src/server_registries/mcp/**
     - crates/betterlite-server/src/state/shared.rs
     - crates/betterlite-server/src/state/shared/**
     - crates/betterlite-server/src/server.rs
@@ -144,7 +144,7 @@ checks:
   commands:
     - id: mcp-registry-tests
       why: the mutator and the readers hold different registries, a constructor port answers wrongly, or the database rows are read without a database
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server_registries::mcp::/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^server_registries::mcp::/)'
     - id: mcp-boot-tests
       why: a configured mcp_tools or mcp_servers key still hits the stub, loads into a copy, or swallows its loader's error
       run: test -z "$(grep -rl boot_unbuilt_mcp_ crates/betterlite/src/boot_registries.rs crates/betterlite/src/boot_registries)" && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^boot_registries::tests::mcp_/)'
@@ -156,7 +156,7 @@ checks:
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::shared::tests::shared_mcp_registry/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::.*::handoff_mcp_registry/)'
     - id: regressions
       why: the new BootRegistries, DbObjectSync, Started, StartupOutputs or Shared field broke an existing boot, sync, lifespan, Shared, server or route test
-      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^boot_registries::tests::mcp_/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^boot_registries::/) | test(/^db_object_sync::/) | test(/^lifespan::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server_registries::/) | test(/^state::shared::/) | test(/^server::/) | test(/^routes::tests::/) | test(/^cost_service::/)'
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^boot_registries::tests::mcp_/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^boot_registries::/) | test(/^db_object_sync::/) | test(/^lifespan::/)' && cargo nextest run --locked -p betterlite-server -p betterlite-server-ops --no-tests=fail -E 'test(/^server_registries::/) | test(/^state::shared::/) | test(/^server::/) | test(/^routes::tests::/) | test(/^cost_service::/)'
 oracle_cases: []
 deviations:
   - what: The MCP database loaders do not check is_mcp_available.

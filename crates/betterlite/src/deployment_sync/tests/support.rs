@@ -37,12 +37,13 @@ use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use betterlite_router::router_runtime_settings::target::RouterSettingsTarget;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces, StoredValue};
-use betterlite_server::credentials::registry::CredentialRegistry;
 use betterlite_server_management::db_row_decrypt::warnings::Warnings;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
+use betterlite_server_ops::credentials::registry::CredentialRegistry;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use jiff::tz::TimeZoneDatabase;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -718,7 +719,7 @@ fn overlay_state() -> OverlayState {
     let config = ProxyConfigState::new(PathBuf::from("/etc/betterlite/config.yaml"), false);
     OverlayState {
         config: Arc::new(AsyncMutex::new(config)),
-        secrets: RawSecretManager::new(secret_lookup(None)),
+        secrets: RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None))),
         runtime,
         startup_pass_through: Vec::new(),
         warned_shadowed: BTreeSet::new(),

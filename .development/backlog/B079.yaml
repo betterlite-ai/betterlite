@@ -1,8 +1,8 @@
 id: B079
 milestone: M6 guardrails
 title: Policy engine, policy templates and policy API
-status: todo
-depends_on: [B9320, B9321, B8669, B8803, B9750, B9942]
+status: done
+depends_on: [B9320, B9321, B8669, B8803, B9750, B9942, B10341]
 file: tasks/B079-policy-composition-http.yaml
 covers:
   - "litellm/proxy/policy_engine/architecture.md"
@@ -10,7 +10,7 @@ covers:
   - "litellm/types/proxy/policy_engine/__init__.py"
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4534

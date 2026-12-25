@@ -73,6 +73,7 @@ description: >-
   routes::chat::prompt_execution:: and dotprompt_templates::preview::; retain the existing chat regression suite.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes.rs"
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/prompt_tools.rs
     - crates/betterlite-server/src/routes/prompt_tools/**
@@ -83,6 +84,8 @@ scope:
     - crates/betterlite-server/fuzz/fuzz_targets/prompt_tools.rs
     - crates/betterlite-server/fuzz/corpus/prompt_tools/**
     - tools/oracle/cases/prompts/tools/**
+    - crates/betterlite-server/src/auth/route_match/management.rs
+    - crates/betterlite-server/src/app/inference/chat_stream/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prompts/prompt_endpoints.py#L1010-L1148

@@ -1,0 +1,15 @@
+name: dashboard-static-scalar-root-rewrites-assets-and-discovery
+config: |
+  model_list: []
+  general_settings: {master_key: oracle-master}
+env:
+  LITELLM_UI_PATH: tools/oracle/fixtures/dashboard-static/ready
+  SERVER_ROOT_PATH: /edge
+upstream: []
+steps:
+  - request: {method: GET, path: '/edge/ui/', headers: {Host: dashboard.test}, body: null}
+    compare: {headers: [content-type, location, allow], headers_present: [etag], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: '/edge/ui/login?from=x', headers: {Host: dashboard.test}, body: null}
+    compare: {headers: [content-type, location, allow], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: '/edge/_next/app.js', headers: {Host: dashboard.test}, body: null}
+    compare: {headers: [content-type, location, allow], headers_present: [etag], upstream_headers: [], ignore: []}

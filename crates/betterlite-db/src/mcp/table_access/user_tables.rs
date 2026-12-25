@@ -4,9 +4,11 @@ use betterlite_redis::config_sync::table_actions::TableActions as _;
 use uuid::Uuid;
 
 use crate::budget_permission_rows::JsonData;
+use crate::mcp_stored_contracts::JsonValue;
+use crate::postgres_store::session::PostgresStore;
 
 use super::actions::user_credential_actions;
-use super::rows::{CREDENTIAL_TABLE, ENV_VAR_TABLE, KeyValues, RowFields};
+use super::rows::{CREDENTIAL_TABLE, ENV_VAR_TABLE, KeyValues, OAUTH_CLIENT_TABLE, RowFields};
 use super::sql;
 use super::store::McpTableStore;
 use super::types::McpTableError;
@@ -57,4 +59,28 @@ pub async fn db_find_user_env_var_rows(
     filter: Option<&KeyValues>,
 ) -> Result<Vec<JsonData>, McpTableError> {
     sql::select_keyed(store.reader(), &ENV_VAR_TABLE, filter).await
+}
+
+// Mirrors LiteLLM's get_mcp_server_oauth_client_credentials: the stored DCR client blob of a server, or None
+pub async fn db_find_dcr_client_blob(
+    store: &PostgresStore,
+    server_id: &str,
+) -> Result<Option<JsonValue>, McpTableError> {
+    let key = KeyValues::from([("server_id", server_id.to_owned())]);
+    let row = sql::select_keyed(store, &OAUTH_CLIENT_TABLE, Some(&key))
+        .await?
+        .pop();
+    let Some(JsonData::Object(mut fields)) = row else {
+        return Ok(None);
+    };
+    let Some(credentials) = fields.remove("credentials") else {
+        return Ok(None);
+    };
+    if credentials == JsonData::Null {
+        return Ok(None);
+    }
+    let text = serde_json::to_string(&credentials).map_err(McpTableError::Json)?;
+    serde_json::from_str(&text)
+        .map(Some)
+        .map_err(McpTableError::Json)
 }

@@ -1,0 +1,30 @@
+# The chat app's Usage tab: an internal_user session reads its own aggregated daily activity for the 7, 30 and 90 day windows, with its id as the single user_id and the browser's minute offset as timezone. Each wider window takes one more seeded day; another user's row on the same day never shows.
+name: ui-chat-app-user-usage-windows
+config: |
+  general_settings: {master_key: sk-test}
+env: {ORACLE_CASE_GROUP: ui-chat-app-user-usage-windows}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: chat-user, user_email: chat-user@example.org}, {user_id: chat-peer}]
+    teams: [{team_id: litellm-dashboard}]
+    keys:
+      - {token: sk-chat-session, user_id: chat-user, team_id: litellm-dashboard, role: internal_user}
+      - {token: sk-chat-peer, user_id: chat-peer, role: internal_user}
+    daily_usage:
+      - {table: user, id: chat-week, entity_id: chat-user, date: "2026-01-28", key_index: 0, model: gpt-4o, model_group: gpt-4o, custom_llm_provider: openai, spend: "1.5", prompt_tokens: 100, completion_tokens: 50, api_requests: 3, successful_requests: 3}
+      - {table: user, id: chat-month, entity_id: chat-user, date: "2026-01-10", key_index: 0, model: gpt-4o, model_group: gpt-4o, custom_llm_provider: openai, spend: "0.75", prompt_tokens: 40, completion_tokens: 10, api_requests: 2, successful_requests: 1, failed_requests: 1}
+      - {table: user, id: chat-quarter, entity_id: chat-user, date: "2025-11-20", key_index: 0, model: gpt-4o-mini, model_group: gpt-4o-mini, custom_llm_provider: openai, spend: "0.25", prompt_tokens: 30, completion_tokens: 20, api_requests: 4, successful_requests: 4}
+      - {table: user, id: peer-week, entity_id: chat-peer, date: "2026-01-28", key_index: 1, model: gpt-4o, model_group: gpt-4o, custom_llm_provider: openai, spend: "9", prompt_tokens: 900, completion_tokens: 90, api_requests: 9, successful_requests: 9}
+steps:
+  # end is the day the panel opens (2026-01-31 here) and start is that day minus 7, 30 or 90; a UTC+1 browser sends -60
+  - request: {method: GET, path: "/user/daily/activity/aggregated?start_date=2026-01-24&end_date=2026-01-31&user_id=chat-user&timezone=-60",
+      headers: &session {authorization: Bearer sk-chat-session, content-type: application/json}, body: null}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/user/daily/activity/aggregated?start_date=2026-01-01&end_date=2026-01-31&user_id=chat-user&timezone=-60",
+      headers: *session, body: null}
+    compare: *same
+  - request: {method: GET, path: "/user/daily/activity/aggregated?start_date=2025-11-02&end_date=2026-01-31&user_id=chat-user&timezone=-60",
+      headers: *session, body: null}
+    compare: *same

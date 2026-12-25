@@ -154,6 +154,7 @@ pub struct ServerState {
     pub request_body_safety: request_body_safety::Slot,
     pub request_intake: request_intake::Slot,
     pub request_setup: request_setup::Slot,
+    pub sdk_callbacks: sdk_callbacks::Slot,
     pub self_hosted_runtime: self_hosted_runtime::Slot,
     pub spend_runtime: spend_runtime::Slot,
     // the server's one subscription runtime, shared by every chatgpt and github_copilot deployment
@@ -180,7 +181,7 @@ impl ServerState {
             // the loaded config's fallback_generalizations rules, which every route reads through the routing state
             routing: RoutingState::new(config),
             routing_budgets: routing_budgets::Slot::new(),
-            token_limits: io_token_limits::Runtime::new(config)
+            token_limits: io_token_limits::Runtime::new(config, Arc::clone(&shared.router))
                 .inspect_err(|error| {
                     tracing::warn!(%error, "the routing counter cache is unavailable");
                 })
@@ -212,7 +213,7 @@ impl ServerState {
             auth_route_policy: auth_route_policy::Slot::new(config, &shared),
             auth_tag_budgets: auth_tag_budgets::Slot::new(config, &shared),
             auth_tenant_budgets: auth_tenant_budgets::Slot::new(config, &shared),
-            azure_runtime: azure_runtime::Slot::new(config),
+            azure_runtime: azure_runtime::Slot::new(config, &shared),
             budget_admission_handoff: budget_admission_handoff::Slot::new(config, &shared),
             callback_loggers: callback_loggers::Slot::new(config, &shared),
             central_auth_checks: central_auth_checks::Slot::new(config, &shared),
@@ -247,6 +248,7 @@ impl ServerState {
             request_body_safety: request_body_safety::Slot::new(config, &shared),
             request_intake: request_intake::Slot::new(config, &shared),
             request_setup: request_setup::Slot::new(config, &shared),
+            sdk_callbacks: sdk_callbacks::Slot::default(),
             self_hosted_runtime: self_hosted_runtime::Slot::new(config, &shared),
             spend_runtime: spend_runtime::Slot::new(config, &shared),
             subscription_runtime: Arc::new(SubscriptionRuntime::new(config, &shared.client)),

@@ -151,8 +151,9 @@ impl<'engine> Deletion<'engine> {
             },
             models: PostgresModelDeletion {
                 store: wiring.store,
-                cache: None,
+                cache: engine.usage_redis.as_deref(),
                 lock: &engine.reconcile_lock,
+                eviction: engine.eviction.as_ref(),
             },
             cache: AuthTeamDeleteCache {
                 invalidation: wiring.invalidation,

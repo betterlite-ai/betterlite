@@ -1,18 +1,19 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::sections::scheduled_job_stagger::Settings as StaggerSettings;
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_server::credentials::registry::CredentialRegistry;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
+use betterlite_server_ops::credentials::registry::CredentialRegistry;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use jiff::tz::TimeZoneDatabase;
-use tokio::sync::{Mutex as AsyncMutex, RwLock};
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::overlay::OverlayBuild;
 use super::values::SyncValues;
@@ -46,6 +47,7 @@ pub struct DeploymentInputs<'inputs> {
     pub config_params: &'inputs Arc<CachedConfigParams>,
     pub object_sync: &'inputs Arc<DbObjectSync>,
     pub router: &'inputs Arc<RouterHandle>,
+    pub lookups: &'inputs SelfHostedLookups,
     pub callbacks: &'inputs Arc<RwLock<CallbackRegistry>>,
     pub credentials: &'inputs Arc<CredentialRegistry>,
     pub auth_cache: &'inputs Arc<AuthCache<DualCache<LocalMemoryOps>>>,
@@ -65,6 +67,7 @@ pub fn sync_ports(inputs: &DeploymentInputs<'_>) -> DeploymentSyncPorts {
         Arc::clone(inputs.environment),
         inputs.secrets.clone(),
         inputs.jobs.timezones.clone(),
+        inputs.lookups.clone(),
     );
     let objects = DatabaseNonLlmObjects {
         sync: Arc::clone(inputs.object_sync),

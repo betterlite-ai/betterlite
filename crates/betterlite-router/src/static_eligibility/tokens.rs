@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use async_trait::async_trait;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -49,6 +47,7 @@ pub struct TokenPayload<'payload> {
     pub instructions: Option<&'payload str>,
     pub system: Option<&'payload Json>,
     pub tools: &'payload [Json],
+    pub tool_calls: &'payload DualLocalCache,
 }
 
 #[derive(serde::Serialize)]
@@ -103,8 +102,7 @@ where
             input: Some(payload.input.cloned().ok_or(TokenCountError::NoInput)?),
             instructions: payload.instructions.map(str::to_owned),
         };
-        let cache = DualLocalCache::with_clock(Arc::new(|| 0.0_f64))?;
-        for message in input_messages(&request, false, ApiLimits::default(), &cache)? {
+        for message in input_messages(&request, false, ApiLimits::default(), payload.tool_calls)? {
             wire_messages.push(serde_json::from_value(message)?);
         }
     }

@@ -16,7 +16,6 @@ use super::logging::{self, SILENT_SINK};
 use crate::eval_runs::configs::EvalConfigs;
 use crate::eval_runs::convert::{CreateRunPayload, ListRunPayload, Params, RunIdPayload};
 use crate::eval_runs::error::{EvalOperationFailure, FailureGroup, SessionError};
-use crate::eval_runs::transport::HttpRunTransport;
 
 // Each arm's payload stays on the heap, so the enum holds one word plus its tag.
 pub(super) enum RunCall {
@@ -72,8 +71,12 @@ impl EvalCore {
         let (group, call_type, params) = call.label();
         let (mut state, env) = self.started(group, call_type, params)?;
         let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(SessionError::from)?;
-        #[rustfmt::skip]
-        let service = EvalRunCreateList { providers: EvalConfigs::new(self.settings.clone(), &self.environment), transport: HttpRunTransport { client: &self.client }, redactor, request_timeout: self.request_timeout };
+        let service = EvalRunCreateList {
+            providers: EvalConfigs::new(self.settings.clone(), &self.environment),
+            transport: self.client.clone(),
+            redactor,
+            request_timeout: self.request_timeout,
+        };
         match call {
             CreateListCall::Create(payload) => {
                 #[rustfmt::skip]

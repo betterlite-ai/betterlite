@@ -152,6 +152,7 @@ dod:
     proof: [regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^api::rerank_routes::/) | test(/^api::rerank_operations::/) | test(/^regional_host_dispatch::tests::configs::/)'
   commands:
     - id: dashscope-tests
       why: the family arm is still refused, reads a name LiteLLM does not reach, or keeps the startup value

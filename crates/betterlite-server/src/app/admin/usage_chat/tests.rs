@@ -26,6 +26,7 @@ use betterlite_sdk::completion_request::call::PreparedTimeout;
 use betterlite_sdk::completion_request::ports::{
     CompletionTimeout as _, PromptManagement as _, TimeoutRequest,
 };
+use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
 use chrono::Local;
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use rand::SeedableRng as _;
@@ -39,10 +40,9 @@ use tower::ServiceExt as _;
 use uuid::Uuid;
 
 use super::chat_state;
-use super::ports::{Deadline, Runtime};
 use super::stream::LiveChat;
 use crate::auth::auth_key_lookup::tests::caller_through_key_stage;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::{empty_config, state_for};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;

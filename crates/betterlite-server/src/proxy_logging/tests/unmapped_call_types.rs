@@ -9,9 +9,8 @@ use async_trait::async_trait;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
-use betterlite_config::sections::local_ttl_cache::Settings as LocalTtlSettings;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::catalog::{CATALOG, RouteCatalog};
@@ -30,7 +29,6 @@ use betterlite_guardrails::guardrail_records::record::{
 };
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::proxy_error as hook_error;
 use futures_util::future::BoxFuture;
 
@@ -449,6 +447,9 @@ impl UnifiedHooks for UnifiedAdapter {
             data: &mut data,
             user_api_key_dict: &user_api_key_dict,
             principal: &key_principal,
+            tool_calls: Arc::new(
+                DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).expect("the cache builds"),
+            ),
             logging_obj: None,
             logging_call_type: None,
         };
@@ -587,29 +588,17 @@ fn json_data(data: BTreeMap<String, GuardrailValue>) -> Result<JsonMap, ProxyHoo
 }
 
 fn unified_hooks() -> UnifiedProbeHooks {
-    let diagnostics = Diagnostics {
-        redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the redactor builds")),
-        emit: Arc::new(|_event| {}),
-    };
-    let cache = DualLocalCache::new(
-        None,
-        None,
-        &LocalTtlSettings::default(),
-        Arc::new(|| 0.0_f64),
-        diagnostics,
-    );
     let registry = build_registry(&RegistryConfig {
         stamps: FixedStamp,
         assembler: NoAssembler,
         limits: ApiLimits::default(),
-        cache: Arc::new(cache),
         hook: NoHook,
         bedrock_skip: SkipFlags::default(),
         guardrail_name: None,
         passthrough_guardrails_config: None,
     });
     UnifiedGuardrailHooks {
-        registry,
+        registry: Arc::new(registry),
         recorder: MetadataGuardrailRecorder,
         routes: Arc::new(RouteCatalog::parse(CATALOG).expect("the route catalog parses")),
         sink: Arc::new(NoSink),

@@ -142,6 +142,7 @@ dod:
     proof: [dispatch-tests]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^sections::hook_callback_args::/) | test(/^sections::callback_settings::tests::/) | test(/^app::callbacks::hooks::tests::/) | test(/^server::logging_start::tests::/) | test(/^state::callback_loggers::tests::/) | test(/^proxy_logging::tests::/) | test(/^guardrail_startup::tests::legacy::/)'
   commands:
     - id: section-tests
       why: a hook name is refused in callbacks or accepted elsewhere, or a hook entry's nested value fails the load

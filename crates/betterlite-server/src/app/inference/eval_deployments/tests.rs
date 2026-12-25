@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
@@ -60,7 +61,7 @@ fn fixture_config() -> Config {
 fn state_with_deployments() -> Arc<ServerState> {
     let config = fixture_config();
     let state = state_for(&config);
-    let mut parts = RouterParts::from_config(&config, false);
+    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
     for entry in &mut parts.entries {
         if entry.model_name == "blocked-group" {
             entry
@@ -79,7 +80,7 @@ fn state_with_deployments() -> Arc<ServerState> {
 fn state_with_empty_router() -> Arc<ServerState> {
     let config = empty_config();
     let state = state_for(&config);
-    let parts = RouterParts::from_config(&config, false);
+    let parts = RouterParts::from_config(&config, false, RouterConstruction::default());
     let router = ProxyRouter::build(parts).unwrap();
     assert!(state.shared.router.install(router));
     state

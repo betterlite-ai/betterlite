@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+mod budget_stage;
+mod health_filter;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -7,6 +10,7 @@ use async_trait::async_trait;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_core::message_utilities::prompt_cache_checks::PromptCacheSettings;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
@@ -32,11 +36,13 @@ use betterlite_router::router_predicates::params::{ParamSupport, ResolvedProvide
 use betterlite_router::routing_read_batch::{RequestReads, RoutingReadBatch};
 use betterlite_router::routing_state_store::test_support::FakeRedis;
 use betterlite_router::static_eligibility::request::RequestFacts;
+use betterlite_router::static_eligibility::rpm::{RpmCounts, RpmUsage};
 use betterlite_router::static_eligibility::tokens::TokenLimits;
 use betterlite_router::strategy_dispatch::groups::{RoutingGroups, RoutingScope};
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::strategy_dispatch::types::StrategyOverride;
+use betterlite_router::usage_routing::window::{Counts, UsageWindows, WindowError};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 
@@ -230,9 +236,10 @@ fn request(facts: &RequestFacts) -> RouteRequest<'_> {
         authority: Authority::default(),
         environment: None,
         specific_deployment: false,
-        affinity_pinned: false,
+        affinity: None,
         excluded_deployment_ids: &[],
         retry_skipped_deployment_ids: &[],
+        scoped_weights: None,
     }
 }
 
@@ -247,6 +254,7 @@ fn inputs<'route>(
         params,
         policy: RoutePolicy::default(),
         clients: None,
+        catalog: None,
     }
 }
 
@@ -275,6 +283,7 @@ fn prepare_route<'route>(
         params: inputs.params,
         policy: inputs.policy,
         clients: inputs.clients,
+        catalog: None,
     };
     pipeline::prepare(resolver, &context, routing)
 }
@@ -438,14 +447,19 @@ async fn selected_from(
 
 fn cooldown_runtime(source: &str, install: bool) -> (Runtime, Arc<RouterHandle>, RouterServices) {
     let loaded = config(source);
-    let runtime = Runtime::new(&loaded).unwrap();
     let handle = Arc::new(RouterHandle::new(None));
+    let runtime = Runtime::new(&loaded, Arc::clone(&handle)).unwrap();
     if install {
-        assert!(handle.install_from_config(&loaded, false).unwrap());
+        assert!(
+            handle
+                .install_from_config(&loaded, false, RouterConstruction::default())
+                .unwrap()
+        );
     }
     let services = RouterServices::from_config(&loaded, prompt_inputs())
         .unwrap()
-        .with_cooldowns(Arc::clone(&runtime.cooldowns), Arc::clone(&handle));
+        .with_cooldowns(Arc::clone(&runtime.cooldowns), Arc::clone(&handle))
+        .with_health(Arc::clone(&runtime.health), &loaded);
     (runtime, handle, services)
 }
 
@@ -504,12 +518,16 @@ async fn a_cooldown_written_by_the_runtime_reaches_the_shared_store() {
     let mut loaded = config(COOLDOWN_CONFIG);
     loaded.sections.routing_state_store.redis_host = Some("127.0.0.1".to_owned());
     loaded.sections.routing_state_store.redis_port = Some(i64::from(redis.port()));
-    let runtime = Runtime::new(&loaded).unwrap();
     let handle = Arc::new(RouterHandle::new(None));
-    assert!(handle.install_from_config(&loaded, false).unwrap());
+    let runtime = Runtime::new(&loaded, Arc::clone(&handle)).unwrap();
+    assert!(
+        handle
+            .install_from_config(&loaded, false, RouterConstruction::default())
+            .unwrap()
+    );
     assert!(cool_rate_limited(&runtime, &handle).await);
     assert_eq!(runtime.counters.failures_for_minute("dep-1"), 1);
-    let replica = Runtime::new(&loaded).unwrap();
+    let replica = Runtime::new(&loaded, Arc::clone(&handle)).unwrap();
     let mut batch = RoutingReadBatch::default();
     let mut request = RequestReads::default();
     let cooling = replica
@@ -547,4 +565,47 @@ async fn a_cooldown_read_error_filters_nothing_and_answers_the_router_default() 
         services.min_cooldown(&ids).to_bits(),
         DEFAULT_MIN_COOLDOWN.to_bits()
     );
+}
+
+// the whole rpm check sits under `routing_strategy != "usage-based-routing-v2"`, so the services answer none there
+#[test]
+fn the_router_services_skip_the_rpm_check_under_usage_based_routing_v2() {
+    let source = "model_list: []\nrouter_settings:\n  routing_strategy: usage-based-routing-v2\n";
+    let skipped = RouterServices::from_config(&config(source), prompt_inputs()).unwrap();
+    assert_eq!(skipped.rpm_counts("dep-1", "g"), RpmUsage::Skipped);
+    assert_eq!(
+        router_services(&[]).rpm_counts("dep-1", "g"),
+        RpmUsage::Counted(RpmCounts::default())
+    );
+}
+
+// the group window is read from the router cache for the model group and the deployment id
+#[test]
+fn the_router_services_read_the_installed_usage_windows() {
+    let windows = Arc::new(AnyMinute(Counts::from([(String::from("dep-1"), 8)])));
+    let services = router_services(&[]).with_usage_windows(windows);
+    assert_eq!(
+        services.rpm_counts("dep-1", "g"),
+        RpmUsage::Counted(RpmCounts {
+            local: 0,
+            window: 8
+        })
+    );
+    assert_eq!(
+        services.rpm_counts("dep-2", "g"),
+        RpmUsage::Counted(RpmCounts::default())
+    );
+}
+
+// a window store that holds the same counts whatever minute the clock is in
+struct AnyMinute(Counts);
+
+impl UsageWindows for AnyMinute {
+    fn read(&self, _key: &str) -> Result<Option<Counts>, WindowError> {
+        Ok(Some(self.0.clone()))
+    }
+
+    fn write(&self, _key: &str, _counts: &Counts, _ttl_seconds: i64) -> Result<(), WindowError> {
+        Ok(())
+    }
 }

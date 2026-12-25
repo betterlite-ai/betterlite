@@ -1,0 +1,41 @@
+# The tool detail page's key picker asks for the first 100 full key objects with team and created-by keys and substring matching, and reads each key's hash and alias.
+name: ui-mcp-tools-key-picker-size-100
+config: |
+  general_settings:
+    master_key: oracle-b9762-picker
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: owner1, user_email: owner@example.com}
+      - {user_id: other1, user_email: other@example.com}
+    teams:
+      - {team_id: team-a, team_alias: Team A}
+    # keys go in ascending hash order, so newest first and the token tiebreak give one order even when two inserts share a millisecond
+    keys:
+      - {token: sk-gov-picker-other, user_id: other1}
+      - {token: sk-gov-picker-own, user_id: owner1}
+      - {token: sk-gov-picker-team, user_id: owner1, team_id: team-a}
+    finops:
+      key_metadata:
+        - {token: sk-gov-picker-team, key_alias: team-ops}
+        - {token: sk-gov-picker-own, key_alias: personal}
+steps:
+  - request:
+      method: GET
+      path: /key/list?page=1&size=100&return_full_object=true&include_team_keys=true&include_created_by_keys=true&substring_matching=true
+      headers: {authorization: Bearer oracle-b9762-picker}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /keys/0/created_at, why: independent database clocks}
+        - {pointer: /keys/0/updated_at, why: independent database clocks}
+        - {pointer: /keys/1/created_at, why: independent database clocks}
+        - {pointer: /keys/1/updated_at, why: independent database clocks}
+        - {pointer: /keys/2/created_at, why: independent database clocks}
+        - {pointer: /keys/2/updated_at, why: independent database clocks}

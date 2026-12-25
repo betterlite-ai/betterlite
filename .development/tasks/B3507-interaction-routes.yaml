@@ -113,6 +113,18 @@ pitfalls:
   - >-
     ORJSONResponse must be used for all responses to match LiteLLM's JSON serialization behavior
     and header handling.
+  - >-
+    The provider configs are B10583's. Build one GoogleInteractionsShared in the route state from
+    config.sections.studio_identity, config.sections.vertex_credential_sources, an Arc of the CredentialCache that
+    server::chat_setup::vertex_embedding::vertex_credential_cache(state) returns (pub(crate), call it, never build a
+    second one by hand), CatalogTables::new(Arc::clone(&state.shared.bundled_catalog)), and
+    config.sections.bedrock_services_batch_records.model_alias_map (litellm_settings.model_alias_map with each
+    deployment's map over it). Per request, call B10583's interaction_configs with B10581's StreamHandles holding the very
+    Arc state and Arc callbacks this request puts in AsyncInteractionCreateDeps (a second Arc compiles and logs the
+    stream against a state nobody reads) and the TaskTracker the route state holds for spawned logging, drained on
+    shutdown the way the chat route's ChatRequestLogging tracker is (app/inference/chat_stream/logging.rs). Hand the pair
+    to acreate as its lookup and to aget, adelete and acancel (B10584), and answer a native stream through its
+    into_stream. Never one config per server: the stream handles are per call.
 review_level: standard
 budget:
   max_changed_lines: 1500

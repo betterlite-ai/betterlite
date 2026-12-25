@@ -13,7 +13,7 @@ use tokio::sync::{Semaphore, oneshot, watch};
 
 use super::error::OverlayError;
 
-const ENVIRONMENT_PREFIX: &str = "os.environ/";
+pub(crate) const ENVIRONMENT_PREFIX: &str = "os.environ/";
 pub const WORKER_LIMIT: usize = 4;
 
 pub type ResolvedConfig = (ConfigMap, OidcTokenCache);
@@ -96,13 +96,98 @@ where
     outcome.map_err(|_closed| OverlayError::WorkerUnavailable)
 }
 
+pub(crate) enum ReferenceVisit<'state> {
+    Resolve {
+        lookup: &'state SecretLookup,
+        env: &'state BTreeMap<String, String>,
+    },
+    Names(&'state mut Vec<String>),
+    Substitute {
+        answers: &'state BTreeMap<String, JsonValue>,
+    },
+}
+
+impl ReferenceVisit<'_> {
+    fn visit_reference(&mut self, value: &mut JsonValue) -> Result<(), OverlayError> {
+        match self {
+            Self::Resolve { lookup, env } => {
+                let Some(text) = value.as_str() else {
+                    return Ok(());
+                };
+                let secret = lookup.get_secret(env, text, None)?;
+                *value = match secret {
+                    Some(SecretValue::Text(resolved)) => {
+                        JsonValue::String(resolved.expose_secret().to_owned())
+                    }
+                    Some(SecretValue::Bool(flag)) => JsonValue::Bool(flag),
+                    None => JsonValue::Null,
+                };
+            }
+            Self::Names(names) => {
+                if let Some(stripped) = value
+                    .as_str()
+                    .and_then(|text| text.strip_prefix(ENVIRONMENT_PREFIX))
+                {
+                    names.push(stripped.to_owned());
+                }
+            }
+            Self::Substitute { answers } => {
+                let found = value
+                    .as_str()
+                    .and_then(|reference| answers.get(reference))
+                    .cloned();
+                if let Some(replacement) = found {
+                    *value = replacement;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+// _check_for_os_environ_vars: a mapping past the depth limit keeps its references, mappings recurse, mappings inside lists recurse, and other list items stay as written
+pub(crate) fn walk_entries<'value, Values>(
+    visit: &mut ReferenceVisit<'_>,
+    values: Values,
+    depth: usize,
+) -> Result<(), OverlayError>
+where
+    Values: IntoIterator<Item = &'value mut JsonValue>,
+{
+    if depth > DEFAULT_MAX_RECURSE_DEPTH {
+        tracing::warn!(
+            "Maximum recursion depth ({DEFAULT_MAX_RECURSE_DEPTH}) reached while processing config."
+        );
+        return Ok(());
+    }
+    for value in values {
+        if value
+            .as_str()
+            .is_some_and(|text| text.starts_with(ENVIRONMENT_PREFIX))
+        {
+            visit.visit_reference(value)?;
+            continue;
+        }
+        let nested = depth.saturating_add(1);
+        match value {
+            JsonValue::Object(fields) => walk_entries(visit, fields.values_mut(), nested)?,
+            JsonValue::Array(items) => {
+                for entry in items.iter_mut().filter_map(JsonValue::as_object_mut) {
+                    walk_entries(visit, entry.values_mut(), nested)?;
+                }
+            }
+            JsonValue::String(_) | JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => {}
+        }
+    }
+    Ok(())
+}
+
 pub struct Resolver<'resolve> {
     pub lookup: &'resolve SecretLookup,
     pub env: &'resolve BTreeMap<String, String>,
 }
 
 impl Resolver<'_> {
-    // _check_for_os_environ_vars: a mapping past the depth limit keeps its references, and a missing value becomes null
     pub fn resolve_entries<'value, Values>(
         &self,
         values: Values,
@@ -111,48 +196,22 @@ impl Resolver<'_> {
     where
         Values: IntoIterator<Item = &'value mut JsonValue>,
     {
-        if depth > DEFAULT_MAX_RECURSE_DEPTH {
-            tracing::warn!(
-                "Maximum recursion depth ({DEFAULT_MAX_RECURSE_DEPTH}) reached while processing config."
-            );
-            return Ok(());
-        }
-        for value in values {
-            self.resolve_value(value, depth)?;
-        }
-        Ok(())
-    }
-
-    // _resolved_config_value: mappings recurse, mappings inside lists recurse, and other list items stay as written
-    fn resolve_value(&self, value: &mut JsonValue, depth: usize) -> Result<(), OverlayError> {
-        let nested = depth.saturating_add(1);
-        match value {
-            JsonValue::Object(fields) => self.resolve_entries(fields.values_mut(), nested),
-            JsonValue::Array(items) => {
-                for fields in items.iter_mut().filter_map(JsonValue::as_object_mut) {
-                    self.resolve_entries(fields.values_mut(), nested)?;
-                }
-                Ok(())
-            }
-            JsonValue::String(text) if text.starts_with(ENVIRONMENT_PREFIX) => {
-                let secret = self.lookup.get_secret(self.env, text, None)?;
-                *value = match secret {
-                    Some(SecretValue::Text(resolved)) => {
-                        JsonValue::String(resolved.expose_secret().to_owned())
-                    }
-                    Some(SecretValue::Bool(flag)) => JsonValue::Bool(flag),
-                    None => JsonValue::Null,
-                };
-                Ok(())
-            }
-            JsonValue::String(_) | JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => {
-                Ok(())
-            }
-        }
+        let mut visit = ReferenceVisit::Resolve {
+            lookup: self.lookup,
+            env: self.env,
+        };
+        walk_entries(&mut visit, values, depth)
     }
 }
 
-pub(super) fn restore_oidc_tokens(lookup: &SecretLookup, fetched: OidcTokenCache) {
+pub(crate) fn collect_references(config: &mut ConfigMap) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut visit = ReferenceVisit::Names(&mut names);
+    walk_entries(&mut visit, config.values_mut(), 0).unwrap_or_default();
+    names
+}
+
+pub(crate) fn restore_oidc_tokens(lookup: &SecretLookup, fetched: OidcTokenCache) {
     let mut cache = lookup
         .oidc_cache
         .lock()

@@ -2,13 +2,17 @@ use std::collections::BTreeMap;
 use std::fs::write;
 
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::deployment_construction::Settings as ConstructionSettings;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::RouterSettings;
 use betterlite_models::decisions::Json;
+use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::resolution::{ProviderIdentity, ResolutionRequest, resolve};
 use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
+use secrecy::ExposeSecret as _;
 use serde_json::Number;
 
 use super::capture_logs;
@@ -16,6 +20,10 @@ use crate::proxy_router::parts::RouterParts;
 use crate::proxy_router::router::ProxyRouter;
 
 const CUSTOM_INPUT_COST: f64 = 0.001;
+
+const CORTECS: &str = "https://api.cortecs.ai/v1";
+
+const VLLM_BASE: &str = "https://vllm.example/v1";
 
 fn parts(
     entries: Vec<ModelEntry>,
@@ -29,9 +37,11 @@ fn parts(
         routing_groups: None,
         search_tools: Vec::new(),
         cache_responses: false,
-        construction: ConstructionSettings {
+        environment: BTreeMap::new(),
+        construction: RouterConstruction {
             environment: environment.map(str::to_owned),
             ptu_cost_attribution: false,
+            variables: BTreeMap::new(),
         },
         timezones,
     }
@@ -132,8 +142,13 @@ fn deployment_pricing_registered_by_id() {
         Some(CUSTOM_INPUT_COST)
     );
     drop(registry);
-    assert!(router.cost_map.entries.contains_key("deploy-price"));
-    assert!(router.cost_map.entries.contains_key("gpt-4o"));
+    assert!(
+        router
+            .cost_map_snapshot()
+            .entries
+            .contains_key("deploy-price")
+    );
+    assert!(router.cost_map_snapshot().entries.contains_key("gpt-4o"));
 }
 
 #[test]
@@ -151,8 +166,8 @@ fn mapped_model_keeps_the_bundled_prices() {
     assert!(positive_number(mapped, "input_cost_per_token"));
     assert!(registry.model_cost.contains_key(identifier));
     drop(registry);
-    assert!(router.cost_map.entries.contains_key("gpt-4o"));
-    assert!(router.cost_map.entries.contains_key(identifier));
+    assert!(router.cost_map_snapshot().entries.contains_key("gpt-4o"));
+    assert!(router.cost_map_snapshot().entries.contains_key(identifier));
 }
 
 #[test]
@@ -278,7 +293,7 @@ fn from_config_uses_the_host_zone_database() {
     }
     .load("{}")
     .expect("the config loads");
-    let mut parts = RouterParts::from_config(&config, false);
+    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
     parts.entries = vec![windowed_entry("UTC")];
     let router = ProxyRouter::build(parts).expect("the router builds");
     let snapshot = router.catalog_snapshot();
@@ -361,5 +376,128 @@ fn the_skip_log_line() {
             .provider_unresolved
             .iter()
             .any(|input| input.model_name == "mystery")
+    );
+}
+
+#[test]
+fn cost_map_refresh_answers_a_new_registry_key() {
+    let router = build(vec![plain("mapped-chat", "gpt-4o")]);
+    let before = router.cost_map_snapshot();
+    let mut registry = router.registry.lock().unwrap();
+    let probe = JsonObject::from_iter([(
+        "litellm_provider".to_owned(),
+        Json::Text("openai".to_owned()),
+    )]);
+    registry
+        .model_cost
+        .insert("refresh-probe".to_owned(), Json::Object(probe));
+    assert!(
+        !router
+            .cost_map_snapshot()
+            .entries
+            .contains_key("refresh-probe")
+    );
+    router
+        .refresh_cost_map(&registry)
+        .expect("the registry's map parses");
+    drop(registry);
+    let after = router.cost_map_snapshot();
+    assert!(after.entries.contains_key("refresh-probe"));
+    assert!(after.entries.contains_key("gpt-4o"));
+    assert!(!before.entries.contains_key("refresh-probe"));
+    assert!(before.entries.contains_key("gpt-4o"));
+}
+
+// An unprefixed model on a JSON provider's base takes that provider, so the router keeps the deployment LiteLLM keeps.
+#[test]
+fn json_endpoint_deployment_stays_in_the_catalog() {
+    let mut litellm_params = params("some-model");
+    litellm_params.insert("api_base".to_owned(), Json::Text(CORTECS.to_owned()));
+    let router = build(vec![entry(
+        "cortecs-chat",
+        litellm_params,
+        JsonObject::new(),
+    )]);
+    let snapshot = router.catalog_snapshot();
+    assert!(snapshot.provider_unresolved.is_empty());
+    assert_eq!(snapshot.models.len(), 1);
+    assert_eq!(snapshot.models[0].model_name, "cortecs-chat");
+    let resolved = resolve(
+        &ResolutionRequest {
+            model: "some-model",
+            custom_llm_provider: None,
+            api_base: Some(CORTECS),
+            api_key: None,
+        },
+        &router.lookup.resolution(),
+    )
+    .expect("the cortecs base names its provider");
+    assert_eq!(
+        resolved.provider,
+        ProviderIdentity::Known(ProviderId::Cortecs)
+    );
+}
+
+fn hosted_vllm_environment() -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("HOSTED_VLLM_API_BASE".to_owned(), VLLM_BASE.to_owned()),
+        ("HOSTED_VLLM_API_KEY".to_owned(), "vllm-env-key".to_owned()),
+    ])
+}
+
+// The api_base and api_key the router's lookup gives hosted_vllm/qwen, as the model info refresh reads them.
+fn hosted_vllm_defaults(router: &ProxyRouter) -> (Option<String>, Option<String>) {
+    let resolved = resolve(
+        &ResolutionRequest {
+            model: "hosted_vllm/qwen",
+            custom_llm_provider: None,
+            api_base: None,
+            api_key: None,
+        },
+        &router.lookup.resolution(),
+    )
+    .expect("hosted_vllm resolves");
+    let api_key = resolved
+        .api_key
+        .as_ref()
+        .map(|key| key.expose_secret().to_owned());
+    (resolved.api_base, api_key)
+}
+
+// get_secret reads HOSTED_VLLM_API_BASE and HOSTED_VLLM_API_KEY, so the router's lookup reads them from the parts.
+#[test]
+fn router_environment_gives_hosted_vllm_its_base_and_key() {
+    let mut router_parts = parts(Vec::new(), None, TimeZoneDatabase::from_env());
+    router_parts.environment = hosted_vllm_environment();
+    let router = ProxyRouter::build(router_parts).expect("the router builds");
+    assert_eq!(
+        hosted_vllm_defaults(&router),
+        (Some(VLLM_BASE.to_owned()), Some("vllm-env-key".to_owned()))
+    );
+    assert_eq!(
+        hosted_vllm_defaults(&build(Vec::new())),
+        (None, Some("fake-api-key".to_owned()))
+    );
+}
+
+// from_config takes the map RouterConstruction::read was given, as the startup builder hands it.
+#[test]
+fn router_environment_from_config_is_the_read_map() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("{}")
+    .expect("the config loads");
+    let environment = hosted_vllm_environment();
+    let construction = RouterConstruction::read(&SecretLookup::environment_only(), &environment);
+    let router_parts = RouterParts::from_config(&config, false, construction);
+    assert_eq!(router_parts.environment, environment);
+    let described = format!("{:?}", router_parts.construction);
+    assert!(described.starts_with("RouterConstruction {"));
+    assert!(!described.contains("vllm-env-key"));
+    let router = ProxyRouter::build(router_parts).expect("the router builds");
+    assert_eq!(
+        hosted_vllm_defaults(&router),
+        (Some(VLLM_BASE.to_owned()), Some("vllm-env-key".to_owned()))
     );
 }

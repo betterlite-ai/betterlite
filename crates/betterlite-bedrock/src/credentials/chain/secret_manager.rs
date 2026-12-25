@@ -231,3 +231,5 @@ pub fn kms_client(
     .map_err(SecretManagerBootError::Kms)?;
     Ok(KmsClient { client })
 }
+
+pub mod stored_keys;

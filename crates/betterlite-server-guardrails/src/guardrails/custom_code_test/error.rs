@@ -2,6 +2,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
+use betterlite_error::envelope::DetailBody;
 use betterlite_guardrails::custom_code::runtime::LoadFailure as ModuleLoadFailure;
 use betterlite_guardrails::custom_code::runtime::RuntimeFailure;
 use betterlite_guardrails::custom_code_execution::execution::error::ExecutionError;
@@ -78,11 +79,6 @@ pub enum CallFailure {
 }
 
 #[derive(Debug, Serialize)]
-struct ValidationBody {
-    detail: Vec<ValidationIssue>,
-}
-
-#[derive(Debug, Serialize)]
 struct ValidationIssue {
     #[serde(rename = "type")]
     issue_type: &'static str,
@@ -99,7 +95,7 @@ enum LocPart {
 
 impl IntoResponse for TestRouteError {
     fn into_response(self) -> Response {
-        let body = ValidationBody {
+        let body = DetailBody {
             detail: vec![self.issue()],
         };
         (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()

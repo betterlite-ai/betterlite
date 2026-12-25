@@ -283,6 +283,7 @@ pub(super) fn cache(events: Arc<Mutex<Vec<String>>>) -> CredentialCache {
     CredentialCache::new(DualLocalCache {
         memory: Arc::new(Mutex::new(memory)),
         default_in_memory_ttl: None,
+        scope: None,
         diagnostics: Diagnostics {
             redactor: Arc::new(Redactor::new(16).unwrap()),
             emit: Arc::new(move |event: CacheEvent| {
@@ -338,6 +339,7 @@ pub(super) fn secrets(token: Option<&str>) -> SecretLookup {
             system: Some(KeyManagementSystem::HashicorpVault),
             access_mode: SecretAccessMode::ReadOnly,
             hosted_keys: None,
+            writer: None,
         })))),
         oidc_http: Arc::new(Ports(None)),
         azure_tokens: Arc::new(Ports(None)),

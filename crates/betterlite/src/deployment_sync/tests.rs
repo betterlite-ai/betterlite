@@ -11,6 +11,7 @@ use std::time::Duration;
 use betterlite_config::credentials::CredentialValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_inference::router_preview_validation::catalog::AutoRouterCatalog as _;
+use betterlite_server_management::model_team_assignment::types::ModelEviction as _;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
@@ -627,6 +628,39 @@ async fn catalog_rebuilds_and_drops_removed_entries() {
     assert_eq!(harness.sync.catalog().map(|entries| entries.len()), Some(0));
 }
 
+// The eviction drops the catalog entry and the live router deployment, and leaves an unloaded catalog None
+#[tokio::test]
+async fn model_eviction_drops_catalog_and_router_deployment() {
+    let harness = Harness::new();
+    let removed = BTreeSet::from(["router-1".to_owned()]);
+    harness.sync.remove_catalog_entries(&removed);
+    assert!(harness.sync.catalog().is_none());
+    harness
+        .fakes
+        .rows
+        .set(vec![complexity_row("router-1"), complexity_row("router-2")]);
+    let _outcome = harness.add_deployment().await;
+    harness.fakes.router.set_ids(&["router-1", "router-2"]);
+    harness.sync.remove_catalog_entries(&removed);
+    harness.sync.delete_deployment("router-1");
+    let catalog = harness.sync.catalog().expect("the catalog stays loaded");
+    let kept: Vec<&str> = catalog
+        .iter()
+        .map(|entry| entry.model_id.as_str())
+        .collect();
+    assert_eq!(kept, ["router-2"]);
+    assert_eq!(
+        harness.fakes.router.ids(),
+        BTreeSet::from(["router-2".to_owned()])
+    );
+    assert!(
+        harness
+            .journal
+            .entries()
+            .contains(&String::from("delete:router-1"))
+    );
+}
+
 // The slot runs its factory once, and a stop clears it so a later start builds a new subscriber
 #[tokio::test]
 async fn subscriber_slot_starts_once_and_clears_on_stop() {
@@ -715,6 +749,7 @@ async fn auth_invalidation_subscriber_starts_once_with_redis() {
         Some(&redis),
         Arc::new(auth_cache()),
         vec![local_memory()],
+        Vec::new(),
     );
     let first = running_subscriber(&harness.sync.auth_invalidation)
         .expect("the auth invalidation subscriber starts");
@@ -722,6 +757,7 @@ async fn auth_invalidation_subscriber_starts_once_with_redis() {
         Some(&redis),
         Arc::new(auth_cache()),
         vec![local_memory()],
+        Vec::new(),
     );
     let second = running_subscriber(&harness.sync.auth_invalidation)
         .expect("the subscriber is still running");
@@ -736,9 +772,12 @@ async fn subscribers_stay_idle_without_redis() {
     let harness = Harness::new();
     harness.sync.start_config_sync(None, None);
     assert!(running_subscriber(&harness.sync.config_sync).is_none());
-    harness
-        .sync
-        .start_auth_invalidation(None, Arc::new(auth_cache()), vec![local_memory()]);
+    harness.sync.start_auth_invalidation(
+        None,
+        Arc::new(auth_cache()),
+        vec![local_memory()],
+        Vec::new(),
+    );
     assert!(running_subscriber(&harness.sync.auth_invalidation).is_none());
     harness.sync.stop_config_sync().await;
     harness.sync.stop_auth_invalidation().await;

@@ -6,7 +6,10 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
+use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -14,6 +17,7 @@ use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::model::scalars::IntOrText;
 use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
+use betterlite_server_base::route_read_through::ModelReadThrough;
 use betterlite_server_ops::redis_cache_wiring::build::RedisCacheRequest;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -25,12 +29,22 @@ use tower::ServiceExt as _;
 
 use super::{ServerInputs, StartupOutputs};
 use crate::budget_services::error::BudgetServicesError;
+use crate::budget_services::production::counter_cache;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::{SharedStateError, shared_from_startup};
 use crate::server::tests::run_with_listener;
 use crate::server::{ServerError, application, run};
 use crate::state::shared::Shared;
 use crate::state::{ServerState, logging_wiring};
+
+struct NeverFound;
+
+#[async_trait::async_trait]
+impl ModelReadThrough for NeverFound {
+    async fn attempt_model(&self, _model: &str) -> bool {
+        false
+    }
+}
 
 const LIMITER: &str = "_PROXY_VirtualKeyModelMaxBudgetLimiter";
 
@@ -116,7 +130,7 @@ async fn inputs_shared_holds_the_startup_instances() {
 #[tokio::test]
 async fn inputs_environment_is_a_snapshot_at_handoff() {
     let outputs = StartupOutputs::in_memory().unwrap();
-    let overlay = Arc::clone(&outputs.environment);
+    let overlay = Arc::clone(&outputs.live_secrets.environment);
     overlay
         .lock()
         .await
@@ -148,7 +162,11 @@ async fn inputs_router_views_read_the_given_handle() {
     let shared = shared_over(outputs).await;
     assert!(Arc::ptr_eq(&shared.router_views.handle, &router));
     assert!(shared.router_views.current().is_none());
-    assert!(router.install_from_config(&empty_config(), false).unwrap());
+    assert!(
+        router
+            .install_from_config(&empty_config(), false, RouterConstruction::default())
+            .unwrap()
+    );
     assert!(shared.router_views.current().is_some());
 }
 
@@ -207,7 +225,10 @@ async fn inputs_application_registers_the_limiter_first() {
     let listed = wiring
         .success
         .registry
-        .list_identities(CallbackList::Callbacks);
+        .read()
+        .unwrap()
+        .list_identities(CallbackList::Callbacks)
+        .to_vec();
     assert_eq!(
         listed.first().map(|entry| entry.class_name.as_str()),
         Some(LIMITER)
@@ -230,23 +251,28 @@ fn database_less_inputs(config: Config, port: u16) -> ServerInputs {
     }
 }
 
-fn assert_missing_settlement(error: ServerError) {
+fn failing_budget_inputs(config: Config, port: u16) -> ServerInputs {
+    let mut inputs = database_less_inputs(config, port);
+    // a spend clock that is not finite makes the spend cache unreadable when the budget services build
+    inputs.startup.spend_counter_cache =
+        counter_cache(Arc::new(|| f64::NAN)).expect("the broken spend cache");
+    inputs
+}
+
+fn assert_budget_cache_failure(error: ServerError) {
     let ServerError::SharedState(SharedStateError::Budget(source)) = error else {
         panic!("the budget build did not stop the server");
     };
-    assert!(matches!(
-        *source,
-        BudgetServicesError::MissingSettlementBackend
-    ));
+    assert!(matches!(*source, BudgetServicesError::Cache(_)));
 }
 
 #[tokio::test]
 async fn inputs_failing_budget_stops_run_with_listener_before_it_accepts() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let inputs = database_less_inputs(empty_config(), address.port());
+    let inputs = failing_budget_inputs(empty_config(), address.port());
     let error = run_with_listener(inputs, listener).await.unwrap_err();
-    assert_missing_settlement(error);
+    assert_budget_cache_failure(error);
     TcpStream::connect(address).await.unwrap_err();
 }
 
@@ -255,10 +281,10 @@ async fn inputs_failing_budget_stops_run_with_listener_before_it_accepts() {
 async fn inputs_failing_budget_stops_run_before_it_binds() {
     let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = taken.local_addr().unwrap().port();
-    let error = run(database_less_inputs(empty_config(), port))
+    let error = run(failing_budget_inputs(empty_config(), port))
         .await
         .unwrap_err();
-    assert_missing_settlement(error);
+    assert_budget_cache_failure(error);
 }
 
 #[tokio::test]
@@ -280,4 +306,58 @@ async fn inputs_disabled_reservations_serve_without_a_database() {
         "run stopped while it served"
     );
     server.abort_all();
+}
+
+#[tokio::test]
+async fn inputs_model_sync_is_the_outputs_group() {
+    let outputs = StartupOutputs::in_memory().unwrap();
+    let group = outputs.model_sync.clone();
+    let shared = shared_over(outputs).await;
+    let held = &shared.model_sync;
+    assert!(Arc::ptr_eq(&held.deployment_sync, &group.deployment_sync));
+    assert!(Arc::ptr_eq(
+        &held.auto_router_catalog,
+        &group.auto_router_catalog
+    ));
+    assert!(Arc::ptr_eq(&held.cost_map, &group.cost_map));
+    assert!(Arc::ptr_eq(&held.beta_headers, &group.beta_headers));
+    assert!(Arc::ptr_eq(&held.spend_lock, &group.spend_lock));
+    assert!(Arc::ptr_eq(&held.lock_events, &group.lock_events));
+}
+
+#[tokio::test]
+async fn inputs_model_sync_keeps_the_given_read_through() {
+    let mut outputs = StartupOutputs::in_memory().unwrap();
+    let given: Arc<dyn ModelReadThrough> = Arc::new(NeverFound);
+    outputs.model_sync.model_read_through = Some(Arc::clone(&given));
+    let shared = shared_over(outputs).await;
+    let held = shared.model_sync.model_read_through.as_ref().unwrap();
+    assert!(Arc::ptr_eq(held, &given));
+}
+
+#[tokio::test]
+async fn inputs_model_sync_in_memory_group_is_offline() {
+    let outputs = StartupOutputs::in_memory().unwrap();
+    let group = &outputs.model_sync;
+    assert!(group.auto_router_catalog.catalog().is_none());
+    assert!(group.model_read_through.is_none());
+    assert!(group.lock_events.get().is_none());
+    group.deployment_sync.add_deployment().await;
+}
+
+#[tokio::test]
+async fn inputs_routed_db_reaches_shared() {
+    let mut outputs = StartupOutputs::in_memory().unwrap();
+    assert!(outputs.routed_db.is_none());
+    let stores = RoutedStores {
+        writer: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::new(PostgresStore { pool: None }),
+        availability: Arc::new(Availability::default()),
+    };
+    outputs.routed_db = Some(stores.clone());
+    let shared = shared_over(outputs).await;
+    let routed = shared.routed_db.as_ref().unwrap();
+    assert!(Arc::ptr_eq(&routed.availability, &stores.availability));
+    assert!(Arc::ptr_eq(&routed.writer, &stores.writer));
+    assert!(Arc::ptr_eq(&routed.reader, &stores.reader));
 }

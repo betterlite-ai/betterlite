@@ -2,7 +2,7 @@ id: B10519
 milestone: M8 platform
 title: The Python package reads get_secret names through a user-set secret_manager_client in every session
 status: todo
-depends_on: [B10470, B10205, B10461, B10478, B10479, B10497, B10498, B10501, B10510]
+depends_on: [B10470, B10205, B10461, B10478, B10479, B10497, B10498, B10501, B10580]
 file: tasks/B10519-python-secret-manager-client.yaml
 covers: []
 parent: null

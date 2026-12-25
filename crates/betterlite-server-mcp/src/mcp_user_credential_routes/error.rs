@@ -7,6 +7,7 @@ use axum::response::{IntoResponse, Response};
 use betterlite_auth::resolved_key::auth::AuthError;
 use betterlite_db::mcp::table_access::types::McpTableError;
 use betterlite_db::mcp_user_credentials::types::CredentialError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_mcp::byok_token_exchange::ports::SinkError;
 use betterlite_mcp::registry::resolution::{ResolveError, ServerAccessCheck};
@@ -138,11 +139,6 @@ where
     Sources(#[source] SourcesFailure),
     #[error("the management default auth could not be built")]
     DefaultAuth(#[source] AuthError),
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: RefusalDetail,
 }
 
 #[derive(Serialize)]

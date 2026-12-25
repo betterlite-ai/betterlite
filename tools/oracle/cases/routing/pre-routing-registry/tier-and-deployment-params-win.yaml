@@ -1,0 +1,17 @@
+kind: probe
+name: pre-routing-registry-tier-and-deployment-params-win
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      pre_routing_registry:
+        model_list:
+          - model_name: smart
+            litellm_params: {"model": "auto_router/quality_router", "quality_router_config": {"available_models": [], "default_model": "tier"}, "max_retries": 4, "timeout": 8, "rpm": 15}
+            model_info: {"id": "tier"}
+        keys: ["metadata", "litellm_metadata", "quality_router_config", "max_retries", "timeout", "rpm"]
+        calls:
+          - model: smart
+            kwargs: {}
+            tier: {"max_retries": 1}
+            deployment: {"timeout": 2}

@@ -1,0 +1,4 @@
+{
+  "signals":["prompt"], "matched_keyword":"a", "escalation_keyword":"b", "classifier_crux":"c",
+  "tier":"m", "savings_baseline_model":"m", "savings_baseline_deployment_id":"id", "router_model_name":"router"
+}

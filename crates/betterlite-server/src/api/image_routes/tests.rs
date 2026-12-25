@@ -40,15 +40,17 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use crate::api::anthropic_messages_routes::key::MessagesKey;
-use crate::api::responses_routes::processing::Admission;
+use crate::app::inference::route_pre_call::tests::standalone::Admission;
 use crate::auth::auth_identity::AuthContext;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::rewrites::CliOverrides;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput, PreCallSettings, PreCallStep};
+use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
+use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::request_form::decode_request_form;
 use crate::server::chat_setup::chat_executor;
 
+use super::operations::tests::offline_setup;
 use super::success::ImageHooks;
 use super::{ImageCalls, ImageState, mount};
 
@@ -337,7 +339,10 @@ impl Fixture {
         let state_hooks: Arc<dyn ImageHooks> = Arc::<RecordingHooks>::clone(&hooks);
         let deployments = executor.deployments.clone();
         let state = Arc::new(ImageState {
-            calls: Arc::new(ImageCalls { executor }),
+            calls: Arc::new(ImageCalls {
+                executor,
+                generation: offline_setup(config, BTreeMap::new()),
+            }),
             dispatch: Arc::new(Dispatch::new(
                 deployments,
                 Arc::new(NoRules),

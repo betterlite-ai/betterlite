@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::io;
 use std::iter::from_fn;
+use std::sync::Arc;
 
 use betterlite_core::api::interactions::contract::records::Params;
 use betterlite_core::api::interactions::streaming::async_iterator::InteractionsStreamIterator;
@@ -31,14 +32,12 @@ use betterlite_oracle_helper_api::helper::HelperResult;
 use tokio::runtime::Builder;
 
 type Setup<'setup> = InteractionsStreamSetup<'setup, FixtureConfig, RecordingLogging>;
-type AsyncStream<'base> =
-    InteractionsStreamIterator<'base, FakeAsyncResponse, FixtureConfig, RecordingLogging>;
-type SyncStream<'base> =
-    SyncInteractionsStreamIterator<'base, FakeSyncResponse, FixtureConfig, RecordingLogging>;
+type AsyncStream = InteractionsStreamIterator<FakeAsyncResponse, FixtureConfig, RecordingLogging>;
+type SyncStream = SyncInteractionsStreamIterator<FakeSyncResponse, FixtureConfig, RecordingLogging>;
 
-enum Streams<'base> {
-    Async(AsyncStream<'base>),
-    Sync(SyncStream<'base>),
+enum Streams {
+    Async(AsyncStream),
+    Sync(SyncStream),
 }
 
 pub(crate) fn run(input: &Input) -> HelperResult {
@@ -59,13 +58,13 @@ pub(crate) fn run(input: &Input) -> HelperResult {
         aliases: BTreeMap::new(),
         hooks: NoHooks,
     };
-    let config = FixtureConfig;
+    let config = Arc::new(FixtureConfig);
     let resolver = api_resolver(&contexts);
-    let mut logging = RecordingLogging::new(call_details(input));
+    let logging = RecordingLogging::new(call_details(input));
     let setup = InteractionsStreamSetup {
         model: input.model.as_deref(),
-        config: &config,
-        logging: &mut logging,
+        config,
+        logging,
         litellm_metadata: None,
         custom_llm_provider: None,
         api_base: &resolver,
@@ -73,10 +72,7 @@ pub(crate) fn run(input: &Input) -> HelperResult {
     drive(open_stream(input, setup)?)
 }
 
-fn open_stream<'setup>(
-    input: &Input,
-    setup: Setup<'setup>,
-) -> Result<Streams<'setup>, Box<HelperError>> {
+fn open_stream(input: &Input, setup: Setup<'_>) -> Result<Streams, Box<HelperError>> {
     match input.mode {
         EntryPoint::Async => {
             let response = FakeAsyncResponse::new(&input.lines);
@@ -93,7 +89,7 @@ fn open_stream<'setup>(
     }
 }
 
-fn drive(streams: Streams<'_>) -> HelperResult {
+fn drive(streams: Streams) -> HelperResult {
     match streams {
         Streams::Async(mut iterator) => {
             let runtime = Builder::new_current_thread()
@@ -111,7 +107,7 @@ fn drive(streams: Streams<'_>) -> HelperResult {
     }
 }
 
-async fn collect_async(iterator: &mut AsyncStream<'_>) -> HelperResult {
+async fn collect_async(iterator: &mut AsyncStream) -> HelperResult {
     let mut events = Vec::new();
     while let Some(item) = iterator.next_chunk().await {
         events.push(item.map_err(|error| failure(&error))?);
@@ -120,7 +116,7 @@ async fn collect_async(iterator: &mut AsyncStream<'_>) -> HelperResult {
 }
 
 fn finish(
-    base: &InteractionsStreamBase<'_, FixtureConfig, RecordingLogging>,
+    base: &InteractionsStreamBase<FixtureConfig, RecordingLogging>,
     events: &[InteractionsStreamChunk],
 ) -> Value {
     let dispatches = base.logging.records();

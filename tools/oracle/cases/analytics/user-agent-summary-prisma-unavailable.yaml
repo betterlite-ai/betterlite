@@ -3,7 +3,6 @@ name: analytics-user-agent-summary-prisma-unavailable
 config: |
   general_settings:
     master_key: oracle-master
-    disable_budget_reservation: true
 env: {ORACLE_CASE_GROUP: user-agent-analytics-no-database}
 request: {method: GET, path: "/tag/summary?start_date=2024-07-01&end_date=2024-07-31", headers: {Authorization: Bearer oracle-master}, body: null}
 upstream: []

@@ -26,7 +26,7 @@ use tower::ServiceExt as _;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -88,8 +88,15 @@ async fn discovery_is_off_by_default(#[case] path: &str) {
 async fn public_index_needs_a_database(#[case] path: &str) {
     let response = get(&gateway(ENABLED, None), path).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        response.headers().get(header::CONTENT_TYPE).unwrap(),
+        "application/json"
+    );
     let body = to_bytes(response.into_body(), 1024).await.unwrap();
-    assert_eq!(&*body, b"Internal Server Error");
+    assert_eq!(
+        &*body,
+        br#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#
+    );
 }
 
 #[tokio::test]

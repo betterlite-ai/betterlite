@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
@@ -23,6 +26,10 @@ impl<G: GuardrailContract + Send + Sync> VendorHook for ContractHook<G> {
 
     fn messages_cover_full_request(&self) -> bool {
         self.guard.messages_cover_full_request()
+    }
+
+    fn streaming_attributes(&self) -> BTreeMap<String, GuardrailValue> {
+        self.guard.streaming_attributes()
     }
 
     fn apply_guardrail<'call>(

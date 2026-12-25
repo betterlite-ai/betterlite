@@ -3,11 +3,13 @@
 mod callbacks;
 mod classes;
 mod live_hooks;
+mod live_secrets;
 mod management;
 mod pipeline;
 mod registry;
 mod semantic;
-pub(super) mod test_ports;
+pub(crate) mod test_ports;
+mod tool_calls;
 mod transport;
 
 use std::collections::BTreeMap;
@@ -15,6 +17,7 @@ use std::future::pending;
 use std::sync::{Arc, Mutex};
 
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::sections::guardrail_params::Settings;
 use betterlite_config::sections::guardrail_params::decode::decode_litellm_params;
 use betterlite_config::sections::guardrail_params::records::{
     Guardrail, GuardrailDefinitionLocation,
@@ -25,11 +28,13 @@ use betterlite_guardrails::guardrail_registry::build::GuardrailFactories;
 use betterlite_guardrails::guardrail_registry::callback::{
     CallbackScoping, CallbackSpec, GuardrailCallback,
 };
+use betterlite_guardrails::guardrail_registry::handler::locked::initialize_guardrail;
 use betterlite_guardrails::guardrail_registry::handler::{
     HandlerSettings, InMemoryGuardrailHandler,
 };
 use betterlite_guardrails::guardrail_registry::integrations::CompressionKind;
 use betterlite_guardrails::guardrail_registry::registry::GuardrailRegistry;
+use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::hook_registry::ports::HookPorts;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
@@ -38,7 +43,7 @@ use futures_util::future::BoxFuture;
 
 pub(super) use self::live_hooks::NoAssembly;
 use self::management::TestRows;
-use self::test_ports::{TestSecrets, ports};
+use self::test_ports::{VENDOR_SECRETS, ports, test_secrets};
 use super::classes::{ClassStore, GuardrailClasses};
 use super::live::LiveGuardrail;
 use super::ports::ClassPorts;
@@ -92,7 +97,7 @@ pub(super) fn runtime(ports: ClassPorts) -> (Arc<GuardrailRuntime<TestRows>>, Ar
         Arc::new(AuthToolNames::new().unwrap()),
     )
     .with_hooks(HookPorts {
-        secrets: Arc::clone(&ports.secrets),
+        secrets: ports.secrets.clone(),
         environment: Arc::new(BTreeMap::<String, String>::new()),
         router_present: true,
         slot: Arc::new(JwtSignerSlot::new()),
@@ -139,10 +144,13 @@ pub(super) fn row(id: &str, params: &str) -> Guardrail {
 
 async fn install_named(runtime: &GuardrailRuntime<TestRows>, id: &str, name: &str, params: &str) {
     let guardrail = row_named(id, name, params);
-    let mut handler = runtime.handler().write().await;
-    handler
-        .initialize_guardrail(guardrail, GuardrailDefinitionLocation::Config)
-        .unwrap();
+    initialize_guardrail(
+        runtime.handler(),
+        guardrail,
+        GuardrailDefinitionLocation::Config,
+    )
+    .await
+    .unwrap();
 }
 
 pub(super) async fn install(runtime: &GuardrailRuntime<TestRows>, id: &str, params: &str) {
@@ -151,10 +159,7 @@ pub(super) async fn install(runtime: &GuardrailRuntime<TestRows>, id: &str, para
 
 async fn loaded_classes(id: &str, params: &str) -> Arc<GuardrailClasses<TestRows>> {
     let mut settings = ports();
-    settings.secrets = Arc::new(TestSecrets {
-        presidio: false,
-        vendor: true,
-    });
+    settings.secrets = test_secrets(VENDOR_SECRETS);
     let (held, store) = runtime(settings);
     install(&held, id, params).await;
     Arc::new(GuardrailClasses::new(held, store))
@@ -204,5 +209,27 @@ async fn compression_live(settings: ClassPorts) -> LiveGuardrail {
         spec: CallbackSpec::Compression(CompressionKind::Headroom),
         scoping: CallbackScoping::default(),
     };
-    LiveGuardrail::build(&marker, &store.ports).unwrap()
+    LiveGuardrail::build(&marker, &store.ports).await.unwrap()
+}
+
+// mcp_security stays NotBuilt until B3815, so a config naming it still stops startup with the kind named
+#[tokio::test]
+async fn classes_startup_failures_mcp_security() {
+    let (held, _store) = runtime(ports());
+    let config = Settings {
+        guardrails: vec![row(
+            "broken",
+            r#"{"guardrail":"mcp_security","mode":"pre_call"}"#,
+        )],
+        rejected: Vec::new(),
+    };
+    let message = start_from_config(&held, &config)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("guard-broken"), "{message}");
+    assert!(
+        message.contains("guardrail mcp_security has no runtime"),
+        "{message}"
+    );
 }

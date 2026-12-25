@@ -21,15 +21,14 @@ use crate::cache_settings_read::route::stored_cipher;
 use crate::db_row_decrypt::warnings::Warnings;
 use crate::model_team_scope::lookup::Decryption;
 use crate::model_team_scope::postgres::PostgresScopeReads;
-use crate::routes::model_info_shared::{build_router, lay_over};
-use crate::shared_ports::secrets::production_secret_lookup;
+use crate::proxy_router::handle::RouterHandle;
 use crate::state::ServerState;
 
 use super::overlay::PendingConfigOverlay;
 
-// Everything GET /v2/model/info answers from: the mounted router, its rows' decryption inputs and the config reload port.
+// Everything GET /v2/model/info answers from: the proxy's router handle, its rows' decryption inputs and the config reload port.
 pub(super) struct World {
-    pub(super) router: Option<Arc<ProxyRouter>>,
+    pub(super) routers: Arc<RouterHandle>,
     pub(super) store: Option<Arc<PostgresStore>>,
     pub(super) availability: Availability,
     pub(super) cipher: Arc<DbCipher>,
@@ -42,28 +41,15 @@ pub(super) struct World {
 impl World {
     pub(super) fn new(state: &Arc<ServerState>) -> Self {
         Self {
-            router: build_router(&state.config, lay_over),
+            routers: Arc::clone(&state.shared.router),
             store: cli_writer_store(state),
             availability: Availability::default(),
             cipher: stored_cipher(state.config.general_settings.cipher.clone()),
-            secrets: Arc::new(production_secret_lookup(&state.shared.environment)),
+            secrets: Arc::clone(&state.shared.secrets),
             environment: Arc::new(state.shared.environment.clone()),
             warnings: Arc::new(Warnings::default()),
             overlay: Arc::new(PendingConfigOverlay),
         }
-    }
-
-    // llm_router.model_list: the router's deployments as the handler copies them.
-    pub(super) fn rows(&self) -> Vec<JsonObject> {
-        let Some(router) = &self.router else {
-            return Vec::new();
-        };
-        let snapshot = router.catalog_snapshot();
-        snapshot
-            .models
-            .iter()
-            .map(DeploymentSpec::to_json)
-            .collect()
     }
 
     pub(super) fn client(&self) -> Option<PrismaClient<'_>> {
@@ -98,14 +84,28 @@ impl World {
     }
 }
 
-// One request's view of the shared world: its task tracker and the agent services /v2/model/info appends rows from.
+// One request's view of the shared world: the router it read from the handle once, its task tracker and the agent services /v2/model/info appends rows from.
 pub(super) struct RequestWorld {
     pub(super) world: Arc<World>,
+    pub(super) router: Option<Arc<ProxyRouter>>,
     pub(super) tasks: TaskTracker,
     pub(super) agents: Option<AgentModelRows>,
 }
 
 impl RequestWorld {
+    // llm_router.model_list: the router's deployments as the handler copies them; an empty handle lists none.
+    pub(super) fn rows(&self) -> Vec<JsonObject> {
+        let Some(router) = &self.router else {
+            return Vec::new();
+        };
+        let snapshot = router.catalog_snapshot();
+        snapshot
+            .models
+            .iter()
+            .map(DeploymentSpec::to_json)
+            .collect()
+    }
+
     // append_agents_to_model_info over the caller's agents, run after the sort and before the filters.
     pub(super) async fn append_agents(
         &self,

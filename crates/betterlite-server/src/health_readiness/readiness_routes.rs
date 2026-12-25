@@ -9,6 +9,7 @@ use axum::routing::{get, options};
 use betterlite_config::sections::aiohttp_transport_toggle::Settings as AiohttpSettings;
 use betterlite_config::sections::env_credential_login::Settings as EnvLoginSettings;
 use betterlite_config::sections::health_readiness::Settings as HealthSettings;
+use betterlite_error::envelope::DetailBody;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Serialize;
 use subtle::ConstantTimeEq as _;
@@ -140,11 +141,6 @@ struct BacklogBody {
 struct DrainBody {
     status: &'static str,
     drained_requests: u64,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: &'static str,
 }
 
 #[derive(Serialize)]

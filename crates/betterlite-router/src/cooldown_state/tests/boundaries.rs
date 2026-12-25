@@ -19,14 +19,14 @@ pub(crate) async fn run(name: &str) {
         "the_corrected_ttl_is_capped_at_a_minute" => the_cap_is_a_minute().await,
         "the_corrected_ttl_uses_the_shorter_remaining_time" => the_shorter_remaining().await,
         "an_unhealthy_state_exactly_at_the_staleness_threshold_is_stale" => the_staleness_edge(),
-        "a_state_exactly_at_the_merge_expiry_is_pruned" => the_merge_expiry(),
-        "the_staleness_ttl_truncates_a_fractional_expiry" => the_fractional_expiry(),
+        "a_state_exactly_at_the_merge_expiry_is_pruned" => the_merge_expiry().await,
+        "the_staleness_ttl_truncates_a_fractional_expiry" => the_fractional_expiry().await,
         "a_key_at_the_length_limit_is_accepted_and_one_past_it_is_not" => the_key_limit().await,
         "a_cancelled_read_leaves_the_key_readable" => a_cancelled_read().await,
         "a_re_add_at_the_exact_expiry_takes_the_new_ttl" => a_re_add_at_the_expiry().await,
-        "set_states_replaces_a_local_ttl_ending_exactly_now" => set_states_at_the_expiry(),
+        "set_states_replaces_a_local_ttl_ending_exactly_now" => set_states_at_the_expiry().await,
         "the_minimum_cooldown_of_a_zero_entry_is_zero" => a_zero_cooldown_stays_zero(),
-        "an_unstorable_expiry_is_an_error" => an_unstorable_expiry_is_an_error(),
+        "an_unstorable_expiry_is_an_error" => an_unstorable_expiry_is_an_error().await,
         _ => panic!("unknown case {name}"),
     }
 }
@@ -127,32 +127,33 @@ fn the_staleness_edge() {
     );
 }
 
-fn the_merge_expiry() {
+async fn the_merge_expiry() {
     let clock = TestClock::new();
     let shared = Arc::new(MemoryHealth::default());
     let cache = health(&clock, Arc::clone(&shared), 10.0);
     shared.set_raw(snapshot(&[("a", unhealthy(0.0))]));
     clock.set(15.0);
-    cache.set_states(&snapshot(&[])).unwrap();
+    cache.set_states(&snapshot(&[])).await.unwrap();
     assert!(shared.writes().last().unwrap().0.is_empty());
     shared.set_raw(snapshot(&[("a", unhealthy(0.25))]));
-    cache.set_states(&snapshot(&[])).unwrap();
+    cache.set_states(&snapshot(&[])).await.unwrap();
     assert_eq!(
         shared.writes().last().unwrap().0,
         snapshot(&[("a", unhealthy(0.25))])
     );
 }
 
-fn the_fractional_expiry() {
+async fn the_fractional_expiry() {
     let clock = TestClock::new();
     let shared = Arc::new(MemoryHealth::default());
     let cache = health(&clock, Arc::clone(&shared), 2.5);
     cache
         .set_states(&snapshot(&[("a", unhealthy(0.0))]))
+        .await
         .unwrap();
     assert_eq!(
         shared.writes(),
-        vec![(snapshot(&[("a", unhealthy(0.0))]), 3)]
+        vec![(snapshot(&[("a", unhealthy(0.0))]), 3.0_f64)]
     );
 }
 
@@ -217,16 +218,18 @@ async fn a_re_add_at_the_expiry() {
     );
 }
 
-fn set_states_at_the_expiry() {
+async fn set_states_at_the_expiry() {
     let clock = TestClock::new();
     let shared = Arc::new(MemoryHealth::default());
     let cache = health(&clock, Arc::clone(&shared), 10.0);
     cache
         .set_states(&snapshot(&[("a", unhealthy(0.0))]))
+        .await
         .unwrap();
     clock.set(15.0);
     cache
         .set_states(&snapshot(&[("b", unhealthy(15.0))]))
+        .await
         .unwrap();
     assert_eq!(cache.local_expiry(), Some(30.0_f64));
 }
@@ -242,13 +245,13 @@ fn a_zero_cooldown_stays_zero() {
     );
 }
 
-fn an_unstorable_expiry_is_an_error() {
+async fn an_unstorable_expiry_is_an_error() {
     // where LiteLLM logs and drops an update it cannot store, the failure reaches the caller that owns the health cycle
     let clock = TestClock::new();
     let shared = Arc::new(MemoryHealth::default());
     let cache = health(&clock, Arc::clone(&shared), f64::NAN);
     assert!(matches!(
-        cache.set_states(&snapshot(&[("a", unhealthy(0.0))])),
+        cache.set_states(&snapshot(&[("a", unhealthy(0.0))])).await,
         Err(HealthSnapshotError::Expiry { .. })
     ));
     assert!(shared.writes().is_empty());

@@ -13,9 +13,10 @@ use crate::guardrails::callback_caps::caps::CallbackCache;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSource};
 use crate::guardrails::pre_call_hook::PreCallHook;
-use crate::proxy_logging::adapters::HookParts;
+use crate::guardrails::pre_call_hook::walk::ports::AlertHooks;
 use crate::proxy_logging::adapters::builtin::BuiltinHooks;
 use crate::proxy_logging::adapters::limiter::legacy::slot::LimiterSlot;
+use crate::proxy_logging::adapters::{HookParts, RuntimeAlertHooks, assemble_hooks};
 use crate::proxy_logging::ports::{
     ProxyHooks, RedisAttachment, RequestStatusWriter, ScheduledAlertTasks,
 };
@@ -39,8 +40,9 @@ use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use betterlite_logging::hanging_requests::clock::Clock;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redis::redis_cache::RedisCache;
+use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
 use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 use tokio::sync::OnceCell;
 use tokio_util::task::TaskTracker;
 pub(crate) enum CallbackEntry {
@@ -56,6 +58,8 @@ pub enum ProxyLoggingError {
     Alerts(#[from] AlertRuntimeError<TransportError>),
     #[error("the parallel request limiter is already installed")]
     LimiterAlreadyInstalled,
+    #[error("the semantic tool filter slot is already installed")]
+    SemanticFilterAlreadyInstalled,
 }
 
 pub struct ProxyLoggingParts {
@@ -122,9 +126,15 @@ pub(crate) struct Core {
     premium_user: bool,
     internal_usage_cache: Arc<DualCache<LocalMemoryOps>>,
     slack_alerting: Arc<AlertRuntime>,
+    // the tracker the hanging request checks run on, kept for the hook parts startup installs later
+    tasks: TaskTracker,
     pub(crate) capability_cache: Arc<CallbackCache>,
     // ProxyLogging::new's literal sits in getters.rs, so the registry ProxyLogging keeps lives on its core
     pub(crate) translations: OnceCell<Arc<ProductionRegistry>>,
+    // the list callbacks() last answered, for the sync hook ports that cannot await the held guardrails
+    pub(crate) listed: RwLock<Arc<[Arc<dyn ProxyCallback>]>>,
+    // the startup port's slot, which Shared lists and the database reload rebuilds
+    pub(crate) semantic_filter: OnceCell<Arc<SemanticFilterSlot>>,
 }
 
 impl Core {
@@ -139,11 +149,54 @@ impl Core {
             user_api_key_cache,
             premium_user,
             internal_usage_cache,
+            tasks: runtime.tasks.clone(),
             slack_alerting: Arc::new(AlertRuntime::new(runtime)?),
             capability_cache: Arc::new(CallbackCache::default()),
             translations: OnceCell::new(),
+            listed: RwLock::new(Arc::from(Vec::new())),
+            semantic_filter: OnceCell::new(),
         })
     }
+
+    // the pre-call hook's hanging request check over ProxyLogging's own SlackAlerting runtime
+    fn alert_hooks(&self) -> Arc<dyn AlertHooks> {
+        Arc::new(RuntimeAlertHooks {
+            runtime: Arc::clone(&self.slack_alerting),
+            tasks: self.tasks.clone(),
+        })
+    }
+}
+
+// getters.rs holds ProxyLogging's one inherent impl, which multiple_inherent_impl keeps single
+#[must_use]
+pub fn listed_callbacks(logging: &ProxyLogging) -> Arc<[Arc<dyn ProxyCallback>]> {
+    Arc::clone(
+        &logging
+            .core
+            .listed
+            .read()
+            .unwrap_or_else(PoisonError::into_inner),
+    )
+}
+
+// ProxyLogging::new's assembly for the parts startup builds once the router, the held guardrails and the alerts exist
+pub fn install_hook_parts(logging: &ProxyLogging, parts: HookParts) {
+    let live = assemble_hooks(
+        parts,
+        Arc::clone(&logging.core.capability_cache),
+        logging.core.alert_hooks(),
+    );
+    // install_limiter hands its endpoint hook to the pre-call hook it found, and this one replaces that hook
+    if let Some(limiter) = logging.limiter.get() {
+        live.pre_call
+            .set_endpoint_pre_call_hook(Arc::clone(&limiter.callbacks.endpoint_hook));
+    }
+    logging
+        .pre_call
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .replace(Arc::clone(&live.pre_call));
+    callbacks::install_hooks_service(logging, Arc::new(live));
 }
 
 pub struct ProxyLogging {
@@ -165,4 +218,24 @@ pub struct ProxyLogging {
     pub(crate) database_present: bool,
     pub(crate) started: StartedFlags,
     pub(crate) stream_parts: OnceCell<StreamParts>,
+}
+
+// the runner hands over the lifespan port's slot once, before Shared lists it; proxy_logging::tests::wiring::the_semantic_filter_slot_installs_once_and_keeps_the_first sits outside B138's mutants filter
+#[cfg_attr(test, mutants::skip)]
+pub fn install_semantic_filter(
+    logging: &ProxyLogging,
+    slot: Arc<SemanticFilterSlot>,
+) -> Result<(), ProxyLoggingError> {
+    logging
+        .core
+        .semantic_filter
+        .set(slot)
+        .map_err(|_installed| ProxyLoggingError::SemanticFilterAlreadyInstalled)
+}
+
+#[cfg_attr(test, mutants::skip)]
+#[must_use]
+// ast-grep-ignore: no-one-line-functions - the database reload in the betterlite crate reads the slot through this getter
+pub fn installed_semantic_filter(logging: &ProxyLogging) -> Option<&Arc<SemanticFilterSlot>> {
+    logging.core.semantic_filter.get()
 }

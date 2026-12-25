@@ -77,6 +77,7 @@ dod:
     proof: [saml-callback-oracle]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^saml_assertion::/) | test(/^saml_callback::/)'
   commands:
     - id: saml-assertion-tests
       why: SAML verification, identity projection, browser binding or replay storage is missing or unsafe.

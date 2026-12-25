@@ -1,0 +1,8 @@
+task: B10462
+deviations:
+  - what: >-
+      A custom secret manager's async read, write, delete and rotate finish with a Host failure once the hooks deadline of 30 seconds passes, and the key event logs the failure as a warning. LiteLLM awaits the coroutine with no bound.
+    why: >-
+      A Python call that runs in a worker thread cannot be stopped, so an unbounded wait would hold the hooks tracker and block shutdown.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/key_management_event_hooks.py#L312-L345
+kept_bugs: []

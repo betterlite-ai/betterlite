@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use betterlite_auth::auth_model_lists::credential::{CredentialEntry, CredentialSnapshot};
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_context::dynamic_logging_cache::Clock;
 use betterlite_http::proxy::ProxiedClient;
@@ -126,7 +127,7 @@ fn installed_router(
     config: &Config,
     named_credential: bool,
 ) -> Arc<RouterHandle> {
-    let mut parts = RouterParts::from_config(config, false);
+    let mut parts = RouterParts::from_config(config, false, RouterConstruction::default());
     if named_credential {
         parts.entries[0].litellm_params.insert(
             "litellm_credential_name".to_owned(),

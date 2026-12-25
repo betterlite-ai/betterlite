@@ -2,8 +2,10 @@ use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::sync::Arc;
 
+use super::chat::BridgedReply;
 use super::continuation::Continuation;
 use async_trait::async_trait;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_compact_http::error::ConfigFailure;
 use betterlite_core::api::responses_compact_http::service::{ClientSource, SharedSession};
@@ -42,12 +44,16 @@ use crate::state::ServerState;
 
 mod configs;
 mod databricks;
+mod volcengine;
 
 #[derive(Clone)]
 pub(super) struct Provider {
     pub(super) server: Arc<ServerState>,
     pub(super) deployment: ChatDeployment,
     pub(super) chat: Result<Arc<ChatCalls>, Arc<ChatCallsError>>,
+    pub(super) tool_calls: Arc<DualLocalCache>,
+    // one per dispatched call: what its chat bridge answered, for the success log to carry in place of the Responses body
+    pub(super) bridged: BridgedReply,
 }
 
 impl ClientSource for Provider {
@@ -146,12 +152,14 @@ impl Provider {
                 transcode(&normalize_responses_request(&params)).map_err(ConfigFailure::new)
             },
         };
-        RouteConfigs::new(
+        RouteConfigs {
             core,
-            &self.server.shared.environment,
-            self.server.shared.client.clone(),
-            SecretLookup::environment_only(),
-        )
+            environment: &self.server.shared.environment,
+            client: self.server.shared.client.clone(),
+            secrets: SecretLookup::environment_only(),
+            live_secrets: self.server.shared.live_secrets.clone(),
+            regional: &self.server.config.sections.regional_host_keys,
+        }
     }
 
     fn create_deps<'call>(

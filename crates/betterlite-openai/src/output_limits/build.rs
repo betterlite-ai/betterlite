@@ -74,6 +74,7 @@ fn completion(id: &str, created: u64, model: &str, prompt_tokens: usize) -> Chat
                 annotations: None,
                 audio: None,
                 refusal: None,
+                reasoning_content: None,
                 provider_specific_fields: MessageProviderFields::default(),
             },
             finish_reason: Some(String::from("length")),

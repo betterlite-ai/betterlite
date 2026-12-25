@@ -26,29 +26,29 @@ use tracing_subscriber::fmt::{MakeWriter, fmt};
 
 use super::super::auth::VertexAuthDeps;
 
-pub(super) type LoadResult = Result<LoadedCredential, CredentialCacheError>;
+pub(crate) type LoadResult = Result<LoadedCredential, CredentialCacheError>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum SeenCredentials {
+pub(crate) enum SeenCredentials {
     None,
     Text(String),
     Source,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct LoadRequest {
-    pub(super) credentials: SeenCredentials,
-    pub(super) project: Option<String>,
+pub(crate) struct LoadRequest {
+    pub(crate) credentials: SeenCredentials,
+    pub(crate) project: Option<String>,
 }
 
-pub(super) struct FakeExecutor {
+pub(crate) struct FakeExecutor {
     loads: Mutex<VecDeque<LoadResult>>,
     requests: Mutex<Vec<LoadRequest>>,
     load_calls: AtomicUsize,
 }
 
 impl FakeExecutor {
-    pub(super) fn scripted(loads: Vec<LoadResult>) -> Self {
+    pub(crate) fn scripted(loads: Vec<LoadResult>) -> Self {
         Self {
             loads: Mutex::new(VecDeque::from(loads)),
             requests: Mutex::new(Vec::new()),
@@ -56,11 +56,11 @@ impl FakeExecutor {
         }
     }
 
-    pub(super) fn requests(&self) -> Vec<LoadRequest> {
+    pub(crate) fn requests(&self) -> Vec<LoadRequest> {
         self.requests.lock().unwrap().clone()
     }
 
-    pub(super) fn load_calls(&self) -> usize {
+    pub(crate) fn load_calls(&self) -> usize {
         self.load_calls.load(Ordering::SeqCst)
     }
 }
@@ -104,7 +104,7 @@ impl CredentialExecutor for FakeExecutor {
     }
 }
 
-pub(super) fn deps(
+pub(crate) fn deps(
     executor: Arc<FakeExecutor>,
     master_key: Option<&SecretString>,
 ) -> VertexAuthDeps<'_> {
@@ -123,7 +123,7 @@ pub(super) fn deps(
     }
 }
 
-pub(super) fn snapshot(token: &str, project: Option<&str>) -> CredentialSnapshot {
+pub(crate) fn snapshot(token: &str, project: Option<&str>) -> CredentialSnapshot {
     CredentialSnapshot {
         token: Some(SecretString::from(token)),
         state: Some(TokenState::Fresh),
@@ -135,14 +135,14 @@ pub(super) fn snapshot(token: &str, project: Option<&str>) -> CredentialSnapshot
     }
 }
 
-pub(super) fn loaded(token: &str, project: Option<&str>) -> LoadedCredential {
+pub(crate) fn loaded(token: &str, project: Option<&str>) -> LoadedCredential {
     LoadedCredential {
         credential: Some(Arc::new(snapshot(token, project))),
         project: project.map(str::to_owned),
     }
 }
 
-pub(super) fn caller(stored_api_key: Option<&str>) -> UserAPIKeyAuth {
+pub(crate) fn caller(stored_api_key: Option<&str>) -> UserAPIKeyAuth {
     let mut fields: BTreeMap<String, JsonData> = BTreeMap::new();
     if let Some(stored) = stored_api_key {
         fields.insert("api_key".to_owned(), JsonData::String(stored.to_owned()));
@@ -150,7 +150,7 @@ pub(super) fn caller(stored_api_key: Option<&str>) -> UserAPIKeyAuth {
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).expect("the caller auth constructs")
 }
 
-pub(super) fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+pub(crate) fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
     let mut map = HeaderMap::new();
     for (name, value) in pairs {
         let header_name =
@@ -162,18 +162,18 @@ pub(super) fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
     map
 }
 
-pub(super) fn parameters(pairs: &[(&str, Json)]) -> JsonObject {
+pub(crate) fn parameters(pairs: &[(&str, Json)]) -> JsonObject {
     pairs
         .iter()
         .map(|(name, value)| ((*name).to_owned(), value.clone()))
         .collect()
 }
 
-pub(super) fn json_text(text: &str) -> Json {
+pub(crate) fn json_text(text: &str) -> Json {
     Json::Text(text.to_owned())
 }
 
-pub(super) fn prepared_text<'prepared>(
+pub(crate) fn prepared_text<'prepared>(
     headers: &'prepared IndexMap<String, SecretString>,
     name: &str,
 ) -> Option<&'prepared str> {
@@ -181,21 +181,21 @@ pub(super) fn prepared_text<'prepared>(
     Some(secret.expose_secret())
 }
 
-pub(super) fn texts(headers: &IndexMap<String, SecretString>) -> Vec<&str> {
+pub(crate) fn texts(headers: &IndexMap<String, SecretString>) -> Vec<&str> {
     headers.keys().map(String::as_str).collect()
 }
 
-pub(super) fn sorted_texts(headers: &IndexMap<String, SecretString>) -> Vec<&str> {
+pub(crate) fn sorted_texts(headers: &IndexMap<String, SecretString>) -> Vec<&str> {
     let mut names = texts(headers);
     names.sort_unstable();
     names
 }
 
 #[derive(Clone, Default)]
-pub(super) struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+pub(crate) struct LogBuffer(Arc<Mutex<Vec<u8>>>);
 
 impl LogBuffer {
-    pub(super) fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         String::from_utf8(self.0.lock().unwrap().clone()).expect("utf-8 log output")
     }
 }
@@ -222,7 +222,7 @@ impl MakeWriter<'_> for LogBuffer {
     }
 }
 
-pub(super) fn capture_logs() -> (LogBuffer, DefaultGuard) {
+pub(crate) fn capture_logs() -> (LogBuffer, DefaultGuard) {
     let buffer = LogBuffer::default();
     let subscriber = fmt()
         .with_ansi(false)

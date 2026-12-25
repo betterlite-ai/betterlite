@@ -27,8 +27,8 @@ betterlite-oracle-runner = { path = "../../../runner" }
 betterlite-paths = { path = "../../../../../crates/betterlite-paths" }
 betterlite-redact = { path = "../../../../../crates/betterlite-redact" }
 betterlite-redis = { path = "../../../../../crates/betterlite-redis" }
+betterlite-router = { path = "../../../../../crates/betterlite-router" }
 betterlite-secrets = { path = "../../../../../crates/betterlite-secrets" }
-betterlite-server = { path = "../../../../../crates/betterlite-server" }
 betterlite-server-mcp = { path = "../../../../../crates/betterlite-server-mcp" }
 chrono.workspace = true
 hex = "0.4.3"

@@ -1,0 +1,19 @@
+name: ui-scalar-root
+config: |
+  general_settings:
+    master_key: discovery-public
+env:
+  PROXY_BASE_URL: https://skills.example.test
+  SERVER_ROOT_PATH: /legacy
+  SERVER_ROOT_PATHS: /tenant-a,/tenant-b
+upstream: []
+request:
+  method: GET
+  path: /tenant-a/.well-known/litellm-ui-config
+  headers: {}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: [content-type]
+  upstream_headers: []
+  ignore: []

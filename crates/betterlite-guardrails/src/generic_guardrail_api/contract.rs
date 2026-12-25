@@ -18,6 +18,10 @@ use crate::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
 use crate::guardrail_base::settings::{GuardrailSettings, GuardrailSwitches};
 use crate::guardrail_message_scope::Object;
 use crate::guardrail_selection::gate::GuardrailSelection as _;
+use crate::unified_dispatch::flags::{
+    STREAMING_END_OF_STREAM_ONLY, STREAMING_SAMPLING_RATE, STREAMING_TRANSFORM_MODE,
+    transform_mode_value,
+};
 
 pub const GENERIC_GUARDRAIL_NAME: &str = "generic_guardrail_api";
 pub const LITELLM_VERSION: &str = "1.105.1";
@@ -57,6 +61,24 @@ impl GuardrailContract for GenericApiGuardrail {
                 "Generic Guardrail API failed: {error}"
             ))),
         }
+    }
+
+    fn streaming_attributes(&self) -> BTreeMap<String, GuardrailValue> {
+        let settings = &self.generic.settings;
+        BTreeMap::from([
+            (
+                STREAMING_END_OF_STREAM_ONLY.to_owned(),
+                GuardrailValue::Boolean(settings.streaming_end_of_stream_only),
+            ),
+            (
+                STREAMING_SAMPLING_RATE.to_owned(),
+                GuardrailValue::UnsignedInteger(u64::from(settings.streaming_sampling_rate)),
+            ),
+            (
+                STREAMING_TRANSFORM_MODE.to_owned(),
+                transform_mode_value(settings.streaming_transform_mode),
+            ),
+        ])
     }
 }
 

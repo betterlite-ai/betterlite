@@ -1,3 +1,4 @@
+use super::super::ports::CallerToolCalls;
 use super::bedrock_convert::{chunk_item, convert, epoch_seconds};
 use super::bedrock_scan::{apply_batch_guardrail, scan_call};
 use super::{bedrock_assembly, bedrock_blocks, bedrock_stream};
@@ -55,6 +56,7 @@ pub(super) struct ProductionHookRuntime {
     pub(super) client: ProxiedClient,
     pub(super) aws: AwsCredentialChain,
     pub(super) catalog: Arc<ModelCatalog>,
+    pub(super) tool_calls: Arc<dyn CallerToolCalls>,
     pub(super) tool_cache: Arc<DualLocalCache>,
     pub(super) usage_cache: Arc<DualCache<LocalMemoryOps>>,
     pub(super) routes: Arc<RouteCatalog>,

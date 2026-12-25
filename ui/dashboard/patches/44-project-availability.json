@@ -1,0 +1,24 @@
+{
+  "targets": [
+    {
+      "path": "ui/litellm-dashboard/src/app/(dashboard)/hooks/projects/useProjectDetails.ts",
+      "preimage": "c914982336f64f67076a86d5569fd1b878a42f415962a07d1d151a4d65d187d2",
+      "postimage": "c12e1fcc1f04f962bdf8e72c6b282c820f4f4f268d22a8959b542833ce2bcf4e"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/app/(dashboard)/hooks/projects/useProjects.ts",
+      "preimage": "b581577a6affe98a790ea707971843ad284ae4cbd4bd1dc17642196e3c0de158",
+      "postimage": "9e422b9a76399abcb1f9ed7fa8cdc33f3cf28625f530b089ad1d5440b037e821"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/app/(dashboard)/projects/_components/ProjectDetailsPage.tsx",
+      "preimage": "f13417961b81a405db7deaad67e2853cc252850a06550bf0007b468e29c308f3",
+      "postimage": "41801a4fcd50ddd8edbb3cac4591df4bab0613a8d4dea84e9e951dd88f0364b5"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/app/(dashboard)/projects/_components/ProjectsPage.tsx",
+      "preimage": "3d37e84a1e317d2f279096ba6ea8488a21aef839862646e38b57d7936462ed4d",
+      "postimage": "032f526dcdff490ed2eab2d1ff011f74fc599262f87c22397c95e17eaac3af5e"
+    }
+  ]
+}

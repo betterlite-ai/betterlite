@@ -5,11 +5,10 @@ use indexmap::IndexMap;
 use serde::Serialize;
 use serde_json::Number;
 
+use crate::app::inference::completion_target::CompletionError;
 use crate::usage_ai_chat::messages::ChatMessage;
 use crate::usage_ai_chat::model::{ModelReply, ModelRequest, ModelToolCall};
 use crate::usage_ai_chat::tools::ToolDefinition;
-
-use super::model::CompletionError;
 
 #[derive(Serialize)]
 struct Arguments<'request> {

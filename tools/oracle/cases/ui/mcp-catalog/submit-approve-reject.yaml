@@ -1,0 +1,117 @@
+# A team member submits a server through POST /v1/mcp/server/register with the same form payload the admin create
+# sends; the admin queue reads GET /v1/mcp/server/submissions (items plus total, pending_review, active and rejected),
+# approves with a bodyless PUT .../approve that carries only the auth header, and rejects with {review_notes} or
+# {review_notes: null}. The member may not read the queue or review, and the admin may not submit.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L4899-L4999
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L1373-L1447
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L1508-L1711
+name: ui-mcp-catalog-submit-approve-reject
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-mcp-catalog-submit-approve-reject}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: support-agent, user_email: agent@example.com}]
+    teams: [{team_id: support}]
+    keys: [{token: sk-support, user_id: support-agent, team_id: support, role: internal_user}]
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server/register
+      headers: &member {authorization: Bearer sk-support, content-type: application/json}
+      body:
+        server_name: wiki_search
+        alias: wiki_search
+        description: Search the team wiki
+        url: http://127.0.0.1:9/wiki
+        transport: http
+        auth_type: none
+        mcp_info: {server_name: wiki_search, description: Search the team wiki, mcp_server_cost_info: null, tool_allowlist_enforced: false}
+        mcp_access_groups: []
+        allowed_tools: []
+        tool_name_to_display_name: {}
+        tool_name_to_description: {}
+        allow_all_keys: false
+        available_on_public_internet: true
+        delegate_auth_to_upstream: false
+        oauth_passthrough: false
+        dcr_bridge: false
+        static_headers: {}
+        env_vars: []
+    captures: [{name: wiki-id, source: {body: {pointer: /server_id}}}]
+    compare: &submitted {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /server_id, why: &id each peer generates its own server uuid4},
+      {pointer: /created_at, why: &clock each peer stamps the row with its own clock},
+      {pointer: /updated_at, why: *clock}, {pointer: /submitted_at, why: *clock}, {pointer: /reviewed_at, why: *clock}]}
+  - request:
+      method: POST
+      path: /v1/mcp/server/register
+      headers: *member
+      body:
+        server_name: status_feed
+        alias: status_feed
+        description: Service status feed
+        url: http://127.0.0.1:9/status
+        transport: http
+        auth_type: none
+        mcp_info: {server_name: status_feed, description: Service status feed, mcp_server_cost_info: null, tool_allowlist_enforced: false}
+        mcp_access_groups: []
+        allowed_tools: []
+        tool_name_to_display_name: {}
+        tool_name_to_description: {}
+        allow_all_keys: false
+        available_on_public_internet: true
+        delegate_auth_to_upstream: false
+        oauth_passthrough: false
+        dcr_bridge: false
+        static_headers: {}
+        env_vars: []
+    captures: [{name: status-id, source: {body: {pointer: /server_id}}}]
+    compare: *submitted
+  # the admin creates directly, so the submission route refuses the admin
+  - request:
+      method: POST
+      path: /v1/mcp/server/register
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json}
+      body: {server_name: admin_wiki, url: "http://127.0.0.1:9/admin-wiki", transport: http}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # the queue, newest submission first, both pending
+  - request: &queue {method: GET, path: /v1/mcp/server/submissions, headers: *admin, body: null}
+    compare: &queued {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /items/0/server_id, why: *id}, {pointer: /items/0/created_at, why: *clock}, {pointer: /items/0/updated_at, why: *clock},
+      {pointer: /items/0/submitted_at, why: *clock}, {pointer: /items/0/reviewed_at, why: *clock},
+      {pointer: /items/1/server_id, why: *id}, {pointer: /items/1/created_at, why: *clock}, {pointer: /items/1/updated_at, why: *clock},
+      {pointer: /items/1/submitted_at, why: *clock}, {pointer: /items/1/reviewed_at, why: *clock}]}
+  # the member can neither read the queue nor review a submission
+  - request: {method: GET, path: /v1/mcp/server/submissions, headers: *member, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: PUT, path: "/v1/mcp/server/{{capture:wiki-id:query}}/approve", headers: {authorization: Bearer sk-support}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # the reject modal sends its note, or null when the note is left empty
+  - request:
+      method: PUT
+      path: "/v1/mcp/server/{{capture:wiki-id:query}}/reject"
+      headers: *admin
+      body: {review_notes: Point it at the team-owned wiki host}
+    compare: *submitted
+  - request:
+      method: PUT
+      path: "/v1/mcp/server/{{capture:status-id:query}}/reject"
+      headers: *admin
+      body: {review_notes: null}
+    compare: *submitted
+  - request:
+      method: PUT
+      path: "/v1/mcp/server/{{capture:status-id:query}}/reject"
+      headers: *admin
+      body: {review_notes: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # approving a rejected submission activates it; the PUT has no body and no content type
+  - request: &approve {method: PUT, path: "/v1/mcp/server/{{capture:wiki-id:query}}/approve", headers: {authorization: Bearer oracle-master}, body: null}
+    compare: *submitted
+  - request: *queue
+    compare: *queued
+  - request: *approve
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

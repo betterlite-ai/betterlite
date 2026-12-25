@@ -34,7 +34,7 @@ description: >-
 
   Routes. Both routes build `MessagesCallSteps::new(route_type, parts)` per request with the data they already
   prepare, as B10418 does: the direct branch calls the moved provider function; the routing is the router routing
-  with the one RouterCalls; read_through is the model_read_through slot. In app/inference/router_routing.rs
+  with the one RouterCalls; read_through is the model_read_through slot. Should B10433 land before this task, speech and transcription put `user_config_router(&state, logging)` into the parts they build, with their routing's handle. In app/inference/router_routing.rs
   route_call gains "aspeech" (`calls.single.async_call(model, AsyncCall::Speech { input, voice }, data)`) and
   "atranscription" (AsyncCall::Transcription with the handoff key); both hand the routing's handle on, which these
   routes leave None, since LiteLLM's audio handlers build no request logging object (B10450 logs each call on its own

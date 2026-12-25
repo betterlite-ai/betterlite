@@ -8,6 +8,7 @@ use axum::http::HeaderValue;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_error::proxy_exception::body::ProxyErrorBody;
 use serde::Serialize;
@@ -37,11 +38,6 @@ pub(crate) enum LangfuseError {
 #[derive(Serialize)]
 struct ErrorDetail<'text> {
     error: &'text str,
-}
-
-#[derive(Serialize)]
-struct NestedDetail<'text> {
-    detail: ErrorDetail<'text>,
 }
 
 #[derive(Serialize)]
@@ -90,7 +86,7 @@ fn internal_failure(error: &dyn Display) -> Response {
 fn nested_bad_request(error: &dyn Display) -> Response {
     (
         StatusCode::BAD_REQUEST,
-        Json(NestedDetail {
+        Json(DetailBody {
             detail: ErrorDetail {
                 error: &error.to_string(),
             },

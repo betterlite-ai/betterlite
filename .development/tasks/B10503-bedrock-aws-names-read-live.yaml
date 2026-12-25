@@ -220,6 +220,7 @@ dod:
     proof: [chat-tests, provider-regression, server-regression]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^aws_endpoints::live_reads::/) | test(/^bedrock_dispatch::/) | test(/^bedrock_dispatch_contract::/) | test(/^provider::/) | test(/^prepared::/) | test(/^operation::/) | test(/^server::chat_setup::/) | test(/^routes::completions::/) | test(/^routes::embeddings::/) | test(/^guardrail_dispatch::builtin_kinds::/)'
   commands:
     - id: reader-tests
       why: the reader is missing, reads a name it was not asked for, reads out of order, or keeps a Bool answer

@@ -5,9 +5,8 @@ use crate::key_persistence::input::{ArgsMap, GenerateKeyInput};
 use crate::key_persistence::settings::{KeyPersistenceSettings, KeyPersistenceState};
 use async_trait::async_trait;
 use betterlite_auth::auth_invalidation::error::InvalidationError;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::WritePorts;
 use betterlite_db::key_user_writes::retry::{
     FailureEvent, FailureFuture, FailureSink, SystemWriteClock,
@@ -54,37 +53,30 @@ async fn generate_session(
     state: &LoginState,
     input: &GenerateKeyInput,
 ) -> Result<BTreeMap<String, JsonData>, LoginError> {
-    let jitter = SystemJitter::try_new()
-        .map_err(|_error| rejection(500, "None", "Session randomness is unavailable."))?;
-    let availability = Availability::default();
     let membership = PostgresKeyMembership {
-        client: state.store.as_deref().map(|store| PrismaClient {
-            writer: store,
-            reader: store,
-            availability: &availability,
-        }),
+        client: state.database.as_ref().map(RoutedStores::client),
     };
-    let settings = KeyPersistenceSettings::from_config(&state.server.config);
-    persist(state, input, &membership, &settings, &jitter).await
+    persist(state, input, &membership).await
 }
 
 async fn persist(
     state: &LoginState,
     input: &GenerateKeyInput,
     membership: &PostgresKeyMembership<'_>,
-    settings: &KeyPersistenceSettings,
-    jitter: &SystemJitter,
 ) -> Result<BTreeMap<String, JsonData>, LoginError> {
+    let jitter = SystemJitter::try_new()
+        .map_err(|_error| rejection(500, "None", "Session randomness is unavailable."))?;
+    let settings = KeyPersistenceSettings::from_config(&state.server.config);
     let persistence = KeyPersistenceState {
-        database: state.store.as_deref(),
+        database: state.database.as_ref().map(|stores| stores.writer.as_ref()),
         models: None,
         configured: None,
         membership,
         cache: &NoGroups,
-        settings,
+        settings: &settings,
         ports: WritePorts {
             clock: &SystemWriteClock,
-            jitter,
+            jitter: &jitter,
             pause: &TokioPause,
             sink: &WriteFailures,
         },

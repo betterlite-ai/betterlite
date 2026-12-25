@@ -54,6 +54,7 @@ dod:
     proof: [native-router-video]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^router_video::tests::/) | test(/^router_call::executors::tests::/)'
   commands:
     - id: executor-names
       why: a video call has no executor, or a foreign call type is registered

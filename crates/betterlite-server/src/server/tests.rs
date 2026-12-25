@@ -4,22 +4,30 @@ mod logging_pipeline;
 mod request_root_paths;
 mod request_stack;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, read_to_string};
 use std::future::pending;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use axum::Router;
 use axum::http::{HeaderMap, Method};
 use axum::routing::get;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_http::proxy::StreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_server_management::python_hooks::PythonHooks;
+use betterlite_server_ops::hooks::mcp_semantic_filter::{
+    SemanticFilterError, SemanticFilterRuntime, SemanticToolFilterHook, SemanticToolFilterSettings,
+    SemanticToolIndex,
+};
+use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -42,8 +50,10 @@ use super::connections::{
 };
 use super::filter::ComponentRoutes;
 use super::inputs::{ServerInputs, StartupOutputs};
-use super::shared_state::shared_from_process;
+use super::shared_state::{shared_from_process, shared_from_startup};
 use super::{OUTBOUND_DRAIN_TIMEOUT, ServerError, application, launch, prepare, serve};
+use crate::proxy_logging::state::callbacks::callbacks;
+use crate::proxy_logging::state::install_semantic_filter;
 use crate::state::logging_wiring;
 use crate::state::shared::Shared;
 
@@ -309,6 +319,82 @@ async fn shared_values_accept_loop_keeps_serving_after_shutdown_starts() {
         }
     );
     served.unwrap().unwrap();
+}
+
+struct NoTools;
+
+#[async_trait]
+impl SemanticFilterRuntime for NoTools {
+    async fn build_index(
+        &self,
+        _settings: &SemanticToolFilterSettings,
+    ) -> Result<Arc<dyn SemanticToolIndex>, SemanticFilterError> {
+        let index: Arc<dyn SemanticToolIndex> = Arc::new(Self);
+        Ok(index)
+    }
+
+    async fn expand_mcp_tools(
+        &self,
+        tools: &[JsonValue],
+        _user_api_key_dict: &UserAPIKeyAuth,
+    ) -> Result<Vec<JsonValue>, SemanticFilterError> {
+        Ok(tools.to_vec())
+    }
+
+    async fn served_mcp_names(&self, names: BTreeSet<String>) -> BTreeSet<String> {
+        names
+    }
+}
+
+#[async_trait]
+impl SemanticToolIndex for NoTools {
+    fn extract_user_query(&self, _messages: &[JsonValue]) -> String {
+        String::new()
+    }
+
+    async fn filter_tool_names(
+        &self,
+        _query: &str,
+        _available: &[JsonValue],
+    ) -> Result<Vec<String>, SemanticFilterError> {
+        Ok(Vec::new())
+    }
+
+    async fn indexes_tool(&self, _name: &str) -> bool {
+        false
+    }
+
+    async fn is_ready(&self) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn shared_lists_the_semantic_filter_slot_the_lifespan_installed() {
+    let config = empty_config();
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let startup = StartupOutputs::in_memory().unwrap();
+    let slot = Arc::new(SemanticFilterSlot::default());
+    install_semantic_filter(&startup.proxy_logging, Arc::clone(&slot)).unwrap();
+    let shared = shared_from_startup(&chat, startup, &TaskTracker::new(), false)
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(&shared.semantic_filter, &slot));
+    let empty = callbacks(&shared.proxy_logging).await.len();
+    let tools = Arc::new(NoTools);
+    let hook = SemanticToolFilterHook {
+        settings: SemanticToolFilterSettings {
+            enabled: true,
+            embedding_model: "embed".to_owned(),
+            top_k: 10,
+            similarity_threshold: 0.3_f64,
+        },
+        index: Arc::<NoTools>::clone(&tools),
+        runtime: tools,
+    };
+    assert!(slot.add(Arc::new(hook)));
+    let held = callbacks(&shared.proxy_logging).await.len();
+    assert_eq!(held, empty.saturating_add(1));
 }
 
 #[tokio::test]

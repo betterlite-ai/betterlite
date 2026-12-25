@@ -76,12 +76,13 @@ pub fn config_params(
 ) -> Arc<CachedConfigParams> {
     let handle = database.cloned().unwrap_or_else(|| DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
         reconnect: None,
     });
     Arc::new(CachedConfigParams::new(
         Arc::clone(&values.config_cache),
         values.config_ttl_seconds,
-        DatabaseConfigParamStore::new(handle),
+        DatabaseConfigParamStore::new(&handle),
     ))
 }

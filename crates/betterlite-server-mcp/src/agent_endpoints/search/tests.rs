@@ -8,13 +8,14 @@ use betterlite_auth::auth_identity::records::{
 };
 use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType};
 use betterlite_core::agents::AgentResponse;
+use betterlite_error::envelope::DetailBody;
 use betterlite_semantic::{EmbedError, Embedder, Vector};
 use rust_decimal::Decimal;
 use serde_json::{from_str, to_string};
 
 use super::index::{AgentSearchEmbedding, AgentSearchIndex};
 use super::rank::{
-    AgentSearchErrorBody, AgentSearchHttpError, AgentSearchRouteError, rank_agents_by_query,
+    AgentSearchErrorDetail, AgentSearchHttpError, AgentSearchRouteError, rank_agents_by_query,
 };
 use super::{
     AgentEmbedders, AgentSearchError, AgentSearchHit, AgentSearchOutcome, AgentSearchResult,
@@ -630,7 +631,7 @@ async fn rank_agents_by_query_passes_an_embedding_http_error_up() {
 
 #[test]
 fn agent_search_http_error_renders_detail_error_and_message() {
-    let body = AgentSearchErrorBody::from(&AgentSearchHttpError {
+    let body = DetailBody::<AgentSearchErrorDetail>::from(&AgentSearchHttpError {
         status_code: 400,
         error: "agent_search_not_configured".to_owned(),
         message: "the reason".to_owned(),

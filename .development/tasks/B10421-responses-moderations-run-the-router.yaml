@@ -15,23 +15,23 @@ description: >-
 
   Executor. In app/inference/router_calls/responses_executors.rs (declare it in router_calls.rs) write
   `responses_executors(state: &ServerState)` answering "aresponses", and add its list to router_calls.rs's executor
-  list beside B10419's and B10420's; B10430 adds the by-id names to the same function. The executor reads the
+  list (B10419 and B10420 add theirs in either order; B10430 writes its own list for the by-id names). The executor reads the
   GenericRequest arguments (the picked deployment's litellm_params merged), finds the ChatDeployment with B9946's
   resolution, and runs the create call handler.rs runs after its pick today, moved into a function the executor and
   the route's direct branch both call, never a copy. A JSON answer is GenericOutcome::Json with `_hidden_params`
   (model_id, api_base, additional_headers, _response_ms); a stream is GenericOutcome::Stream over its events. The
   executor then hands that map, or the stream's hidden params, to B10435's AttemptMetadata with the arguments, the
-  call type aresponses, the call's start and end and the GenericRequest's logging handle (B10434's field), which adds the call id, the model name, the
+  call type aresponses, the call's start and end and the GenericRequest's logging handle (B10434's field), with the GenericRequest's `caller` (B10434's other field) set to the request's authenticated UserAPIKeyAuth, so the router's pre-call count reads only that key's tool calls (B10570); a test named router_create_passes_the_caller checks the GenericRequest carries it, which adds the call id, the model name, the
   Responses price and the timings.
 
 
   Route. The create route builds `MessagesCallSteps::new("aresponses", parts)` per request with the data it already
   prepares: the direct branch calls the moved create function, the routing is the router routing with the one
-  RouterCalls, read_through is the model_read_through slot. In app/inference/router_routing.rs route_call sends
+  RouterCalls, read_through is the model_read_through slot. With B10433 on main, the create route's parts carry `user_config: user_config_router(&state, logging)`, built from the handle it passes the router routing. In app/inference/router_routing.rs route_call sends
   "aresponses" to `calls.call_types.call("aresponses", data)`, B8354's table, with the routing's handle. The route
   builds a LoggingHandle from the request's state B10349 keeps, the chat route's way, and passes it when it builds the
   routing, so B10434's wrapper stamps each attempt's deployment and logs a failed attempt on it. The route answers as today, a stream
-  through B8636's production stream generator, with headers from the hidden params, and a failure through B10178's
+  through the generator the route state holds (B8636 swaps in the production one, before or after this task), with headers from the hidden params, and a failure through B10178's
   handle_llm_api_exception. Delete the pick in handler.rs.
 
 
@@ -69,7 +69,7 @@ references:
 dod:
 - text: The router's executor list holds an aresponses executor over the create route's own provider call.
   proof: [executor-tests]
-- text: The create route runs route_request through B8354's call types, so a routed create retries, falls back and streams.
+- text: The create route runs route_request through B8354's call types, so a routed create retries, falls back and streams. Its GenericRequest carries the authenticated caller.
   proof: [route-tests, oracle]
 - text: The create route picks no deployment itself, and its other tests still pass.
   proof: [no-route-pick, regressions]
@@ -101,7 +101,7 @@ out_of_scope:
 - "The router routing's signature: B10418."
 pitfalls:
 - 'aresponses goes to the stream fallback branch, not RouterSingleCalls; send it to call_types and let the table pick.'
-- 'Keep responses_stream_errors true on the create route, as B080 and B8636 set it.'
+- 'Keep responses_stream_errors true on the create route; it is B080''s flag, and B8636''s production generator keeps it.'
 review_level: standard
 budget:
   max_changed_lines: 1500

@@ -282,3 +282,44 @@ fn clock_error_does_not_echo_input() {
     assert_eq!(load_error.category(), "invalid_scalar");
     assert!(!load_error.to_string().contains("do-not-echo"));
 }
+
+#[test]
+fn budget_rollover_true_enables_rollover() {
+    let config = load("litellm_settings:\n  budget_rollover: true\n").unwrap();
+    assert!(config.sections.budget_reset.budget_rollover);
+}
+
+#[test]
+fn budget_rollover_defaults_false_when_absent() {
+    let config = load("litellm_settings:\n  timezone: UTC\n").unwrap();
+    assert!(!config.sections.budget_reset.budget_rollover);
+}
+
+#[test]
+fn budget_rollover_string_true_is_false() {
+    let config = load("litellm_settings:\n  budget_rollover: \"true\"\n").unwrap();
+    assert!(!config.sections.budget_reset.budget_rollover);
+}
+
+#[rstest]
+#[case::string_true(json!("true"))]
+#[case::string_one(json!("1"))]
+#[case::boolean_false(json!(false))]
+#[case::integer_one(json!(1_i32))]
+#[case::null(json!(null))]
+#[case::empty_array(json!([]))]
+#[case::empty_object(object("{}"))]
+fn budget_rollover_only_json_true_enables(#[case] raw: JsonValue) {
+    let source = format!("litellm_settings:\n  budget_rollover: {raw}\n");
+    let config = load(&source).unwrap();
+    assert!(!config.sections.budget_reset.budget_rollover);
+}
+
+#[test]
+fn budget_rollover_env_reference_is_false() {
+    let lookup = BTreeMap::from([("ROLLOVER".to_owned(), "true".to_owned())]);
+    let config = ConfigLoader { lookup }
+        .load("litellm_settings:\n  budget_rollover: os.environ/ROLLOVER\n")
+        .unwrap();
+    assert!(!config.sections.budget_reset.budget_rollover);
+}

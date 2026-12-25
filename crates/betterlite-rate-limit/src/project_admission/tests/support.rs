@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use betterlite_auth::rejection_provider::ProviderResolution;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::{ResolutionError, ResolvedModel};
 use betterlite_redis::cache_primitives::pipeline_increment::IncrementOperation;
@@ -311,9 +312,10 @@ impl Fixture {
 
     pub(crate) async fn admit(
         &self,
-        request: &ProjectIoRequest<'_>,
+        request: &AdmissionRequest<'_>,
         data: &mut RequestData,
     ) -> Result<(), ProjectAdmissionError> {
+        let project_request = request.project_io_request();
         let descriptors = ModelDescriptorBuilder {
             window_size: 60,
             resolver: Box::new(NoGroups),
@@ -344,7 +346,7 @@ impl Fixture {
             },
         };
         admission
-            .reserve_project_io_tokens(request, data, &self.slot)
+            .reserve_project_io_tokens(&project_request, data, &self.slot)
             .await
     }
 }
@@ -358,20 +360,41 @@ pub(crate) struct StashSnapshot {
     pub(crate) slot_held: bool,
 }
 
+// the shared test call sites take no fixture, so this request owns its auth instead of borrowing it
+pub(crate) struct AdmissionRequest<'request> {
+    descriptors: &'request [RateLimitDescriptor],
+    tpm_scopes: &'request [(String, String)],
+    tpm_amount: i64,
+    auth: UserAPIKeyAuth,
+}
+
+impl AdmissionRequest<'_> {
+    const fn project_io_request(&self) -> ProjectIoRequest<'_> {
+        ProjectIoRequest {
+            descriptors: self.descriptors,
+            requested_model: Some("gpt-4"),
+            call_type: Some("acompletion"),
+            endpoint: CapEndpoint::Generic,
+            tpm_reservation: TpmReservation {
+                scopes: self.tpm_scopes,
+                amount: self.tpm_amount,
+            },
+            auth: &self.auth,
+        }
+    }
+}
+
 pub(crate) fn request<'request>(
     descriptors: &'request [RateLimitDescriptor],
     tpm_scopes: &'request [(String, String)],
     tpm_amount: i64,
-) -> ProjectIoRequest<'request> {
-    ProjectIoRequest {
+) -> AdmissionRequest<'request> {
+    AdmissionRequest {
         descriptors,
-        requested_model: Some("gpt-4"),
-        call_type: Some("acompletion"),
-        endpoint: CapEndpoint::Generic,
-        tpm_reservation: TpmReservation {
-            scopes: tpm_scopes,
-            amount: tpm_amount,
-        },
+        tpm_scopes,
+        tpm_amount,
+        auth: UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()))
+            .expect("the admission auth builds"),
     }
 }
 

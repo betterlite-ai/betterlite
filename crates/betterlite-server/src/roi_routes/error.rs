@@ -2,6 +2,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_db::postgres_store::errors::DbError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_roi::summary::error::SummaryError;
 use serde::Serialize;
@@ -57,26 +58,11 @@ pub(super) fn issue(kind: &'static str, loc: Vec<&'static str>, msg: &str) -> Qu
 }
 
 #[derive(Serialize)]
-struct DetailBody {
-    detail: String,
-}
-
-#[derive(Serialize)]
-struct IssuesBody {
-    detail: Vec<QueryIssue>,
-}
-
-#[derive(Serialize)]
 struct OwnedIssue {
     #[serde(rename = "type")]
     kind: &'static str,
     loc: Vec<String>,
     msg: String,
-}
-
-#[derive(Serialize)]
-struct OwnedIssuesBody {
-    detail: Vec<OwnedIssue>,
 }
 
 #[derive(Serialize)]
@@ -99,7 +85,7 @@ impl IntoResponse for RoiRoutesError {
             Self::Conflict(detail) => detail_response(StatusCode::CONFLICT, detail),
             Self::Request(issues) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
-                Json(IssuesBody { detail: issues }),
+                Json(DetailBody { detail: issues }),
             )
                 .into_response(),
             Self::UnknownField { field } => {
@@ -110,7 +96,7 @@ impl IntoResponse for RoiRoutesError {
                 }];
                 (
                     StatusCode::UNPROCESSABLE_ENTITY,
-                    Json(OwnedIssuesBody { detail: issues }),
+                    Json(DetailBody { detail: issues }),
                 )
                     .into_response()
             }

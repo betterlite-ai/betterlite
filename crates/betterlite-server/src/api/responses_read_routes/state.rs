@@ -11,8 +11,8 @@ use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::responses_read_routes::policy::{IdSecurity, ResponsesIdPolicy};
 use crate::api::responses_read_routes::processor::{ResponsesProcessor, ServerProcessor};
 use crate::cache_settings_read::route::stored_cipher;
-use crate::pre_call::rewrites::CliOverrides;
-use crate::pre_call_step::{PreCall, PreCallSettings, PreCallStep};
+use crate::pre_call::step_port::PreCall;
+use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::state::ServerState;
 
 pub(crate) struct ResponsesReadState {
@@ -32,8 +32,8 @@ impl ResponsesReadState {
         let settings = PreCallSettings {
             fallback_errors: config.sections.fallback_errors.clone(),
             pre_call: config.sections.pre_call.clone(),
-            overrides: CliOverrides::default(),
-            user_model: None,
+            overrides: state.shared.cli.cli_overrides.clone(),
+            user_model: state.shared.cli.user_model.clone(),
             model_defaults: ModelDefaults::default(),
         };
         let polling: Arc<dyn PollingRouteStore> =

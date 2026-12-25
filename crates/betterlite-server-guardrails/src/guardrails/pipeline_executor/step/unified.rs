@@ -26,7 +26,7 @@ pub(super) fn to_run(callback: StepGuardrail<'_>) -> GuardrailToRun<StepGuardrai
 }
 
 // LiteLLM hands the hooks the request data, the caller and the logging object it found there
-pub(super) const fn hook_request<'call, 'setup, T>(
+pub(super) fn hook_request<'call, 'setup, T>(
     data: &'call mut RequestData,
     setup: &'setup StepSetup<'setup, T>,
     logging_obj: Option<&'call mut GuardrailLogTarget>,
@@ -39,6 +39,7 @@ where
         data,
         user_api_key_dict: setup.user_api_key_dict,
         principal: setup.principal,
+        tool_calls: Arc::clone(setup.tool_calls),
         logging_obj,
         logging_call_type,
     }
@@ -79,7 +80,8 @@ fn call_type_named(name: &str) -> Option<CallType> {
 }
 
 // LiteLLM's litellm_logging_obj.call_type, which only the post-call fallback reads
-pub(super) fn logging_call_type(data: &RequestData) -> Option<CallType> {
+#[must_use]
+pub fn logging_call_type(data: &RequestData) -> Option<CallType> {
     let GuardrailValue::Object(logging) = data.get("litellm_logging_obj")? else {
         return None;
     };

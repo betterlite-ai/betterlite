@@ -22,6 +22,7 @@ use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces, StoredValue};
 use betterlite_server_management::bucket_config::object::BucketObjectReader;
 use betterlite_server_management::db_row_decrypt::warnings::Warnings;
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
@@ -332,7 +333,7 @@ pub(super) fn state(store_model_in_db: bool, runtime: &Arc<RecordingRuntime>) ->
             PathBuf::from("/etc/betterlite/config.yaml"),
             store_model_in_db,
         ))),
-        secrets: RawSecretManager::new(secret_lookup(None)),
+        secrets: RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None))),
         runtime: runtime_sink,
         startup_pass_through: Vec::new(),
         warned_shadowed: BTreeSet::new(),

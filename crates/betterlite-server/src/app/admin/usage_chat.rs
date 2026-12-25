@@ -1,6 +1,4 @@
-mod client;
 mod model;
-mod ports;
 mod stream;
 mod tests;
 mod wire;
@@ -18,6 +16,7 @@ use betterlite_server_spend::daily_activity_common::dependencies::{
 };
 use chrono::{DateTime, Local, NaiveDate, Utc};
 
+use crate::app::inference::completion_target::Client;
 use crate::auth::auth_route_patterns::{self, AuthSettings};
 use crate::state::ServerState;
 use crate::usage_ai_chat::parts::UsageChatParts;
@@ -26,7 +25,6 @@ use crate::usage_ai_chat_route;
 use crate::usage_ai_chat_route::caller::GuardCallerId;
 use crate::usage_ai_chat_route::state::{UsageAiChatState, UsageChatFactory};
 
-use self::client::Client;
 use self::model::SdkUsageChatModel;
 
 type Repository =

@@ -90,7 +90,7 @@ out_of_scope:
   - "Arming deferred logging for /v1/responses streams and moving the parked log into RequestParking: B10351. This task only reads whether it is armed."
   - "Failure logging on this route, the polling path included: B10354."
   - "The Responses terminal event conversion for logging: B9840."
-  - "Logging the full reply as SuccessResult::Typed with its hidden params once B10449 adds that form: B10482."
+  - "Logging the full reply as SuccessResult::Typed with its hidden params once B10578 adds that form: B10482."
 pitfalls:
   - "Put the state back into the Pipeline slot on the error path too, or a failed call loses it before the failure logging can read it."
   - "log_completed_response sets completed_response_logged; call it from the stream loop only, never from the cleanup path as well."

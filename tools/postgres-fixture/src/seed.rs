@@ -6,6 +6,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
+use crate::credentials::CredentialSeed;
 use crate::daily_usage::{self, DailyUsageRow};
 use crate::dashboard::{self, DashboardSeed, payload::JsonPayload};
 use crate::dashboard_governance::{self, DashboardGovernanceSeed};
@@ -40,6 +41,7 @@ pub struct FixtureSeed {
     pub scim: Option<ScimSeed>,
     pub discovery_skills: Option<DiscoverySeed>,
     pub search_tools: Option<SearchSeed>,
+    pub credentials: Option<CredentialSeed>,
     pub dashboard: Option<DashboardSeed>,
     pub dashboard_governance: Option<DashboardGovernanceSeed>,
 }

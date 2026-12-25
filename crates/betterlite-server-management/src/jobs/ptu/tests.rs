@@ -2,35 +2,49 @@
 
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_failures::metrics::WallClock;
+use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::ptu::rollup::alert::OperatorAlert;
 use betterlite_db::ptu::rollup::scheduled::PTU_ROLLUP_LOCK_TTL_SECONDS;
+use betterlite_db::ptu::store::sleeper::TokioSleeper;
 use betterlite_db::queues::pod_lock::owner::PodId;
 use betterlite_db::queues::pod_lock::{
     LockCache, LockCacheError, LockScript, NoPodLockEventSink, PodLockManager,
 };
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_secret_managers::custom_interface::{
+    CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
+};
 use betterlite_secret_managers::oidc::http_timeouts::OidcHttpTimeouts;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
 use betterlite_secret_managers::secret_lookup::ports::OidcRequest;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
+use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use chrono::{DateTime, FixedOffset, Utc};
+use clap::Parser;
+use deadpool_postgres::{Manager, Pool};
 use futures_util::future::BoxFuture;
 use rstest::rstest;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
+use tokio::task::yield_now;
+use tokio_postgres::NoTls;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use super::PTU_ROLLUP_SCHEDULE;
 use super::attribution::{EnvironmentAttribution, PtuAttribution};
-use super::snapshot::CatalogSnapshot;
+use super::snapshot::{CatalogSnapshot, PtuDeployments};
 use super::task::{PtuRollupInputs, ScheduledPtuRollup};
 use betterlite_server_guardrails::failure_hook::alerts::ProxyAlerts;
 use betterlite_server_guardrails::failure_hook::ports::{
@@ -39,6 +53,34 @@ use betterlite_server_guardrails::failure_hook::ports::{
 };
 
 const FLAG: &str = "LITELLM_ENABLE_PTU_COST_ATTRIBUTION";
+
+struct FlagManager;
+
+impl CustomSecretManager for FlagManager {
+    fn secret_manager_name(&self) -> &'static str {
+        "test"
+    }
+
+    fn async_read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+        optional_params: Option<&'borrowed CustomParams>,
+    ) -> CustomSecretFuture<'borrowed, Option<SecretString>> {
+        let result = self.sync_read_secret(secret_name, optional_params);
+        Box::pin(async move { result })
+    }
+
+    fn sync_read_secret(
+        &self,
+        secret_name: &str,
+        _optional_params: Option<&CustomParams>,
+    ) -> Result<Option<SecretString>, CustomSecretError> {
+        if secret_name == FLAG {
+            return Ok(Some(SecretString::from("True")));
+        }
+        Ok(None)
+    }
+}
 
 struct AlwaysAttribution(bool);
 
@@ -230,8 +272,28 @@ async fn the_flag_reads_exactly_true_from_the_configured_environment(
             FLAG.to_owned(),
             value.map(|text| SecretString::from(text.to_owned())),
         )]),
+        secrets: Arc::new(SecretLookup::environment_only()),
     };
     assert_eq!(attribution.enabled().await, expected, "{value:?}");
+}
+
+#[tokio::test]
+async fn environment_attribution_reads_the_flag_through_the_lookup() {
+    let handle: Arc<dyn CustomSecretManager> = Arc::new(FlagManager);
+    let mut lookup = SecretLookup::environment_only();
+    lookup.manager = Arc::new(RwLock::new(Some(Arc::new(ManagerState {
+        client: SecretManagerClient::Custom(handle),
+        settings: Some(SecretManagerSettings::default()),
+        system: Some(KeyManagementSystem::Custom),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: None,
+        writer: None,
+    }))));
+    let attribution = EnvironmentAttribution {
+        configured: BTreeMap::new(),
+        secrets: Arc::new(lookup),
+    };
+    assert!(attribution.enabled().await);
 }
 
 #[test]
@@ -335,4 +397,97 @@ async fn the_alert_bridge_sends_high_failed_tracking_spend() {
     assert_eq!(sent[0].0, AlertLevel::High);
     assert_eq!(sent[0].1, AlertType::FailedTrackingSpend);
     assert!(sent[0].2.contains("1 of 2 team charges"), "{:?}", sent[0].2);
+}
+
+#[derive(Parser)]
+struct Environment {
+    #[arg(long, env = "POSTGRES_TEST_URL")]
+    url: Option<String>,
+}
+
+struct Database {
+    postgres: PostgresFixture,
+    store: PostgresStore,
+}
+
+impl Database {
+    async fn open() -> Self {
+        let url = Environment::parse_from(["ptu-deployment-tests"])
+            .url
+            .map(SecretString::from);
+        let statements = catalog_statements(&PACKAGED_CATALOGS).unwrap();
+        let postgres = PostgresFixture::provision_with_statements(url.as_ref(), statements)
+            .resolve()
+            .await
+            .unwrap();
+        let manager = Manager::new(postgres.options.url.expose_secret().parse().unwrap(), NoTls);
+        let pool = Pool::builder(manager).max_size(3).build().unwrap();
+        Self {
+            postgres,
+            store: PostgresStore { pool: Some(pool) },
+        }
+    }
+
+    async fn close(self) {
+        if let Some(pool) = self.store.pool.as_ref() {
+            pool.close();
+        }
+        yield_now().await;
+        self.postgres.close_async().await.unwrap();
+    }
+}
+
+// the router's model_list as each run reads it; a test adds a deployment between two runs
+#[derive(Default)]
+struct ChangingDeployments {
+    specs: Mutex<Vec<DeploymentSpec>>,
+}
+
+impl PtuDeployments for ChangingDeployments {
+    fn snapshot(&self) -> CatalogSnapshot {
+        CatalogSnapshot::from_specs(&self.specs.lock().unwrap())
+    }
+}
+
+fn ptu_deployment() -> DeploymentSpec {
+    let model_info: JsonObject = serde_json::from_str(
+        r#"{"ptu_count":1,"cost_per_ptu_per_hour":1,"team_id":"team-1","ptu_effective_from":"2026-02-26T00:00:00Z"}"#,
+    )
+    .unwrap();
+    DeploymentSpec::new(
+        "added-later".to_owned(),
+        JsonObject::new(),
+        model_info,
+        JsonObject::new(),
+        || "added-id".to_owned(),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn rollup_reads_the_deployments_on_each_run() {
+    let database = Database::open().await;
+    let source = Arc::new(ChangingDeployments::default());
+    let deployments: Arc<dyn PtuDeployments> = Arc::<ChangingDeployments>::clone(&source);
+    let lease = Arc::new(RecordingLease::default());
+    let job = ScheduledPtuRollup::<RecordingLease, NoAlert> {
+        inputs: PtuRollupInputs {
+            store: PostgresStore::clone(&database.store),
+            deployments,
+            lock: Arc::new(manager(&lease)),
+            alerts: None,
+            attribution: Arc::new(AlwaysAttribution(true)),
+            clock: Arc::new(FixedWallClock),
+        },
+    };
+
+    let before = job.run::<TokioSleeper>().await.unwrap().unwrap();
+    source.specs.lock().unwrap().push(ptu_deployment());
+    let after = job.run::<TokioSleeper>().await.unwrap().unwrap();
+
+    assert_eq!(before.models_processed, 0);
+    assert_eq!(after.models_processed, 1);
+    assert_eq!(after.rows_written, 1);
+    drop(job);
+    database.close().await;
 }

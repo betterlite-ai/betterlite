@@ -2,6 +2,7 @@ use betterlite_postgres_fixture::connection::{DatabaseNameGenerator, RandomDatab
 use reqwest::blocking::Client;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
+use std::iter::repeat_n;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -16,15 +17,16 @@ use crate::http::Response;
 use crate::http::browser_flow;
 use crate::paths::artifact_root;
 use crate::process::Gateway;
+use crate::routing_scenarios;
 use betterlite_oracle_runner::helpers::{HelperRun, run_helper_cases};
 use betterlite_oracle_runner::mock::{MockProvider, ProviderRequest};
-use betterlite_oracle_runner::routing_mock_scripts::MockScript;
+use betterlite_oracle_runner::routing_mock_scripts::{MockScript, ScriptSpec, ScriptedReply, Wait};
 
 pub(crate) mod browser_flow_group;
 pub(crate) mod compare_cases;
-mod config;
+pub(crate) mod config;
 mod files;
-mod fixtures;
+pub(crate) mod fixtures;
 pub(crate) mod http_scenarios;
 pub(crate) mod native_feature_eligibility;
 mod scenario;
@@ -121,12 +123,10 @@ where
     if cases.is_empty() {
         return Err(OracleError::MissingCapture(0));
     }
-    let upstream_answers = cases
-        .iter()
-        .flat_map(|case| case.upstream.iter())
-        .cloned()
-        .collect::<Vec<_>>();
-    let mock = MockProvider::start(MockScript::try_from(upstream_answers.as_slice())?)?;
+    let mock = MockProvider::start(MockScript::try_from(ScriptSpec {
+        deadline_ms: routing_scenarios::MAX_DEADLINE_MS,
+        replies: group_replies(cases),
+    })?)?;
     let first_case = cases.first().ok_or(OracleError::MissingCapture(0))?;
     let fixtures = fixtures::provision_with_generator(cases, configured_url, generator)?;
     let operation_result = run_group_capture(GroupCaptureInput {
@@ -138,6 +138,19 @@ where
         mock,
     });
     with_fixture_cleanup(fixtures, operation_result)
+}
+
+// the cases of one group share the mock, so each case names its own barrier
+pub(crate) fn group_replies(cases: &[Case]) -> Vec<ScriptedReply> {
+    let mut replies = Vec::new();
+    for case in cases {
+        let barrier = Wait::Barrier {
+            name: format!("{}-upstream-barrier", case.name),
+        };
+        let waits = repeat_n(barrier, case.upstream_barrier).collect();
+        replies.extend(routing_scenarios::paired_replies(waits, &case.upstream));
+    }
+    replies
 }
 
 // Shared by both pipelines: provision a fixture, run once, then close it regardless of the outcome.

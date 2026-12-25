@@ -1,0 +1,17 @@
+kind: helper
+name: unquoted-and-unsupported-expression
+call:
+  scim_eq_filter:
+    filter: userName eq bjensen
+env: {}
+calls:
+  - scim_eq_filter:
+      filter: emails.value eq "ann@example.com"
+  - scim_eq_filter:
+      filter: userName eq "a" c
+  - scim_eq_filter:
+      filter: 'userName eq "bjensen'
+  - scim_eq_filter:
+      filter: displayName ne alpha
+compare:
+  ignore: []

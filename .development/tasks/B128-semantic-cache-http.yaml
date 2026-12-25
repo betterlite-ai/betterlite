@@ -10,7 +10,7 @@ description: >-
   B9560 is the generic inference-cache wiring this task needs: it connects B8610's response-cache
   slot to the authenticated chat and embeddings routes through B4305's lookup and B4304's writes,
   including the cache controls and the cache-key response header. B014 leaves response caching to
-  the cache tasks, and B8630 assembles RouterCompletion without a route calling it, so B9560 is the
+  the cache tasks, and B10548 assembles RouterCompletion without a route calling it, so B9560 is the
   only path. Do not make these cases pass by replacing the production route with a test handler or
   by monkeypatching LiteLLM.
 

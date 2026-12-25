@@ -1,0 +1,18 @@
+kind: probe
+name: pre-routing-registry-marker-params-fill-gaps
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      pre_routing_registry:
+        model_list:
+          - model_name: smart
+            litellm_params: {"model": "openai/gpt-4o", "api_base": "https://plain.example", "api_key": "sk-test", "max_retries": 9}
+            model_info: {"id": "ordinary"}
+          - model_name: smart
+            litellm_params: {"model": "auto_router/quality_router", "quality_router_config": {"available_models": [], "default_model": "tier"}, "max_retries": 4, "timeout": 8, "api_version": "x", "api_key": "sk-test"}
+            model_info: {"id": "tier"}
+        keys: ["metadata", "litellm_metadata", "quality_router_config", "max_retries", "timeout", "api_base", "api_key", "api_version"]
+        calls:
+          - model: smart
+            kwargs: {"timeout": 2}

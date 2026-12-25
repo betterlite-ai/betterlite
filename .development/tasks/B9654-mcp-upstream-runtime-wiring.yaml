@@ -16,13 +16,20 @@ description: >-
   upstream.rs. `McpUpstream { runtime: Arc<SdkRuntime>, clients: Arc<UpstreamClients<SdkRuntime>> }` and `McpUpstream::build(core: &McpCore, tokens: &McpTokens, shared: &Shared, config: &Config) -> Result<McpUpstream, UpstreamBuildError>`. The runtime gets B9651's HttpBase from the proxy policy of `shared.http` (B173's ProxiedClient) and the TLS policy TlsPolicy::resolve gives for the loaded config and environment with no per-call ssl_verify (MCPClient's ssl_verify defaults to None, so LiteLLM's get_ssl_configuration falls back to SSL_VERIFY, SSL_CERT_FILE, then the bundled roots), the ServerErrorCapture, and the task tracker of `shared.http`, the server's tracker that shutdown drains. UpstreamClients gets its constructor inputs as B8461's text names them: the credential resolver in McpTokens (B8622), the discovery slots in `shared.mcp_registry` (B6762), the per-user env var reader, a system clock, the JwtSignerSlot (B8254) and this runtime. Add `pub(crate) upstream: McpUpstream` to McpState and build it in McpState::build after `tokens`. A build failure (the TLS policy or a CA file) stops startup with UpstreamBuildError, as an unreadable CA file stops LiteLLM's first MCP call.
 
 
-  Tests in app::mcp::upstream:: : the capture adapter keeps the first 16384 bytes plus one and masks the request's bearer token in the preview; a timed-out body read gives "(unavailable: error body read failed)" and an empty body; describe_upstream_http_failure over a refused POST names the method, the masked URL and the status; McpState::shared(state).upstream is the same Arc on two calls; and UpstreamClients from a built McpState lists the tools of a local rmcp test server over streamable HTTP, which proves the runtime is the real one and not a fake.
+  upstream/listing.rs. The gateway's one tool listing. LiteLLM's global_mcp_server_manager keeps one tool_name_to_mcp_server_name_mapping that every listing writes and every tool call reads; betterlite's is the owners map of B8462's `ToolListing` (crates/betterlite-server-mcp/src/mcp/tool_listing.rs), so McpUpstream also holds `listing: Arc<ToolListing<NativeFetcher, McpHealth>>` (McpHealth is the HealthService type McpCore holds), built once in McpUpstream::build: clients the UpstreamClients above, fetcher a `NativeFetcher` over this runtime with the server tracker and a cancellation token the server cancels at shutdown, instructions McpCore's HealthService (B8620 item 4), registry and local_tools from `shared.mcp_registry` (servers and tools), prefix_policy from McpCore's settings (MCP_TOOL_PREFIX_SEPARATOR and LITELLM_USE_SHORT_MCP_TOOL_PREFIX), timeout config.sections.mcp_tool_helpers' tool listing timeout (litellm_settings.mcp_tool_listing_timeout or LITELLM_MCP_TOOL_LISTING_TIMEOUT, default 30 seconds), a system clock and `Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)`. ToolListing holds its clients, instructions and local_tools by value, while B140, B8700 and B8465 read `upstream.clients`, McpCore keeps the one HealthService (shared.mcp_registry.instructions is set from it) and `shared.mcp_registry.tools` is the one ToolRegistry, which is not Clone. So change those three fields to `Arc<UpstreamClients>`, `Arc<I>` and `Arc<ToolRegistry>` and hand each the shared Arc; a ToolListing with its own copy would list an empty local tool set and split the instruction cache (update the test fixtures in scope that build a ToolListing). Every caller that lists one server's tools (B8626's listing backend, B8728, B140 and B10621's semantic filter catalog) reads `upstream.listing`; none builds a second ToolListing.
+
+
+  Tests in app::mcp::upstream:: : the capture adapter keeps the first 16384 bytes plus one and masks the request's bearer token in the preview; a timed-out body read gives "(unavailable: error body read failed)" and an empty body; describe_upstream_http_failure over a refused POST names the method, the masked URL and the status; McpState::shared(state).upstream is the same Arc on two calls; and UpstreamClients from a built McpState lists the tools of a local rmcp test server over streamable HTTP, which proves the runtime is the real one and not a fake; McpState::shared(state).upstream.listing lists the same server through its clients, and its owners map then names that server for each tool.
 scope:
   paths:
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/app/mcp/state.rs
     - crates/betterlite-server/src/app/mcp/upstream.rs
     - crates/betterlite-server/src/app/mcp/upstream/**
+    - crates/betterlite-server-mcp/src/mcp/tool_listing.rs
+    - crates/betterlite-server-mcp/src/mcp/tool_listing/tests/support.rs
+    - crates/betterlite-server-mcp/src/mcp/ops_listing/tests/fixtures/native_tools.rs
+    - crates/betterlite-server-mcp/src/mcp/semantic_filter/tests/support.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/experimental_mcp_client/client.py#L787-L815
@@ -38,6 +45,8 @@ dod:
     proof: [upstream-tests]
   - text: McpState builds one SdkRuntime and one UpstreamClients with the server's capture, proxy policy, TLS policy and tracker, and every caller reads that instance.
     proof: [upstream-tests]
+  - text: McpUpstream holds the gateway's one ToolListing over the same UpstreamClients, and the listing's owners map records the servers it lists.
+    proof: [upstream-tests, listing-tests]
   - text: A client made by UpstreamClients reaches a real MCP server through the runtime.
     proof: [upstream-tests]
 checks:
@@ -46,6 +55,9 @@ checks:
     - id: upstream-tests
       why: The capture, the failure walk, the McpState field or the runtime handoff is missing or wrong.
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::mcp::upstream::/)'
+    - id: listing-tests
+      why: the Arc clients field broke the tool listing, ops listing or semantic filter tests that build a ToolListing
+      run: cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^mcp::tool_listing::/) | test(/^mcp::ops_listing::/) | test(/^mcp::semantic_filter::/)'
 oracle_cases: []
 deviations: []
 out_of_scope:

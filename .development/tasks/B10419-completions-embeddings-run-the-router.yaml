@@ -40,7 +40,7 @@ description: >-
   Routes. Each route builds `MessagesCallSteps::new("atext_completion" or "aembedding", parts)` per request with the
   pre-call data B8803 gives it, as B10418 does for chat: the direct branch (litellm.atext_completion or aembedding
   with no router) calls the moved provider function; the routing is the router routing built per request with the
-  one RouterCalls; read_through is the model_read_through slot, replacing route_with_read_through. In
+  one RouterCalls; read_through is the model_read_through slot, replacing route_with_read_through. If B10433 is already on main, MessagesCallParts carries a required user_config field; the completions and embeddings handlers then fill it with `user_config_router(&state, logging)`, the handle their router routing gets. In
   app/inference/router_routing.rs route_call gains two arms: "atext_completion" calls
   `calls.single.async_call(model, AsyncCall::TextCompletion(prompt), data)` with the data's prompt, and "aembedding"
   calls it with `AsyncCall::Embedding(input)`; GenericOutcome and GenericError map to MessagesOutcome and

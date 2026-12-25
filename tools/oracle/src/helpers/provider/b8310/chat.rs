@@ -10,12 +10,13 @@ use betterlite_prompts::arguments::json::Object;
 use betterlite_provider::hosted_platform_dispatch::chat::dispatch;
 use betterlite_provider::hosted_platform_dispatch::context::{DispatchContext, DispatchSettings};
 use betterlite_provider::hosted_platform_dispatch::error::DispatchError;
+use betterlite_provider::provider::credentials::{Passed, Purpose};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use secrecy::SecretString;
 use serde_json::json;
 use tokio::runtime::Runtime;
 
-use super::fixtures::{Recorder, environment, logging, section_settings};
+use super::fixtures::{Recorder, credentials, environment, logging, section_settings};
 use super::input::{Case, Provider, as_object};
 use super::input_failure;
 use super::wire::{error_or_null, params_view, request_view};
@@ -42,7 +43,7 @@ struct Prepared {
 
 pub(super) fn run(runtime: &Runtime, case: &Case) -> HelperResult {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).or_value_error()?;
-    let prepared = prepare(case)?;
+    let prepared = prepare(runtime, case)?;
     let (mut state, prepost) = logging(&redactor)?;
     let mut log = LogContext {
         state: &mut state,
@@ -68,14 +69,24 @@ pub(super) fn run(runtime: &Runtime, case: &Case) -> HelperResult {
     }))
 }
 
-fn prepare(case: &Case) -> Result<Prepared, Box<HelperError>> {
-    let env = environment(case);
+// get_llm_provider's values, then the credential step's answers over them, as the gateway runs both before the arm
+fn prepare(runtime: &Runtime, case: &Case) -> Result<Prepared, Box<HelperError>> {
+    let settings = section_settings(case);
+    let pre = pre_resolved(case, &environment(case));
+    let passed = Passed {
+        api_key: pre.api_key.as_ref(),
+        api_base: pre.api_base.as_deref(),
+    };
+    let resolved = credentials(runtime, case, Purpose::Chat, passed, &settings)?;
     Ok(Prepared {
-        settings: section_settings(case, &env),
+        settings,
         optional_params: as_object(case.optional_params.as_ref())?,
         groq_config: as_object(case.groq_config.as_ref())?,
         litellm_params: Object::new(),
-        pre: pre_resolved(case, &env),
+        pre: PreResolved {
+            api_base: resolved.api_base.or(pre.api_base),
+            api_key: resolved.api_key.or(pre.api_key),
+        },
     })
 }
 

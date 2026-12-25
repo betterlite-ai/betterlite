@@ -72,7 +72,7 @@ fn run_page(html: &str, actions: &str) -> Observation {
             ctx.eval::<(), _>(source).catch(&ctx).unwrap();
         }
     });
-    while runtime.execute_pending_job().unwrap() {}
+    context.with(|ctx| ctx.drain_jobs()).unwrap();
     assert_eq!(unhandled.load(Ordering::SeqCst), 0, "unhandled rejection");
     let observed = context.with(|ctx| ctx.eval::<String, _>("observe()").catch(&ctx).unwrap());
     serde_json::from_str(&observed).unwrap()

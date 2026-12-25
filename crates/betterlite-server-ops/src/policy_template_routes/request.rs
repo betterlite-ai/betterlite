@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_openai::openai_base_config::Object;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -33,7 +34,7 @@ pub fn decode_enrich_request(
     bytes: &[u8],
     max_competitors: usize,
 ) -> Result<EnrichTemplateRequest, EnrichRequestError> {
-    let request: EnrichTemplateRequest = decode_body(bytes)?;
+    let request: EnrichTemplateRequest = decode_body(bytes).map_err(|error| error.typed(&[]))?;
     if let Some(competitors) = &request.competitors
         && competitors.len() > max_competitors
     {
@@ -43,11 +44,6 @@ pub fn decode_enrich_request(
         });
     }
     Ok(request)
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: [ValidationIssue; 1],
 }
 
 #[derive(Serialize)]
@@ -72,7 +68,7 @@ impl IntoResponse for EnrichRequestError {
                 };
                 (
                     StatusCode::UNPROCESSABLE_ENTITY,
-                    Json(ValidationBody { detail: [issue] }),
+                    Json(DetailBody { detail: [issue] }),
                 )
                     .into_response()
             }

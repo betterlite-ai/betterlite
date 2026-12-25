@@ -11,7 +11,6 @@ use betterlite_logging::outage_alerts::ports::{
     RegionWrite,
 };
 use betterlite_logging::outage_alerts::record::{OutageRecord, RegionOutageRecord};
-use betterlite_models::api_base_lookup::{ApiBaseHooks as _, LoginFreeProvider};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use chrono::{TimeDelta, Utc};
@@ -211,21 +210,6 @@ fn router_ports_pass_the_deployment_params_to_get_api_base(
 fn router_ports_without_a_router_find_no_deployment() {
     let ports = ports(&no_router());
     assert_eq!(ports.deployment(DEPLOYMENT_ID).unwrap(), None);
-}
-
-#[test]
-fn router_ports_answer_the_api_base_hooks() {
-    let ports = ports(&routers());
-    assert_eq!(
-        ports.login_free_api_base(LoginFreeProvider::GithubCopilot),
-        None
-    );
-    assert_eq!(
-        ports
-            .vertex_claude_url("us-east5", "project-1", "claude-3", true)
-            .unwrap(),
-        "https://us-east5-aiplatform.googleapis.com/v1/projects/project-1/locations/us-east5/publishers/anthropic/models/claude-3:streamRawPredict"
-    );
 }
 
 #[test]

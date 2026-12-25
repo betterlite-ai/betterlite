@@ -8,14 +8,16 @@ use std::sync::{Arc, OnceLock};
 
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::jwt_claims::handler::JwtHandler;
+use betterlite_server::state::shared::{SharedCli, SharedRedis};
 use betterlite_server_management::audit::service::AuditService;
-use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
+use betterlite_server_ops::server_registries::mcp::McpRegistry;
 
 use super::first::First;
 use super::loading::Loaded;
 use super::redis::RedisSelection;
 use super::shared::Shared;
 use crate::background_jobs::ModelInfoRefresh;
+use crate::db_config_overlay::environ::Workers;
 use crate::deployment_sync::DeploymentSync;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::ProxyScheduler;
@@ -38,6 +40,7 @@ pub(super) struct Ending {
     pub(super) tracing: Option<Box<dyn TracingSession>>,
     pub(super) jwt_handler: JwtHandler,
     pub(super) deployment_sync: Arc<DeploymentSync>,
+    pub(super) config_workers: Arc<Workers>,
 }
 
 pub(super) struct Booted {
@@ -45,10 +48,11 @@ pub(super) struct Booted {
     pub(super) redis: RedisSelection,
     pub(super) database: Option<DatabaseHandle>,
     pub(super) stop: StopParts,
-    pub(super) reloads: Arc<PeriodicReloads>,
     pub(super) agents: Arc<AgentRegistry>,
+    pub(super) mcp: Arc<McpRegistry>,
     pub(super) config_sync: ConfigSync,
     pub(super) model_sync: ModelSync,
+    pub(super) cli: SharedCli,
 }
 
 pub(super) fn stop_parts(
@@ -80,6 +84,7 @@ pub(super) fn stop_parts(
         jwt_handler: ending.jwt_handler,
         health_cancel: first.health_cancel.clone(),
         deployment_sync: Some(ending.deployment_sync),
+        config_workers: ending.config_workers,
         billing_registry: None,
         prometheus_directory,
         environment: kept,
@@ -87,14 +92,22 @@ pub(super) fn stop_parts(
     (database, stop)
 }
 
+#[expect(clippy::too_many_lines, reason = "one line per Started field")]
 pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started {
+    let redis = Arc::new(SharedRedis {
+        factory: Arc::clone(&shared.redis_factory),
+        usage: booted.redis.usage.clone(),
+        buffer: booted.redis.buffer.clone(),
+    });
     Started {
         tasks: first.tasks.clone(),
         store_slot: Arc::clone(&first.store_slot),
+        reader_slot: Arc::clone(&first.reader_slot),
         availability: Arc::clone(&first.availability),
         failure_alerts: Arc::clone(&first.failure_alerts),
         proxy_state: Arc::clone(&first.proxy_state),
         database: booted.database,
+        redis,
         redis_factory: shared.redis_factory,
         usage_redis: booted.redis.usage,
         buffer_redis: booted.redis.buffer,
@@ -108,8 +121,17 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         router: shared.router,
         callbacks: shared.callbacks,
         proxy_logging: shared.proxy_logging,
+        guardrail_runtime: booted.loaded.guardrails.runtime,
+        router_guardrails: Arc::new(booted.loaded.guardrails.router_list),
+        guardrail_classes: booted.loaded.guardrails.classes,
+        policy_registry: Arc::clone(&booted.loaded.guardrails.policies.policies),
+        attachment_registry: Arc::clone(&booted.loaded.guardrails.policies.attachments),
+        policies: booted.loaded.guardrails.policies,
+        tool_policies: booted.loaded.guardrails.tool_policies,
         prompts: booted.loaded.prompts.registry,
         agents: booted.agents,
+        mcp_registry: booted.mcp,
+        vector_stores: Arc::clone(&booted.config_sync.object_sync.vector_stores),
         plugins: shared.plugins,
         credentials: shared.credentials,
         jwt_signer: shared.jwt_signer,
@@ -117,10 +139,12 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         gateway_requests: shared.gateway_requests,
         proxy_config: booted.loaded.proxy_config,
         config_sync: booted.config_sync,
-        periodic_reloads: booted.reloads,
+        periodic_reloads: shared.reloads,
         model_sync: booted.model_sync,
+        cli: booted.cli,
         model_reconcile_lock: shared.model_reconcile_lock,
         vantage_loggers: shared.vantage_loggers,
+        tool_calls: shared.tool_calls,
         prometheus_registry: shared.prometheus_registry,
         shutdown: shared.shutdown,
         in_flight: shared.in_flight,

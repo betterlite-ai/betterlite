@@ -3,14 +3,16 @@ use std::sync::Arc;
 
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_config::types::Config;
-use betterlite_models::source::CatalogProvenance;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_server::messages_call::steps::GATED_MOCK_PARAM_NAMES;
-use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
-use chrono::Utc;
+use betterlite_server::proxy_logging::state::install_semantic_filter;
+use betterlite_server::state::shared::SharedCli;
+use betterlite_server_ops::hooks::semantic_filter_proxy::startup::BlockSources;
+use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use rust_decimal::Decimal;
 
 use super::first::First;
+use super::guardrails::StartupConfig;
 use super::handoff::{Booted, Ending, started, stop_parts};
 use super::loading::{self, Loaded};
 use super::model_sync::{ModelSyncParts, deployment};
@@ -40,8 +42,10 @@ pub(super) struct Assembled {
     pub(super) shared: Shared,
     pub(super) loaded: Loaded,
     pub(super) agents: Arc<AgentRegistry>,
+    pub(super) mcp: Arc<McpRegistry>,
     pub(super) config_sync: ConfigSync,
     pub(super) chat: ChatExecutor,
+    pub(super) cli: SharedCli,
 }
 
 impl Booting<'_, '_> {
@@ -49,35 +53,55 @@ impl Booting<'_, '_> {
     pub(super) async fn boot(&mut self, first: &First) -> Result<Startup, LifespanError> {
         let prometheus_directory = prometheus_directory(&self.runner.inputs.environment);
         self.runner.early(prometheus_directory.as_deref()).await?;
-        let config_path = self.runner.configuration().await?;
+        let (config_path, cli, worker_prompt) = self.runner.configuration().await?;
         let resolved = shared::resolve(self.runner, config_path.as_deref()).await?;
         shared::settle_config(self.runner).await?;
         let directory = prometheus_directory.as_deref();
         let shared = shared::shared(self.runner, first, &resolved, directory)?;
+        self.semantic_filter(&shared)?;
         boot::run(self.runner, config_path.as_deref()).await?;
-        let (loaded, read) = loading::load(
-            self.runner,
-            first,
-            &shared,
-            config_path.as_deref(),
-            &resolved.chat.client,
-        )
-        .await?;
+        let startup = StartupConfig {
+            path: config_path.as_deref(),
+            resolved: &resolved,
+            worker_prompt,
+        };
+        let (loaded, read) = loading::load(self.runner, first, &shared, startup).await?;
         let config = &self.runner.inputs.config;
-        let non_llm = non_llm::load(config, config_path.as_deref(), &resolved).await?;
-        let agents = &non_llm.agents;
-        database::open(self.runner, first, &shared, agents, &mut self.opened).await?;
+        let pending = non_llm::load(
+            config,
+            config_path.as_deref(),
+            &resolved,
+            &shared.python_hooks,
+            &first.tasks,
+        );
+        let non_llm = pending.await?;
+        database::open(self.runner, first, &shared, &non_llm, &mut self.opened).await?;
         let built = self.build_model_sync(&resolved, &loaded)?;
-        let config_sync = sync::step(self, &shared, &loaded, read, &non_llm).await?;
+        let config_sync = sync::step(self, &shared, (&loaded, read), &non_llm, &built).await?;
         let assembled = Assembled {
             prometheus_directory,
             shared,
             loaded,
             agents: non_llm.agents,
+            mcp: non_llm.mcp,
             config_sync,
             chat: resolved.chat,
+            cli,
         };
         Box::pin(self.finish(first, assembled, built)).await
+    }
+
+    fn semantic_filter(&self, shared: &Shared) -> Result<(), LifespanError> {
+        let port = self.runner.inputs.semantic_filter.as_ref();
+        let sources = BlockSources {
+            secrets: Arc::clone(&shared.secrets),
+            environment: self.runner.inputs.environment.clone(),
+        };
+        if let Some(slot) = port.and_then(|filter| filter.handoff(sources)) {
+            install_semantic_filter(&shared.proxy_logging, slot)
+                .map_err(|error| StepError::new("semantic_filter", error))?;
+        }
+        Ok(())
     }
 
     async fn finish(
@@ -92,23 +116,25 @@ impl Booting<'_, '_> {
             shared,
             loaded,
             agents,
+            mcp,
             config_sync,
             chat,
+            cli,
         } = assembled;
         limiter::install(self.runner, first, &shared)?;
         let environment = &self.runner.inputs.environment;
         let opened = self.opened.take();
         let (database, stop) = stop_parts(first, opened, ending, prometheus_directory, environment);
-        let reloads = PeriodicReloads::new(&CatalogProvenance::default(), Utc::now());
         let booted = Booted {
-            model_sync,
             loaded,
             redis,
             database,
             stop,
-            reloads: Arc::new(reloads),
             agents,
+            mcp,
             config_sync,
+            model_sync,
+            cli,
         };
         Ok(Startup {
             started: started(first, shared, booted),
@@ -173,7 +199,7 @@ impl Booting<'_, '_> {
                 .await?;
         }
         startup_warnings(config, max_budget, database.is_some(), &redis);
-        let model_sync = deployment::complete(self, assembled, built, &redis.leases).await?;
+        let model_sync = deployment::complete(self, assembled, built, &redis.leases).await;
         let (model_info, scheduler) = runtime(self.runner, database).await?;
         let ending = Ending {
             audit: Arc::clone(&loaded.audit),
@@ -182,6 +208,7 @@ impl Booting<'_, '_> {
             tracing: self.runner.tracing().await?,
             jwt_handler,
             deployment_sync: Arc::clone(&model_sync.deployment_sync),
+            config_workers: Arc::clone(&loaded.config_workers),
         };
         Ok((redis, ending, model_sync))
     }

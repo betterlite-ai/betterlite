@@ -3,6 +3,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::auth_team_lookup::error::{Detail, TeamLookupError};
 use betterlite_db::search_tools::error::SearchToolsError;
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -31,11 +32,6 @@ impl From<SearchToolsError> for RouteError {
     fn from(error: SearchToolsError) -> Self {
         Self::Registry(Box::new(error))
     }
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: DetailValue,
 }
 
 #[derive(Serialize)]

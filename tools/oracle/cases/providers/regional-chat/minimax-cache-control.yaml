@@ -1,0 +1,51 @@
+name: regional-chat-minimax-cache-control
+config: |
+  general_settings:
+    master_key: sk-test
+    disable_budget_reservation: true
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: cached-minimax
+      litellm_params:
+        model: minimax/MiniMax-M2.1
+        api_base: os.environ/MINIMAX_API_BASE
+        api_key: minimax-test-key
+      model_info: {id: cached-minimax-deployment}
+env:
+  MINIMAX_API_BASE: "{{upstream}}/v1"
+request:
+  method: POST
+  path: /openai/deployments/cached-minimax/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-test
+    x-litellm-call-id: call-minimax-cache-control
+  body:
+    model: cached-minimax
+    messages:
+      - role: user
+        content:
+          - {type: text, text: Check the tide at the pier., cache_control: {type: ephemeral}}
+    tools:
+      - type: function
+        function: {name: read_tide, parameters: {type: object, properties: {}}}
+        cache_control: {type: ephemeral}
+    reasoning_split: true
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-minimax-cache-control
+      object: chat.completion
+      created: 1700000000
+      model: MiniMax-M2.1
+      choices:
+        - index: 0
+          message: {role: assistant, content: The tide is rising.}
+          finish_reason: stop
+      usage: {prompt_tokens: 8, completion_tokens: 3, total_tokens: 11}
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-model-api-base, x-litellm-model-group, x-litellm-model-id, x-litellm-model-name, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+  headers_present: [x-litellm-response-duration-ms, x-litellm-overhead-duration-ms, x-litellm-callback-duration-ms, x-litellm-version]
+  upstream_headers: [authorization, content-type, accept]
+  ignore: []

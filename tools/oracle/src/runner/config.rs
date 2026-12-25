@@ -134,7 +134,7 @@ fn with_database(
     Ok(path)
 }
 
-fn database_document(text: &str, database_url: &str) -> Result<String, OracleError> {
+pub(crate) fn database_document(text: &str, database_url: &str) -> Result<String, OracleError> {
     let mut document: ConfigDocument = serde_saphyr::from_str(text)
         .map_err(|parse_error| OracleError::GeneratedConfig(Box::new(parse_error)))?;
     if document.general_settings.database_url.is_some() {

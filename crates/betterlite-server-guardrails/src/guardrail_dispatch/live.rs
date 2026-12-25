@@ -4,7 +4,6 @@ use std::sync::Arc;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
-use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
@@ -28,8 +27,9 @@ use betterlite_guardrails::vigil_runtime::VigilGuard;
 use betterlite_guardrails::xecguard_runtime::XecGuardGuard;
 
 use super::builtin_kinds;
-use super::ports::ClassPorts;
-use super::responses::presidio_response;
+use super::ports::{CallerToolCalls, ClassPorts};
+use super::responses::PresidioStep::{Logging, PostCall};
+use super::responses::{presidio_response, xecguard_logging};
 use super::semantic::LazyRouter;
 use super::stream::{StreamCall, tool_failure};
 use super::vendor_hook::VendorHook;
@@ -41,7 +41,7 @@ pub enum LiveGuardrail {
     ToolPolicy(Box<ToolPolicyGuardrail>),
     Compression,
     Presidio(Box<PresidioGuard>),
-    SemanticGuard(Box<(SemanticGuardrail<LazyRouter>, Arc<DualLocalCache>)>),
+    SemanticGuard(Box<(SemanticGuardrail<LazyRouter>, Arc<dyn CallerToolCalls>)>),
     VigilGuard(Box<VigilGuard>),
     Typesafe(Box<TypeSafeGuard>),
     Xecguard(Box<XecGuardGuard>),
@@ -49,7 +49,7 @@ pub enum LiveGuardrail {
 }
 
 impl LiveGuardrail {
-    pub fn build(
+    pub async fn build(
         callback: &GuardrailCallback,
         ports: &ClassPorts,
     ) -> Result<Self, ClassBuildError> {
@@ -66,8 +66,8 @@ impl LiveGuardrail {
                 })))
             }
             CallbackSpec::Compression(_) => Ok(Self::Compression),
-            CallbackSpec::Presidio(args) => ports.presidio(args, callback.base.clone()),
-            CallbackSpec::Hook(spec) => ports.vendor(&spec.kind, &callback.base),
+            CallbackSpec::Presidio(args) => ports.presidio(args, callback.base.clone()).await,
+            CallbackSpec::Hook(spec) => ports.vendor(&spec.kind, &callback.base).await,
             CallbackSpec::Lakera(args) => builtin_kinds::lakera(ports, args, &callback.base),
             CallbackSpec::LakeraV2(args) => builtin_kinds::lakera_v2(ports, args, &callback.base),
             CallbackSpec::Bedrock(args) => builtin_kinds::bedrock(ports, args, &callback.base),
@@ -117,7 +117,7 @@ impl LiveGuardrail {
             Self::SemanticGuard(guard) => {
                 guard
                     .0
-                    .async_pre_call_hook(data, call_type, &guard.1)
+                    .async_pre_call_hook(data, call_type, &guard.1.for_key(Some(key)))
                     .await?;
                 Ok(PreCallOutcome::Unchanged)
             }
@@ -127,6 +127,24 @@ impl LiveGuardrail {
             | Self::Typesafe(_)
             | Self::Xecguard(_) => Ok(PreCallOutcome::Unchanged),
         }
+    }
+
+    pub async fn logging_hook(
+        &self,
+        kwargs: &mut Object,
+        result: &mut GuardrailValue,
+        call_type: &str,
+    ) -> Result<(), GuardrailFailure> {
+        if let Self::Presidio(guard) = self {
+            return presidio_response(guard, kwargs, result, Logging { call_type }).await;
+        }
+        if let Self::Xecguard(guard) = self {
+            return xecguard_logging(guard, kwargs, result).await;
+        }
+        let Self::Vendor(hook) = self else {
+            return Ok(());
+        };
+        hook.logging_hook(kwargs, result, call_type).await
     }
 
     pub async fn post_call_success(
@@ -149,7 +167,7 @@ impl LiveGuardrail {
                 };
                 post_call_success_hook(guard, data, format, &BTreeSet::new(), &mut *body)?;
             }
-            Self::Presidio(guard) => presidio_response(guard, data, &mut *body).await?,
+            Self::Presidio(guard) => presidio_response(guard, data, &mut *body, PostCall).await?,
             Self::SemanticGuard(guard) => {
                 return Ok(Some(
                     guard

@@ -1,14 +1,14 @@
 id: B074
 milestone: M4 keys, spend and management
 title: Usage, daily activity and analytics API
-status: done
-depends_on: [B1630, B9942, B10025, B9270]
+status: todo
+depends_on: [B1630, B9942, B10025, B9270, B10557, B10558]
 file: tasks/B074-usage-chat-http.yaml
 covers:
   - "litellm/proxy/management_endpoints/usage_endpoints/**"
 parent: null
 split_from: null
-resolution: merged
+resolution: null
 superseded_by: null
 blocked_reason: null
-pr: 4275
+pr: null

@@ -13,8 +13,10 @@ use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
 use betterlite_db::daily_activity_repository::database::PostgresDailyActivityDatabase;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_error::envelope::DetailBody;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::user_activity::error::UserActivityError;
 use betterlite_server_management::user_activity::get_user_daily_activity;
@@ -32,7 +34,6 @@ use betterlite_server_spend::daily_activity::recovery::repository::daily_activit
 use betterlite_server_spend::daily_activity::recovery::scope::ScopeIds;
 use serde::Serialize;
 
-use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
 use crate::lens_access::scope::caller_key;
@@ -40,6 +41,7 @@ use crate::management_effects::wrapper::{
     ManagementCall, ManagementFailure, NoEffects, management_endpoint_wrapper, no_effect_deps,
 };
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 use betterlite_logging::logging_metadata::exception::failure_facts;
 
 const PATH: &str = "/user/daily/activity";
@@ -74,17 +76,13 @@ async fn user_activity(
     };
     let pages = SpendPages {
         history: Arc::new(SpendLogHistory::default()),
+        stores: routed_stores(&state),
     };
-    Box::pin(wrapped(&state, &auth, &query, &pages)).await
+    Box::pin(wrapped(&auth, &query, &pages)).await
 }
 
 #[cfg_attr(test, mutants::skip)]
-async fn wrapped(
-    state: &Arc<ServerState>,
-    auth: &UserAPIKeyAuth,
-    query: &UserActivityQuery,
-    pages: &SpendPages,
-) -> Response {
+async fn wrapped(auth: &UserAPIKeyAuth, query: &UserActivityQuery, pages: &SpendPages) -> Response {
     let limits = ApiLimits::default();
     let body_settings = RequestBodySettings::default();
     let effects = NoEffects;
@@ -99,8 +97,8 @@ async fn wrapped(
     };
     // an async block, not an async fn: ManagementFailure is past result_large_err's cap
     let handler = async move {
-        let database = cli_writer_store(state);
-        get_user_daily_activity(database.as_deref(), query, auth, pages)
+        let writer = pages.stores.as_ref().map(|stores| stores.writer.as_ref());
+        get_user_daily_activity(writer, query, auth, pages)
             .await
             .map_err(management_failure)
     };
@@ -137,6 +135,7 @@ fn finish(result: Result<DailySpendPage, UserActivityError>) -> Response {
 
 struct SpendPages {
     history: Arc<SpendLogHistory>,
+    stores: Option<RoutedStores>,
 }
 
 impl UserActivityPages for SpendPages {
@@ -149,17 +148,25 @@ impl UserActivityPages for SpendPages {
         users: UserMetadataResolver,
     ) -> impl Future<Output = Result<Self::Page, PageFailure>> + Send {
         let history = Arc::clone(&self.history);
-        let store = database.clone();
+        // the service hands in stores.writer, so only a route without stores wraps the store it gets
+        let stores = self
+            .stores
+            .clone()
+            .unwrap_or_else(|| RoutedStores::writer_only(Arc::new(database.clone())));
         async move {
-            let client = store.session().await.map_err(|error| PageFailure::Failed {
-                message: error.to_string(),
-            })?;
+            let (writer, reader) =
+                stores
+                    .sessions()
+                    .await
+                    .map_err(|error| PageFailure::Failed {
+                        message: error.to_string(),
+                    })?;
             let repository = daily_activity_repository(
                 PostgresDailyActivityDatabase {
-                    writer: &client,
-                    reader: None,
+                    writer: &writer,
+                    reader: reader.as_ref(),
                 },
-                store,
+                stores.writer.as_ref().clone(),
                 history,
             );
             let resolve = move |records: &[DailySpendRecord]| {
@@ -226,7 +233,7 @@ fn render(error: &UserActivityError) -> Response {
         StatusCode::from_u16(error.status_code()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (
         status,
-        Json(ErrorBody {
+        Json(DetailBody {
             detail: ErrorText {
                 error: error.to_string(),
             },
@@ -239,22 +246,12 @@ fn render(error: &UserActivityError) -> Response {
 fn validation(issues: Vec<QueryIssue>) -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody { detail: issues }),
+        Json(DetailBody { detail: issues }),
     )
         .into_response()
 }
 
 #[derive(Serialize)]
-struct ErrorBody {
-    detail: ErrorText,
-}
-
-#[derive(Serialize)]
 struct ErrorText {
     error: String,
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: Vec<QueryIssue>,
 }

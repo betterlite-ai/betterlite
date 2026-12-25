@@ -1,13 +1,13 @@
 id: B10375
 milestone: M8 platform
 title: StartupOutputs and Shared carry the lifespan's model sync values, and the server reads them
-status: todo
+status: done
 depends_on: [B10378, B10379, B10380, B8610, B9947, B10136, B10021, B959]
 file: tasks/B10375-shared-model-sync.yaml
 covers: []
 parent: null
 split_from: B10298
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4420

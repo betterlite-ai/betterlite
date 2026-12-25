@@ -1,6 +1,7 @@
 mod assembly;
 pub(crate) mod end_of_stream;
 pub(crate) mod logging;
+mod parking;
 pub(crate) mod snapshot;
 mod tests;
 
@@ -11,12 +12,11 @@ use std::time::SystemTime;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request};
 use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
-use betterlite_config::sections::fallback_errors::FallbackErrors;
-use betterlite_core::api::request_intake::input::RequestIntakeResult;
 use betterlite_guardrails::guardrail_metadata::{
     RequestData as GuardrailData, logging_caching_headers,
 };
 use betterlite_http::error::HttpError;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -24,28 +24,35 @@ use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::files::stream::flatten_headers;
+use betterlite_tokenizer::count::Counter;
 use bytes::Bytes;
 use futures_util::stream::BoxStream;
+use serde::Serialize;
 use tokio_util::task::TaskTracker;
 
 use self::end_of_stream::StreamEnd;
-use self::logging::ChatRequestLogging;
+use self::logging::{ChatRequestLogging, LoggedRequest};
+use self::parking::chat_parking;
 use self::snapshot::ChunkLog;
+use super::response_cache::attempt::CacheAttempt;
 use super::stream_generator::stream_generator;
 use crate::api::proxy_endpoint_support::release_parallel_slot;
 use crate::api::request_intake::IntakeCaller;
 use crate::data_generator_select::{AsyncDataGenerator as _, GeneratorInput};
 use crate::management_effects::wrapper::default_management_auth;
+use crate::proxy_logging::deferred_stream::RequestParking;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::routes::chat::streaming::items::{UpstreamItems, upstream_items};
+use crate::server::ServerError;
 use crate::sse_data_generator::types::{CollectedStream, StreamSnapshot, StreamSource};
 use crate::state::ServerState;
+use crate::state::logging_wiring::Slot;
 use crate::stream_cleanup::cleanup::DisconnectCleanup;
-use crate::stream_cleanup::fallback_flag::drop_fallback_errors_flag;
 use crate::stream_cleanup::ports::{CleanupError, CleanupFuture, RequestLogging, SlotRelease};
 
-const FALLBACK_ERRORS_FLAG: &str = "include_fallback_errors";
-const CLIENT_MODEL_KEY: &str = "_litellm_client_requested_model";
+// Router._acompletion pops the flag before the provider call, so it never reaches the upstream body
+pub(crate) const FALLBACK_ERRORS_FLAG: &str = "include_fallback_errors";
+pub(crate) const CLIENT_MODEL_KEY: &str = "_litellm_client_requested_model";
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ChatStreamError {
@@ -59,6 +66,11 @@ pub(crate) enum ChatStreamError {
         #[source]
         source: serde_json::Error,
     },
+    #[error("the logging wiring could not start: {source}")]
+    Wiring {
+        #[source]
+        source: Box<ServerError>,
+    },
 }
 
 // What the generator reads from the route: the server, the caller's key, the request data and the request
@@ -67,6 +79,10 @@ pub(crate) struct StreamCaller {
     pub(crate) source_key: Option<UserAPIKeyAuth>,
     pub(crate) data: JsonObject,
     pub(crate) parts: Parts,
+    // the pre-call's logging object the end-of-stream dispatch logs on; a route without the step has none
+    pub(crate) logging: Option<Arc<Mutex<LoggingState>>>,
+    // a cache miss stores the assembled stream once it ends; a hit or an uncached route has none
+    pub(crate) cache: Option<Box<CacheAttempt>>,
 }
 
 pub(crate) struct ChatStreamInput<'input> {
@@ -78,6 +94,8 @@ pub(crate) struct ChatStreamInput<'input> {
     pub(crate) executor: Arc<ChatExecutor>,
     pub(crate) call_id: &'input str,
     pub(crate) now: fn() -> SystemTime,
+    // the ChatCalls token counter, so a parked stream's failure row can be priced
+    pub(crate) counter: Arc<Counter>,
 }
 
 // _arelease_max_parallel_requests_on_disconnect over the v3 limiter, which finds this request's stash by its call id
@@ -100,26 +118,15 @@ impl SlotRelease<UserAPIKeyAuth> for ProxySlotRelease {
     }
 }
 
-// add_litellm_data_to_request's data, then the include_fallback_errors pop LiteLLM runs on every chat request
+// the body as the request data of a route that runs no pre-call step
 pub(crate) fn stream_caller(
     caller: &IntakeCaller,
-    intake: Option<&RequestIntakeResult>,
     body: &[u8],
     client_model: Option<String>,
     request: &mut ChatRequest,
 ) -> Option<StreamCaller> {
     // _read_request_body reads an empty body as {}, and the route already refused any other unreadable body
-    let mut data = intake.map_or_else(
-        || serde_json::from_slice::<JsonObject>(body).unwrap_or_default(),
-        |result| result.data.clone(),
-    );
-    let unset = FallbackErrors::default();
-    let section = caller
-        .server
-        .as_ref()
-        .map_or(&unset, |server| &server.config.sections.fallback_errors);
-    drop_fallback_errors_flag(section, &mut data);
-    // Router._acompletion pops the flag before the provider call, so it never reaches the upstream body
+    let mut data = serde_json::from_slice::<JsonObject>(body).unwrap_or_default();
     request.passthrough.shift_remove(FALLBACK_ERRORS_FLAG);
     if let Some(model) = client_model {
         data.insert(CLIENT_MODEL_KEY.to_owned(), Json::Text(model));
@@ -138,6 +145,8 @@ pub(crate) fn stream_caller(
         source_key,
         data,
         parts,
+        logging: None,
+        cache: None,
     })
 }
 
@@ -151,9 +160,11 @@ pub(crate) async fn chat_stream(
     let request_data = serde_json::to_vec(&input.caller.data)
         .and_then(|encoded| serde_json::from_slice(&encoded))
         .map_err(|source| ChatStreamError::RequestData { source })?;
+    let parking = chat_parking(&input.caller, &input.counter, &key).await?;
+    let logged = logged_request(&server, input.caller.logging.as_ref(), parking.as_ref())?;
     let tracker = server.shared.http.tracker.clone();
     let logging = Arc::new(ChatRequestLogging {
-        logged: None,
+        logged,
         tracker: tracker.clone(),
         now: input.now,
     });
@@ -168,13 +179,32 @@ pub(crate) async fn chat_stream(
         disable_streaming_logging: server.config.sections.streaming_logging.disable,
     };
     let (source, parts) = stream_source(input, logging, tracker);
-    let generator = stream_generator(&server, Arc::new(cleanup), None).await;
+    let generator = stream_generator(&server, Arc::new(cleanup), parking).await;
     Ok(generator.generate(GeneratorInput {
         response: source,
         key,
         request_data,
         request: Some(parts),
         responses_stream_errors: false,
+    }))
+}
+
+// the pre-call's logging object with the success handler the end of the stream logs on; a route without the step logs nothing
+fn logged_request(
+    server: &Arc<ServerState>,
+    logging: Option<&Arc<Mutex<LoggingState>>>,
+    parking: Option<&Arc<RequestParking>>,
+) -> Result<Option<LoggedRequest>, ChatStreamError> {
+    let Some(state) = logging else {
+        return Ok(None);
+    };
+    let wiring = Slot::wiring(server).map_err(|source| ChatStreamError::Wiring {
+        source: Box::new(source),
+    })?;
+    Ok(Some(LoggedRequest {
+        state: Arc::clone(state),
+        parking: parking.map(Arc::clone),
+        success: Arc::clone(&wiring.success),
     }))
 }
 
@@ -202,6 +232,7 @@ fn stream_source(
             log,
             request_data: input.caller.data,
             tracker,
+            cache: input.caller.cache,
         },
     };
     let generated = StreamSource {
@@ -213,11 +244,11 @@ fn stream_source(
 }
 
 // get_custom_headers' get_logging_caching_headers(request_data): the guardrail and policy headers the request data carries
-pub(crate) fn guardrail_headers(headers: &mut HeaderMap, caller: Option<&StreamCaller>) {
-    let Some(stream) = caller else {
-        return;
-    };
-    let fields = serde_json::to_vec(&stream.data)
+pub(crate) fn guardrail_headers<Data>(headers: &mut HeaderMap, data: &Data)
+where
+    Data: Serialize + ?Sized,
+{
+    let fields = serde_json::to_vec(data)
         .and_then(|encoded| serde_json::from_slice::<GuardrailData>(&encoded));
     let entries = match fields.map(|read| logging_caching_headers(&read)) {
         Ok(Ok(entries)) => entries,

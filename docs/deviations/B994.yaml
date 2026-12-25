@@ -1,0 +1,12 @@
+task: B994
+deviations:
+  - what: Skill writes reject request overrides for api_base, api_key and user_id with HTTP 400.
+    why: Only configured destinations and authenticated owners may receive credentials or control ownership.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/skills/main.py#L188-L225
+  - what: Malformed DELETE JSON receives a validation error with HTTP 422.
+    why: The pinned handler decodes the body outside its exception handler, which can turn invalid JSON into a server error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/skills_endpoints.py#L463
+kept_bugs:
+  - what: A denied hosted deletion carries the same provider error as a missing skill, including HTTP 500.
+    why: The shared hosted adapter maps both to the same error to avoid revealing whether a skill exists.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/litellm_proxy/skills/handler.py#L191-L192

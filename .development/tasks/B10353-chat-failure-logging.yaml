@@ -16,9 +16,10 @@ description: >-
   B8633's stream logs nothing on an upstream error. Paths without a crate are under crates/betterlite-server/src/.
 
 
-  Shared exit, in app/inference/failure_logging.rs and failure_logging/. `FailureExit` sits beside B10346's
-  SuccessExit and is built the same way, once per route, from B8742's callback registry slot, the parts B10344's
-  FailureDeps takes and `state.shared.http.tracker`. It has three steps. The call step takes the request's state
+  Shared exit, in app/inference/failure_logging.rs and failure_logging/. `FailureExit` is built once per route from
+  the one callback registry (state.shared.callbacks, B10376), the parts B10344's FailureDeps takes and
+  `state.shared.http.tracker`; when B10346's SuccessExit is already on main, keep the two side by side and built the
+  same way. It has three steps. The call step takes the request's state
   Arc, the error and the call's start and end times: it calls betterlite-logging's
   reservation_binding::stamp_callback_bound with false on the state's litellm_params, then runs failure_handler and
   async_failure_handler (logging_failure/handlers.rs) on the state in that order, as the wrapper does. Their own
@@ -40,8 +41,8 @@ description: >-
   its data and no logging object, so the hook builds one as LiteLLM's no-object branch does. A failed call (upstream
   error, router failure, timeout) runs the call step, then the route step. A during-call or post-call hook error runs
   the route step only, since the call itself already logged success. An upstream error inside B8633's stream runs the
-  stream step over ChunkLog's chunks; B8632's stream hooks already run post_call_failure_hook for it, so the stream
-  runs no hook step of its own.
+  stream step over ChunkLog's chunks, on the request's Arc that B8803 hands ChatRequestLogging; B8632's stream hooks
+  already run post_call_failure_hook for it, so the stream runs no hook step of its own.
 
 
   Tests. In app/inference/failure_logging/tests.rs (names start with `failure_log_`), over a test ServerState whose
@@ -98,7 +99,7 @@ out_of_scope:
   - "The post_call_failure_hook a mid-stream error runs from the stream generator: B8632."
   - "The HTTP cases that read these logs: B071, B072 and B111."
 pitfalls:
-  - "A std MutexGuard cannot cross an await; hold the state the way B10346's exit does."
+  - "A std MutexGuard cannot cross an await; lock the state inside a blocking task, the way B8633's dispatch_success does."
   - "Take end_time when the call failed, before any hook runs."
   - "Await the failure handlers before the route answers, as the wrapper does; B072 and B111 read the limiter and counters right after the response."
 review_level: security

@@ -170,6 +170,7 @@ fn provider_framework_tests_behavior(
     check(&Deployment::from_params(given));
 }
 
+mod accept;
 mod drop_policy;
 mod identity;
 
@@ -378,7 +379,7 @@ fn content_type_values(headers: &HeaderMap) -> Vec<&str> {
 fn sdk_defaults_keep_content_type_before_lowercase_caller_spellings() {
     let key = SecretString::from(String::from("deployment-key"));
     let lowercase = IndexMap::from([(String::from("content-type"), String::from("text/plain"))]);
-    let sdk_lower = body_headers::sdk_headers_from_entries(Some(&key), &lowercase, false).unwrap();
+    let sdk_lower = body_headers::sdk_headers_from_entries(Some(&key), &lowercase).unwrap();
     assert_eq!(
         content_type_values(&sdk_lower),
         ["application/json", "text/plain"]
@@ -386,8 +387,7 @@ fn sdk_defaults_keep_content_type_before_lowercase_caller_spellings() {
     assert!(sdk_lower.get(AUTHORIZATION).unwrap().is_sensitive());
     assert!(!format!("{sdk_lower:?}").contains("deployment-key"));
     let canonical = IndexMap::from([(String::from("Content-Type"), String::from("text/plain"))]);
-    let sdk_canonical =
-        body_headers::sdk_headers_from_entries(Some(&key), &canonical, false).unwrap();
+    let sdk_canonical = body_headers::sdk_headers_from_entries(Some(&key), &canonical).unwrap();
     assert_eq!(content_type_values(&sdk_canonical), ["text/plain"]);
     let base_lower = body_headers::validated_wire_headers(&key, &lowercase).unwrap();
     assert_eq!(content_type_values(&base_lower), ["text/plain"]);

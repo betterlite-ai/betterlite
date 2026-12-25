@@ -10,8 +10,7 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_config::sections::model_effective_fields::Settings as RateLimitSettings;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_models::model_registration::JsonObject;
@@ -29,13 +28,13 @@ use betterlite_server_management::model_create::request::{CreateModelRequest, de
 use betterlite_server_management::model_create::response::{created_row, failure};
 use betterlite_server_management::team_fields::rows::TeamObjectCache;
 
-use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
+use crate::error_body::unauthenticated;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::model_effective_fields::rate_limits::check_rate_limits;
 use crate::model_effective_fields::strategy::check_strategy_router_write;
 use crate::state::ServerState;
-use crate::tracing_routes::router::unauthenticated;
+use crate::state::shared::routed_stores;
 
 mod ports;
 
@@ -44,8 +43,7 @@ use self::ports::Ports;
 const NEW_MODEL_PATH: &str = "/model/new";
 
 struct ModelCreateState {
-    database: Option<Arc<PostgresStore>>,
-    availability: Availability,
+    database: Option<RoutedStores>,
     access: Arc<TeamAccess>,
     attribution: Arc<dyn PtuAttribution>,
     cipher: CipherSettings,
@@ -66,8 +64,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         TeamAccess::from,
     ));
     let route_state = Arc::new(ModelCreateState {
-        database: cli_writer_store(state),
-        availability: Availability::default(),
+        database: routed_stores(state),
         access,
         attribution: Arc::clone(&state.ptu_rollup.attribution),
         cipher: state.config.general_settings.cipher.clone(),

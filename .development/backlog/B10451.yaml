@@ -2,7 +2,7 @@ id: B10451
 milestone: M8 platform
 title: A call no caller hands a logging object builds its own state through one module, and the policy suggester's completion logs on it
 status: todo
-depends_on: [B10444, B9946, B10346, B10353, B10426]
+depends_on: [B10444, B9946, B10346, B10353, B10426, B8790]
 file: tasks/B10451-own-call-logging-and-suggester.yaml
 covers: []
 parent: null

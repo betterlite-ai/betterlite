@@ -2,12 +2,10 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_db::postgres_store::errors::DbError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
-use betterlite_server_management::user_activity::query::{QueryIssue, QueryIssues};
-use serde::Serialize;
+use betterlite_server_management::user_activity::query::QueryIssues;
 use thiserror::Error;
-
-use crate::tool_policy_routes::error::DetailBody;
 
 const SPEND_FORBIDDEN_DETAIL: &str =
     "Only proxy admin roles can view tool spend across the deployment";
@@ -36,11 +34,6 @@ pub enum ToolReportError {
     },
     #[error("{detail}")]
     Failed { detail: String },
-}
-
-#[derive(Serialize)]
-pub(crate) struct ValidationBody {
-    pub(crate) detail: Vec<QueryIssue>,
 }
 
 impl IntoResponse for ToolReportError {
@@ -72,7 +65,7 @@ impl IntoResponse for ToolReportError {
                 .into_response(),
             Self::Validation { issues } => (
                 StatusCode::UNPROCESSABLE_ENTITY,
-                Json(ValidationBody { detail: issues.0 }),
+                Json(DetailBody { detail: issues.0 }),
             )
                 .into_response(),
             Self::Database { source } => internal(source.to_string()),

@@ -1,0 +1,98 @@
+id: B10554
+title: A model rate limit refusal raises the rate limit and cools the deployment, through the router's pre-call checks
+description: >-
+  LiteLLM's ModelRateLimitingCheck has no deployment filter: its async_pre_call_check and pre_call_check
+  (model_rate_limit_check.py L160-L320) run on the one deployment an attempt picked, from
+  async_routing_strategy_pre_call_checks and routing_strategy_pre_call_checks (router.py L8631-L8695), and raise
+  litellm.RateLimitError when the deployment is over its tpm, rpm or io token limits. The async caller then cools the
+  deployment with the router's cooldown_time (_set_cooldown_deployments) and re-raises, so the retry and fallback walk
+  moves on and later picks skip the cooling deployment. betterlite runs the same check as a stage of router_core's
+  pipeline after the pick (betterlite-router router_core/pipeline/attempt.rs, RouteStage::ModelRateLimits over
+  context/model_rate_limits.rs `apply`): a refused deployment is dropped from the candidates, no RateLimitError comes
+  back and nothing cools. B364's PreCallChecks::run_async already does LiteLLM's cooldown on a
+  PreCallError::RateLimited, and B10548 leaves the pre-call adapter's `checks` empty. This task moves the check there.
+
+
+  The request. ModelRateLimits needs the request body for the io token estimate, which LiteLLM reads from the
+  get_io_token_rate_limit_request_kwargs contextvar (io_token_rate_limit_check.py L459-L471); betterlite passes it
+  instead. Give DeploymentPreCallCheck's check and async_check a `request: &JsonMap` argument and B364's
+  PreCallChecks a `request` field (betterlite-router static_eligibility/optional.rs and the test Check in
+  static_eligibility/tests/support.rs), and let every builder of PreCallChecks pass the request it already holds:
+  B8630's routing adapter (completion_ports/routing.rs, from the request Routing::check receives), B10552's call_ports
+  pre-call adapter, and B10424's UsageV2PreCall, which ignores it.
+
+
+  The check. In crates/betterlite-server/src/routing/router_core/model_rate_limit_check.rs (declare it in
+  router_core.rs) write `ModelRateLimitPreCall`, betterlite-router's DeploymentPreCallCheck over an
+  `Arc<RouterServices>`: async_check reads `model_rate_limit_check()` (B10549's accessor) on every call, answers Ok
+  when it is None, and otherwise calls ModelRateLimits::async_pre_call_check with the deployment and a request body built
+  from the request it is handed the way the stage builds one today (the prompt inputs and the token caps); check does the same through pre_call_check. ModelRateLimitError::Exceeded and an io token
+  RateLimit map to PreCallError::RateLimited with the deployment id and 429; every other failure keeps the request
+  going, as `allowed` decides in context/model_rate_limits.rs. Reading the service per call keeps B10464's runtime
+  toggle working. In B10548's assembly (app/inference/router_completion) put this check in RoutingConfig's `checks`
+  after B10424's v2 check, the order Router.__init__ registers them in (router.py L1150-L1193, then
+  add_optional_pre_call_checks). Then delete the pipeline stage: RouteStage::ModelRateLimits, its arm in
+  betterlite-router context.rs, context/model_rate_limits.rs and its call in router_core/pipeline/attempt.rs, so the
+  check runs once per attempt.
+
+
+  Tests. routing::router_core::model_rate_limit_check tests named `pre_call_`: a deployment at its rpm limit fails
+  with PreCallError::RateLimited and status 429, one under its limit passes, and a router without the check passes
+  everything. app::inference::router_completion tests named `rate_limited_`: over two deployments with rpm 1, a
+  second call fails the first deployment's pre-call check, the routing Runtime's cooldown service then holds that
+  deployment with the router's cooldown_time, and the call is answered by the second deployment. The router_core
+  pipeline tests keep passing without the stage.
+scope:
+  paths:
+  - crates/betterlite-server/src/routing/router_core.rs
+  - crates/betterlite-server/src/routing/router_core/model_rate_limit_check.rs
+  - crates/betterlite-server/src/routing/router_core/model_rate_limit_check/**
+  - crates/betterlite-server/src/app/inference/router_completion.rs
+  - crates/betterlite-server/src/app/inference/router_completion/**
+  - crates/betterlite-router/src/context.rs
+  - crates/betterlite-router/src/context/model_rate_limits.rs
+  - crates/betterlite-router/src/context/model_rate_limits/**
+  - crates/betterlite-router/src/router_core/pipeline/attempt.rs
+  - crates/betterlite-router/src/router_core/tests/**
+  - crates/betterlite-router/src/static_eligibility/optional.rs
+  - crates/betterlite-router/src/static_eligibility/tests/**
+  - crates/betterlite-router-ports/src/completion_ports/routing.rs
+  - crates/betterlite-router-ports/src/call_ports/**
+  - crates/betterlite-server/src/routing/router_core/strategy_state.rs
+  - crates/betterlite-server/src/routing/router_core/strategy_state/**
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/pre_call_checks/model_rate_limit_check.py#L160-L320
+  why: The blocking and async pre-call checks and the RateLimitError they raise.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8631-L8695
+  why: The pre-call checks run on the picked deployment, and the async one cools it on a RateLimitError.
+dod:
+- text: ModelRateLimitPreCall refuses a deployment over its limit with a 429 rate limit and passes everything when the check is off.
+  proof: [pre-call-tests]
+- text: A model rate limit refusal in RouterCompletion cools the deployment with the router's cooldown time and the call moves on, and the pipeline stage that dropped it is gone.
+  proof: [rate-limited-tests, no-stage]
+checks:
+  optional: [mutants]
+  mutants_tests: 'test(/^routing::router_core::model_rate_limit_check::tests::/) | test(/^app::inference::router_completion::tests::/) | test(/^router_core::/)'
+  commands:
+  - id: pre-call-tests
+    why: the check misses a refusal, maps it to the wrong error or ignores the runtime toggle
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::router_core::model_rate_limit_check::tests::pre_call_/)'
+  - id: rate-limited-tests
+    why: a refusal still cools nothing or ends the call instead of moving on
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::tests::rate_limited_/)'
+  - id: no-stage
+    why: the check still runs as a pipeline stage beside the pre-call list
+    run: test ! -e crates/betterlite-router/src/context/model_rate_limits.rs && test -z "$(grep -n 'ModelRateLimits' crates/betterlite-router/src/context.rs)" && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^router_core::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "Building the check and its logger: B10544 and B10549. Toggling it from a settings update: B10464. The v2 pre-call check: B10424."
+- "The routes' 429 and retry-after answer to the raised rate limit: B10418 and B10419."
+pitfalls:
+- "The stage copied prompt, input, messages and the three token caps into the body and folded typed messages in; keep exactly that set, since the io estimate counts what it is given."
+- "An io token reservation the check makes must still be refunded on failure; B10549's logger does that, so keep the reservation in the request it reads."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

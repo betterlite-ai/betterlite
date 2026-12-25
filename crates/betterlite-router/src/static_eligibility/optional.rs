@@ -8,6 +8,7 @@ use crate::cooldown_policy::direct::{SendLookup, SetCooldown};
 use crate::cooldown_policy::service::CooldownCall;
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::model_catalog_lookup::lookup::CatalogLookup;
+use crate::router_predicates::JsonMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OptionalPreCallCheck {
@@ -41,6 +42,18 @@ impl OptionalPreCallCheck {
             "enforce_model_rate_limits" => Some(Self::EnforceModelRateLimits),
             _ => None,
         }
+    }
+
+    // add_optional_pre_call_checks walks the list in order and skips each name outside the literal
+    #[must_use]
+    pub fn listed(names: &[String]) -> Vec<Self> {
+        let mut checks = Vec::with_capacity(names.len());
+        for name in names {
+            if let Some(check) = Self::from_name(name) {
+                checks.push(check);
+            }
+        }
+        checks
     }
 }
 
@@ -82,32 +95,37 @@ pub enum PreCallError {
 
 #[async_trait]
 pub trait DeploymentPreCallCheck: Send + Sync {
-    fn check(&self, deployment: &DeploymentSpec) -> Result<(), PreCallError>;
+    fn check(&self, deployment: &DeploymentSpec, request: &JsonMap) -> Result<(), PreCallError>;
 
-    async fn async_check(&self, deployment: &DeploymentSpec) -> Result<(), PreCallError>;
+    async fn async_check(
+        &self,
+        deployment: &DeploymentSpec,
+        request: &JsonMap,
+    ) -> Result<(), PreCallError>;
 }
 
-// The deployment under pre-call checks and the checks its router registered, in registration order.
+// The deployment under pre-call checks, the request they read in place of LiteLLM's request contextvar, and the router's checks in registration order.
 pub struct PreCallChecks<'check> {
     pub deployment: &'check DeploymentSpec,
+    pub request: &'check JsonMap,
     pub checks: &'check [&'check dyn DeploymentPreCallCheck],
 }
 
-impl PreCallChecks<'_> {
+impl<'check> PreCallChecks<'check> {
     // routing_strategy_checks: every registered check runs in order and the first failure stops the request.
     pub fn run(&self) -> Result<(), PreCallError> {
         self.checks
             .iter()
-            .try_for_each(|check| check.check(self.deployment))
+            .try_for_each(|check| check.check(self.deployment, self.request))
     }
 
     // async_routing_strategy_checks: a rate limit sets the cooldown before the same error goes up.
     pub fn run_async<'call>(
         &'call self,
         cooldown: &'call dyn SetCooldown,
-        lookup: &'call CatalogLookup<'_>,
+        lookup: &CatalogLookup<'call>,
         cooldown_time: Seconds,
-    ) -> impl Future<Output = Result<(), PreCallError>> + Send + 'call {
+    ) -> impl Future<Output = Result<(), PreCallError>> + Send + use<'call, 'check> {
         let direct = SendLookup {
             catalog: lookup.catalog,
             model_group_alias: lookup.model_group_alias,
@@ -147,7 +165,7 @@ impl PreCallChecks<'_> {
 
 async fn first_async_failure(calls: &PreCallChecks<'_>) -> Option<PreCallError> {
     for check in calls.checks {
-        if let Err(failure) = check.async_check(calls.deployment).await {
+        if let Err(failure) = check.async_check(calls.deployment, calls.request).await {
             return Some(failure);
         }
     }

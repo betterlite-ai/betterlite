@@ -9,8 +9,8 @@ use axum::body::{Body, to_bytes};
 use axum::http::Request;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
-use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_server::api::responses_input_tokens::ports::{
@@ -51,8 +51,8 @@ async fn answer(call: &Call) -> HelperResult {
         call.compact_reply.clone(),
         call.compact_failure,
     ));
-    let cache = DualLocalCache::with_clock(Arc::new(|| 0.0_f64))
-        .map_err(|error| failure(error.to_string()))?;
+    let cache =
+        ToolCallStore::new(Arc::new(|| 0.0_f64)).map_err(|error| failure(error.to_string()))?;
     let state = Arc::new(ResponsesInputTokensState {
         limits: ApiLimits::default(),
         request_body: RequestBodySettings::default(),

@@ -5,11 +5,14 @@ use betterlite_auth::master_key_boot::enforce::BootError;
 use betterlite_config::sections::includes::LoadError;
 use betterlite_logging::metrics_cleanup::CleanupError;
 use betterlite_prometheus::multiprocess::MultiprocessError;
+use betterlite_redact::error::RedactionError;
 use betterlite_server_ops::redis_cloud_auth::production::CloudRedisAuthSetupError;
 
 use super::StartupHookError;
 use super::config_load::error::ConfigLoadError;
 use super::config_source::ConfigSourceError;
+use super::guardrail_boot::GuardrailBootError;
+use super::guardrail_classes::error::ClassPortsError;
 use super::ports::ServeError;
 use super::router_boot::RouterBootError;
 use super::sync_wiring::error::SyncWiringError;
@@ -63,11 +66,20 @@ pub enum LifespanError {
     #[error(transparent)]
     RouterBoot(#[from] RouterBootError),
     #[error(transparent)]
+    GuardrailClasses(#[from] ClassPortsError),
+    #[error(transparent)]
+    GuardrailBoot(#[from] GuardrailBootError),
+    #[error(transparent)]
     CloudRedisAuth(#[from] CloudRedisAuthSetupError),
     #[error("the Prometheus multiprocess writer could not be built: {source}")]
     Multiprocess {
         #[source]
         source: MultiprocessError,
+    },
+    #[error("the tool call store could not be built: {source}")]
+    ToolCalls {
+        #[source]
+        source: RedactionError,
     },
     #[error(transparent)]
     Serve(#[from] ServeError),

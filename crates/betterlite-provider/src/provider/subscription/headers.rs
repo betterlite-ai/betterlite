@@ -259,7 +259,7 @@ fn authenticated(
         insert_sources(&mut validated, supplied)?;
         validated
     } else {
-        deployment_source_headers(&resolved, supplied, false, None)?
+        deployment_source_headers(&resolved, supplied, false)?
     };
     Ok(Authenticated {
         url: complete_url(runtime, base),

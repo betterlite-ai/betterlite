@@ -105,7 +105,7 @@ impl ChatExecutor {
         if let Some(outcome) = mock::answer(self, deployment, request).await? {
             return Ok(outcome);
         }
-        let outbound = self.outbound(deployment, request, "application/json")?;
+        let outbound = self.outbound(deployment, request)?;
         let started = Instant::now();
         let client = self.client_for(deployment);
         let upstream = client
@@ -135,7 +135,7 @@ impl ChatExecutor {
         deployment: &ChatDeployment,
         request: &ChatRequest,
     ) -> Result<StreamResponse, ChatError> {
-        let outbound = self.outbound(deployment, request, "text/event-stream")?;
+        let outbound = self.outbound(deployment, request)?;
         let client = self.client_for(deployment);
         let response = client
             .send_following(outbound)
@@ -164,7 +164,6 @@ impl ChatExecutor {
         &self,
         deployment: &ChatDeployment,
         request: &ChatRequest,
-        accept: &'static str,
     ) -> Result<OutboundRequest, ChatError> {
         let model = servable(deployment)?;
         let body = serde_json::to_vec(&self.body(deployment, request, model)?)
@@ -175,7 +174,7 @@ impl ChatExecutor {
             AUTHORIZATION,
             header_value(authorization.expose_secret(), "authorization")?,
         );
-        headers.insert(ACCEPT, HeaderValue::from_static(accept));
+        headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
         if let Some(organization) = &deployment.organization {
             headers.insert(
                 HeaderName::from_static("openai-organization"),

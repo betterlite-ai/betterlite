@@ -254,7 +254,7 @@ impl ChatPrepare<'_> {
             let url = oobabooga::completion_url(&self.deployment.model, base)
                 .map_err(|error| raised(Some(error.status_code), error.message))?;
             let entries: HeaderEntries = oobabooga::validate_environment(key).into_iter().collect();
-            let headers = wire_headers(&Auth::Raw, &entries, self.stream, self.deployment)?;
+            let headers = wire_headers(&Auth::Raw, &entries, self.deployment)?;
             return Ok((url, headers));
         }
         if self.member == SelfHosted::Lemonade {
@@ -262,7 +262,7 @@ impl ChatPrepare<'_> {
                 validate_environment(key, base, EndpointType::ChatCompletions, supplied, false)
                     .map_err(|error| raised(Some(error.status_code), error.message))?;
             let entries = merge_header_entries(ordered, &validated);
-            let headers = wire_headers(&Auth::Raw, &entries, self.stream, self.deployment)?;
+            let headers = wire_headers(&Auth::Raw, &entries, self.deployment)?;
             return Ok((url, headers));
         }
         let url = self.compatible_url(base)?;
@@ -273,10 +273,10 @@ impl ChatPrepare<'_> {
                 | SelfHosted::Llamafile
                 | SelfHosted::DockerModelRunner
         ) {
-            let headers = compatible_headers(key, ordered, self.stream, self.deployment)?;
+            let headers = compatible_headers(key, ordered, self.deployment)?;
             return Ok((url, headers));
         }
-        let headers = wire_headers(&Auth::Keyed(key), ordered, self.stream, self.deployment)?;
+        let headers = wire_headers(&Auth::Keyed(key), ordered, self.deployment)?;
         Ok((url, headers))
     }
 }

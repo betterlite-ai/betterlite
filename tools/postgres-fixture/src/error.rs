@@ -7,6 +7,7 @@ use tokio::time::error::Elapsed;
 
 use thiserror::Error;
 
+use crate::credentials::SeedError;
 use crate::daily_usage::DailyUsageError;
 use crate::dashboard::DashboardFixtureError;
 use crate::dashboard_governance::DashboardGovernanceError;
@@ -106,6 +107,8 @@ pub enum FixtureError {
     DiscoverySkills(#[from] DiscoveryError),
     #[error("search tools fixture seed failed: {0}")]
     SearchTools(#[from] SearchSeedError),
+    #[error("credential fixture seed failed: {0}")]
+    Credentials(#[from] SeedError),
     #[error("dashboard fixture seed failed: {0}")]
     Dashboard(#[from] DashboardFixtureError),
     #[error("dashboard governance fixture seed failed: {0}")]

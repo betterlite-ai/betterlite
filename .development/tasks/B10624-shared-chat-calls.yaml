@@ -1,0 +1,195 @@
+id: B10624
+title: The route builders share the one ChatCalls the server state builds, and the build-time catalog sites read the server's parsed catalog
+description: >-
+  main has had no complete scheduled test run since 12-21 01:13 UTC: the betterlite-server shard took 117 of its 120
+  minutes in https://github.com/betterlite-ai/betterlite/actions/runs/50706060736 and was cancelled at 120 minutes in
+  https://github.com/betterlite-ai/betterlite/actions/runs/50950752696. A profile of
+  api::vector_search_routes::tests::admin_before_database::case_1_create (15.3 s in a debug build) put 8.6 s in the
+  stub_router! builders of crates/betterlite-server/src/routes.rs, and part of that is production code rebuilding a
+  value the server already holds. ChatCalls::new (crates/betterlite-server/src/routes/chat/streaming.rs) calls
+  BundledCatalog::default().get(). That copies and parses the 3 MB bundled model catalog, and the constructor then
+  builds a token counter with runtime_counter, on every call. Seven production places call it: server.rs,
+  app/management/invitations.rs, app/inference/completion_target.rs, routes/anthropic_messages/gateway/chat.rs,
+  routes/chat/prompt_execution.rs, routes/cursor_responses_compat.rs and routes/responses.rs. The server already holds
+  the parsed catalog as state.shared.bundled_catalog. This is an internal refactor with no LiteLLM behavior change.
+
+
+  ServerState (crates/betterlite-server/src/state.rs) gets one field, `pub(crate) chat_calls:
+  OnceLock<Result<Arc<ChatCalls>, Arc<ChatCallsError>>>` (std::sync::OnceLock; merge the std::sync imports into `use
+  std::sync::{Arc, Mutex, OnceLock};`), set to OnceLock::new() in ServerState::new, and one method, `pub(crate) fn
+  chat_calls(&self) -> Result<Arc<ChatCalls>, Arc<ChatCallsError>>`. The method fills the cell once with
+  ChatCalls::new(&self.config, Arc::clone(&self.executor), self).map(Arc::new).map_err(Arc::new) through get_or_init
+  and returns a clone of what the cell holds. ServerState is only built through ServerState::new, so no struct literal
+  changes, and its signature stays. ChatCallsError is not Clone, so the error is held as an Arc, the shape
+  CreateState.chat already uses. The value is built on first use and not inside ServerState::new, because
+  routing/routing_budgets/tests.rs calls Arc::get_mut(&mut server.executor) right after state_for. A ChatCalls built in
+  ServerState::new holds a clone of the executor and makes that unwrap fail, and fixtures that change a state through
+  Arc::get_mut before mounting must still be read when the value is built. In production the first call is
+  application() in server.rs, at the line that built its own ChatCalls, so the server builds it once at startup.
+  ChatCalls::new keeps its signature and body except one line: runtime_counter reads &state.shared.bundled_catalog.
+
+
+  Every production caller except completion_target takes the state's value, and each keeps surfacing a failed build
+  the way it does today. server.rs application() writes `let calls = state.chat_calls()?;` after install_translations
+  as today, so startup still fails with ServerError::ChatCalls, whose source becomes Arc<ChatCallsError> with #[from]
+  (server/startup_error.rs). routes/cursor_responses_compat.rs maps state.chat_calls() through ServerError::from into
+  the same and_then that builds its chat router. routes/responses.rs sets `chat: state.chat_calls()`.
+  app/management/invitations.rs sets `calls: state.chat_calls()`, and ScheduledChat.calls in
+  invitations/completion.rs becomes Result<Arc<ChatCalls>, Arc<ChatCallsError>>; its failure() takes any Display, so
+  the message stays. routes/chat/prompt_execution.rs chat_state takes
+  `state.chat_calls().map_err(ExecutionError::Calls)?` before ErrorLayer::new as today, with
+  ExecutionError::Calls(#[source] Arc<ChatCallsError>). The anthropic messages gateway drops
+  GatewayChatCompletion::new: gateway.rs builds `state.chat_calls().map(|calls| GatewayChatCompletion { calls,
+  context: None }).map_err(GatewaySetupError::Chat)` with GatewaySetupError::Chat(#[source] Arc<ChatCallsError>), and
+  gateway/chat.rs loses the constructor and the imports only it used. app/inference/completion_target.rs is not
+  changed. It builds a direct executor (no deployments, default MockSettings) and keeps ChatCalls::new over it, so its
+  counter now reads the shared catalog instead of parsing one.
+
+
+  Three more sites parse the bundled catalog while the server is built or serves, and each needs only an
+  Arc<ModelCatalog>. routes/anthropic_messages/gateway/context.rs GatewayPolyfill::new passes
+  &executor.bundled_catalog to runtime_counter. routes/shadow_eval_lifecycle.rs start_job parses the catalog on every
+  start request today: LifecycleState gains `catalog: Arc<ModelCatalog>`, lifecycle_state fills it with
+  Arc::clone(&state.shared.bundled_catalog), and start_job hands Arc::clone(&state.catalog) to JudgeResolution. The
+  v3 limiter's OwnedTranslation (proxy_logging/v3_limiter/hook_ports/estimation_ports.rs) is built once in
+  application() through server/parallel_limiter.rs install and takes the catalog as a second argument.
+  HookPortInputs gains `pub catalog: Arc<ModelCatalog>`, port_inputs fills it from state.shared.bundled_catalog (its
+  signature stays), hook_ports passes inputs.catalog to OwnedTranslation::new(router, catalog), and
+  OwnedResolution::new goes away because it would only build the struct; OwnedTranslation::new writes the literal.
+  The test literals of HookPortInputs (hook_ports/tests.rs and hook_ports/tests/fixtures/support.rs) and LifecycleState
+  (shadow_eval_lifecycle/tests.rs) and the OwnedTranslation::new call in hook_ports/tests.rs pass
+  BundledCatalog::default().get(), so those tests keep the catalog they read today.
+
+
+  New tests. In crates/betterlite-server/src/routes/tests.rs, the_state_builds_its_chat_calls_once builds
+  state_for(&empty_config()), takes state.chat_calls() twice and asserts both are the same Arc, that its executor is
+  state.executor and that its subscription is state.subscription_runtime. In
+  routes/anthropic_messages/gateway/tests/chat_bridge_tests.rs, the_gateway_takes_the_server_chat_calls builds
+  GatewayMessagesDispatch::new(&state, no_interceptors(), clock()) and asserts Arc::ptr_eq between parts.chat's calls
+  and state.chat_calls(). In routes/chat/prompt_execution/tests.rs, the_prompt_execution_takes_the_server_chat_calls
+  builds Execution::new(&state) and compares its ChatRouteState calls (an Arc<dyn ChatCall>) with the state's
+  Arc<ChatCalls> through std::ptr::addr_eq(Arc::as_ptr(..), Arc::as_ptr(..)), and
+  the_prompt_execution_keeps_the_server_chat_calls_error sets the cell of a fresh state_for state (through
+  Arc::get_mut) to Err(Arc::new(ChatCallsError::Counter { source: CountError::LimitsOverflow })) and asserts that
+  Execution::new's chat is ExecutionError::Calls holding that same Arc. In routes/shadow_eval_lifecycle/tests.rs,
+  the_lifecycle_state_holds_the_server_catalog asserts Arc::ptr_eq(&lifecycle_state(&server).catalog,
+  &server.shared.bundled_catalog). In server/parallel_limiter/tests.rs, port_inputs_carry_the_server_catalog builds
+  bare_state(&config, true), calls port_inputs and asserts Arc::ptr_eq(&inputs.catalog, &state.shared.bundled_catalog).
+
+
+  Target the architect reads after merge, from the PASS durations in this PR's CI log: case_1_create of
+  admin_before_database, and the stub_router builders anthropic_messages (1.25 s), cursor_responses_compat (1.10 s),
+  prompt_tools (1.07 s) and responses (0.36 s). Each loses one catalog parse and one counter build, and
+  anthropic_messages a second parse in its polyfill; the first builder that asks pays the one build. They drop only in
+  part: prompt_tools and cursor_responses_compat still pay ErrorLayer::new's Redactor and pre_call_step's router
+  build, and anthropic_messages still parses the asset into a ModelCostMap in host.rs and in GatewayCache::new. The
+  other nine measured builders call neither ChatCalls::new nor these catalog sites.
+scope:
+  paths:
+  - crates/betterlite-server/src/state.rs
+  - crates/betterlite-server/src/routes/chat/streaming.rs
+  - crates/betterlite-server/src/routes/tests.rs
+  - crates/betterlite-server/src/server.rs
+  - crates/betterlite-server/src/server/startup_error.rs
+  - crates/betterlite-server/src/routes/cursor_responses_compat.rs
+  - crates/betterlite-server/src/routes/responses.rs
+  - crates/betterlite-server/src/app/management/invitations.rs
+  - crates/betterlite-server/src/app/management/invitations/completion.rs
+  - crates/betterlite-server/src/routes/chat/prompt_execution.rs
+  - crates/betterlite-server/src/routes/chat/prompt_execution/tests.rs
+  - crates/betterlite-server/src/routes/anthropic_messages/gateway.rs
+  - crates/betterlite-server/src/routes/anthropic_messages/gateway/chat.rs
+  - crates/betterlite-server/src/routes/anthropic_messages/gateway/context.rs
+  - crates/betterlite-server/src/routes/anthropic_messages/gateway/tests/chat_bridge_tests.rs
+  - crates/betterlite-server/src/routes/shadow_eval_lifecycle.rs
+  - crates/betterlite-server/src/routes/shadow_eval_lifecycle/tests.rs
+  - crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports.rs
+  - crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports/estimation_ports.rs
+  - crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports/tests.rs
+  - crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports/tests/fixtures/support.rs
+  - crates/betterlite-server/src/server/parallel_limiter.rs
+  - crates/betterlite-server/src/server/parallel_limiter/tests.rs
+  lint_tables: false
+references:
+- why: The scheduled run whose betterlite-server shard took 117 of its 120 minutes.
+  url: https://github.com/betterlite-ai/betterlite/actions/runs/50706060736
+- why: The scheduled run cancelled at 120 minutes with 10,246 of 14,274 server tests done.
+  url: https://github.com/betterlite-ai/betterlite/actions/runs/50950752696
+- why: ChatCalls::new, the constructor that parses the catalog and builds the counter on every call.
+  url: https://github.com/betterlite-ai/betterlite/blob/b27b4a344457b123618d0300332dedb20ae4a936/crates/betterlite-server/src/routes/chat/streaming.rs#L58-L79
+- why: BundledCatalog::get, whose cache lives in the one instance, so BundledCatalog::default().get() parses again.
+  url: https://github.com/betterlite-ai/betterlite/blob/b27b4a344457b123618d0300332dedb20ae4a936/crates/betterlite-models/src/catalog.rs#L137-L162
+- why: ServerState and ServerState::new, where the cell joins the other fields.
+  url: https://github.com/betterlite-ai/betterlite/blob/b27b4a344457b123618d0300332dedb20ae4a936/crates/betterlite-server/src/state.rs#L86-L261
+- why: The fixture that needs the executor Arc unshared right after state_for, the reason the build waits for first use.
+  url: https://github.com/betterlite-ai/betterlite/blob/b27b4a344457b123618d0300332dedb20ae4a936/crates/betterlite-server/src/routing/routing_budgets/tests.rs#L166-L170
+dod:
+- text: >-
+    ServerState holds `pub(crate) chat_calls: OnceLock<Result<Arc<ChatCalls>, Arc<ChatCallsError>>>` and
+    ServerState::chat_calls() fills it once from ChatCalls::new over the state and returns clones of that one value;
+    ChatCalls::new keeps its signature and reads state.shared.bundled_catalog, streaming.rs names no BundledCatalog, and
+    the chat, completion_target, shared state and routing budget tests still pass.
+  proof: [state-chat-calls]
+- text: >-
+    server.rs, routes/cursor_responses_compat.rs, routes/responses.rs, app/management/invitations.rs and
+    routes/chat/prompt_execution.rs take state.chat_calls() instead of calling ChatCalls::new, and the prompt execution
+    holds the state's ChatCalls, or the state's build error when the build failed.
+  proof: [builders-share-chat-calls]
+- text: >-
+    The anthropic messages gateway takes the state's ChatCalls with no GatewayChatCompletion::new, and its polyfill
+    counter reads executor.bundled_catalog, so neither gateway.rs, gateway/chat.rs nor gateway/context.rs builds chat
+    calls or names BundledCatalog.
+  proof: [gateway-chat-calls]
+- text: >-
+    The shadow eval start reads LifecycleState.catalog, filled from state.shared.bundled_catalog when the routes mount,
+    and shadow_eval_lifecycle.rs names no BundledCatalog.
+  proof: [lifecycle-catalog]
+- text: >-
+    The v3 limiter's OwnedTranslation takes its catalog from HookPortInputs.catalog, which port_inputs fills from
+    state.shared.bundled_catalog, and none of estimation_ports.rs, hook_ports.rs and parallel_limiter.rs names
+    BundledCatalog.
+  proof: [limiter-catalog]
+checks:
+  optional: []
+  commands:
+  - id: state-chat-calls
+    why: The server state does not build one shared ChatCalls, ChatCalls::new still parses the bundled catalog, or a chat or state test broke.
+    run: grep -q 'fn chat_calls(&self)' crates/betterlite-server/src/state.rs && grep -q 'get_or_init' crates/betterlite-server/src/state.rs && grep -q 'state.shared.bundled_catalog' crates/betterlite-server/src/routes/chat/streaming.rs && test -z "$(grep -n 'BundledCatalog' crates/betterlite-server/src/routes/chat/streaming.rs)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::tests::the_state_builds_its_chat_calls_once$/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::chat::/) | test(/^app::inference::completion_target::/) | test(/^state::shared::tests::/) | test(/^routing::routing_budgets::/)'
+  - id: builders-share-chat-calls
+    why: A route builder or the application still builds its own ChatCalls, or the prompt execution lost the state's build error.
+    run: test -z "$(grep -n -E 'ChatCalls::new|BundledCatalog' crates/betterlite-server/src/server.rs crates/betterlite-server/src/routes/cursor_responses_compat.rs crates/betterlite-server/src/routes/responses.rs crates/betterlite-server/src/app/management/invitations.rs crates/betterlite-server/src/routes/chat/prompt_execution.rs)" && grep -q 'state.chat_calls()?' crates/betterlite-server/src/server.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::chat::prompt_execution::tests::the_prompt_execution_takes_the_server_chat_calls$/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::chat::prompt_execution::tests::the_prompt_execution_keeps_the_server_chat_calls_error$/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::chat::prompt_execution::/) | test(/^routes::prompt_tools::/) | test(/^api::responses_routes::/) | test(/^api::cursor_responses_compat::/) | test(/^app::management::/) | test(/^server::tests::/) | test(/^routes::tests::/) | test(/^api::vector_search_routes::tests::admin_before_database::/)'
+  - id: gateway-chat-calls
+    why: The anthropic messages gateway still builds its own ChatCalls or parses the catalog for its polyfill counter.
+    run: test -z "$(grep -n -E 'ChatCalls::new|GatewayChatCompletion::new' crates/betterlite-server/src/routes/anthropic_messages/gateway.rs crates/betterlite-server/src/routes/anthropic_messages/gateway/chat.rs)" && test -z "$(grep -n 'BundledCatalog' crates/betterlite-server/src/routes/anthropic_messages/gateway/context.rs)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::anthropic_messages::gateway::tests::chat_bridge_tests::the_gateway_takes_the_server_chat_calls$/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::anthropic_messages::/)'
+  - id: lifecycle-catalog
+    why: The shadow eval start still parses the bundled catalog on every request.
+    run: test -z "$(grep -n 'BundledCatalog' crates/betterlite-server/src/routes/shadow_eval_lifecycle.rs)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::shadow_eval_lifecycle::tests::the_lifecycle_state_holds_the_server_catalog$/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::shadow_eval_lifecycle::/)'
+  - id: limiter-catalog
+    why: The v3 limiter's translation still parses the bundled catalog, or a hook port test broke.
+    run: test -z "$(grep -n 'BundledCatalog' crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports/estimation_ports.rs crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports.rs crates/betterlite-server/src/server/parallel_limiter.rs)" && grep -q 'bundled_catalog' crates/betterlite-server/src/server/parallel_limiter.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::parallel_limiter::tests::port_inputs_carry_the_server_catalog$/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::v3_limiter::hook_ports::/) | test(/^server::parallel_limiter::/) | test(/^state::shared::tests::parallel_limiter_inputs_share_the_tool_calls_cache$/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "routes/anthropic_messages/gateway/host.rs (anthropic_host), routing/prompt_affinity/facts.rs (bundled_facts, reached at mount through gateway/cache.rs GatewayCache::new) and utility_routes/metadata.rs (MetadataState::build, per request): they read the raw asset into a ModelCostMap, and host.rs also into a RawCatalog owned by betterlite-provider's AnthropicMessagesHost. The server holds no parsed ModelCostMap, so taking them over needs a new held value; the architect decides where it lives."
+  - "routing/routing_state.rs: RoutingState::new runs inside ServerState::new, the state_for part, and a catalog argument reaches routing/router_core/tests.rs, held by started B10366; left for the state_for step."
+  - "state/shared/offline.rs, state/cost_service.rs and server/chat_setup.rs: the state_for step the architect plans later."
+  - "cost_estimate_route/testing.rs: test support, not production."
+  - "Redactor::new (ErrorLayer::new in prompt_tools and cursor_responses_compat, gateway.rs, host.rs, completion_target.rs) and ProxyRouter::build in pre_call_step: B10625 and B10626."
+  - "app/inference/completion_target.rs: keeps ChatCalls::new over its direct executor, so usage chat still builds its own token counter at mount, now over the shared catalog."
+  - "The 15 test callers of ChatCalls::new, among them state/shared/tests.rs and server/chat_setup/provider_call/tests.rs: they keep the unchanged signature."
+  - "api/cursor_responses_compat/keepalive.rs: its second ServerState starts with an empty cell and nothing asks it for chat calls."
+pitfalls:
+  - "Do not build chat_calls inside ServerState::new: routing/routing_budgets/tests.rs unwraps Arc::get_mut(&mut server.executor) right after state_for, and a ChatCalls holding a clone of the executor makes it panic."
+  - "Keep ChatCalls::new(config, executor, state) exactly as it is called today: completion_target and 15 tests call it, and state/shared/tests.rs may not be edited by this task."
+  - "Do not give completion_target the state's ChatCalls: its direct executor has no deployments and default MockSettings, and the state's executor would apply mock_response and deployment TLS to SDK direct calls."
+  - "ChatCalls is pub(crate), so the field and the method are pub(crate); a pub field trips private_interfaces."
+  - "The build is synchronous, so the cell is std::sync::OnceLock, not tokio's OnceCell, and ChatCalls::new never calls state.chat_calls(), so get_or_init cannot re-enter."
+  - "state.rs is 273 lines and B10625 adds a field to it too; keep this change to the import merge, the field, its OnceLock::new() line and the method with a one-line comment."
+  - "Each of these error payloads turns Arc<ChatCallsError>: ServerError::ChatCalls, ExecutionError::Calls, GatewaySetupError::Chat and ScheduledChat.calls; completion_target's SetupError::Transport keeps Box<ChatCallsError>."
+  - "OnceLock::set hands the value back on failure and ChatCalls has no Debug, so the error test asserts set(..).is_ok() instead of unwrapping it."
+  - "ChatRouteState.calls is an Arc<dyn ChatCall>, so the prompt execution test compares addresses with std::ptr::addr_eq on Arc::as_ptr, never with an as cast."
+  - "OwnedResolution::new would only build the struct after the change; remove it and write the literal in OwnedTranslation::new."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

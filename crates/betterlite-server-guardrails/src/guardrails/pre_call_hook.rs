@@ -21,7 +21,7 @@ pub mod pipelines;
 pub mod prompt;
 pub mod walk;
 
-mod tests;
+pub(crate) mod tests;
 
 // LiteLLM's ProxyLogging, limited to the pre-call hook and what that hook calls.
 pub struct PreCallHook {

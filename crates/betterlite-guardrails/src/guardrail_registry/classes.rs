@@ -2,13 +2,22 @@ use std::io;
 use std::path::PathBuf;
 
 use betterlite_config::sections::guardrail_params::records::Guardrail;
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use futures_util::future::BoxFuture;
 use thiserror::Error;
 
 use self::apply_vendor_error::ApplyVendorError;
 use self::builtin_error::BuiltinBuildError;
+use self::code_kind_error::CodeKindError;
+use self::detect_vendor_error::DetectVendorError;
+use self::inspect_vendor_error::InspectVendorError;
 use self::model_armor_error::ModelArmorBuildError;
 use self::pillar_error::PillarBuildError;
+use self::prompt_vendor_error::PromptVendorError;
+use self::router_kind_error::RouterKindError;
+use self::scan_vendor_error::ScanVendorError;
 use super::callback::GuardrailCallback;
+use crate::decision_model_guard::init::StartError;
 use crate::presidio_actions::error::PresidioActionsError;
 use crate::presidio_runtime::error::PresidioRuntimeError;
 use crate::prompt_security_conversation::SetupError;
@@ -22,15 +31,21 @@ use crate::xecguard_runtime::error::XecGuardRuntimeError;
 
 pub mod apply_vendor_error;
 pub mod builtin_error;
+pub mod code_kind_error;
+pub mod detect_vendor_error;
+pub mod inspect_vendor_error;
 pub mod model_armor_error;
 pub mod pillar_error;
+pub mod prompt_vendor_error;
+pub mod router_kind_error;
+pub mod scan_vendor_error;
 
 pub trait ClassBuilder: Send + Sync {
-    fn build(
-        &self,
-        guardrail: &Guardrail,
-        callbacks: &[GuardrailCallback],
-    ) -> Result<(), ClassBuildError>;
+    fn build<'build>(
+        &'build self,
+        guardrail: &'build Guardrail,
+        callbacks: &'build [GuardrailCallback],
+    ) -> BoxFuture<'build, Result<(), ClassBuildError>>;
 
     fn remove(&self, guardrail_id: &str);
 }
@@ -71,6 +86,22 @@ pub enum ClassBuildError {
     ApplyVendor(#[from] ApplyVendorError),
     #[error(transparent)]
     Pillar(#[from] PillarBuildError),
+    #[error(transparent)]
+    RouterKind(#[from] RouterKindError),
+    #[error(transparent)]
+    DecisionModel(#[from] StartError),
+    #[error(transparent)]
+    ScanVendor(#[from] ScanVendorError),
+    #[error(transparent)]
+    InspectVendor(#[from] InspectVendorError),
+    #[error(transparent)]
+    DetectVendor(#[from] DetectVendorError),
+    #[error(transparent)]
+    PromptVendor(#[from] PromptVendorError),
+    #[error(transparent)]
+    CodeKind(#[from] CodeKindError),
+    #[error("a guardrail secret could not be read")]
+    Secret(#[from] SecretLookupError),
 }
 
 impl ClassBuildError {
@@ -101,10 +132,18 @@ impl ClassBuildError {
             | Self::TypeSafe(_)
             | Self::Xec(_)
             | Self::Vigil(_)
-            | Self::Builtin(_) => true,
+            | Self::DecisionModel(_)
+            | Self::Builtin(_)
+            | Self::Secret(_) => true,
             Self::ModelArmor(error) => error.skips_startup(),
             Self::ApplyVendor(error) => error.skips_startup(),
             Self::Pillar(error) => error.skips_startup(),
+            Self::RouterKind(error) => error.skips_startup(),
+            Self::ScanVendor(error) => error.skips_startup(),
+            Self::InspectVendor(error) => error.skips_startup(),
+            Self::DetectVendor(error) => error.skips_startup(),
+            Self::PromptVendor(error) => error.skips_startup(),
+            Self::CodeKind(error) => error.skips_startup(),
         }
     }
 }

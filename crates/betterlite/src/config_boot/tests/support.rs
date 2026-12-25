@@ -87,6 +87,7 @@ pub(crate) fn managed_state(value: Option<&'static str>) -> ManagerState {
         system: Some(KeyManagementSystem::HashicorpVault),
         access_mode: SecretAccessMode::ReadOnly,
         hosted_keys: None,
+        writer: None,
     }
 }
 

@@ -29,7 +29,7 @@ use betterlite_tokenizer::engine::selection::Selector;
 use tokio::time::Instant;
 
 use super::estimate::{TokenEstimateRequest, estimate_precise_input_tokens};
-use super::support::{FixedResponses, no_translation, request};
+use super::support::{FixedResponses, no_translation, request, test_auth};
 
 struct InlineCounter;
 
@@ -104,6 +104,7 @@ fn token_counter() -> Counter {
 }
 
 async fn counted(call_type: &str, body: &str) -> i64 {
+    let auth = test_auth();
     let data = request(body);
     estimate_precise_input_tokens(
         &no_translation(),
@@ -113,6 +114,7 @@ async fn counted(call_type: &str, body: &str) -> i64 {
         &token_counter(),
         &TokenEstimateRequest {
             data: &data,
+            auth: &auth,
             call_type: Some(call_type),
             model: Some("gpt-3.5-turbo"),
             min_configured_tpm_limit: None,

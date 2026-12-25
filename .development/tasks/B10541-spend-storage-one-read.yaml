@@ -1,0 +1,179 @@
+id: B10541
+title: The proxy reads the spend storage section once, and the success payload and the S3 loggers take its cold storage logger
+description: >-
+  Once B10568 has merged, the architect registers B1729's spend storage view as config.sections.spend_storage (two
+  lines in crates/betterlite-config/src/sections.rs: `use crate::spend_storage;` and `spend_storage` in the sections!
+  list). The loader then converts it once, with the process environment, and a config.yaml that sets
+  litellm_settings.cold_storage_custom_logger and the other spend storage keys loads. This task makes that conversion
+  the only read. Three places still read the setting or the policy their own way, or not at all. Paths without a
+  crate are under crates/betterlite-server/src/.
+
+
+  The success payload. LiteLLM stamps cold_storage_object_key into the standard logging metadata of every success
+  payload when litellm.cold_storage_custom_logger is set (litellm_logging.py L5850-L5858). It builds the key from the
+  configured logger's s3_path and partition granularity (L6045-L6102). B9520 built the stamp and B115 the locator,
+  CatalogColdStorage (betterlite-logging cold_storage_locator.rs), which asks the catalog for a logger it has already
+  built. But success_inputs in server/logging_start.rs hands `PayloadSources::default()`, whose cold_storage is None,
+  so no key is ever written. Write the PayloadSources literal there with each field PayloadSources::default sets
+  (the Absent* sources, SystemPayloadClock, and unconverted_responses_usage, which you make `pub` in betterlite-logging
+  payload/deps.rs), except `cold_storage: Some(Arc::new(CatalogColdStorage::new(
+  config.sections.spend_storage.cold_storage_custom_logger.clone(), Arc::clone(&state.callback_loggers.catalog))))`.
+  That is the catalog Arc B8742's slot holds, so the locator sees the loggers register_callback_loggers builds into
+  it. start_logging and success_inputs take `state: &ServerState` and read `state.config` in place of the Config
+  argument. start_logging_empty in server.rs takes the state too, and steps.rs build_logging and
+  state/logging_wiring.rs Slot::wiring pass theirs. B10469 and B10376 make the same signature change for their own
+  values: if either is on main first, keep its signature and add only the cold storage source.
+
+
+  The S3 loggers. LiteLLM's S3 logger reads the same global. With s3_v2 as the cold storage logger it ignores
+  s3_batch_file_upload with a warning (s3_v2.py L704-L713) and writes each payload under the metadata's
+  cold_storage_object_key (L843-L854), the key the spend log detail route fetches later. betterlite's S3BatchLogger
+  already does both from S3BatchDeps.cold_storage_logger (B3994: s3_batch/ndjson_batch_file.rs, s3_batch/logger/event.rs).
+  But the catalog's s3_v2 builder (betterlite-logging registry/catalog/s3_v2.rs, "until then no logger is cold storage")
+  and the dedicated audit logger (s3_audit/dedicated.rs) both pass None. So with batch upload on, a stamped key names
+  an object no logger writes. Write `pub(crate) fn batch_deps(inputs: &CatalogInputs, http: ProxiedClient) ->
+  S3BatchDeps` once in registry/catalog/s3_v2.rs. It sets `cold_storage_logger:
+  inputs.config.sections.spend_storage.cold_storage_custom_logger.clone()` and the other fields both literals set
+  today. Call it from both builders, so their two copies of that literal become one.
+
+
+  model_sync. B10380's cleanup_body (crates/betterlite/src/lifespan/startup/model_sync/deployment.rs) parses
+  spend_storage::Raw from the raw document again and converts it with the startup environment, a second read of the
+  same policy. Read `step.config.sections.spend_storage.partition_interval` and `.precreate_ahead` instead, and drop
+  POLICY_STEP, the StepError path and the imports nothing uses then. The values change source on purpose. The startup
+  environment holds config.yaml's environment_variables overlay, but LiteLLM reads SPEND_LOG_PARTITION_INTERVAL and
+  SPEND_LOG_PARTITION_PRECREATE_AHEAD in constants.py at import (L1800-L1801), before load_config applies
+  environment_variables. That is the process environment the loader converts the section with. In model_sync/tests.rs,
+  B10568's handoff_model_sync_deployment_stops_start_on_a_bad_partition_look_ahead becomes
+  `handoff_model_sync_deployment_ignores_an_overlay_partition_look_ahead`: the same environment_variables value "soon"
+  now starts cleanly. A bad value in the process environment stops the config load instead, which the loader tests
+  below cover.
+
+
+  The runtime and the callback. B10388 installs the spend runtime from config.sections.spend_storage, and B8662 takes
+  the spend callback's switches from it (their texts say so since this plan). After this task nothing in production
+  calls load_spend_storage_policy; it stays for the tests and the oracle helper that load a case's YAML.
+
+
+  Tests. Config, in crates/betterlite-config/src/spend_storage/tests/loader.rs (declare `mod loader;` in
+  spend_storage/tests.rs), through ConfigLoader, names starting `loader_`. `loader_loads_the_spend_storage_keys`: a
+  document with litellm_settings.cold_storage_custom_logger s3_v2 and general_settings store_prompts_in_spend_logs:
+  true, disable_spend_logs: true, maximum_spend_logs_retention_period: 30d, maximum_spend_logs_cleanup_cron: "0 3 * *
+  *" and maximum_spend_logs_retention_interval: 1d loads, and config.sections.spend_storage holds them.
+  `loader_refuses_an_unknown_general_settings_key_beside_them` and `loader_refuses_an_unknown_litellm_settings_key_beside_them`:
+  Unsupported names exactly the unknown path. `loader_refuses_a_bad_partition_look_ahead`: SPEND_LOG_PARTITION_PRECREATE_AHEAD=soon
+  in the loader's environment fails the load naming the variable. Server, in server/logging_start/tests.rs, names
+  starting `cold_storage_`, over `crate::routes::tests::state_for(&config)`.
+  `cold_storage_stamps_the_object_key_when_configured`: start_logging with cold_storage_custom_logger s3_v2, then the
+  wiring's success.payload_builder.build over `crate::api::anthropic_messages_routes::tests::support::logging_state()`
+  and a reply with an id gives metadata.cold_storage_object_key holding that id.
+  `cold_storage_stamps_nothing_without_the_setting`: the same build without the key gives None.
+  `cold_storage_reads_the_slot_catalog`: with an s3_v2 logger configured with s3_path archive (set up as
+  betterlite-logging cold_storage_locator/tests.rs does) resolved through `state.callback_loggers.resolver()`, the
+  success_inputs locator's locate() gives s3_path archive. Update start_logging_reads_the_handler_settings_from_the_config
+  to the state. Logging: `cold_storage_logger_follows_the_config` in registry/catalog/s3_v2/tests.rs (rstest over
+  batch_deps: set gives Some("s3_v2"), unset gives None) and `cold_storage_logger_reaches_the_audit_logger` in
+  s3_audit/tests.rs (build_audit_logger's settings.cold_storage_logger).
+
+
+  HTTP case. tools/oracle/cases/http/spend-storage-config/spend-keys-load.yaml, in the shape of
+  tools/oracle/cases/auth/auth-route-patterns/query-not-route.yaml. The config has general_settings master_key,
+  store_prompts_in_spend_logs: true, disable_spend_logs: true, maximum_spend_logs_retention_period: 7d and
+  maximum_spend_logs_cleanup_cron: "0 3 * * *", litellm_settings cold_storage_custom_logger: s3_v2 and
+  disable_end_user_cost_tracking: true, and no model_list. GET /v1/models with the master key answers 200 with LiteLLM's
+  body; before the registration betterlite refused this file at boot.
+scope:
+  paths:
+    - crates/betterlite-server/src/server/logging_start.rs
+    - crates/betterlite-server/src/server/logging_start/**
+    - crates/betterlite-server/src/server/steps.rs
+    - crates/betterlite-server/src/server.rs
+    - crates/betterlite-server/src/state/logging_wiring.rs
+    - crates/betterlite-logging/src/payload/deps.rs
+    - crates/betterlite-logging/src/registry/catalog/s3_v2.rs
+    - crates/betterlite-logging/src/registry/catalog/s3_v2/**
+    - crates/betterlite-logging/src/s3_audit/dedicated.rs
+    - crates/betterlite-logging/src/s3_audit/tests.rs
+    - crates/betterlite/src/lifespan/startup/model_sync/deployment.rs
+    - crates/betterlite/src/lifespan/startup/model_sync/tests.rs
+    - crates/betterlite-config/src/spend_storage/tests.rs
+    - crates/betterlite-config/src/spend_storage/tests/loader.rs
+    - tools/oracle/cases/http/spend-storage-config/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L5850-L5858
+    why: Every success payload's metadata gets cold_storage_object_key when cold storage is configured.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L6045-L6102
+    why: The key reads litellm.cold_storage_custom_logger and the active logger's s3_path and granularity.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L178
+    why: cold_storage_custom_logger is a module setting, None by default.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/s3_v2.py#L704-L713
+    why: With s3_v2 as the cold storage logger, batch file upload is ignored with a warning.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/s3_v2.py#L843-L854
+    why: The S3 logger writes under the metadata's cold storage key when s3_v2 is the cold storage logger.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L1800-L1801
+    why: The partition interval and look-ahead are read from the process environment at import.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/logging_endpoints/callback_logs_endpoints.py#L61-L110
+    why: The callback replayer hands the prebuilt standard logging object to the handler, so replay builds no metadata and no key.
+dod:
+  - text: >-
+      A config with the spend storage keys loads through config.sections.spend_storage, an unknown key beside them is
+      still refused, and a bad partition look-ahead in the process environment fails the load.
+    proof: [loader-tests]
+  - text: >-
+      The success payload stamps cold_storage_object_key through a CatalogColdStorage over the setting and the slot's
+      catalog Arc when the setting is set, and stamps nothing without it.
+    proof: [cold-storage-tests, regressions]
+  - text: The s3_v2 and dedicated audit S3 loggers take the setting through one batch_deps.
+    proof: [s3-tests, regressions]
+  - text: model_sync's cleanup body reads the section, so an environment_variables-only look-ahead no longer stops start.
+    proof: [model-sync]
+  - text: A booted proxy loads a config with the spend storage keys and answers GET /v1/models as LiteLLM does.
+    proof: [new-cases, oracle]
+checks:
+  optional: []
+  commands:
+    - id: loader-tests
+      why: the registered section does not load the keys, lets an unknown key through or ignores a bad look-ahead
+      run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^spend_storage::tests::loader::/)'
+    - id: cold-storage-tests
+      why: the success payload gets no cold storage locator, or one over another catalog
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::logging_start::tests::cold_storage_/)'
+    - id: s3-tests
+      why: the s3_v2 or audit S3 logger still gets no cold storage logger
+      run: >-
+        cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^registry::catalog::s3_v2::tests::cold_storage_/)'
+        && cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^s3_audit::tests::cold_storage_/)'
+    - id: model-sync
+      why: model_sync still parses the policy from the raw document
+      run: >-
+        ! grep -q 'SpendStorageRaw' crates/betterlite/src/lifespan/startup/model_sync/deployment.rs
+        && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::startup::model_sync::tests::/)'
+    - id: regressions
+      why: the signature change, the PayloadSources literal or batch_deps broke a logging start or S3 logger test
+      run: >-
+        grep -q 'CatalogColdStorage' crates/betterlite-server/src/server/logging_start.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::logging_start::/) | test(/^state::logging_wiring::/)'
+        && cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^registry::catalog::s3_v2::/) | test(/^s3_audit::/) | test(/^cold_storage_locator::/)'
+    - id: new-cases
+      why: no booted case loads the spend storage keys on this branch
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/http/spend-storage-config)"
+oracle_cases:
+  - tools/oracle/cases/http/spend-storage-config/spend-keys-load.yaml
+deviations: []
+out_of_scope:
+  - "The registration lines in sections.rs: the architect, after B10568 merges and before this task starts. The view fixes that make it safe: B10568."
+  - "The spend runtime install's policy read: B10388. The spend callback's spend_updates, store_bodies and end-user switches: B8662. Both read config.sections.spend_storage."
+  - "The callback replay route keeps PayloadSources::default(): LiteLLM's replayer reuses the stored standard logging object (last reference), so replay builds no metadata and no cold storage key."
+  - "betterlite-python's realtime lifecycle keeps PayloadSources::default(): the package has no proxy config to read the setting from (B10215 builds that lifecycle over an empty registry)."
+  - "Reading a stored body back by its key: B10591 (the production ActiveLoggers for ColdStorageHandler and the s3_v2, GCS bucket and Datadog reads), B10594 and B10592 (the Responses session history reader and its call site)."
+pitfalls:
+  - "If crates/betterlite-config/src/sections.rs on your base has no spend_storage entry, answer blocked naming the architect's two lines; never add them yourself."
+  - "CatalogColdStorage::locate reads catalog.existing when each payload is built; build it over the slot's Arc, never a new LoggerCatalog, or a configured s3_v2's s3_path and granularity never reach the key."
+  - "clippy's field_reassign_with_default refuses a `let mut sources = PayloadSources::default()` followed by one assignment, and the rules refuse `..PayloadSources::default()`; write every field."
+  - "logging_wiring::Slot::wiring holds its mutex while start_logging_empty builds; pass the state through without taking any other lock there."
+  - "The s3_v2 builder starts a flush loop on the inputs' tracker; cancel the shutdown token and wait for the tracker in each new test, as callback_logger_builds_the_s3_v2_logger does."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

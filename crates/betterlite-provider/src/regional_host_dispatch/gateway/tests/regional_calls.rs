@@ -5,23 +5,29 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::regional_host_keys::Environment;
+use betterlite_http::error::HttpError;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
-use betterlite_prompts::arguments::json::Object;
+use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use futures_util::StreamExt as _;
+use futures_util::stream;
 use http::{HeaderMap, HeaderValue};
-use secrecy::{ExposeSecret as _, SecretString};
+use rstest::rstest;
+use secrecy::SecretString;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::timeout;
 use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::MakeWriter;
 
-use crate::hosted_platform_dispatch::call::CompletionCall;
+use crate::bedrock_dispatch::frames::projection::{self, UsageMode};
 use crate::operation::{
     ChatCompletion, ChatOperation, OperationError, OperationRequest, OperationResult,
 };
@@ -29,35 +35,58 @@ use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedRequest, Upstream};
 use crate::provider::Provider;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
+use crate::stream_frames;
+use crate::stream_frames::{ProviderOrigin, StreamUsageState};
 
-use super::super::execute::upload_credentials;
 use super::super::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use super::super::{Call, Regional, RegionalResult};
 use super::{catalog, client, config, deployment};
 
 fn built_runtime() -> Arc<RegionalRuntime> {
     Arc::new(
-        RegionalRuntime::new(&config(), &client(), Arc::new(ModelCatalog::default()))
-            .expect("the runtime"),
+        RegionalRuntime::new(
+            &config(),
+            &client(),
+            Arc::new(ModelCatalog::default()),
+            LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::default(),
+            },
+        )
+        .expect("the runtime"),
     )
 }
 
 fn token_runtime() -> Arc<RegionalRuntime> {
+    let lookup = BTreeMap::from([(
+        String::from("GIGACHAT_ACCESS_TOKEN"),
+        String::from("route-token"),
+    )]);
     let loaded = ConfigLoader {
-        lookup: BTreeMap::from([(
-            String::from("GIGACHAT_ACCESS_TOKEN"),
-            String::from("route-token"),
-        )]),
+        lookup: lookup.clone(),
     }
     .load("model_list: []\n")
     .expect("the config");
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(lookup)),
+    };
     Arc::new(
-        RegionalRuntime::new(&loaded, &client(), Arc::new(ModelCatalog::default()))
-            .expect("the runtime"),
+        RegionalRuntime::new(
+            &loaded,
+            &client(),
+            Arc::new(ModelCatalog::default()),
+            secrets,
+        )
+        .expect("the runtime"),
     )
 }
 
-fn regional_entry(model: &str, api_base: &str, runtime: Arc<RegionalRuntime>) -> Deployment {
+pub(super) fn regional_entry(
+    model: &str,
+    api_base: &str,
+    runtime: Arc<RegionalRuntime>,
+) -> Deployment {
     let mut entry = deployment();
     entry.model = String::from(model);
     entry.api_base = String::from(api_base);
@@ -67,12 +96,12 @@ fn regional_entry(model: &str, api_base: &str, runtime: Arc<RegionalRuntime>) ->
     entry
 }
 
-const CHAT: &[u8] =
+pub(super) const CHAT: &[u8] =
     br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"temperature":0.2}"#;
 const STREAM_CHAT: &[u8] =
     br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
 
-fn chat_request(body: &'static [u8], stream: bool) -> OperationRequest {
+pub(super) fn chat_request(body: &'static [u8], stream: bool) -> OperationRequest {
     let operation = Box::new(ChatOperation {
         model: String::from("up"),
         request: ChatRequest::parse(body).expect("a chat request"),
@@ -193,63 +222,7 @@ fn a_streaming_minimax_call_adds_usage_to_its_stream_options() {
     );
 }
 
-fn credentials_call(api_key: Option<&str>) -> CompletionCall {
-    CompletionCall {
-        model: String::from("GigaChat-2"),
-        stream: None,
-        acompletion: true,
-        api_base: None,
-        api_key: api_key.map(SecretString::from),
-        custom_llm_provider: String::from("gigachat"),
-        headers: None,
-        litellm_params: Object::new(),
-        optional_params: Object::new(),
-        messages: Vec::new(),
-        timeout: None,
-        provider_config: None,
-    }
-}
-
-// validate_environment's chain gives the uploader the first credential that is not empty.
-#[test]
-fn the_first_non_empty_gigachat_credential_is_the_uploader_credential() {
-    let keys = Environment {
-        gigachat_api_key: Some(SecretString::from("api-key")),
-        gigachat_credentials: Some(SecretString::from("credential")),
-        nlp_cloud_api_key: None,
-        nlp_cloud_api_base: None,
-        minimax_api_key: None,
-        minimax_api_base: None,
-        ark_api_key: None,
-        volcengine_api_key: None,
-        volcengine_api_base: None,
-        ark_api_base: None,
-        dashscope_api_key: None,
-        dashscope_base: None,
-        dashscope_rerank_base: None,
-        dashscope_image_base: None,
-        qwencloud_key: None,
-        qwencloud_base: None,
-        qwencloud_rerank_base: None,
-        qwencloud_image_base: None,
-        qwen_ai_platform_key: None,
-        qwen_ai_platform_base: None,
-        qwen_ai_platform_rerank_base: None,
-        qwen_ai_platform_image_base: None,
-        modelscope_api_base: None,
-        modelscope_api_key: None,
-        tencent_api_base: None,
-        tencent_api_key: None,
-    };
-    let call = credentials_call(Some("call-key"));
-    let chosen = upload_credentials(&call, &keys).expect("the call credential");
-    assert_eq!(chosen.expose_secret(), "call-key");
-    let empty = credentials_call(Some(""));
-    let fallback = upload_credentials(&empty, &keys).expect("the environment credential");
-    assert_eq!(fallback.expose_secret(), "credential");
-}
-
-async fn loopback() -> (TcpListener, String) {
+pub(super) async fn loopback() -> (TcpListener, String) {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("the listener");
@@ -276,7 +249,7 @@ async fn read_request(stream: &mut TcpStream) -> (String, Vec<u8>) {
     (text, body)
 }
 
-async fn serve_once(listener: TcpListener, response: &str) -> (String, Vec<u8>) {
+pub(super) async fn serve_once(listener: TcpListener, response: &str) -> (String, Vec<u8>) {
     let (mut stream, _peer) = timeout(Duration::from_secs(5), listener.accept())
         .await
         .expect("the connection wait")
@@ -289,7 +262,7 @@ async fn serve_once(listener: TcpListener, response: &str) -> (String, Vec<u8>) 
     (head, body)
 }
 
-fn reply(status: u16, content_type: &str, body: &str) -> String {
+pub(super) fn reply(status: u16, content_type: &str, body: &str) -> String {
     format!(
         "HTTP/1.1 {status} X\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
@@ -380,17 +353,23 @@ const GIGACHAT_STREAM: &str = concat!(
     "data: [DONE]\n\n",
 );
 
-// GigaChat's native SSE events become the data frames the route relays.
-#[tokio::test]
-async fn gigachat_streams_the_frames_of_its_native_reply() {
+const GIGACHAT_TOOL_STREAM: &str = concat!(
+    r#"data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"Checking the clock."},"finish_reason":null}]}"#,
+    "\n\n",
+    r#"data: {"choices":[{"index":0,"delta":{"function_call":{"name":"current_time","arguments":{}}},"finish_reason":"function_call"}],"usage":{"prompt_tokens":12,"completion_tokens":6,"total_tokens":18,"precached_prompt_tokens":4}}"#,
+    "\n\n",
+    "data: [DONE]\n\n",
+);
+
+async fn gigachat_frames(input: &'static [u8], events: &str) -> String {
     let (listener, api_base) = loopback().await;
     let entry = regional_entry("GigaChat-2", &api_base, token_runtime());
-    let prepared = Provider::Regional(Regional::Gigachat)
-        .prepare(&chat_request(STREAM_CHAT, true), &entry, &catalog())
-        .expect("the prepared GigaChat stream");
     let provider = Provider::Regional(Regional::Gigachat);
+    let prepared = provider
+        .prepare(&chat_request(input, true), &entry, &catalog())
+        .expect("the prepared GigaChat stream");
     let client = client();
-    let response = reply(200, "text/event-stream", GIGACHAT_STREAM);
+    let response = reply(200, "text/event-stream", events);
     let (upstream, _sent) = tokio::join!(
         provider.execute(&client, &prepared, &entry),
         serve_once(listener, &response),
@@ -403,16 +382,286 @@ async fn gigachat_streams_the_frames_of_its_native_reply() {
         panic!("a regional stream");
     };
     let written = timeout(Duration::from_secs(5), async {
-        let mut written = Vec::new();
+        let mut bytes = Vec::new();
         while let Some(frame) = frames.next().await {
-            written.extend_from_slice(&frame.expect("a frame"));
+            bytes.extend_from_slice(&frame.expect("a frame"));
         }
-        written
+        bytes
     })
     .await
     .expect("the stream ends");
-    let text = String::from_utf8(written).expect("the frame text");
+    String::from_utf8(written).unwrap()
+}
+
+// GigaChat's native SSE events become the data frames the route relays.
+#[tokio::test]
+async fn gigachat_streams_the_frames_of_its_native_reply() {
+    let text = gigachat_frames(STREAM_CHAT, GIGACHAT_STREAM).await;
     assert!(text.contains("hello"), "{text}");
+}
+
+async fn tool_frames(input: &'static [u8]) -> Vec<Object> {
+    let text = gigachat_frames(input, GIGACHAT_TOOL_STREAM).await;
+    let frames: Vec<Object> = text
+        .split_terminator("\n\n")
+        .map(|frame| serde_json::from_str(frame.strip_prefix("data: ").unwrap()).unwrap())
+        .collect();
+    let finish = r#"[{"index":0,"delta":{},"finish_reason":"tool_calls"}]"#;
+    assert_eq!(
+        frames[2]["choices"],
+        serde_json::from_str::<Json>(finish).unwrap()
+    );
+    assert!(
+        frames
+            .iter()
+            .take(3)
+            .all(|frame| !frame.contains_key("usage"))
+    );
+    frames
+}
+
+#[tokio::test]
+async fn stream_end_writes_the_usage_chunk_after_the_finish_chunk() {
+    let frames = tool_frames(STREAM_USAGE_CHAT).await;
+    assert_eq!(frames.len(), 4);
+    let choices = r#"[{"index":0,"delta":{}}]"#;
+    let usage = r#"{"completion_tokens":6,"prompt_tokens":16,"prompt_tokens_details":{"cached_tokens":4},"total_tokens":22}"#;
+    assert_eq!(
+        frames[3]["choices"],
+        serde_json::from_str::<Json>(choices).unwrap()
+    );
+    assert_eq!(
+        frames[3]["usage"],
+        serde_json::from_str::<Json>(usage).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn stream_end_without_include_usage_stops_at_the_finish_chunk() {
+    let frames = tool_frames(STREAM_CHAT).await;
+    assert_eq!(frames.len(), 3);
+}
+
+#[tokio::test]
+async fn stream_end_after_a_source_error_skips_finish_and_usage() {
+    let request = ChatRequest::parse(STREAM_USAGE_CHAT).unwrap();
+    let source = stream::iter([
+        Err::<ProviderChunk, _>("disconnected"),
+        Err("another error"),
+    ]);
+    let mut frames = stream_frames::frames(source, "gigachat", &request, "GigaChat-2");
+    assert!(matches!(frames.next().await, Some(Err(HttpError::Timeout))));
+    assert!(frames.next().await.is_none());
+}
+
+// The relay's typed reader fills completion details for a simple wrapped stream and keeps supplied prompt details.
+#[test]
+fn typed_projection_fills_a_simple_wrapped_usage_chunk() {
+    let event = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22,"prompt_tokens_details":{"cached_tokens":4}}}"#;
+    let chunk = projection::frame(event.as_bytes(), "m", true, UsageMode::Typed)
+        .expect("a frame")
+        .expect("a chunk");
+    let text = serde_json::to_string(&chunk).expect("json");
+    assert!(text.contains(r#""cached_tokens":4"#), "{text}");
+    let details = r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":6}"#;
+    assert!(text.contains(details), "{text}");
+    let omitted = projection::frame(event.as_bytes(), "m", false, UsageMode::Typed)
+        .expect("a frame")
+        .expect("a chunk");
+    let omitted_text = serde_json::to_string(&omitted).expect("json");
+    assert!(!omitted_text.contains("usage"), "{omitted_text}");
+}
+
+// A text stream stays simple across frames, so its closing usage gets the filled completion details.
+#[test]
+fn typed_projection_fills_details_for_a_text_stream() {
+    let mut state = StreamUsageState::default();
+    let text_event = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hello"}}]}"#;
+    let first = projection::typed_frame(text_event.as_bytes(), "m", true, &mut state)
+        .expect("a frame")
+        .expect("a chunk");
+    let first_text = serde_json::to_string(&first).expect("json");
+    assert!(first_text.contains(r#""content":"hello""#), "{first_text}");
+    let usage = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22}}"#;
+    let chunk = projection::typed_frame(usage.as_bytes(), "m", true, &mut state)
+        .expect("a frame")
+        .expect("a chunk");
+    let text = serde_json::to_string(&chunk).expect("json");
+    let details = r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":6}"#;
+    assert!(text.contains(details), "{text}");
+}
+
+// A function call makes the stream non-simple, so its closing usage omits completion details.
+#[test]
+fn typed_projection_omits_details_for_a_function_call_stream() {
+    let mut state = StreamUsageState::default();
+    let call = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"function_call":{"name":"current_time","arguments":""}}}]}"#;
+    let first = projection::typed_frame(call.as_bytes(), "m", true, &mut state)
+        .expect("a frame")
+        .expect("a chunk");
+    let first_text = serde_json::to_string(&first).expect("json");
+    assert!(first_text.contains("current_time"), "{first_text}");
+    let usage = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22}}"#;
+    let chunk = projection::typed_frame(usage.as_bytes(), "m", true, &mut state)
+        .expect("a frame")
+        .expect("a chunk");
+    let text = serde_json::to_string(&chunk).expect("json");
+    assert!(text.contains(r#""total_tokens":22"#), "{text}");
+    assert!(!text.contains("completion_tokens_details"), "{text}");
+}
+
+// A reasoning stream stays non-simple and counts the reasoning tokens into its completion details.
+#[test]
+fn typed_projection_counts_reasoning_tokens() {
+    let mut state = StreamUsageState::default();
+    let reasoning = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"reasoning_content":"hello"}}]}"#;
+    let first = projection::typed_frame(reasoning.as_bytes(), "m", true, &mut state)
+        .expect("a frame")
+        .expect("a chunk");
+    let first_text = serde_json::to_string(&first).expect("json");
+    assert!(
+        first_text.contains(r#""reasoning_content":"hello""#),
+        "{first_text}"
+    );
+    let usage = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":4,"completion_tokens":5,"total_tokens":9}}"#;
+    let chunk = projection::typed_frame(usage.as_bytes(), "m", true, &mut state)
+        .expect("a frame")
+        .expect("a chunk");
+    let text = serde_json::to_string(&chunk).expect("json");
+    let details = r#""completion_tokens_details":{"reasoning_tokens":1,"text_tokens":4}"#;
+    assert!(text.contains(details), "{text}");
+}
+
+// Null values on the non-text delta fields leave the stream simple, as LiteLLM checks them against None.
+#[test]
+fn typed_projection_keeps_null_delta_fields_simple() {
+    let mut state = StreamUsageState::default();
+    let delta = r#"{"content":"hi","tool_calls":null,"function_call":null,"reasoning_content":null,"thinking_blocks":null,"annotations":null,"audio":null,"images":null,"provider_specific_fields":null}"#;
+    let event = format!(
+        r#"{{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{{"index":0,"delta":{delta}}}]}}"#
+    );
+    let first = projection::typed_frame(event.as_bytes(), "m", true, &mut state)
+        .expect("a frame")
+        .expect("a chunk");
+    assert!(serde_json::to_string(&first).expect("json").contains("hi"));
+    let usage = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22}}"#;
+    let chunk = projection::typed_frame(usage.as_bytes(), "m", true, &mut state)
+        .expect("a frame")
+        .expect("a chunk");
+    let text = serde_json::to_string(&chunk).expect("json");
+    let details = r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":6}"#;
+    assert!(text.contains(details), "{text}");
+}
+
+// Any one non-null field on the eight non-text delta fields makes the stream non-simple and omits details.
+#[rstest]
+#[case::tool_calls(
+    "tool_calls",
+    r#"[{"index":0,"id":"call_1","type":"function","function":{"name":"f","arguments":""}}]"#
+)]
+#[case::function_call("function_call", r#"{"name":"f","arguments":""}"#)]
+#[case::empty_reasoning("reasoning_content", r#""""#)]
+#[case::thinking_blocks("thinking_blocks", "[]")]
+#[case::annotations("annotations", "[]")]
+#[case::audio("audio", "{}")]
+#[case::images("images", "[]")]
+#[case::provider_fields("provider_specific_fields", "{}")]
+fn typed_projection_omits_details_for_every_non_text_delta(
+    #[case] field: &str,
+    #[case] value: &str,
+) {
+    let mut state = StreamUsageState::default();
+    let event = format!(
+        r#"{{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{{"index":0,"delta":{{"{field}":{value}}}}}]}}"#
+    );
+    projection::typed_frame(event.as_bytes(), "m", true, &mut state)
+        .expect("a frame")
+        .expect("a chunk");
+    let usage = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22}}"#;
+    let chunk = projection::typed_frame(usage.as_bytes(), "m", true, &mut state)
+        .expect("a frame")
+        .expect("a chunk");
+    let text = serde_json::to_string(&chunk).expect("json");
+    assert!(
+        !text.contains("completion_tokens_details"),
+        "{field}: {text}"
+    );
+}
+
+// Reasoning on a later choice is not collected when the first choice carries none, matching LiteLLM's chunk filter.
+#[test]
+fn typed_projection_ignores_reasoning_on_a_later_choice() {
+    let mut state = StreamUsageState::default();
+    let event = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"reasoning_content":null}},{"index":1,"delta":{"reasoning_content":"hello"}}]}"#;
+    projection::typed_frame(event.as_bytes(), "m", true, &mut state)
+        .expect("a frame")
+        .expect("a chunk");
+    let usage = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22}}"#;
+    let chunk = projection::typed_frame(usage.as_bytes(), "m", true, &mut state)
+        .expect("a frame")
+        .expect("a chunk");
+    let text = serde_json::to_string(&chunk).expect("json");
+    assert!(text.contains(r#""total_tokens":22"#), "{text}");
+    assert!(!text.contains("completion_tokens_details"), "{text}");
+}
+
+// A provider origin keeps its slug for error envelopes and shares one usage state across its frames.
+#[test]
+fn provider_origin_keeps_its_slug_and_usage_state() {
+    let origin = ProviderOrigin::new("gigachat");
+    assert_eq!(origin.slug, "gigachat");
+    let event = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"function_call":{"name":"current_time","arguments":""}}}]}"#;
+    let first = origin
+        .project_frame(event.as_bytes(), "m", true)
+        .expect("a frame")
+        .expect("a chunk");
+    let first_text = serde_json::to_string(&first).expect("json");
+    assert!(first_text.contains("current_time"), "{first_text}");
+    let usage = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22}}"#;
+    let chunk = origin
+        .project_frame(usage.as_bytes(), "m", true)
+        .expect("a frame")
+        .expect("a chunk");
+    let text = serde_json::to_string(&chunk).expect("json");
+    assert!(text.contains(r#""total_tokens":22"#), "{text}");
+    assert!(!text.contains("completion_tokens_details"), "{text}");
+}
+
+// A usage-only upstream frame still gets the client choice and completion details the typed reader builds.
+#[test]
+fn typed_projection_completes_a_usage_only_frame() {
+    let event = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}"#;
+    let chunk = projection::frame(event.as_bytes(), "m", true, UsageMode::Typed)
+        .expect("a frame")
+        .expect("a chunk");
+    let text = serde_json::to_string(&chunk).expect("json");
+    assert!(
+        text.contains(r#""choices":[{"index":0,"delta":{}}]"#),
+        "{text}"
+    );
+    let details = r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":1}"#;
+    assert!(text.contains(details), "{text}");
+    let malformed = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[],"usage":{}}"#;
+    let error = projection::frame(malformed.as_bytes(), "m", true, UsageMode::Typed)
+        .expect_err("a malformed usage object is refused");
+    assert!(error.to_string().contains("prompt_tokens"), "{error}");
+}
+
+// Bedrock's grafted usage still fills the completion details its summary leaves out.
+#[test]
+fn grafted_projection_fills_missing_completion_details() {
+    let event = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"}}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}"#;
+    let chunk = projection::frame(event.as_bytes(), "m", true, UsageMode::Grafted)
+        .expect("a frame")
+        .expect("a chunk");
+    let text = serde_json::to_string(&chunk).expect("json");
+    let details = r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":1}"#;
+    assert!(text.contains(details), "{text}");
+    let omitted = projection::frame(event.as_bytes(), "m", false, UsageMode::Grafted)
+        .expect("a frame")
+        .expect("a chunk");
+    let omitted_text = serde_json::to_string(&omitted).expect("json");
+    assert!(!omitted_text.contains("usage"), "{omitted_text}");
 }
 
 const DASHSCOPE_ERROR: &str = r#"{"error":{"message":"the model is overloaded","code":500}}"#;
@@ -483,35 +732,7 @@ async fn a_compatible_call_posts_the_raw_response_only_on_an_error() {
 // The client's include_usage reaches the frames writer, so the closing GigaChat chunk carries the usage.
 #[tokio::test]
 async fn gigachat_frames_carry_usage_when_the_client_asks() {
-    let (listener, api_base) = loopback().await;
-    let entry = regional_entry("GigaChat-2", &api_base, token_runtime());
-    let provider = Provider::Regional(Regional::Gigachat);
-    let prepared = provider
-        .prepare(&chat_request(STREAM_USAGE_CHAT, true), &entry, &catalog())
-        .expect("the prepared GigaChat stream");
-    let client = client();
-    let response = reply(200, "text/event-stream", GIGACHAT_STREAM);
-    let (upstream, _sent) = tokio::join!(
-        provider.execute(&client, &prepared, &entry),
-        serve_once(listener, &response),
-    );
-    let stream = upstream.expect("the upstream stream");
-    let OperationResult::Regional(RegionalResult::Stream(mut frames)) = provider
-        .decode(&prepared, stream)
-        .expect("the regional stream")
-    else {
-        panic!("a regional stream");
-    };
-    let written = timeout(Duration::from_secs(5), async {
-        let mut written = Vec::new();
-        while let Some(frame) = frames.next().await {
-            written.extend_from_slice(&frame.expect("a frame"));
-        }
-        written
-    })
-    .await
-    .expect("the stream ends");
-    let text = String::from_utf8(written).expect("the frame text");
+    let text = gigachat_frames(STREAM_USAGE_CHAT, GIGACHAT_STREAM).await;
     assert!(text.contains("\"usage\":{"), "{text}");
     assert!(text.contains("\"prompt_tokens\""), "{text}");
 }

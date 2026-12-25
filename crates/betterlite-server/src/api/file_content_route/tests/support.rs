@@ -13,6 +13,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use betterlite_auth::auth_identity::records::{Principal, SourceKey};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_config::sections::settings::JsonValue;
@@ -41,18 +42,20 @@ use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::MakeWriter;
 
-use super::super::key::ContentKey;
 use super::super::ports::{
-    BufferedReply, ContentHooks, ContentOpener, OpenCall, OpenFailure, OpenedContent, StreamHidden,
-    StreamedReply,
+    BufferedReply, CatalogSlot, ContentHooks, ContentOpener, OpenCall, OpenFailure, OpenedContent,
+    StreamHidden, StreamedReply,
 };
 use super::super::state::FileContentState;
+use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::file_read_route::routes;
+use crate::app::inference::route_pre_call::tests::standalone::Admission;
 use crate::auth::auth_identity::AuthContext;
 use crate::pre_call::failure::PreCallError;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput, PreCallSettings, PreCallStep};
-use crate::routes::router;
+use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
+use crate::pre_call_step::{PreCallSettings, PreCallStep};
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 
 pub(crate) fn locked<Slot>(slot: &Mutex<Slot>) -> MutexGuard<'_, Slot> {
@@ -121,6 +124,17 @@ impl CredentialSource for Catalog {
             Json::Text(text) => Some(SecretString::from(text.clone())),
             Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
         }
+    }
+}
+
+// The catalog a test sets, answered to every request the way the production slot answers the installed router
+pub(crate) struct SetCatalog<Held> {
+    pub(crate) catalog: Option<Arc<Held>>,
+}
+
+impl<Held: Send + Sync> CatalogSlot<Held> for SetCatalog<Held> {
+    fn current(&self) -> Option<Arc<Held>> {
+        self.catalog.as_ref().map(Arc::clone)
     }
 }
 
@@ -207,9 +221,9 @@ pub(crate) struct SeenPreCall {
     pub(crate) data: JsonMap,
 }
 
-// the standalone step, wrapped so the test sees the route type and data the handler handed it
+// the standalone step over the caller's key, wrapped so the test sees the route type and data the handler handed it
 pub(crate) struct RecordingPreCall {
-    inner: PreCallStep<ContentKey>,
+    inner: Admission,
     seen: Mutex<Vec<SeenPreCall>>,
     extras: Vec<(String, JsonValue)>,
 }
@@ -217,7 +231,9 @@ pub(crate) struct RecordingPreCall {
 impl RecordingPreCall {
     pub(crate) fn new(extras: Vec<(&str, JsonValue)>) -> Self {
         Self {
-            inner: PreCallStep::standalone(PreCallSettings::default()),
+            inner: Admission(Arc::new(PreCallStep::<MessagesKey>::standalone(
+                PreCallSettings::default(),
+            ))),
             seen: Mutex::new(Vec::new()),
             extras: extras
                 .into_iter()
@@ -232,10 +248,10 @@ impl RecordingPreCall {
 }
 
 #[async_trait]
-impl PreCall<ContentKey> for RecordingPreCall {
+impl PreCall<UserAPIKeyAuth> for RecordingPreCall {
     async fn pre_call(
         &self,
-        input: PreCallInput<'_, ContentKey>,
+        input: PreCallInput<'_, UserAPIKeyAuth>,
     ) -> Result<PreCallOutput, PreCallError> {
         locked(&self.seen).push(SeenPreCall {
             route_type: input.route_type,
@@ -359,7 +375,9 @@ pub(crate) fn fixture(
     let hooks = Arc::new(RecordingHooks::default());
     let shared_grants = Arc::new(grants);
     let state = Arc::new(FileContentState {
-        catalog: Some(Arc::new(catalog)),
+        catalog: Arc::new(SetCatalog {
+            catalog: Some(Arc::new(catalog)),
+        }),
         grants: Arc::clone(&shared_grants),
         opener: Arc::<RecordingOpener>::clone(&opener),
         hooks: Arc::<RecordingHooks>::clone(&hooks),
@@ -630,6 +648,14 @@ pub(crate) fn encoded(text: &str) -> String {
     URL_SAFE_NO_PAD.encode(text)
 }
 
+// The routes build no router, so the config one goes in the handle the way startup installs it
 pub(crate) fn production_app(config: &Config) -> Router {
-    router(state_for(config), Router::new(), Router::new())
+    let state = state_for(config);
+    let installed = state
+        .shared
+        .router
+        .install_from_config(config, false, RouterConstruction::default())
+        .unwrap();
+    assert!(installed);
+    router(state, Router::new(), Router::new())
 }

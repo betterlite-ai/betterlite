@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
+use indexmap::IndexMap;
 use rstest::rstest;
 
 use crate::complexity_scoring::tier::{ComplexityTier, tier_severity_order};
@@ -26,7 +27,7 @@ pub(crate) fn canonical() -> Vec<(ComplexityTier, &'static str)> {
 pub(crate) fn blank_tiers() -> TierSet {
     TierSet {
         definitions: None,
-        pools: BTreeMap::new(),
+        pools: IndexMap::new(),
         labels: BTreeMap::new(),
         non_reasoning: false,
         fallback: None,
@@ -56,7 +57,7 @@ pub(crate) fn tiers_with_definitions(
                 })
                 .collect(),
         ),
-        pools: BTreeMap::new(),
+        pools: IndexMap::new(),
         labels: BTreeMap::new(),
         non_reasoning,
         fallback: None,

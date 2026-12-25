@@ -2,35 +2,66 @@ mod tests;
 
 use std::sync::Arc;
 
+use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::server::inputs::{ServerInputs, StartupOutputs};
-use betterlite_server::state::shared::SharedRedis;
+use betterlite_server::state::shared::{SharedGuardrails, SharedModelSync};
 
+use crate::deployment_sync::DeploymentSync;
 use crate::lifespan::ports::{ServeAddress, ServeApp};
 use crate::lifespan::started::Started;
+use crate::lifespan::started::model_sync::ModelSync;
+
+// the server reads the one instance of each value the group made, so every member is a clone of start's Arc
+impl From<&ModelSync> for SharedModelSync {
+    fn from(group: &ModelSync) -> Self {
+        Self {
+            deployment_sync: Arc::clone(&group.sync_port),
+            auto_router_catalog: Arc::<DeploymentSync>::clone(&group.deployment_sync),
+            eviction: Arc::<DeploymentSync>::clone(&group.deployment_sync),
+            model_read_through: group.model_read_through.clone(),
+            cost_map: Arc::clone(&group.cost_map),
+            beta_headers: Arc::clone(&group.beta_headers),
+            spend_lock: Arc::clone(&group.spend_leases.manager),
+            lock_events: Arc::clone(&group.spend_leases.events),
+        }
+    }
+}
+
+// the server reads the guardrail values start loaded, each a clone of start's Arc
+impl From<&Started> for SharedGuardrails {
+    fn from(started: &Started) -> Self {
+        Self {
+            runtime: Arc::clone(&started.guardrail_runtime),
+            router_list: Arc::clone(&started.router_guardrails),
+            classes: Arc::clone(&started.guardrail_classes),
+        }
+    }
+}
 
 impl Started {
     // the server clones each instance start made, so stop still holds its own after run returns
     #[must_use]
     pub fn outputs(&self) -> StartupOutputs {
         StartupOutputs {
-            db: self
-                .database
-                .as_ref()
-                .map(|handle| Arc::clone(&handle.store)),
-            redis: SharedRedis {
-                factory: Arc::clone(&self.redis_factory),
-                usage: self.usage_redis.clone(),
-                buffer: self.buffer_redis.clone(),
-            },
+            db: self.database.as_ref().map(|db| Arc::clone(&db.store)),
+            routed_db: self.database.as_ref().map(RoutedStores::from),
+            redis: self.redis.as_ref().clone(),
+            model_sync: SharedModelSync::from(&self.model_sync),
+            cli: self.cli.clone(),
             auth_cache: Arc::clone(&self.auth_cache.cache),
             response_cache: Arc::clone(&self.cache.slot),
             cache_reinit: Arc::clone(&self.cache.reinit),
             cache_settings: Arc::clone(&self.cache.settings),
             cache_writes: Arc::clone(&self.cache_writes),
             secrets: Arc::clone(&self.secrets),
+            live_secrets: LiveSecrets::from(self),
             plugins: Arc::clone(&self.plugins),
             jwt_signer: Arc::clone(&self.jwt_signer),
             proxy_logging: Arc::clone(&self.proxy_logging),
+            callbacks: Arc::clone(&self.callbacks),
+            guardrails: SharedGuardrails::from(self),
+            policies: Arc::clone(&self.policies),
             router: Arc::clone(&self.router),
             credentials: Arc::clone(&self.credentials),
             periodic_reloads: Arc::clone(&self.periodic_reloads),
@@ -43,11 +74,13 @@ impl Started {
             proxy_config: Arc::clone(&self.proxy_config),
             prompts: Arc::clone(&self.prompts),
             agents: Arc::clone(&self.agents),
+            mcp_registry: Arc::clone(&self.mcp_registry),
+            vector_stores: Arc::clone(&self.vector_stores),
             python_hooks: Arc::clone(&self.python_hooks),
             prometheus_registry: Arc::clone(&self.prometheus_registry),
             in_flight: Arc::clone(&self.in_flight),
             shutdown: Arc::clone(&self.shutdown),
-            environment: Arc::clone(&self.environment),
+            tool_calls: Arc::clone(&self.tool_calls),
         }
     }
 }
@@ -60,6 +93,16 @@ impl ServeApp {
             host: address.host.to_owned(),
             port: address.port,
             startup: self.startup,
+        }
+    }
+}
+
+// the one live reader every get_secret read goes through: start's lookup over the environment map the overlay writes
+impl From<&Started> for LiveSecrets {
+    fn from(started: &Started) -> Self {
+        Self {
+            lookup: Arc::clone(&started.secrets),
+            environment: Arc::clone(&started.environment),
         }
     }
 }

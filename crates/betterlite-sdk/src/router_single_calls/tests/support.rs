@@ -1,3 +1,4 @@
+use crate::router_completion::tests::{NoMetadata, TestLookup};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
@@ -6,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::passthrough_call::{PassthroughBody, PassthroughReply};
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_models::model_registration::JsonObject;
@@ -26,13 +28,14 @@ use crate::router_call_contract::{
     GenericCallExecutor, GenericOutcome, GenericRequest, GenericStream,
 };
 use crate::router_completion::ports::{
-    Compaction, DeploymentClients, ErrorStamps, FallbackRuns, FallbackStreamHelpers,
-    PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers, StreamWrappers,
+    CallCompaction, Compaction, DeploymentClients, ErrorStamps, FallbackRuns,
+    FallbackStreamHelpers, PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers,
+    StreamWrappers,
 };
 use crate::router_completion::types::{
     AsyncAnswer, AsyncAttempt, CallCounts, Deployment, DeploymentSlot, FallbackRun, PreparedHidden,
-    RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer, SyncAttempt,
-    SyncBridge,
+    PromptCalls, RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer,
+    SyncAttempt, SyncBridge,
 };
 use crate::router_completion::{RouterCompletion, RouterCompletionParts, RouterSettings};
 use crate::router_single_calls::RouterSingleCalls;
@@ -114,6 +117,7 @@ pub(crate) fn executor_failure() -> GenericError {
         },
         failed_deployment_id: Some(String::from("dep-failed")),
         retry_skip_deployment_id: None,
+        response_headers: None,
     }))
 }
 
@@ -204,7 +208,7 @@ pub(crate) struct FakeChecks {
 }
 
 impl PreCallChecks for FakeChecks {
-    fn check(&self, deployment: &Deployment) -> Result<(), RouterError> {
+    fn check(&self, deployment: &Deployment, _request: &RequestMap) -> Result<(), RouterError> {
         lock(&self.checked).push(deployment.model_name.clone());
         take_failure(&self.error)
     }
@@ -243,15 +247,15 @@ impl DeploymentClients for FakeClients {
         &self,
         deployment: &Deployment,
         _request: &RequestMap,
-    ) -> Option<Box<dyn DeploymentSlot>> {
+    ) -> Result<Option<Box<dyn DeploymentSlot>>, RouterError> {
         if !self.give_slot.load(Ordering::SeqCst) {
-            return None;
+            return Ok(None);
         }
         lock(&self.slots).push(deployment.model_name.clone());
         let held = FakeSlot {
             released: Arc::clone(&self.released),
         };
-        Some(Box::new(held))
+        Ok(Some(Box::new(held)))
     }
 }
 
@@ -526,13 +530,34 @@ impl ReasoningSteps for StubReasoning {
 
 struct StubCompaction;
 
-#[async_trait]
+struct StubCall;
+
 impl Compaction for StubCompaction {
+    fn begin(&self, _surface: &str) -> Arc<dyn CallCompaction> {
+        Arc::new(StubCall)
+    }
+}
+
+#[async_trait]
+impl CallCompaction for StubCall {
+    async fn arm(
+        &self,
+        _group: &str,
+        _request: &RequestMap,
+        _messages: &Json,
+        _caller: Option<&UserAPIKeyAuth>,
+    ) -> Result<(), RouterError> {
+        Ok(())
+    }
+
+    fn pending(&self, _request: &RequestMap) -> bool {
+        false
+    }
+
     async fn compact(
         &self,
         _deployment: &Deployment,
         request: RequestMap,
-        _surface: &str,
     ) -> Result<RequestMap, RouterError> {
         Ok(request)
     }
@@ -560,7 +585,11 @@ impl PromptManagement for StubPrompts {
         false
     }
 
-    async fn factory(&self, _request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+    async fn factory(
+        &self,
+        _calls: PromptCalls<'_>,
+        _request: RequestMap,
+    ) -> Result<AsyncAnswer, RouterError> {
         Err(RouterError::from(
             "no prompt management model is configured",
         ))
@@ -705,6 +734,7 @@ impl Fakes {
         let clients = Arc::clone(&self.clients);
         RouterCompletionParts {
             routing,
+            api_base: Arc::new(TestLookup),
             stamps: Arc::new(StubStamps),
             fallbacks,
             helpers: Arc::new(StubHelpers),
@@ -719,6 +749,7 @@ impl Fakes {
                 runtime: Handle::current(),
             },
             clock: Arc::new(FixedClock),
+            metadata: Arc::new(NoMetadata),
             bridge: Arc::new(InstantBridge),
             async_target: Arc::new(StubTarget),
             sync_target: Arc::new(StubTarget),

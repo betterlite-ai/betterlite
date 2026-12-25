@@ -26,7 +26,7 @@ use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::fmt;
 
-use crate::api::request_intake::IntakeCaller;
+use crate::api::request_intake::{IntakeCaller, replay};
 use crate::auth::auth_identity::AuthContext;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
@@ -131,9 +131,9 @@ fn prepared(intake_caller: &IntakeCaller, body: &str) -> (ChatRequest, RequestIn
         .server
         .as_deref()
         .expect("the caller's server");
-    let outcome =
-        prepare(server, intake_caller, &request, body.as_bytes()).expect("the request prepares");
-    (outcome.request, outcome.result)
+    let result = prepare(server, intake_caller, body.as_bytes()).expect("the request prepares");
+    let chat = replay(&result, &request).expect("chat replays the prepared data");
+    (chat, result)
 }
 
 fn slot(result: &RequestIntakeResult) -> &IndexMap<String, Json> {
@@ -379,9 +379,8 @@ fn enforced_param_after_credential_override() {
 fn enforced_param_missing_is_a_400() {
     let server = state(ENFORCED_ONLY_EXTRA);
     let call = caller(&server, &auth_for(key(CREDENTIAL_KEY)), &[], None);
-    let request = ChatRequest::parse(CHAT.as_bytes()).expect("the chat request");
     let target = call.server.as_deref().expect("the caller's server");
-    let Err(failure) = prepare(target, &call, &request, CHAT.as_bytes()) else {
+    let Err(failure) = prepare(target, &call, CHAT.as_bytes()) else {
         panic!("the enforced param must fail");
     };
     assert_eq!(failure.status, StatusCode::BAD_REQUEST);

@@ -11,30 +11,29 @@ use betterlite_cache::disk::Clock;
 use betterlite_config::types::Config;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_logging::registry::CallbackRegistry;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_logging::testing::proxy_logging as test_proxy_logging;
 use betterlite_server::server::chat_setup::chat_executor;
-use betterlite_server::server_registries::PassThroughState;
-use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::config_overlay_port::ConfigOverlayPortError;
+use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
+use betterlite_server_ops::server_registries::PassThroughState;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
-use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
+use tokio::sync::Mutex as AsyncMutex;
+use tokio_util::task::TaskTracker;
 
 use super::super::loading::ConfigRead;
 use super::super::non_llm;
 use super::super::shared::Resolved;
-use super::{FileOverlay, SyncInputs, build_sync};
+use super::{FileOverlay, file_overlay};
 use crate::db_config_overlay::source::{ConfigSource, parse_config_file};
 use crate::db_config_overlay::state::RuntimeEffect;
-use crate::db_object_sync::prompts::Prompts;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::config_load::non_llm::LoadedNonLlm;
-use crate::lifespan::config_load::prompts::load_prompts;
 use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::router_boot::tests::support::config_from;
 use crate::lifespan::sync_wiring::values::{SyncValues, sync_values};
@@ -59,6 +58,7 @@ fn resolved(config: &Config, environment: BTreeMap<String, String>) -> Resolved 
             .unwrap();
     Resolved {
         secrets,
+        references: environment.clone(),
         environment: Arc::new(AsyncMutex::new(environment)),
         chat,
         redis_factory: Arc::new(LiveClientFactory::new(None)),
@@ -82,6 +82,7 @@ async fn handoff_sync_one_registry() {
     let handoff = start_handoff(with_database).await;
     let started = handoff.started();
     let registry = address(&started.agents);
+    assert!(started.config_sync.object_sync.database.is_some());
     assert_eq!(handoff.pointer("grant_registry"), registry);
     assert_eq!(handoff.pointer("jwt_registry"), registry);
     assert_eq!(address(&started.config_sync.object_sync.agents), registry);
@@ -97,7 +98,10 @@ async fn handoff_sync_non_llm_step_loads_the_configured_values() {
     let config = config_from(NON_LLM_CONFIG);
     let environment = BTreeMap::from([("VERTEX_PROJECT".to_owned(), "my-project".to_owned())]);
     let parts = resolved(&config, environment);
-    let loaded = non_llm::load(&config, None, &parts).await.unwrap();
+    let hooks = Arc::new(PythonHooks::new(None));
+    let loaded = non_llm::load(&config, None, &parts, &hooks, &TaskTracker::new())
+        .await
+        .unwrap();
     assert!(loaded.agents.get_agent_by_name("alpha").is_some());
     let router = loaded
         .pass_through
@@ -204,8 +208,8 @@ struct RowsFixture {
     values: SyncValues,
     parts: Resolved,
     loaded: LoadedNonLlm,
-    prompts: Prompts,
     logging: Arc<ProxyLogging>,
+    python_hooks: Arc<PythonHooks>,
     handle: DatabaseHandle,
     read: ConfigRead,
 }
@@ -216,12 +220,14 @@ async fn rows_fixture(path: String) -> RowsFixture {
     let param_cache = config.sections.config_param_cache;
     let values = sync_values(&config.general_settings, param_cache, clock).unwrap();
     let parts = resolved(&config, BTreeMap::new());
-    let loaded = non_llm::load(&config, None, &parts).await.unwrap();
-    let callbacks = Arc::new(AsyncRwLock::new(CallbackRegistry::new(8_usize)));
-    let prompts = load_prompts(&config, None, callbacks).await.unwrap();
+    let python_hooks = Arc::new(PythonHooks::new(None));
+    let loaded = non_llm::load(&config, None, &parts, &python_hooks, &TaskTracker::new())
+        .await
+        .unwrap();
     let logging = test_proxy_logging().unwrap().logging;
     let handle = DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
         reconnect: None,
     };
@@ -237,8 +243,8 @@ async fn rows_fixture(path: String) -> RowsFixture {
         values,
         parts,
         loaded,
-        prompts,
         logging,
+        python_hooks,
         handle,
         read,
     }
@@ -252,26 +258,19 @@ async fn handoff_sync_rows_follow_db(#[case] with_database: bool) {
     let folder = tempfile::tempdir().unwrap();
     let path = config_file(&folder, BASE_CONFIG);
     let fixture = rows_fixture(path).await;
-    let lock = ModelReconcileLock::default();
-    let sync = build_sync(SyncInputs {
-        overlay: FileOverlay {
-            values: &fixture.values,
-            read: fixture.read,
-            store_model_in_db: true,
-            secrets: &fixture.parts.secrets,
-            logging: &fixture.logging,
-            environment: &fixture.parts.environment,
-            database: with_database.then_some(&fixture.handle),
-        },
-        pass_through: fixture.loaded.pass_through,
-        agents: &fixture.loaded.agents,
-        prompts: fixture.prompts,
-        search_tools: None,
-        reconcile_lock: &lock,
-    })
-    .await
-    .unwrap();
-    let reload = sync.config_overlay.reload_config().await;
+    let feed = FileOverlay {
+        values: &fixture.values,
+        read: fixture.read,
+        store_model_in_db: true,
+        secrets: &fixture.parts.secrets,
+        python_hooks: &fixture.python_hooks,
+        logging: &fixture.logging,
+        environment: &fixture.parts.environment,
+        database: with_database.then_some(&fixture.handle),
+    };
+    let overrides = Arc::new(RuntimeOverrides::default());
+    let overlay = file_overlay(feed, &fixture.loaded.pass_through, &overrides).unwrap();
+    let reload = overlay.port.reload_config().await;
     if with_database {
         assert_eq!(
             reload.err(),

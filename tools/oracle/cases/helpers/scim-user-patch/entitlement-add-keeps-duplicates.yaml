@@ -1,0 +1,13 @@
+kind: helper
+name: scim-user-patch-entitlement-add-keeps-duplicates
+call:
+  scim_user_patch:
+    teams: []
+    metadata: {scim_entitlements: [{value: read}], scim_roles: [old]}
+    patch:
+      Operations:
+        - {op: add, value: {entitlements: read, roles: [new]}}
+        - {op: add, path: Entitlements, value: [{value: read, primary: 'yes', display: null, extra: 2}]}
+        - {op: replace, path: roles, value: []}
+env: {}
+compare: {ignore: []}

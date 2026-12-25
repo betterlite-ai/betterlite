@@ -19,9 +19,9 @@ description: >-
 
 
   The provider. `pub struct ShadowRouters { pub source: Arc<dyn RouterSource>, pub completion: RouterCompletion }` is
-  built by `pub fn shadow_routers(state: &ServerState) -> Result<ShadowRouters, RouterPortError>`. It calls B8630's
+  built by `pub fn shadow_routers(state: &ServerState) -> Result<ShadowRouters, RouterPortError>`. It calls B10548's
   `app::inference::router_completion::router_completion(state)` once and takes `state.shared.router` (B8610's
-  `Arc<RouterHandle>`, a RouterSource since B8630) as the source. Every method calls `source.current()` once, so a
+  `Arc<RouterHandle>`, a RouterSource since B10548) as the source. Every method calls `source.current()` once, so a
   router the database sync installs later is the one the next sample reads, as LiteLLM reads `llm_router` per call.
   `ShadowRouterProvider::shadow_router` answers None while the source answers NoRouter; B4084's call_router_shadow
   then writes LiteLLM's "no router configured on this pod" row. With a router it answers an `Arc<RouterShadow>` over a
@@ -68,12 +68,12 @@ description: >-
   outcome becomes `JudgeDispatchError { message }` with the error's text.
 
 
-  Tests in shadow_eval/tests.rs, names starting with `shadow_routers_`. Build the server state the way B8630's
+  Tests in shadow_eval/tests.rs, names starting with `shadow_routers_`. Build the server state the way B10548's
   app::inference::router_completion tests do: a small config.yaml with a model group of two deployments and a
   `model_group_alias` block, over a local mock upstream (a tokio TcpListener) that answers chat completions and
-  records what it receives. Call B8630's test support for that state if it exists, widening its visibility to
+  records what it receives. Call B10548's test support for that state if it exists, widening its visibility to
   pub(crate) under cfg(test) if needed; write this module's own support in shadow_eval/tests/support.rs only when
-  B8630 left none. Cases: with an empty RouterHandle, shadow_router and judge_router are None and the aliases empty;
+  B10548 left none. Cases: with an empty RouterHandle, shadow_router and judge_router are None and the aliases empty;
   with a router, a plain alias and an item alias with a model come back resolved and an item alias without one is
   left out; the shadow call returns the upstream body, the upstream receives one request for the deployment's
   provider model, and a 500 from the deployment is not retried on the second one (one upstream request) and comes
@@ -148,7 +148,7 @@ oracle_cases: []
 deviations: []
 out_of_scope:
 - "The shadow and judge call logic, the judge prompt and verdict parsing (B4084), judge_target and judge_acompletion (B4080), and the logger that reads the provider (B118)."
-- "RouterCompletion, its ports and RouterSource for RouterHandle: B6020, B8630 and B10248. The policy suggester's routes and its suggest arguments: B3253, unchanged here."
+- "RouterCompletion, its ports and RouterSource for RouterHandle: B6020, B8630, B10548 and B10248. The policy suggester's routes and its suggest arguments: B3253, unchanged here."
 - "Building ShadowEvalStartup and registering the logger: B10408."
 - "Router.async_pre_routing_hook is B021's, and B021 composes it at the server routes; no task puts it on RouterCompletion's selection or hands the routing_decision it stamps back to a RouterCompletion caller. Until one does, a forward job's auto-router arm fails at the provider and its rows carry no tier or classifier cost."
 - "Logging and billing the shadow and judge legs to the shadowed key (db_spend_update_writer.py L2772-L2776): B10444. It gives each leg a logging state of its own once B10463's handle reaches RouterCompletion::acompletion."

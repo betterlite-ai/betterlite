@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::ptr;
 use std::sync::{Arc, Mutex};
 
 use crate::job_scheduler::BoxFuture;
@@ -60,6 +61,31 @@ async fn handoff_outputs_share_the_database_and_redis_handles() {
 }
 
 #[tokio::test]
+async fn handoff_outputs_carry_the_routed_stores() {
+    let setup = HandoffSetup {
+        extras: &[Extra::Database],
+        ..PLAIN
+    };
+    let handoff = start_handoff(setup).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let database = started.database.as_ref().unwrap();
+    let routed = outputs.routed_db.as_ref().unwrap();
+    assert!(Arc::ptr_eq(&routed.writer, &database.store));
+    assert!(Arc::ptr_eq(&routed.reader, &database.reader));
+    assert!(Arc::ptr_eq(&routed.availability, &database.availability));
+    assert!(Arc::ptr_eq(&database.reader, &database.store));
+    let filled = started.reader_slot.get().unwrap();
+    assert!(Arc::ptr_eq(filled, &database.reader));
+    drop(outputs);
+    handoff.stop().await;
+    let plain = start_handoff(PLAIN).await;
+    assert!(plain.started().outputs().routed_db.is_none());
+    assert!(plain.started().reader_slot.get().is_none());
+    plain.stop().await;
+}
+
+#[tokio::test]
 async fn handoff_outputs_share_the_caches() {
     let handoff = start_handoff(PLAIN).await;
     let started = handoff.started();
@@ -100,6 +126,29 @@ async fn handoff_outputs_share_the_request_services() {
 }
 
 #[tokio::test]
+async fn handoff_live_secrets_share_the_lookup() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let live = &outputs.live_secrets;
+    assert!(Arc::ptr_eq(&live.lookup, &outputs.secrets));
+    assert!(Arc::ptr_eq(&live.lookup, &started.secrets));
+    assert!(Arc::ptr_eq(&live.environment, &started.environment));
+    let router_secrets = started
+        .config_sync
+        .pass_through
+        .credentials
+        .read()
+        .unwrap()
+        .secrets
+        .clone();
+    assert!(Arc::ptr_eq(&router_secrets.lookup, &live.lookup));
+    assert!(Arc::ptr_eq(&router_secrets.environment, &live.environment));
+    drop(outputs);
+    handoff.stop().await;
+}
+
+#[tokio::test]
 async fn handoff_outputs_share_the_process_runtime() {
     let handoff = start_handoff(PLAIN).await;
     let started = handoff.started();
@@ -130,7 +179,10 @@ async fn handoff_outputs_share_the_process_runtime() {
     ));
     assert!(Arc::ptr_eq(&outputs.in_flight, &started.in_flight));
     assert!(Arc::ptr_eq(&outputs.shutdown, &started.shutdown));
-    assert!(Arc::ptr_eq(&outputs.environment, &started.environment));
+    assert!(Arc::ptr_eq(
+        &outputs.live_secrets.environment,
+        &started.environment
+    ));
     let held = address_of(&*outputs.model_reconcile_lock);
     assert_eq!(held, address_of(&*started.model_reconcile_lock));
     drop(outputs);
@@ -162,4 +214,70 @@ async fn handoff_outputs_reach_the_server() {
         handed[1..].iter().all(|entry| pointers.contains(entry)),
         "{handed:?} is not all in {pointers:?}"
     );
+}
+
+#[tokio::test]
+async fn handoff_outputs_model_sync_shares_the_arcs() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let group = &started.model_sync;
+    let shared = &outputs.model_sync;
+    assert!(Arc::ptr_eq(&shared.deployment_sync, &group.sync_port));
+    assert!(Arc::ptr_eq(&shared.cost_map, &group.cost_map));
+    assert!(Arc::ptr_eq(&shared.beta_headers, &group.beta_headers));
+    let leases = &group.spend_leases;
+    assert!(Arc::ptr_eq(&shared.spend_lock, &leases.manager));
+    assert!(Arc::ptr_eq(&shared.lock_events, &leases.events));
+    drop(outputs);
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_outputs_model_sync_catalog_is_the_deployment_sync() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let catalog = Arc::as_ptr(&outputs.model_sync.auto_router_catalog);
+    let sync = Arc::as_ptr(&started.model_sync.deployment_sync);
+    assert!(ptr::addr_eq(catalog, sync));
+    drop(outputs);
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_outputs_model_sync_eviction_is_the_deployment_sync() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let eviction = Arc::as_ptr(&outputs.model_sync.eviction);
+    let sync = Arc::as_ptr(&started.model_sync.deployment_sync);
+    assert!(ptr::addr_eq(eviction, sync));
+    drop(outputs);
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_outputs_model_sync_read_through_is_empty_without_a_database() {
+    let handoff = start_handoff(PLAIN).await;
+    let outputs = handoff.started().outputs();
+    assert!(outputs.model_sync.model_read_through.is_none());
+    drop(outputs);
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_outputs_model_sync_read_through_is_the_one_start_made() {
+    let with_database = HandoffSetup {
+        extras: &[Extra::Database],
+        ..PLAIN
+    };
+    let handoff = start_handoff(with_database).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let held = outputs.model_sync.model_read_through.as_ref().unwrap();
+    let made = started.model_sync.model_read_through.as_ref().unwrap();
+    assert!(Arc::ptr_eq(held, made));
+    drop(outputs);
+    handoff.stop().await;
 }

@@ -1,0 +1,13 @@
+id: B10586
+milestone: M8 platform
+title: Vertex, the M to Z hosts, MiniMax, the self-hosted servers and the chat executor send stream_options as their LiteLLM transport does
+status: todo
+depends_on: [B10557, B9230, B10551]
+file: tasks/B10586-transports-drop-stream-usage-copies.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

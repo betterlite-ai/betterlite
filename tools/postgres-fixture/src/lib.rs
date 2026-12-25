@@ -1,4 +1,5 @@
 pub mod connection;
+pub mod credentials;
 pub mod daily_usage;
 pub mod dashboard;
 pub mod dashboard_governance;

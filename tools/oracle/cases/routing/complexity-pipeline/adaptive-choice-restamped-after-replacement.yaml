@@ -1,0 +1,16 @@
+kind: probe
+name: adaptive-choice-restamped-after-replacement
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: [0, 0, 0, 0]
+    operation:
+      complexity_pipeline:
+        mode: "adaptive"
+        messages: [{"role": "user", "content": [{"type": "text", "text": "hello"}, {"type": "image_url", "image_url": {"url": "https://example.org/i"}}]}]
+        resolved: null
+        vision: ["base", "deep"]
+        unhealthy: null
+        windows: {}
+        default_model: null
+compare:
+  ignore: []

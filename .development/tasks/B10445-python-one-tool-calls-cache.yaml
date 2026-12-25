@@ -13,8 +13,9 @@ description: >-
   crates/betterlite-python the Responses bridge (responses/bridge.rs, Bridge::respond) still builds an empty cache per
   call, so what B10395's writer stores dies with the call; guardrail_call/functions.rs builds another per call in
   `tool_cache` for messages_for_call_type; and B6022's NativeRouter (crates/betterlite-python/src/router_call/native.rs)
-  lands before this task and builds a cache of its own for B8630's pre-call adapter and B336's compaction adapter,
-  since both constructors take one. The Python layer builds a new NativeResponsesSession for every call
+  lands before this task and builds a cache of its own, which B8630's pre-call adapter reads through a ToolCallViews (B8630's
+  one-method trait, completion_ports/routing.rs) that answers it for every caller, and which B336's compaction
+  adapter takes directly. The Python layer builds a new NativeResponsesSession for every call
   (python/betterlite/_responses/calls.py, execute and execute_async), so a session field would share nothing, and the
   inject-dependencies rule forbids a Rust static. The package already holds process-wide native objects the Python way:
   `ENGINE: Final = NativeCost(...)` in _cost/engine.py is built once at module level and passed where it is needed.
@@ -45,7 +46,7 @@ description: >-
   class through a PyRef holder), so its Rust tests in guardrail_call/functions/tests.rs keep calling it without an
   interpreter, and reads its cache; call_type_messages in _integrations/custom_guardrail_support.py passes TOOL_CALLS, and
   _native_guardrail_call.pyi gets the new signature. NativeRouter's `#[new]` (router_call/native.rs) takes
-  `tool_calls: PyRef<'_, NativeToolCalls>` after its settings text and hands `cache()` to the pre-call and compaction
+  `tool_calls: PyRef<'_, NativeToolCalls>` after its settings text and hands `cache()` to the compaction adapter and, through a ToolCallViews answering it for every caller, to the pre-call
   adapters in place of every cache B6022 built there, so native.rs builds no DualLocalCache; _native_router_call.pyi
   gets the new __init__ signature.
 

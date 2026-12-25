@@ -130,7 +130,7 @@ fn solver_tiers(payload: &Payload, config: &Config) -> Result<TierSet, Operation
     let efficient = require(payload.efficient_model.as_ref(), "efficient_model")?;
     let capable = require(payload.capable_model.as_ref(), "capable_model")?;
     Ok(TierSet {
-        pools: BTreeMap::from([
+        pools: IndexMap::from([
             (config.efficient_tier.clone(), pool(efficient)),
             (config.capable_tier.clone(), pool(capable)),
         ]),

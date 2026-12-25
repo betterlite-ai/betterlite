@@ -4,6 +4,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::auth_team_lookup::error::{Detail, TeamLookupError};
+use betterlite_error::envelope::DetailBody;
 use betterlite_models::decisions::Json as JsonValue;
 use serde::Serialize;
 
@@ -43,21 +44,12 @@ impl HttpRefusal {
     }
 }
 
-#[derive(Serialize)]
-#[serde(untagged)]
-enum DetailBody {
-    Text { detail: String },
-    Object { detail: BTreeMap<String, JsonValue> },
-}
-
 impl IntoResponse for HttpRefusal {
     fn into_response(self) -> Response {
         match self {
-            Self::Text { status, detail } => {
-                (status, Json(DetailBody::Text { detail })).into_response()
-            }
+            Self::Text { status, detail } => (status, Json(DetailBody { detail })).into_response(),
             Self::Object { status, detail } => {
-                (status, Json(DetailBody::Object { detail })).into_response()
+                (status, Json(DetailBody { detail })).into_response()
             }
         }
     }
@@ -70,11 +62,6 @@ enum TeamDetail {
     Error { error: String },
 }
 
-#[derive(Serialize)]
-struct TeamDetailBody {
-    detail: TeamDetail,
-}
-
 // The team lookup re-raises its HTTPException unchanged, and every other failure is a plain 500
 pub(crate) fn team_refusal(team: &TeamLookupError) -> Response {
     let message = team.to_string();
@@ -84,5 +71,5 @@ pub(crate) fn team_refusal(team: &TeamLookupError) -> Response {
         None => (500_u16, TeamDetail::Text(message)),
     };
     let status = StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (status, Json(TeamDetailBody { detail })).into_response()
+    (status, Json(DetailBody { detail })).into_response()
 }

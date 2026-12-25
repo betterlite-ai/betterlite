@@ -6,6 +6,7 @@ use std::sync::Arc;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -64,6 +65,8 @@ pub struct GuardrailToApply<G> {
     pub guardrail: Arc<G>,
     pub guardrail_name: Option<String>,
     pub principal: Principal,
+    // the caller's view of the tool-call store, resolved once from the authenticated key and never from request data
+    pub tool_calls: Arc<DualLocalCache>,
     pub skip_flags: GuardrailSkipFlags,
     pub global_flags: GlobalSkipFlags,
 }
@@ -163,9 +166,11 @@ pub trait BaseTranslation {
         None
     }
 
+    // LiteLLM's Responses handler reads the tool-call cache here too, so the caller's view comes with the data
     fn get_structured_messages(
         &self,
         _data: &BTreeMap<String, GuardrailValue>,
+        _tool_calls: &DualLocalCache,
     ) -> Option<Vec<GuardrailMessage>> {
         None
     }

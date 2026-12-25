@@ -23,11 +23,11 @@ use tracing::subscriber::set_default;
 use tracing_subscriber::fmt::MakeWriter;
 
 use super::{mount, mount_public, start, wrap};
+use crate::app::inference::router_calls::router_calls;
 use crate::proxy_logging::adapters::limiter::loggers::logger_identity;
 use crate::proxy_logging::startup::PROXY_HOOKS;
 use crate::proxy_logging::state::callbacks::{callbacks, get_proxy_hook};
-use crate::routes::router;
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{empty_config, router, state_for};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::server::{ServerError, application as build_application};
@@ -82,9 +82,10 @@ async fn aggregator_keeps_area_routes_behind_auth() {
 #[tokio::test]
 async fn aggregator_stubs_pass_router_through() {
     let state = state_for(&empty_config());
+    let calls = router_calls(&state).unwrap();
     let route = Router::new().route("/through", get(|| async { "ok" }));
     assert_eq!(
-        status_through(mount(route.clone(), &state)).await,
+        status_through(mount(route.clone(), &state, &calls)).await,
         StatusCode::OK
     );
     assert_eq!(
@@ -126,14 +127,25 @@ async fn aggregator_start_completes() {
     assert!(get_proxy_hook(logging, "parallel_request_limiter").is_none());
     start(&state).await.unwrap();
     let active = callbacks(logging).await;
-    assert!(PROXY_HOOKS.iter().all(|(name, _)| {
-        let hook = get_proxy_hook(logging, name).unwrap();
-        active
+    assert!(
+        PROXY_HOOKS
             .iter()
-            .filter(|built| Arc::ptr_eq(built, &hook))
-            .count()
-            == 1
-    }));
+            .copied()
+            .all(|(name, requires_database)| {
+                let hook = get_proxy_hook(logging, name);
+                if requires_database {
+                    return hook.is_none();
+                }
+                let Some(installed) = hook else {
+                    return false;
+                };
+                active
+                    .iter()
+                    .filter(|built| Arc::ptr_eq(built, &installed))
+                    .count()
+                    == 1
+            })
+    );
     logging_wiring::Slot::wiring(&state)
         .unwrap()
         .pipeline
@@ -143,15 +155,15 @@ async fn aggregator_start_completes() {
 
 #[tokio::test]
 async fn application_stops_on_an_uninstalled_callback_before_start() {
-    let config = loaded("litellm_settings:\n  callbacks: [bitbucket]\n");
+    let config = loaded("litellm_settings:\n  callbacks: [wandb]\n");
     let Err(error) = application_state(&config).await else {
-        panic!("bitbucket has no installed adapter");
+        panic!("wandb has no installed adapter");
     };
-    assert!(error.to_string().contains("bitbucket"));
+    assert!(error.to_string().contains("wandb"));
     let ServerError::CallbackLoggers(RegistryError::UnavailableAdapter { name }) = error else {
         panic!("unexpected startup error: {error}");
     };
-    assert_eq!(name, "bitbucket");
+    assert_eq!(name, "wandb");
 }
 
 #[tokio::test]
@@ -180,8 +192,11 @@ async fn start_stops_on_a_configured_hook_name_naming_it() {
 async fn application_fills_the_success_registry_through_the_resolver() {
     let state = started_state(&loaded("litellm_settings:\n  callbacks: [prometheus]\n")).await;
     let wiring = logging_wiring::Slot::wiring(&state).unwrap();
-    let registry = &wiring.success.registry;
-    let classes: Vec<String> = registry
+    let classes: Vec<String> = wiring
+        .success
+        .registry
+        .read()
+        .unwrap()
         .list_identities(CallbackList::Callbacks)
         .iter()
         .map(|identity| identity.class_name.clone())
@@ -198,7 +213,15 @@ async fn application_fills_the_success_registry_through_the_resolver() {
             "PromptCacheObserver".to_owned(),
         ]
     );
-    assert!(registry.failure_counter().is_some());
+    assert!(
+        wiring
+            .success
+            .registry
+            .read()
+            .unwrap()
+            .failure_counter()
+            .is_some()
+    );
     assert!(state.shared.proxy_logging.skills_hook().is_some());
     wiring.pipeline.stop().await;
 }
@@ -230,7 +253,7 @@ impl MakeWriter<'_> for LogBuffer {
 
 #[rstest]
 #[case::no_logger("generic_api", true)]
-#[case::unavailable("bitbucket", true)]
+#[case::unavailable("wandb", true)]
 #[case::built_logger("pagerduty", false)]
 #[tokio::test]
 async fn application_warns_for_a_service_callback_it_builds_no_logger_for(
@@ -253,11 +276,12 @@ async fn application_warns_for_a_service_callback_it_builds_no_logger_for(
     let installed = wiring
         .success
         .registry
-        .list_identities(CallbackList::Service);
-    assert_eq!(
-        installed.iter().any(|entry| entry.class_name == name),
-        !warned
-    );
+        .read()
+        .unwrap()
+        .list_identities(CallbackList::Service)
+        .iter()
+        .any(|entry| entry.class_name == name);
+    assert_eq!(installed, !warned);
     let logs = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
     let line = format!("service_callback={name}");
     assert_eq!(

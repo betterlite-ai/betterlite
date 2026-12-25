@@ -1,4 +1,5 @@
 use std::str::FromStr as _;
+use std::sync::PoisonError;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::price_fields::decimal_lexeme::parse_decimal_lexeme;
@@ -20,6 +21,7 @@ use crate::logging_metadata::projection::{CallState, surface_response_headers};
 use crate::logging_state::LoggingState;
 use crate::logging_state::events::{LoggingEvent, has_run_logging, should_run_logging};
 
+pub(super) mod stream;
 mod tests;
 
 // LiteLLM's _process_hidden_params_and_response_cost on a recognized non-streaming result
@@ -216,10 +218,10 @@ pub(super) async fn begin_async(
     }
     let prepared = collect(handler, state, request)?;
     prepare_step(handler, state, request, &prepared).await;
-    finish_begin(handler, state, prepared, SuccessMode::Async)
+    finish_begin(handler, state, prepared, SuccessMode::Async).await
 }
 
-pub(super) fn finish_begin(
+pub(super) async fn finish_begin(
     handler: &SuccessHandler<'_>,
     state: &mut LoggingState,
     prepared: Prepared,
@@ -228,14 +230,19 @@ pub(super) fn finish_begin(
     if state.model_call_details.contains_key(stream_key(mode)) {
         return None;
     }
-    let complete = complete_stream(handler, state, &prepared, mode);
+    let complete = complete_stream(handler, state, &prepared, mode).await;
     let lists = DynamicCallbackLists::from(&state.dynamic_callbacks);
     let dynamic = match mode {
         SuccessMode::Sync => lists.success,
         SuccessMode::Async => lists.async_success,
     };
-    let callbacks =
-        get_combined_callback_list(dynamic.as_deref(), &global_loggers(handler.registry));
+    let registry = handler
+        .registry
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
+    let global = global_loggers(&registry);
+    drop(registry);
+    let callbacks = get_combined_callback_list(dynamic.as_deref(), &global);
     let redaction = plan_redaction(state, handler.privacy, &callbacks, mode);
     if redaction.stored_payload_is_redacted() {
         redact_stored_payload(state);

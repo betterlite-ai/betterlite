@@ -12,19 +12,20 @@ use betterlite_router::complexity_scoring::config as scoring_config;
 use betterlite_router::llm_classifier::service::ClassifierService;
 use betterlite_router::llm_classifier::settings::{Settings, SettingsInputs};
 use betterlite_router::tier_definitions::model::TierSet;
+use betterlite_router_ports::classifier_ports::RouterClassifier;
 use indexmap::IndexMap;
 use serde_json::from_str;
 
-use super::{Completion, Kind, Payload};
+use super::{Kind, Payload};
 use crate::router_probes::error::OperationError;
 
 const IMAGE_URL: &str = "data:image/png;base64,AAAA";
 const JUDGE_MODEL: &str = "gpt-4o";
 
-// the service over the caller's scripted completion and a millisecond clock the probe advances by hand
+// the service over the router classifier and a millisecond clock the probe advances by hand
 pub(super) fn service(
     payload: &Payload,
-    completion: Arc<Completion>,
+    completion: Arc<RouterClassifier>,
     clock: Arc<AtomicU64>,
 ) -> Result<ClassifierService, OperationError> {
     let scoring = scoring_config::Config::resolve(&scoring_input(payload)?)
@@ -92,10 +93,10 @@ const fn classifier_type(kind: Kind) -> section::ClassifierType {
 }
 
 // the probed tier names are the built-in ladder, whose labels no custom definition replaces
-const fn empty_tiers() -> TierSet {
+fn empty_tiers() -> TierSet {
     TierSet {
         definitions: None,
-        pools: BTreeMap::new(),
+        pools: IndexMap::new(),
         labels: BTreeMap::new(),
         non_reasoning: false,
         fallback: None,

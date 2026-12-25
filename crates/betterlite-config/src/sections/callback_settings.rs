@@ -18,6 +18,8 @@ mod tests;
 const CAPACITY_VARIABLE: &str = "LITELLM_MAX_CALLBACKS";
 const DEFAULT_CAPACITY: i64 = 100;
 const OTEL_ENTRY: &str = "otel";
+// hook_callback_args parses these entries' nested values, which LiteLLM hands to the hook constructors as they are
+const HOOK_ENTRIES: [&str; 2] = ["lakera_prompt_injection", "presidio"];
 // the nested callback_settings.otel keys RawOtel declares, including its aliases; otel_settings parses them
 const OTEL_NESTED_KEYS: [&str; 12] = [
     "LITELLM_OTEL_BAGGAGE_METADATA_KEYS",
@@ -180,7 +182,11 @@ fn unavailable_paths(lists: &RawLiteLlm, entries: &BTreeMap<String, CallbackEntr
         .unwrap_or_default();
     // LiteLLM's non-list branch hands the value to get_instance_fn without checking the known list
     let scalar_callback = matches!(&lists.callbacks, Some(RawCallbackList::One(_)));
-    if scalar_callback || callbacks.iter().any(|name| unknown(name)) {
+    if scalar_callback
+        || callbacks
+            .iter()
+            .any(|name| !names::CALLBACKS_ONLY.contains(name) && unknown(name))
+    {
         paths.push("litellm_settings.callbacks".to_owned());
     }
     for (path, names) in [
@@ -236,7 +242,8 @@ where
             converted.insert(key, setting);
             continue;
         }
-        let owned = name == OTEL_ENTRY && OTEL_NESTED_KEYS.contains(&key.as_str());
+        let owned = (name == OTEL_ENTRY && OTEL_NESTED_KEYS.contains(&key.as_str()))
+            || HOOK_ENTRIES.contains(&name);
         if !owned {
             paths.push(path);
         }

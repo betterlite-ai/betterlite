@@ -1,13 +1,13 @@
 id: B10383
 milestone: M8 platform
 title: The budget reset job runs its phases over the production caches, service events and rollover setting
-status: todo
+status: done
 depends_on: [B10381, B10380, B10379, B10291, B10359]
 file: tasks/B10383-budget-reset-phases.yaml
 covers: []
 parent: null
 split_from: B10298
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4285
