@@ -28,4 +28,6 @@ async fn the_identity_reads_the_server_it_was_built_from() {
     let held = identity.subjects.store.state.upgrade().unwrap();
     assert!(Arc::ptr_eq(&held, &state));
     assert!(Arc::ptr_eq(&identity.emails.subjects, &identity.subjects));
+    let keyed = identity.keys.state.upgrade().unwrap();
+    assert!(Arc::ptr_eq(&keyed, &state));
 }

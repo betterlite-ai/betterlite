@@ -1,10 +1,12 @@
 use std::fmt::Display;
 use std::sync::Arc;
 
+use async_trait::async_trait;
+use betterlite_auth::auth_backend_dispatch::claims::VerifiedClaims;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::jwt_claims::claims::{ClaimError, JwtClaims};
 use betterlite_auth::jwt_claims::identity::IdentityClaims as _;
-use betterlite_auth::jwt_keys::agent::AgentLookup;
+use betterlite_auth::jwt_keys::agent::{AgentLookup, NoRegisteredAgents};
 use betterlite_auth::jwt_provisioning::error::ProvisioningError;
 use betterlite_auth::jwt_provisioning::objects::{
     IdentityReader, ObjectReads, ObjectRequest, OrgReader, get_objects,
@@ -18,6 +20,8 @@ use betterlite_config::sections::auth_user_lookup::RbacRole;
 use betterlite_config::sections::jwt_settings::Settings;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 
+use super::admin::ClaimIdentitySource;
+
 pub struct ObjectReaders {
     pub orgs: Arc<dyn OrgReader>,
     pub identity: Arc<dyn IdentityReader>,
@@ -29,6 +33,21 @@ pub struct ClaimIdentity {
     pub user_id: Option<String>,
     pub user_object: Option<LiteLLMUserTable>,
     pub agent_id: Option<String>,
+}
+
+// _resolve_claim_identity over get_objects' readers and the builder's agent lookup, for an authorize_jwt that provisions nothing
+pub struct ClaimReaders {
+    pub settings: Arc<Settings>,
+    pub readers: ObjectReaders,
+    pub agents: Option<Arc<dyn AgentLookup>>,
+}
+
+#[async_trait]
+impl ClaimIdentitySource for ClaimReaders {
+    async fn identity(&self, claims: &VerifiedClaims) -> Result<ClaimIdentity, Box<AuthFailure>> {
+        let agents = self.agents.as_deref().unwrap_or(&NoRegisteredAgents);
+        resolve_claim_identity(&claims.view(), &self.settings, &self.readers, agents).await
+    }
 }
 
 pub async fn resolve_claim_identity(

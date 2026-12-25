@@ -99,7 +99,7 @@ struct Derived {
 fn derive(values: &SharedValues) -> Result<Derived, SharedStateError> {
     let startup = &values.startup;
     let environment = values.environment.clone();
-    let secrets = Arc::clone(&startup.secrets);
+    let secrets = Arc::clone(&startup.live_secrets.lookup);
     let aws_credentials =
         AwsCredentialChain::from_environment(environment, &values.client, secrets)
             .map_err(|source| SharedStateError::AwsCredentials(Box::new(source)))?;
@@ -174,6 +174,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         aws_credentials: derived.aws_credentials,
         environment: values.environment,
         python_hooks: values.startup.python_hooks,
+        legacy_providers: values.startup.legacy_providers,
         stream_assembler: values.stream_assembler,
         prometheus_registry: values.startup.prometheus_registry,
         in_flight: values.startup.in_flight,
@@ -191,7 +192,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         cache_reinit: values.startup.cache.reinit,
         cache_settings: values.startup.cache.settings,
         cache_writes: values.startup.cache_writes,
-        secrets: values.startup.secrets,
+        secrets: Arc::clone(&values.startup.live_secrets.lookup),
         live_secrets: values.startup.live_secrets,
         plugins: values.startup.plugins,
         jwt_signer: values.startup.jwt_signer,
