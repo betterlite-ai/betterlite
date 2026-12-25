@@ -304,6 +304,54 @@ async fn increment_and_release() {
     assert_counts(&service, &deployments, &[Some(0)], &[Some(0)]).await;
 }
 
+async fn local_add_before_shared_add() {
+    let server = FakeRedis::try_start().await.unwrap();
+    let shared = shared_store(&server, 100);
+    let service = service(local_store(&TestClock::default()), Some(shared));
+    let deployments = [deployment("a")];
+    let key = group_key("a");
+    assert!(service.add_local(&key, 1).is_none());
+    // the synchronous half counts on this worker alone, the spawned half reaches the shared tier later
+    assert_counts(&service, &deployments, &[None], &[Some(1)]).await;
+    assert!(service.add_shared(&key, 1).await.is_none());
+    assert_counts(&service, &deployments, &[Some(1)], &[Some(1)]).await;
+    assert!(service.add_local(&key, -1).is_none());
+    assert!(service.add_shared(&key, -1).await.is_none());
+    assert_counts(&service, &deployments, &[Some(0)], &[Some(0)]).await;
+}
+
+async fn adds_floor_at_zero() {
+    let server = FakeRedis::try_start().await.unwrap();
+    let shared = shared_store(&server, 100);
+    let service = service(local_store(&TestClock::default()), Some(shared));
+    let deployments = [deployment("a")];
+    let key = group_key("a");
+    assert!(service.add_local(&key, -1).is_none());
+    assert!(service.add_shared(&key, -1).await.is_none());
+    assert_counts(&service, &deployments, &[Some(0)], &[Some(0)]).await;
+}
+
+async fn shared_add_without_shared() {
+    let service = service(local_store(&TestClock::default()), None);
+    let key = group_key("a");
+    assert!(service.add_shared(&key, 1).await.is_none());
+    assert_eq!(
+        service.local_count_values(from_ref(&key)).unwrap(),
+        vec![None]
+    );
+}
+
+async fn shared_add_down_warns() {
+    let server = FakeRedis::try_start().await.unwrap();
+    let shared = shared_store(&server, 100);
+    let service = service(local_store(&TestClock::default()), Some(shared));
+    server.set_down(true);
+    assert!(matches!(
+        unwritten(service.add_shared(&group_key("a"), 1).await),
+        UnwrittenCount::Shared(_)
+    ));
+}
+
 async fn clamp_after_reset() {
     let server = FakeRedis::try_start().await.unwrap();
     let shared = shared_store(&server, 100);
@@ -746,6 +794,9 @@ async fn guard_debug() {
 #[case::local_values_read({ local_values_read(); ready(()) })]
 #[case::shared_absent(shared_absent())]
 #[case::ttl_expiry(ttl_expiry())]
+#[case::local_add_before_shared_add(local_add_before_shared_add())]
+#[case::adds_floor_at_zero(adds_floor_at_zero())]
+#[case::shared_add_without_shared(shared_add_without_shared())]
 fn least_busy_behaviors<Fut>(#[case] case: Fut)
 where
     Fut: Future<Output = ()>,
@@ -763,6 +814,7 @@ where
 #[case::cancel_drop(cancel_drop())]
 #[case::pre_call_over_limit(pre_call_over_limit())]
 #[case::guard_debug(guard_debug())]
+#[case::shared_add_down_warns(shared_add_down_warns())]
 fn least_busy_boundaries<Fut>(#[case] case: Fut)
 where
     Fut: Future<Output = ()>,

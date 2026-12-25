@@ -3,7 +3,6 @@ use betterlite_core::operation::chat::ChatFailure;
 use std::sync::Arc;
 
 use betterlite_config::tls::TlsPolicyError;
-use betterlite_config::types::RoutingStrategy;
 use betterlite_env::EnvError;
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
@@ -16,6 +15,7 @@ use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRunti
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntimeError;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::Redactor;
+use betterlite_router::strategy_dispatch::error::StrategyDispatchError;
 use betterlite_tokenizer::count::error::CountError;
 use thiserror::Error;
 use url::ParseError;
@@ -77,10 +77,11 @@ pub enum ChatSetupError {
         #[source]
         source: ParseError,
     },
-    #[error(
-        "router_settings.routing_strategy {strategy:?} is not supported, only simple-shuffle is"
-    )]
-    RoutingStrategy { strategy: RoutingStrategy },
+    #[error(transparent)]
+    RoutingStrategy {
+        #[from]
+        source: StrategyDispatchError,
+    },
     #[error("cannot build the outbound HTTP client: {source}")]
     Client {
         #[from]
