@@ -3,7 +3,7 @@ use betterlite_bedrock::{mantle_inputs::records::MantleGlobals, signing::target:
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_config::sections::{
     bedrock_aws_endpoints, bedrock_converse_messages, bedrock_invoke_request,
-    bedrock_legacy_models, bedrock_settings, claude_platform_inputs,
+    bedrock_legacy_models, bedrock_mantle_inputs, bedrock_settings, claude_platform_inputs,
 };
 use betterlite_config::tls::Verification;
 use betterlite_config::types::Config;
@@ -141,8 +141,11 @@ pub(super) fn regions<'aws>( runtime: &'aws BedrockRuntime, settings: &'aws AwsS
     }
 }
 
-pub(super) fn mantle_globals(globals: &Globals, regions: RegionInputs<'_>) -> MantleGlobals {
-    let settings = &globals.mantle;
+#[must_use]
+pub fn mantle_globals(
+    settings: &bedrock_mantle_inputs::Settings,
+    regions: RegionInputs<'_>,
+) -> MantleGlobals {
     MantleGlobals {
         aws_region_name: regions.environment_region_name.map(str::to_owned),
         aws_region: regions.environment_region.map(str::to_owned),
