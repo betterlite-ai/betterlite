@@ -19,6 +19,7 @@ const OPENAI_REPLY: &str =
     r#"{"created":7,"data":[{"b64_json":"aGVsbG8="}],"usage":{"total_tokens":3}}"#;
 const BEDROCK_REPLY: &str = r#"{"images": ["c3RhYg=="]}"#;
 const RECRAFT_REPLY: &str = r#"{"data":[{"url":"https://images.example/7.png"}]}"#;
+const FAL_REPLY: &str = r#"{"images":[{"url":"https://fal.media/1.png","width":1024,"height":768,"content_type":"image/png"}]}"#;
 
 async fn edited(
     calls: &ImageCalls,
@@ -326,4 +327,88 @@ async fn edit_route_hosted_vllm_edit_refuses_quality() {
         failure.message
     );
     assert!(reads(&reader).is_empty());
+}
+
+// a Fal edit posts JSON with the upload inline as a data URL to the model's /edit endpoint under Key auth, and the answer keeps each image's provider fields
+#[tokio::test]
+async fn edit_route_fal_edit_posts_json_with_the_uploads_as_data_urls() {
+    let serving = answering(FAL_REPLY);
+    let base = format!("http://{}", serving.address);
+    let config = loaded(
+        "fal_ai/openai/gpt-image-2.5/flare",
+        Some(&base),
+        Some("fal-key"),
+    );
+    let (route, reader) = recorded(&config, &[]);
+    let answer = edited(&route, &one_image()).await.expect("the edit");
+    let image = &answer.reply.data[0];
+    assert_eq!(image.url.as_deref(), Some("https://fal.media/1.png"));
+    let fields = image
+        .provider_specific_fields
+        .as_ref()
+        .expect("the provider fields");
+    assert_eq!(fields["width"], Json::Number(Number::from(1024_u16)));
+    assert_eq!(
+        fields["content_type"],
+        Json::Text(String::from("image/png"))
+    );
+    let answered = serde_json::to_string(&answer.body).expect("the answer serializes");
+    assert!(
+        answered.contains(
+            r#""provider_specific_fields":{"width":1024,"height":768,"content_type":"image/png"}"#
+        ),
+        "{answered}"
+    );
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /openai/gpt-image-2.5/flare/edit HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("authorization: key fal-key"), "{head}");
+    assert_eq!(
+        body(&sent.body),
+        body(
+            r#"{"prompt":"repaint the door","image_urls":["data:image/png;base64,YWJj"],"num_images":1}"#
+        )
+    );
+    assert!(reads(&reader).is_empty());
+}
+
+// the flux-lora-depth config reads FAL_AI_API_KEY, then FAL_AI_API_BASE, and posts its one control image to its fixed endpoint
+#[tokio::test]
+async fn edit_route_fal_depth_edit_reads_its_key_and_base_and_posts_one_image_url() {
+    let serving = answering(FAL_REPLY);
+    let base = format!("http://{}/", serving.address);
+    let answers = [
+        ("FAL_AI_API_KEY", "sk-fal"),
+        ("FAL_AI_API_BASE", base.as_str()),
+    ];
+    let config = loaded("fal_ai/fal-ai/flux-lora-depth", None, None);
+    let (route, reader) = recorded(&config, &answers);
+    edited(&route, &one_image()).await.expect("the edit");
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /fal-ai/flux-lora-depth HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("authorization: key sk-fal"), "{head}");
+    assert_eq!(
+        body(&sent.body),
+        body(
+            r#"{"prompt":"repaint the door","image_url":"data:image/png;base64,YWJj","num_images":1}"#
+        )
+    );
+    assert_eq!(reads(&reader), ["FAL_AI_API_KEY", "FAL_AI_API_BASE"]);
+}
+
+// without FAL_AI_API_KEY the config's ValueError answers before the base is read or anything is sent
+#[tokio::test]
+async fn edit_route_fal_edit_without_a_key_raises_before_the_base_read() {
+    let config = loaded("fal_ai/openai/gpt-image-2.5/flare", None, None);
+    let (route, reader) = recorded(&config, &[]);
+    let Err(failure) = edited(&route, &one_image()).await else {
+        panic!("no key is set");
+    };
+    assert!(
+        failure.message.contains("FAL_AI_API_KEY is not set"),
+        "{}",
+        failure.message
+    );
+    assert_eq!(reads(&reader), ["FAL_AI_API_KEY"]);
 }
