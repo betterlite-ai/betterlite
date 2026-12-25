@@ -302,47 +302,32 @@ async fn disconnect(client: Client, mut driver: JoinSet<()>) {
 }
 
 fn usage_seed_with(rows: Vec<DailyUsageRow>) -> FixtureSeed {
-    FixtureSeed {
-        users: vec![
-            UserRow {
-                user_id: "alice".to_owned(),
-                user_email: None,
-                models: Vec::new(),
-            },
-            UserRow {
-                user_id: "bob".to_owned(),
-                user_email: None,
-                models: Vec::new(),
-            },
-        ],
-        keys: vec![
-            KeyRow::new("sk-alice-token", "alice"),
-            KeyRow::new("sk-bob-token", "bob"),
-        ],
-        teams: vec![TeamRow {
-            team_id: "team-red".to_owned(),
-            team_alias: None,
+    let mut seed = FixtureSeed::default();
+    seed.users.extend([
+        UserRow {
+            user_id: "alice".to_owned(),
+            user_email: None,
             models: Vec::new(),
-            access_group_ids: Vec::new(),
-            metadata: BTreeMap::new(),
-        }],
-        memberships: Vec::new(),
-        organization_memberships: Vec::new(),
-        budgets: Vec::new(),
-        projects: Vec::new(),
-        access_groups: Vec::new(),
-        jwt_mappings: Vec::new(),
-        daily_usage: Some(rows),
-        finops: None,
-        scim: None,
-        discovery_skills: None,
-        search_tools: None,
-        credentials: None,
-        dashboard: None,
-        dashboard_governance: None,
-        config_overrides: BTreeMap::new(),
-        ui_settings: BTreeMap::new(),
-    }
+        },
+        UserRow {
+            user_id: "bob".to_owned(),
+            user_email: None,
+            models: Vec::new(),
+        },
+    ]);
+    seed.keys.extend([
+        KeyRow::new("sk-alice-token", "alice"),
+        KeyRow::new("sk-bob-token", "bob"),
+    ]);
+    seed.teams.push(TeamRow {
+        team_id: "team-red".to_owned(),
+        team_alias: None,
+        models: Vec::new(),
+        access_group_ids: Vec::new(),
+        metadata: BTreeMap::new(),
+    });
+    seed.daily_usage = Some(rows);
+    seed
 }
 
 fn valid_row() -> DailyUsageRow {
