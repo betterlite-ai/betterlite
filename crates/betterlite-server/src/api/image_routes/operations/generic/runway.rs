@@ -25,6 +25,7 @@ use http::HeaderMap;
 use secrecy::ExposeSecret as _;
 use tokio::time::Instant;
 
+use super::super::super::success::now_seconds;
 use super::super::seam::{RouteImageOperations, looked_up, text_param};
 use super::generated;
 
@@ -95,6 +96,8 @@ impl BaseImageGenerationConfig for RunwayGeneration {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         *submission = Some(reply.raw_response.clone());
+        // ImageResponse() stamps its creation time, which B2450's empty target leaves at zero
+        reply.model_response.created = now_seconds();
         Ok(reply.model_response.clone())
     }
 }
