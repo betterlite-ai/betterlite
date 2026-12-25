@@ -33,7 +33,7 @@ pub(super) fn azure_headers(
 ) -> Result<Headers, ConfigError> {
     match kind {
         AzureKind::Key => {
-            let azure = azure_globals(environment)?;
+            let azure = azure_globals(environment);
             let prompts = prompts_object(params)?;
             let credentials =
                 EntraParams::from_mapping(Some(&prompts))?.deployment_settings(environment);
@@ -41,11 +41,7 @@ pub(super) fn azure_headers(
                 headers: Headers::new(),
                 api_key: azure.config.get_api_key(api_key),
                 params_key: api_key,
-                configured_key: azure
-                    .environment
-                    .openai_api_key
-                    .as_ref()
-                    .or(azure.environment.api_key.as_ref()),
+                configured_key: azure.configured_key.as_ref(),
                 credentials: &credentials,
                 refresh_enabled: false,
                 provider: None,

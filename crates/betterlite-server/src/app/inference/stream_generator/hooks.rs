@@ -5,6 +5,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
+use betterlite_server_guardrails::guardrail_dispatch::ports::CallerToolCalls as _;
 
 use super::wrap::{WrapInput, guarded_items};
 use crate::failure_hook::hook::FailureKey;
@@ -13,6 +14,7 @@ use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::post_call_hooks::chunk::StreamingChunkCall;
 use crate::guardrails::proxy_stream_wrapper::serve_log::{ParkedStreamLogging, fire};
 use crate::proxy_logging::deferred_stream::RequestParking;
+use crate::proxy_logging::session_hooks::fields::CallerToolCallStore;
 use crate::proxy_logging::state::route_hooks::{post_call_failure_hook, post_call_streaming_hook};
 use crate::proxy_logging::state::{FailureCall, ProxyLogging};
 use crate::sse_data_generator::types::{
@@ -28,6 +30,8 @@ pub struct ProxyStreamHooks {
     pub(super) parking: Option<Arc<RequestParking>>,
     // a chunk hook error ends the stream, so the failure hook gets that exception and not a rebuilt one
     pub(super) raised: Mutex<Option<ProxyHookError>>,
+    // the one tool-call store; a wrapped stream reads the view of the key it serves
+    pub(super) tool_calls: CallerToolCallStore,
 }
 
 #[async_trait]
@@ -50,6 +54,7 @@ impl StreamHooks<UserAPIKeyAuth> for ProxyStreamHooks {
             logging: Arc::clone(&self.logging),
             parking: self.parking.as_ref().map(Arc::clone),
             key: key.clone(),
+            tool_calls: self.tool_calls.for_key(Some(key)),
             request_data: request_data.clone(),
         };
         guarded_items(input, items)

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::routes::CallType;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_message_scope::StreamItem;
@@ -46,6 +47,7 @@ fn applied(guardrail: FakeGuardrail) -> GuardrailToApply<FakeGuardrail> {
             r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
         )
         .unwrap(),
+        tool_calls: Arc::new(DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap()),
         skip_flags: GuardrailSkipFlags::default(),
         global_flags: GlobalSkipFlags::default(),
     }
@@ -162,7 +164,11 @@ fn adapter_default_methods_keep_the_base_answers() {
     let translation = translation();
     let data = BTreeMap::new();
     let blocked = failure();
-    assert_eq!(translation.get_structured_messages(&data), None);
+    let tool_calls = DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap();
+    assert_eq!(
+        translation.get_structured_messages(&data, &tool_calls),
+        None
+    );
     assert!(translation.extract_request_tool_names(&data).is_empty());
     assert!(
         translation

@@ -185,7 +185,7 @@ fn catalog_spec(id: &str, model_name: &str, keywords: &str, db_model: bool) -> D
     .expect("a router deployment spec")
 }
 
-fn router_handle(specs: Vec<DeploymentSpec>) -> Arc<RouterHandle> {
+pub(super) fn router_handle(specs: Vec<DeploymentSpec>) -> Arc<RouterHandle> {
     let router = ProxyRouter::build(RouterParts {
         entries: Vec::new(),
         settings: RouterSettings::default(),
