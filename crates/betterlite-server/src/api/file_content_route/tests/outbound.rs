@@ -14,8 +14,7 @@ use tower::ServiceExt as _;
 
 use super::super::open::environment_variables;
 use super::support;
-use crate::routes::router;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{router, state_for};
 
 #[tokio::test]
 async fn provider_only_stream_uses_team_key_with_global_wildcard() {
