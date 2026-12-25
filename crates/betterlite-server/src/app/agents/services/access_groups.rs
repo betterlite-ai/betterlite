@@ -58,7 +58,7 @@ where
     }
 
     async fn agent_access_group_ids(&self, agent_id: &str) -> Vec<String> {
-        let found = get_agent_with_read_through(self, &self.read_through, agent_id).await;
+        let found = get_agent_with_read_through(self, self.read_through.as_ref(), agent_id).await;
         found
             .and_then(|agent| agent.access_group_ids)
             .unwrap_or_default()
