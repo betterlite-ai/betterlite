@@ -81,10 +81,6 @@ impl Inputs {
             source: Arc::clone(&router_source),
         });
         let tokens: Arc<dyn TokenCounter + Send + Sync> = Arc::new(RouterTokenCounter { counter });
-        let tool_calls: Arc<dyn ToolCallViews> = Arc::new(CallerToolCalls {
-            store: Arc::clone(&state.shared.tool_calls),
-            master_key: state.config.general_settings.master_key.is_some(),
-        });
         let timeouts = resolve_timeouts(state)?;
         let armings = Armings::from_config(&state.config)
             .map_err(|source| RouterPortError::Armings(Box::new(source)))?;
@@ -99,7 +95,10 @@ impl Inputs {
             limits,
             params,
             tokens,
-            tool_calls,
+            tool_calls: Arc::new(CallerToolCalls {
+                store: Arc::clone(&state.shared.tool_calls),
+                master_key: state.config.general_settings.master_key.is_some(),
+            }),
             timeouts,
         })
     }
