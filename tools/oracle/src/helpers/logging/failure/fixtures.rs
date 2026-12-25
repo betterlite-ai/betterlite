@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use async_trait::async_trait;
 use betterlite_config::sections::logging_privacy::Settings;
@@ -106,7 +106,7 @@ impl CallbackLogger for Probe {
 }
 
 pub(crate) struct Fakes {
-    pub(crate) registry: CallbackRegistry,
+    pub(crate) registry: RwLock<CallbackRegistry>,
     pub(crate) calls: Arc<Mutex<Vec<RecordedCall>>>,
     payload: Option<StandardLoggingPayload>,
     pub(crate) jobs: AtomicUsize,
@@ -132,7 +132,7 @@ impl Fakes {
             );
         }
         Ok(Self {
-            registry,
+            registry: RwLock::new(registry),
             calls,
             payload: decode_payload(instance.payload.as_ref())?,
             jobs: AtomicUsize::new(0),
