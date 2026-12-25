@@ -86,7 +86,7 @@ pub(crate) fn cache() -> Arc<DualCache<LocalMemoryOps>> {
     ))
 }
 
-pub(super) async fn redis_cache(fixture: &RedisFixture) -> Arc<RedisCache> {
+pub(crate) async fn redis_cache(fixture: &RedisFixture) -> Arc<RedisCache> {
     let url = serde_json::to_string(fixture.as_ref()).expect("the fixture url");
     let overrides: RedisOverrides =
         serde_json::from_str(&format!(r#"{{"url":{url}}}"#)).expect("the redis overrides");
@@ -151,7 +151,7 @@ pub(super) fn limiter_parts() -> LimiterParts {
     }
 }
 
-pub(super) fn settlement_parts() -> SettlementParts<FakeRows> {
+pub(crate) fn settlement_parts() -> SettlementParts<FakeRows> {
     SettlementParts {
         batch: Arc::new(SpendCounterScope::default()),
         reseed: Arc::new(SpendCounterReseed {
@@ -176,7 +176,7 @@ pub(super) fn settlement_parts() -> SettlementParts<FakeRows> {
     }
 }
 
-pub(super) fn services(
+pub(crate) fn services(
     cache: &Arc<DualCache<LocalMemoryOps>>,
     reservations_enabled: bool,
 ) -> BudgetServices {
@@ -361,7 +361,7 @@ pub(crate) fn seed_spend(cache: &DualCache<LocalMemoryOps>, key: &str, amount: f
         .expect("the seeded spend");
 }
 
-pub(super) async fn counter(cache: &DualCache<LocalMemoryOps>, key: &str) -> Option<Decimal> {
+pub(crate) async fn counter(cache: &DualCache<LocalMemoryOps>, key: &str) -> Option<Decimal> {
     let stored = cache.async_get_cache(key, true).await?;
     match stored {
         Json::Number(number) => amount_from_text(&number.to_string()),
@@ -374,7 +374,7 @@ pub(super) fn key_spend_key(model: &str) -> String {
     model_budget_spend_cache_key(BudgetScope::Key, KEY_TOKEN, model, "1d")
 }
 
-pub(super) struct FakeRows;
+pub(crate) struct FakeRows;
 
 impl SpendCounterRows for FakeRows {
     type Error = Infallible;

@@ -5,12 +5,13 @@ mod reinit;
 mod runtime;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
 use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_cache::configuration::cache::Cache;
 use betterlite_cache::disk::Clock as CacheClock;
 use betterlite_cache::dual_cache::DualCache;
+use betterlite_cache::handler::retrieve::ReplacedRead;
 use betterlite_redis::redis_cache::RedisCache;
 
 use crate::cache_settings_update::manager::CacheSettingsManager;
@@ -21,7 +22,14 @@ use crate::redis_cache_wiring::build::RedisCacheWiring;
 // litellm.cache, the global /cache/settings replaces while requests read it
 #[derive(Default)]
 pub struct ResponseCacheSlot {
-    held: RwLock<Option<Arc<Cache>>>,
+    pub(crate) held: RwLock<Option<Arc<Cache>>>,
+    replaced: RwLock<Option<ReplacedCacheRead>>,
+}
+
+// the cache object a hook assigned async_get_cache on, and that read; weak, so neither outlives its owner
+struct ReplacedCacheRead {
+    cache: Weak<Cache>,
+    read: Weak<dyn ReplacedRead>,
 }
 
 impl ResponseCacheSlot {
@@ -31,6 +39,37 @@ impl ResponseCacheSlot {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    // litellm.cache.async_get_cache = hook.async_get_cache on the cache held now; with no cache nothing is replaced
+    pub fn replace_read(&self, read: Weak<dyn ReplacedRead>) {
+        let Some(cache) = self.get() else {
+            return;
+        };
+        let replaced = ReplacedCacheRead {
+            cache: Arc::downgrade(&cache),
+            read,
+        };
+        *self
+            .replaced
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(replaced);
+    }
+
+    // the replaced read while that same cache object is the one read; a cache /cache/settings installs later reads its own way
+    #[must_use]
+    pub fn replaced_read(&self, cache: &Arc<Cache>) -> Option<Arc<dyn ReplacedRead>> {
+        let held = self
+            .replaced
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|entry| (Weak::clone(&entry.cache), Weak::clone(&entry.read)));
+        let (patched, read) = held?;
+        if !Weak::ptr_eq(&patched, &Arc::downgrade(cache)) {
+            return None;
+        }
+        read.upgrade()
     }
 }
 
