@@ -1,4 +1,5 @@
 use betterlite_config::sections::agent_host_settings::Settings;
+use betterlite_context::non_default_params::names::PROVIDER_UNVALIDATED_PARAMS;
 use serde_json::Value;
 
 use super::failure::{CompletionFailure, INTERNAL_ERROR};
@@ -13,17 +14,8 @@ const MISSING_PROMPT: &str =
 
 const INVALID_REQUEST_ERROR: &str = "invalid_request_error";
 
-// PROVIDER_UNVALIDATED_PARAMS, and extra_headers, which completion() never hands get_optional_params
-const UNVALIDATED_PARAMS: [&str; 5] = [
-    "user",
-    "stream_options",
-    "stream",
-    "max_retries",
-    "extra_headers",
-];
-
-// getattr(e, "type", "None") in the completion route: UnsupportedParamsError never sets a type
-const UNSET_TYPE: &str = "None";
+// getattr(e, "type", "None") and getattr(e, "param", "None") in the completion route: UnsupportedParamsError sets neither
+const UNSET_FIELD: &str = "None";
 
 // the prompt dispatch builds the messages the OpenAI handler transforms into the provider prompt
 pub(super) fn transport_request(
@@ -74,7 +66,7 @@ pub(super) fn fim_request(
     check_params(built, request, deployment)?;
     built
         .optional_params
-        .retain(|name, _| FIM_PARAMS.contains(&name.as_str()));
+        .retain(|name, _| name == "extra_body" || FIM_PARAMS.contains(&name.as_str()));
     // text_completion passes a suffix on, and InceptionTextCompletionConfig writes max_completion_tokens over max_tokens
     for (name, target) in [
         ("suffix", "suffix"),
@@ -110,6 +102,7 @@ fn check_params(
     {
         return Ok(());
     }
+    let additional = &deployment.drop_policy.additional_drop_params;
     let mut refused = Vec::new();
     for name in TEXT_PARAMS {
         let Some(value) = built.optional_params.get(name) else {
@@ -117,7 +110,10 @@ fn check_params(
         };
         // langchain sends n=1 as a default, so the check lets it through
         let default_count = name == "n" && value.as_i64() == Some(1);
-        if FIM_PARAMS.contains(&name) || UNVALIDATED_PARAMS.contains(&name) || default_count {
+        // extra_headers never reaches get_optional_params, and additional_drop_params leaves the call before _check_valid_arg
+        let unvalidated = PROVIDER_UNVALIDATED_PARAMS.contains(&name) || name == "extra_headers";
+        let dropped = additional.iter().any(|drop| drop == name);
+        if FIM_PARAMS.contains(&name) || unvalidated || dropped || default_count {
             continue;
         }
         refused.push(format!("'{name}'"));
@@ -127,11 +123,12 @@ fn check_params(
     }
     let listed = refused.join(", ");
     let model = built.model.as_deref().unwrap_or_default();
-    Err(CompletionFailure::new(
-        400,
-        Some(UNSET_TYPE),
-        format!(
+    Err(CompletionFailure {
+        status: 400,
+        error_type: Some(String::from(UNSET_FIELD)),
+        param: Some(String::from(UNSET_FIELD)),
+        message: format!(
             "litellm.UnsupportedParamsError: text-completion-inception does not support parameters: [{listed}], for model={model}. To drop these, set `litellm.drop_params=True` or for proxy:\n\n`litellm_settings:\n drop_params: true`\n. \n If you want to use these params dynamically send allowed_openai_params=[{listed}] in your request."
         ),
-    ))
+    })
 }

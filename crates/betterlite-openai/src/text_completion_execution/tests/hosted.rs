@@ -1,4 +1,5 @@
 use betterlite_config::sections::agent_host_settings::Settings;
+use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use rstest::rstest;
@@ -240,6 +241,7 @@ async fn inception_refuses_the_text_params_it_does_not_map() {
         .expect("unsupported params");
     assert_eq!(failure.status, 400);
     assert_eq!(failure.error_type.as_deref(), Some("None"));
+    assert_eq!(failure.param.as_deref(), Some("None"));
     assert!(
         failure.message.starts_with(
             "litellm.UnsupportedParamsError: text-completion-inception does not support parameters: ['temperature', 'seed'], for model=mercury-coder."
@@ -249,17 +251,39 @@ async fn inception_refuses_the_text_params_it_does_not_map() {
     );
 }
 
-// drop_params leaves only the FIM options, and max_completion_tokens replaces max_tokens as the limit
+// drop_params, or additional_drop_params naming the refused params, leaves only the FIM options with max_completion_tokens as the limit
+#[rstest]
+#[case::drop_params(DeploymentDropPolicy {
+    drop_params: Some(true),
+    additional_drop_params: Vec::new(),
+})]
+#[case::additional_drop_params(DeploymentDropPolicy {
+    drop_params: None,
+    additional_drop_params: vec![String::from("temperature"), String::from("seed")],
+})]
 #[tokio::test]
-async fn drop_params_leaves_only_the_fim_options() {
+async fn dropped_params_leave_only_the_fim_options(#[case] policy: DeploymentDropPolicy) {
     let mut deployment = inception_deployment("", None);
-    deployment.drop_policy.drop_params = Some(true);
+    deployment.drop_policy = policy;
     let built = inception_transport(&deployment, UNMAPPED_BODY)
         .await
         .expect("transport request");
     assert_eq!(
         Value::Object(built.optional_params),
         serde_json::json!({"max_tokens": 9})
+    );
+}
+
+// openai_compatible_providers lists text-completion-inception, so the guided params reach Inception in extra_body
+#[tokio::test]
+async fn the_guided_params_stay_in_the_fim_request() {
+    let body = r#"{"model":"hosted","prompt":"def f(","guided_json":{"type":"object"}}"#;
+    let built = inception_transport(&inception_deployment("", None), body)
+        .await
+        .expect("transport request");
+    assert_eq!(
+        Value::Object(built.optional_params),
+        serde_json::json!({"extra_body": {"guided_json": {"type": "object"}}})
     );
 }
 
