@@ -29,8 +29,11 @@ use betterlite_sdk::completion_call::probe::CompletionProbe;
 use betterlite_sdk::completion_call::target::CompletionTarget;
 use betterlite_sdk::completion_request::args::CompletionSettings;
 use betterlite_sdk::completion_request::ports::CompletionPorts;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::runtime::Runtime;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::calls::Calls;
 use super::ports::{Clock, Ports};
@@ -107,12 +110,18 @@ fn calls(
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &environment).ok()?;
     let client = ProxiedClient::outbound(&Arc::new(policy)).ok()?;
     let anthropic = if provider == ProviderId::Anthropic {
+        // the wizard has no secret manager, so every name reads the map it already holds
+        let secrets = LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(environment.clone())),
+        };
         Some(Arc::new(
             AnthropicRuntime::new(
                 config,
                 &client,
                 Arc::clone(catalog),
                 Arc::new(beta_config(config, &client)),
+                secrets,
             )
             .ok()?,
         ))

@@ -33,6 +33,7 @@ use super::inputs::Inputs;
 use super::source::CheckedSource;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
+use crate::routing::router_core::RouterServices;
 use crate::spend::estimates::counter::TokenizerCounter;
 use crate::state::ServerState;
 
@@ -180,15 +181,16 @@ pub(super) fn parts(
     async_target: Arc<dyn CallTarget>,
     sync_target: Arc<dyn CallTarget>,
     summary: &Arc<RouterSummary>,
-) -> Result<RouterCompletionParts, RouterPortError> {
+) -> Result<(RouterCompletionParts, Arc<RouterServices>), RouterPortError> {
     let inputs = Inputs::load(state)?;
     let base = base_adapters(state, runtime, &inputs)?;
     let ports = source_ports(state, &base, &inputs, runtime, summary);
-    Ok(parts_from(base, ports, async_target, sync_target))
+    let built = parts_from(base, ports, async_target, sync_target);
+    Ok((built, inputs.router_services))
 }
 
 // resolve_mantle_region's globals: the proxy's Mantle settings over the environment's AWS regions
-fn attempt_mantle(state: &ServerState) -> MantleGlobals {
+pub(crate) fn attempt_mantle(state: &ServerState) -> MantleGlobals {
     let sections = &state.config.sections;
     let endpoints = &sections.bedrock_aws_endpoints;
     let regions = RegionInputs {

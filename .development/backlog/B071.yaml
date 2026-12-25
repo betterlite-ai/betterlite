@@ -1,7 +1,7 @@
 id: B071
 milestone: M4 keys, spend and management
 title: Budgets, budget resets and reservations
-status: todo
+status: done
 depends_on: [B310, B773, B778, B860, B1019, B1225, B1690, B3007, B8270, B8372, B8381, B8481, B8613, B10548, B8660, B8662, B8680, B8742, B9240, B10265, B10270, B10341, B10346, B10353]
 file: tasks/B071-budget-lifecycle-http.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/proxy/middleware/budget_reservation_release_middleware.py"
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4645
