@@ -21,7 +21,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use crate::api::fine_tuning_provider_config::FineTuningProviderConfig;
 use crate::api::proxy_endpoint_support::{CaughtException, FailureFacts, HttpFailure};
 use crate::pre_call::key::PreCallKey;
-use crate::pre_call_step::PreCall;
+use crate::pre_call::step_port::PreCall;
 use crate::state::proxy_diagnostics;
 
 const STRINGIFIED_NONE: &str = "None";
