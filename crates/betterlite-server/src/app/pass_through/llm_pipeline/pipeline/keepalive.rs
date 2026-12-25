@@ -10,7 +10,7 @@ use betterlite_server_passthrough::passthrough_processor::{BaseProcessCall, Proc
 use indexmap::IndexMap;
 
 use super::{LlmPipeline, VERSION};
-use crate::api::llm_api_exception::{LlmApiFailure, replaced};
+use crate::api::llm_api_exception::{HookTarget, LlmApiFailure, replaced};
 use crate::app::pass_through::llm_pipeline::errors::{FailureContext, PassthroughFailure};
 use crate::first_byte_sse::{
     HookRaised, LateFailureHook, ProducedResponse, StreamedResponse, open_sse_before_first_byte,
@@ -58,7 +58,13 @@ impl LateFailureHook for LateFailure {
             return Ok(None);
         };
         let mut data = context.data;
-        let answered = replaced(kind, &mut data, &self.key, None, &self.proxy_logging).await;
+        let target = HookTarget {
+            data: &mut data,
+            key: &self.key,
+            path: None,
+            logging: None,
+        };
+        let answered = replaced(kind, target, &self.proxy_logging).await;
         Ok(Some(frame(&answered)))
     }
 }

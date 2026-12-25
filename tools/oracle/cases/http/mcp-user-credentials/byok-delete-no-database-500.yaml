@@ -1,0 +1,24 @@
+# B4723 through B8700's mount: the BYOK delete checks the database before the target user, so a proxy without one answers 500 with the detail object
+name: mcp-user-credentials-byok-delete-no-database-500
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-user-cred-master
+  mcp_servers:
+    oracle_plain:
+      server_id: oracle-plain
+      url: https://mcp.example.test/plain/mcp
+      transport: http
+      allow_all_keys: true
+env: {}
+request:
+  method: DELETE
+  path: /v1/mcp/server/oracle-plain/user-credential
+  headers: {authorization: Bearer sk-user-cred-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

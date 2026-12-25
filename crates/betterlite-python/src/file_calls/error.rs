@@ -77,7 +77,9 @@ pub(crate) fn read_failure(error: &FileReadError<DispatchError>) -> Failure {
         FileReadError::Unsupported { provider, .. } => {
             return Failure::Payload(Box::new(unsupported_read(error, provider)));
         }
-        FileReadError::Timeout(_) | FileReadError::UnknownProvider { .. } => {}
+        FileReadError::Timeout(_)
+        | FileReadError::UnknownProvider { .. }
+        | FileReadError::Secret(_) => {}
     }
     Failure::Value(error.to_string())
 }
