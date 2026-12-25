@@ -8,6 +8,7 @@ use axum::http::{Method, Request, StatusCode};
 use betterlite_auth::identity::FailureCode;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_server_base::auth_context::testing::master_caller;
@@ -20,7 +21,6 @@ use betterlite_server_mcp::agent_endpoints::identity_admin::routes::IdentityStat
 use betterlite_server_mcp::agent_endpoints::search::AgentEmbedders as _;
 use betterlite_server_mcp::agent_persistence::error::AgentPersistenceError;
 use rstest::rstest;
-use serde_json::Value;
 use tower::ServiceExt as _;
 
 use super::embedder::InferenceAgentEmbedders;
@@ -332,6 +332,6 @@ async fn the_mounted_routes_answer_without_a_database(
         .unwrap();
     assert_eq!(response.status(), status);
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
-    let answer: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(answer, serde_json::from_str::<Value>(expected).unwrap());
+    let answer: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(answer, serde_json::from_str::<JsonValue>(expected).unwrap());
 }
