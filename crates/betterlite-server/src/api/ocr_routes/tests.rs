@@ -178,8 +178,9 @@ async fn uploads_inline_pdf(#[case] cached: bool) {
     if cached {
         cached_upload(&mut request);
         request.extensions_mut().insert(Markers {
+            normalized: false,
+            resolved: false,
             client_model: Some("requested".to_owned()),
-            ..Markers::default()
         });
         let response = mount(Pipeline {
             step: pre_call_step(&app),
