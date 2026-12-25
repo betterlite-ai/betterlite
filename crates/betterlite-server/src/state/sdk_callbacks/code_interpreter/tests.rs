@@ -168,14 +168,14 @@ async fn a_disabled_interception_leaves_the_tool_but_strips_client_markers() {
 )]
 #[tokio::test]
 async fn the_gate_runs_for_a_code_execution_call(
-    #[case] response: &str,
+    #[case] body: &str,
     #[case] surface: &str,
     #[case] id: Option<&str>,
 ) {
     let callback = entry("").agentic.unwrap();
     let kwargs: JsonMap =
         serde_json::from_str(&format!(r#"{{"{ACTIVE_KEY}": true{surface}}}"#)).unwrap();
-    let response = raw(response);
+    let response = raw(body);
     let gate = callback
         .should_run_agentic_loop(&AgenticCall {
             response: &response,
@@ -201,9 +201,9 @@ async fn the_gate_runs_for_a_code_execution_call(
 #[case::inactive("{}")]
 #[case::inactive_false(r#"{"_code_interpreter_interception_active": false}"#)]
 #[tokio::test]
-async fn the_gate_skips_a_call_the_hook_did_not_mark(#[case] kwargs: &str) {
+async fn the_gate_skips_a_call_the_hook_did_not_mark(#[case] marks: &str) {
     let callback = entry("").agentic.unwrap();
-    let kwargs: JsonMap = serde_json::from_str(kwargs).unwrap();
+    let kwargs: JsonMap = serde_json::from_str(marks).unwrap();
     let response = raw(
         r#"{"output": [{"type": "function_call", "name": "litellm_code_execution", "call_id": "call_1", "arguments": ""}]}"#,
     );

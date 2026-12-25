@@ -246,14 +246,20 @@ fn plan_metadata(plan: &AgenticLoopPlan) -> Result<PlanMetadata, AgenticHookErro
         .map_err(|error| agentic_error(&error))
 }
 
-fn hook_error<Failure: Display>(error: &Failure) -> HookError {
+fn hook_error<Failure>(error: &Failure) -> HookError
+where
+    Failure: Display,
+{
     HookError::Failed {
         hook: CALLBACK_NAME.to_owned(),
         message: error.to_string(),
     }
 }
 
-fn agentic_error<Failure: Display>(error: &Failure) -> AgenticHookError {
+fn agentic_error<Failure>(error: &Failure) -> AgenticHookError
+where
+    Failure: Display,
+{
     AgenticHookError::Failed {
         callback: CALLBACK_NAME.to_owned(),
         message: error.to_string(),
