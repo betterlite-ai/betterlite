@@ -9,7 +9,6 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::ChatRequest;
@@ -28,6 +27,7 @@ use url::Url;
 use super::custom::{self, CustomChatMethod, custom_chat_llm_router, decode_custom_output};
 use super::error::LegacyError;
 use super::{Legacy, LegacyRequest, aleph, proxy};
+use crate::anthropic_dispatch::tests::gateway::support::environment_secrets;
 use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
     OperationResult,
@@ -219,8 +219,8 @@ fn experimental_handler(mut entry: Deployment) -> Deployment {
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     let lookup = BTreeMap::new();
     let config = ConfigLoader { lookup }.load("model_list: []\n").unwrap();
-    let mut runtime =
-        RegionalRuntime::new(&config, &client, Arc::new(ModelCatalog::default())).unwrap();
+    let secrets = environment_secrets(BTreeMap::new());
+    let mut runtime = RegionalRuntime::new(&config, &client, Arc::default(), secrets).unwrap();
     runtime.hosted.experimental_handler = true;
     entry.regional = Some(Arc::new(runtime));
     entry

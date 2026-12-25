@@ -89,14 +89,15 @@ pub(super) fn effective_deployment(
     let explicit = explicit_base(deployment);
     let mut effective = deployment.clone();
     // the credential step already resolved a custom host's key and base; a caller without it fills an empty base from litellm.api_base or the public one and keeps the key as it came
-    let (resolved_base, resolved_key) = if let Some(custom) = custom_defaults(provider, purpose) {
-        let base = explicit
-            .or(settings.common.api_base.as_deref())
-            .unwrap_or(custom.default_base);
-        (Some(base.to_owned()), deployment.api_key.clone())
-    } else {
-        standard_resolution(provider, deployment, settings, explicit)
-    };
+    let (resolved_base, resolved_key) = custom_defaults(provider, purpose).map_or_else(
+        || standard_resolution(provider, deployment, settings, explicit),
+        |custom| {
+            let base = explicit
+                .or(settings.common.api_base.as_deref())
+                .unwrap_or(custom.default_base);
+            (Some(base.to_owned()), deployment.api_key.clone())
+        },
+    );
     effective.api_key = resolved_key;
     if let Some(base) = resolved_base.filter(|value| !value.is_empty()) {
         effective.endpoint = parse_url(&gpt_complete_url(Some(&base)))?;
