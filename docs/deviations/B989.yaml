@@ -3,4 +3,9 @@ deviations:
   - what: Token requests exceeding the shared form decoder's one MiB body limit receive HTTP 400.
     why: Both form encodings need a bounded read before parsing.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/gateway_endpoints.py#L332
+  - what: >-
+      The device-code claim increments only the Redis authority store when present, otherwise the in-memory store, and answers HTTP 500 when that increment fails, where LiteLLM increments both DualCache stores and falls back to the in-memory count or None.
+    why: >-
+      B063's Stores owns the shared CLI flow cache and returns cache errors to the caller; successful and locally backed claims keep LiteLLM's increment-once, claim-if-1, mint-before-claim and delete-after-claim order.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/dual_cache.py#L565-L607
 kept_bugs: []
