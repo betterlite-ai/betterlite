@@ -1,0 +1,6 @@
+task: B349
+deviations:
+  - what: Routing preview rejects request bodies larger than 1048576 bytes before decoding.
+    why: The gateway bounds untrusted input. LiteLLM has no corresponding limit on the preview request.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/auto_router_endpoints.py#L479
+kept_bugs: []

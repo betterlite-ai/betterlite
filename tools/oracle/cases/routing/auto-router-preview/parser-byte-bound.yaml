@@ -1,0 +1,17 @@
+kind: probe
+name: auto-router-preview-parser-byte-bound
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"Hello","complexity_router_config":{}}'
+        pad: true
+compare:
+  ignore: []
+  expected_difference:
+    - pointer: /output/auto_router_preview
+      why: The native parser rejects requests over 1 MiB before decoding.
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/auto_router_endpoints.py#L479
+      reference: {status: 200, body: {messages: [{role: user, content: Hello}]}}
+      rust: {status: 422, body: null}

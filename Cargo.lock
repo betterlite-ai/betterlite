@@ -5175,6 +5175,7 @@ dependencies = [
  "betterlite-prompts",
  "betterlite-server",
  "betterlite-server-base",
+ "betterlite-server-inference",
  "betterlite-server-management",
  "betterlite-server-ops",
  "form_urlencoded",
