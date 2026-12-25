@@ -96,6 +96,7 @@ async fn routed_completion(
         started: request.started,
         include_call_id: include,
         stepped: Some(hooked),
+        exit: None,
     };
     Box::pin(execute(state, parsed, &deployment, call)).await
 }

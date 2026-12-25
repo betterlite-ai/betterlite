@@ -89,8 +89,9 @@ async fn rendered(answer: TextStreamResult) -> Response {
         started: Instant::now(),
         include_call_id: false,
         stepped: None,
+        exit: None,
     };
-    render(answer, &deployment(), &call).await
+    render(answer, &deployment(), &call, None).await
 }
 
 #[derive(Clone, Copy, Debug)]

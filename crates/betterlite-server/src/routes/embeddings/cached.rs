@@ -41,7 +41,7 @@ pub(super) async fn embedding_attempt(
         call_type: CachingSupportedCallType::Aembedding,
         deployment,
         data,
-        // the embeddings route logs no success of its own yet, so a hit has no logging object to record on
+        // an embedding lookup records no hit context on the logging object; the route logs the served answer itself
         logging: None,
     })
 }

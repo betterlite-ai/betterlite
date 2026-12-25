@@ -7,6 +7,7 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::operation::embedding::{EmbeddingResult, route_error};
 use betterlite_core::routes::CallType;
+use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -14,6 +15,7 @@ use betterlite_redact::secret::Redactor;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::pre_call::pre_call_step;
+use crate::app::inference::success_logging::{FullReply, SuccessExit};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 use crate::routes::chat::call_hooks::failure::{
@@ -97,12 +99,18 @@ async fn routed_embedding(
         Ok(deployment) => deployment,
         Err(not_found) => return read_through::not_found_response(not_found, &call_id),
     };
+    let logging = Some(&hooked.logging);
+    let exit = match SuccessExit::for_step(&request.server, logging, false).await {
+        Ok(exit) => exit,
+        Err(error) => return internal_message(&error.to_string(), &call_id, None, redactor),
+    };
     let attempt = embedding_attempt(state, &request.server, &deployment, &hooked.data).await;
     let call = RouteCall {
         id: &call_id,
         started: request.started,
         include_call_id: config.include_call_id_in_error_body,
         stepped: Some(hooked),
+        exit,
     };
     execute(state, parsed, &deployment, call, attempt).await
 }
@@ -122,14 +130,25 @@ pub(super) async fn answered(
     let elapsed = call.started.elapsed();
     let upstream = &result.upstream_headers;
     let mut headers = success_headers(upstream, deployment, call.id, result.upstream_time, elapsed);
-    let Some(mut step) = call.stepped else {
+    let (Some(mut step), Some(exit)) = (call.stepped, call.exit) else {
         return (headers, Json(result.response)).into_response();
     };
     let body = match serde_json::to_value(&result.response) {
         Ok(body) => body,
         Err(error) => return internal_message(&error.to_string(), call.id, None, redactor),
     };
-    match step.hooks.answer(&mut step.data, body, &mut headers).await {
+    // the call's own result, read before the post-call hook rewrites the body
+    let own = match serde_json::from_value(body.clone()) {
+        Ok(parsed) => SuccessResult::Embeddings(parsed),
+        Err(error) => return internal_message(&error.to_string(), call.id, None, redactor),
+    };
+    let reply = FullReply {
+        result: own,
+        answered_at: step.answered_at,
+    };
+    let logging = Arc::clone(&step.logging);
+    let post_call = step.post_call(body, &mut headers);
+    match exit.log_around_hook(&logging, reply, post_call).await {
         Ok(hooked) => (headers, Json(hooked)).into_response(),
         Err(error) => {
             let raised = hook_exception(error, RaisedAt::Handler);

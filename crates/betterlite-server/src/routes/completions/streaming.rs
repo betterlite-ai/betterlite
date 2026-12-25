@@ -5,11 +5,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use axum::body::Bytes;
 use axum::http::HeaderMap;
 use axum::response::Response;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
-use betterlite_core::message_utilities::response_streams::StreamError;
 use betterlite_core::operation::text_completion::{TextCompletionCallInput, TextCompletionFailure};
 use betterlite_core::operation::text_stream::{TextStreamAnswer, TextStreamResult};
 use betterlite_models::controls::control_options::ControlOptions;
@@ -22,7 +20,7 @@ use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::stream::SseParser;
 use betterlite_openai::text_completion_execution::CompletionAnswer;
 use betterlite_openai::text_completion_request::CompletionRequest;
-use betterlite_openai::text_completion_stream::{DONE_FRAME, decode_chat_events, without_nulls};
+use betterlite_openai::text_completion_stream::decode_chat_events;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::azure_dispatch::call_environment::PrepareWithSecrets as _;
@@ -36,18 +34,21 @@ use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRunti
 use betterlite_provider::self_hosted_dispatch::gateway::TEXT_COMPLETION_ROUTE;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use futures_util::StreamExt as _;
-use futures_util::stream::{self, BoxStream};
+use futures_util::stream;
 
+use crate::app::inference::chat_stream::snapshot::ChunkLog;
 use crate::routes::chat::call_hooks::RouteCall;
 use crate::routes::chat::headers::success_headers;
 use crate::routes::chat::streaming::recovery;
 use crate::server::chat_setup::provider_call::{CallError, chat_error, vertex_operation};
 
 use self::chunks::{ChatChunks, Origin, first_answer, frames_answer};
+use self::frames::ChunkFrames;
 use self::pump::{FrameSource, Pump, next_frame};
 
 use super::CompletionCalls;
 use super::bridge::{chat_call_failure, converted};
+use super::success_log::stream_end;
 
 // The route whose upstream rules a chat stream follows: only the chat route's provider adds stream usage
 #[derive(Clone, Copy)]
@@ -137,6 +138,7 @@ pub(super) async fn render(
     answer: TextStreamResult,
     deployment: &ChatDeployment,
     call: &RouteCall<'_>,
+    log: Option<ChunkLog>,
 ) -> Response {
     let empty = HeaderMap::new();
     let upstream = match Origin::from(deployment) {
@@ -148,34 +150,12 @@ pub(super) async fn render(
     if let Some(step) = &call.stepped {
         step.hooks.stream_headers(&step.data, &mut headers).await;
     }
-    let chunks = ChunkFrames { body: answer.body };
+    let chunks = ChunkFrames {
+        body: answer.body,
+        end: stream_end(call, log),
+    };
     let pump = stream::unfold(Pump::new(chunks), next_frame::<_, io::Error>);
     first_answer(pump.boxed(), &headers, call.include_call_id).await
-}
-
-struct ChunkFrames {
-    body: BoxStream<'static, Result<Json, StreamError>>,
-}
-
-#[async_trait]
-impl FrameSource<io::Error> for ChunkFrames {
-    type Item = Bytes;
-
-    // A drained body still yields the [DONE] end marker the route's pump expects.
-    async fn fill(&mut self, pending: &mut VecDeque<Bytes>) -> Result<bool, io::Error> {
-        let Some(item) = self.body.next().await else {
-            pending.push_back(Bytes::from_static(DONE_FRAME.as_bytes()));
-            return Ok(true);
-        };
-        let chunk = item.map_err(io::Error::other)?;
-        let value = serde_json::to_value(&chunk).map_err(io::Error::other)?;
-        let failed = matches!(&chunk, Json::Object(fields) if fields.contains_key("error"));
-        let payload = if failed { value } else { without_nulls(value) };
-        let text = serde_json::to_string(&payload).map_err(io::Error::other)?;
-        pending.push_back(Bytes::from(format!("data: {text}\n\n")));
-        // a provider error event ends LiteLLM's stream on its own, without a [DONE]
-        Ok(failed)
-    }
 }
 
 // The completions suite pumps a bare ChatChunks, so the trait keeps the plain form its wrapper-free reader needs.
@@ -293,5 +273,6 @@ fn include_usage(request: &CompletionRequest) -> bool {
 }
 
 pub(crate) mod chunks;
+mod frames;
 pub(crate) mod pump;
 mod tests;

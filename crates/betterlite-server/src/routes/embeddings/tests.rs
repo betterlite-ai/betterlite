@@ -931,3 +931,4 @@ async fn unknown_model_redacts_a_key_like_model() {
 mod call_hooks;
 mod regional;
 mod subscription;
+mod success_log;

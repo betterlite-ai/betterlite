@@ -1,0 +1,113 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::http::StatusCode;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
+use futures_util::StreamExt as _;
+use tower::ServiceExt as _;
+
+use super::ANSWER;
+use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
+use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, hooked_app, posted};
+
+const TEXT_MODEL: &str = "openai/gpt-3.5-turbo-instruct";
+const CHAT_MODEL: &str = "openai/gpt-4";
+const STREAMED: &str =
+    r#"{"model":"routed","prompt":"hi","stream":true,"stream_options":{"include_usage":true}}"#;
+
+// a bridged chat stream whose last chunk carries the usage the client asked for
+const USAGE_STREAM: &str = concat!(
+    "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\" hello\"},\"finish_reason\":null}]}\n\n",
+    "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" there\"},\"finish_reason\":\"stop\"}]}\n\n",
+    "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4\",\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}\n\n",
+    "data: [DONE]\n\n"
+);
+
+#[tokio::test]
+async fn completions_log_full_reply_reaches_the_logger_once_with_the_call_id() {
+    let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, state, _test) = hooked_app(TEXT_MODEL, upstream.address, "").await;
+    let seen = Arc::new(SeenSuccesses::default());
+    record_successes(&state, &seen);
+    let request = posted("/v1/completions", r#"{"model":"routed","prompt":"hi"}"#);
+    let exchange = exchanged(app, request, upstream).await;
+    assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
+    drain_tasks(&state).await;
+    let logged = seen.logged();
+    assert_eq!(logged.len(), 1);
+    assert_eq!(logged[0].call_id, "client-call");
+    let response: JsonValue = serde_json::to_value(&logged[0].response).unwrap();
+    assert_eq!(response["id"], "cmpl-1");
+}
+
+#[tokio::test]
+async fn completions_log_stream_logs_once_at_its_end_with_the_summed_usage() {
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "text/event-stream")],
+        USAGE_STREAM,
+    );
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, state, _test) = hooked_app(CHAT_MODEL, upstream.address, "").await;
+    let seen = Arc::new(SeenSuccesses::default());
+    record_successes(&state, &seen);
+    let exchange = exchanged(app, posted("/v1/completions", STREAMED), upstream).await;
+    assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
+    assert!(
+        exchange.body.ends_with("data: [DONE]\n\n"),
+        "{}",
+        exchange.body
+    );
+    drain_tasks(&state).await;
+    let logged = seen.logged();
+    assert_eq!(logged.len(), 1);
+    assert_eq!(logged[0].call_id, "client-call");
+    let response: JsonValue = serde_json::to_value(&logged[0].response).unwrap();
+    assert_eq!(response["usage"]["prompt_tokens"], 3);
+    assert_eq!(response["usage"]["completion_tokens"], 2);
+    assert_eq!(response["usage"]["total_tokens"], 5);
+}
+
+#[tokio::test]
+async fn completions_log_client_that_leaves_mid_stream_logs_nothing() {
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "text/event-stream")],
+        USAGE_STREAM,
+    );
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, state, _test) = hooked_app(CHAT_MODEL, upstream.address, "").await;
+    let seen = Arc::new(SeenSuccesses::default());
+    record_successes(&state, &seen);
+    let response = app
+        .oneshot(posted("/v1/completions", STREAMED))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut frames = response.into_body().into_data_stream();
+    assert!(frames.next().await.is_some());
+    drop(frames);
+    drain_tasks(&state).await;
+    assert!(seen.logged().is_empty());
+}
+
+#[tokio::test]
+async fn completions_log_upstream_500_never_reaches_the_success_logger() {
+    let answer = reply(
+        "500 Internal Server Error",
+        &[("content-type", "application/json")],
+        r#"{"error":{"message":"boom","type":"server_error"}}"#,
+    );
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, state, _test) = hooked_app(TEXT_MODEL, upstream.address, "").await;
+    let seen = Arc::new(SeenSuccesses::default());
+    record_successes(&state, &seen);
+    let request = posted("/v1/completions", r#"{"model":"routed","prompt":"hi"}"#);
+    let exchange = exchanged(app, request, upstream).await;
+    assert!(!exchange.status.is_success(), "{}", exchange.body);
+    drain_tasks(&state).await;
+    assert!(seen.logged().is_empty());
+}

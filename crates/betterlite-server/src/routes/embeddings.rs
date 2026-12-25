@@ -136,6 +136,7 @@ async fn embeddings(
         started,
         include_call_id: false,
         stepped: None,
+        exit: None,
     };
     execute(&state, request, &deployment, call, None).await
 }

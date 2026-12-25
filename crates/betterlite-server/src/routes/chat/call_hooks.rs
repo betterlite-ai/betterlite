@@ -29,6 +29,7 @@ use crate::api::request_intake::IntakeCaller;
 use crate::api::vector_management_read::caller::CallerView;
 use crate::api::vector_management_read::error::ManagementReadError;
 use crate::app::inference::chat_stream::guardrail_headers;
+use crate::app::inference::success_logging::SuccessExit;
 use crate::app::inference::success_logging::write_back::{metadata_snapshot, write_back_edits};
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -71,6 +72,8 @@ pub(crate) struct RouteCall<'id> {
     pub(crate) started: Instant,
     pub(crate) include_call_id: bool,
     pub(crate) stepped: Option<Hooked>,
+    // the handlers a stepped call logs its served reply on; a bare route logs none
+    pub(crate) exit: Option<SuccessExit>,
 }
 
 pub(crate) struct Hooked {
