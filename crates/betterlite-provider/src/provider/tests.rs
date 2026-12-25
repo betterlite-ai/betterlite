@@ -15,7 +15,6 @@ use http::HeaderMap;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::media_providers::MediaProviders;
 use super::speech_providers::SpeechProviders;
 use super::subscription::Subscription;
 use crate::anthropic_dispatch::Anthropic;
@@ -98,7 +97,6 @@ fn client() -> ProxiedClient {
 #[case::gemini(Provider::Gemini(Gemini), "gemini")]
 #[case::xai_mistral(Provider::XaiMistral(XaiMistral), "xai_mistral")]
 #[case::subscription(Provider::Subscription(Subscription::Chatgpt), "subscription")]
-#[case::media(Provider::MediaProviders(MediaProviders), "media_providers")]
 #[case::speech(Provider::SpeechProviders(SpeechProviders), "speech_providers")]
 #[tokio::test]
 async fn provider_framework_tests_behavior(#[case] provider: Provider, #[case] name: &str) {
