@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::{Future, ready};
 use std::sync::{Arc, Mutex};
 
@@ -27,7 +27,7 @@ use crate::api::container_file_requests::{
 use crate::auth::auth_identity::AuthContext;
 use crate::pre_call::failure::PreCallFailure;
 
-pub(super) fn caller(subject: &str) -> AuthContext {
+pub(in crate::api) fn caller(subject: &str) -> AuthContext {
     let document = format!(
         r#"{{"principal_type":"human","subject":"{subject}","auth_method":"api_key","user":{{"id":"{subject}"}}}}"#
     );
@@ -35,7 +35,7 @@ pub(super) fn caller(subject: &str) -> AuthContext {
     AuthContext { principal }
 }
 
-pub(super) fn request_parts(uri: &str, provider: Option<&str>) -> Parts {
+pub(in crate::api) fn request_parts(uri: &str, provider: Option<&str>) -> Parts {
     let mut builder = Request::builder().method("POST").uri(uri);
     if let Some(header) = provider {
         builder = builder.header("custom-llm-provider", header);
@@ -44,14 +44,14 @@ pub(super) fn request_parts(uri: &str, provider: Option<&str>) -> Parts {
     request.into_parts().0
 }
 
-pub(super) fn text_part(name: &str, value: &str) -> FormPart {
+pub(in crate::api) fn text_part(name: &str, value: &str) -> FormPart {
     FormPart {
         name: name.to_owned(),
         value: PartValue::Text(value.to_owned()),
     }
 }
 
-pub(super) fn upload_part(name: &str, filename: &str) -> FormPart {
+pub(in crate::api) fn upload_part(name: &str, filename: &str) -> FormPart {
     FormPart {
         name: name.to_owned(),
         value: PartValue::Upload(UploadFile {
@@ -63,20 +63,20 @@ pub(super) fn upload_part(name: &str, filename: &str) -> FormPart {
     }
 }
 
-pub(super) fn form(items: Vec<FormPart>) -> FormParts {
+pub(in crate::api) fn form(items: Vec<FormPart>) -> FormParts {
     FormParts { items }
 }
 
-pub(super) struct FakeAccess {
-    pub(super) identity: ContainerIdentity,
-    pub(super) forwarding: ContainerForwardingParams,
-    pub(super) deny: bool,
-    pub(super) refuse_forwarding: bool,
+pub(in crate::api) struct FakeAccess {
+    pub(in crate::api) identity: ContainerIdentity,
+    pub(in crate::api) forwarding: ContainerForwardingParams,
+    pub(in crate::api) deny: bool,
+    pub(in crate::api) refuse_forwarding: bool,
     events: Mutex<Vec<String>>,
 }
 
 impl FakeAccess {
-    pub(super) fn granting() -> Self {
+    pub(in crate::api) fn granting() -> Self {
         Self {
             identity: ContainerIdentity {
                 original_container_id: "cntr-upstream".to_owned(),
@@ -93,7 +93,7 @@ impl FakeAccess {
         }
     }
 
-    pub(super) fn events(&self) -> Vec<String> {
+    pub(in crate::api) fn events(&self) -> Vec<String> {
         self.events.lock().unwrap().clone()
     }
 }
@@ -133,38 +133,47 @@ impl ContainerAccess for FakeAccess {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct RecordedCall {
-    pub(super) data: ContainerRequestData,
-    pub(super) route_type: String,
-    pub(super) model: Option<String>,
+pub(in crate::api) struct RecordedCall {
+    pub(in crate::api) data: ContainerRequestData,
+    pub(in crate::api) route_type: String,
+    pub(in crate::api) model: Option<String>,
 }
 
 #[derive(Default)]
-pub(super) struct FakeProcessing {
-    reply: Mutex<Option<Result<ContainerProcessingReply, PreCallFailure>>>,
-    pub(super) mapped: Mutex<Option<ProxyException>>,
+pub(in crate::api) struct FakeProcessing {
+    replies: Mutex<VecDeque<Result<ContainerProcessingReply, PreCallFailure>>>,
+    pub(in crate::api) mapped: Mutex<Option<ProxyException>>,
     processed: Mutex<Vec<RecordedCall>>,
     failures: Mutex<Vec<RequestFailure>>,
 }
 
 impl FakeProcessing {
-    pub(super) fn replying(reply: ContainerProcessingReply) -> Self {
+    pub(in crate::api) fn replying(reply: ContainerProcessingReply) -> Self {
         let fake = Self::default();
-        *fake.reply.lock().unwrap() = Some(Ok(reply));
+        fake.replies.lock().unwrap().push_back(Ok(reply));
         fake
     }
 
-    pub(super) fn failing(failure: PreCallFailure) -> Self {
+    pub(in crate::api) fn failing(failure: PreCallFailure) -> Self {
         let fake = Self::default();
-        *fake.reply.lock().unwrap() = Some(Err(failure));
+        fake.replies.lock().unwrap().push_back(Err(failure));
         fake
     }
 
-    pub(super) fn processed(&self) -> Vec<RecordedCall> {
+    // one answer per process call, in order, for a route that processes once per page
+    pub(in crate::api) fn queued(
+        replies: Vec<Result<ContainerProcessingReply, PreCallFailure>>,
+    ) -> Self {
+        let fake = Self::default();
+        fake.replies.lock().unwrap().extend(replies);
+        fake
+    }
+
+    pub(in crate::api) fn processed(&self) -> Vec<RecordedCall> {
         self.processed.lock().unwrap().clone()
     }
 
-    pub(super) fn failures(&self) -> Vec<RequestFailure> {
+    pub(in crate::api) fn failures(&self) -> Vec<RequestFailure> {
         self.failures.lock().unwrap().clone()
     }
 }
@@ -173,6 +182,7 @@ impl FakeProcessing {
 impl RequestProcessing for FakeProcessing {
     async fn process(
         &self,
+        _request: &Parts,
         data: &ContainerRequestData,
         route_type: &str,
         _caller: &AuthContext,
@@ -182,12 +192,13 @@ impl RequestProcessing for FakeProcessing {
             route_type: route_type.to_owned(),
             model: data_model(data),
         });
-        let pending = self.reply.lock().unwrap().take();
+        let pending = self.replies.lock().unwrap().pop_front();
         pending.unwrap_or_else(|| panic!("the fake has no reply"))
     }
 
     async fn handle_exception(
         &self,
+        _request: &Parts,
         failure: RequestFailure,
         _caller: &AuthContext,
         _data: &ContainerRequestData,
@@ -225,7 +236,7 @@ fn data_model(data: &ContainerRequestData) -> Option<String> {
     }
 }
 
-pub(super) fn mapped_exception() -> ProxyException {
+pub(in crate::api) fn mapped_exception() -> ProxyException {
     ProxyException::new(ProxyExceptionInit {
         message: "mapped failure".to_owned(),
         error_type: "internal_server_error".to_owned(),
@@ -237,7 +248,7 @@ pub(super) fn mapped_exception() -> ProxyException {
     })
 }
 
-pub(super) fn proxy_failure() -> PreCallFailure {
+pub(in crate::api) fn proxy_failure() -> PreCallFailure {
     PreCallFailure::Proxy(Box::new(ProxyException::new(ProxyExceptionInit {
         message: "the router refused".to_owned(),
         error_type: "internal_server_error".to_owned(),
@@ -249,14 +260,14 @@ pub(super) fn proxy_failure() -> PreCallFailure {
     })))
 }
 
-pub(super) fn bytes_reply(bytes: &[u8]) -> ContainerProcessingReply {
+pub(in crate::api) fn bytes_reply(bytes: &[u8]) -> ContainerProcessingReply {
     ContainerProcessingReply {
         headers: call_id_headers(),
         body: ContainerProcessingBody::Bytes(bytes.to_vec()),
     }
 }
 
-pub(super) fn json_reply() -> ContainerProcessingReply {
+pub(in crate::api) fn json_reply() -> ContainerProcessingReply {
     ContainerProcessingReply {
         headers: call_id_headers(),
         body: ContainerProcessingBody::Json(JsonObject::new()),
@@ -269,27 +280,27 @@ fn call_id_headers() -> HeaderMap {
     headers
 }
 
-pub(super) fn container_requests(
+pub(in crate::api) fn container_requests(
     access: Arc<FakeAccess>,
     processing: Arc<FakeProcessing>,
 ) -> ContainerFileRequests {
     ContainerFileRequests { access, processing }
 }
 
-pub(super) fn file_upload_form() -> FormParts {
+pub(in crate::api) fn file_upload_form() -> FormParts {
     form(vec![
         text_part("purpose", "assistants"),
         upload_part("file", "data.csv"),
     ])
 }
 
-pub(super) fn upload_request(route_type: &str, form: FormParts) -> UploadRequest<'_> {
+pub(in crate::api) fn upload_request(route_type: &str, form: FormParts) -> UploadRequest<'_> {
     UploadRequest { route_type, form }
 }
 
 #[derive(Default)]
-pub(super) struct FakeObjects {
-    pub(super) rows: Mutex<BTreeMap<String, ContainerOwnerRow>>,
+pub(in crate::api) struct FakeObjects {
+    pub(in crate::api) rows: Mutex<BTreeMap<String, ContainerOwnerRow>>,
 }
 
 impl ContainerObjectTable for FakeObjects {

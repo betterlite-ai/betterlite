@@ -60,7 +60,7 @@ impl ContainerFileRequests {
             )
             .await?;
         let data = ContainerRequestData::Json(content_data(file_id, forwarding));
-        let (headers, bytes) = self.content_bytes(&data, caller).await?;
+        let (headers, bytes) = self.content_bytes(parts, &data, caller).await?;
         Ok(ContainerFileDownload {
             bytes,
             content_type: content_type_for_file_id(file_id),
@@ -71,17 +71,19 @@ impl ContainerFileRequests {
     // Steps 5 to 8 of the content route: the processing call and the bytes check share one guarded section
     async fn content_bytes(
         &self,
+        parts: &Parts,
         data: &ContainerRequestData,
         caller: &AuthContext,
     ) -> Result<(HeaderMap, Vec<u8>), ContainerFileRequestError> {
         let reply = match self
             .processing
-            .process(data, CONTENT_ROUTE_TYPE, caller)
+            .process(parts, data, CONTENT_ROUTE_TYPE, caller)
             .await
         {
             Ok(reply) => reply,
             Err(failure) => {
-                return Err(self.fail(RequestFailure::from(failure), caller, data).await);
+                let mapped = RequestFailure::from(failure);
+                return Err(self.fail(parts, mapped, caller, data).await);
             }
         };
         let ContainerProcessingReply { headers, body } = reply;
@@ -90,7 +92,7 @@ impl ContainerFileRequests {
                 route_type: CONTENT_ROUTE_TYPE,
                 got: NON_BYTES_TYPE,
             };
-            return Err(self.fail(failure, caller, data).await);
+            return Err(self.fail(parts, failure, caller, data).await);
         };
         Ok((headers, bytes))
     }
@@ -131,23 +133,28 @@ impl ContainerFileRequests {
             .await?;
         push_forwarding(&mut form_data, forwarding);
         let data = ContainerRequestData::Form(form_data);
-        match self.processing.process(&data, route_type, caller).await {
+        match self
+            .processing
+            .process(parts, &data, route_type, caller)
+            .await
+        {
             Ok(reply) => Ok(reply),
             Err(failure) => Err(self
-                .fail(RequestFailure::from(failure), caller, &data)
+                .fail(parts, RequestFailure::from(failure), caller, &data)
                 .await),
         }
     }
 
     async fn fail(
         &self,
+        parts: &Parts,
         failure: RequestFailure,
         caller: &AuthContext,
         data: &ContainerRequestData,
     ) -> ContainerFileRequestError {
         let mapped = self
             .processing
-            .handle_exception(failure, caller, data)
+            .handle_exception(parts, failure, caller, data)
             .await;
         ContainerFileRequestError::Processing(Box::new(mapped))
     }
