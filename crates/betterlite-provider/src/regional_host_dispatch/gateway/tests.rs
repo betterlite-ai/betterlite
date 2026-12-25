@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod live_credentials;
 pub(crate) mod live_gigachat;
 mod regional_calls;
 
@@ -56,7 +57,9 @@ fn deployment() -> Deployment {
         drop_params: None,
         additional_drop_params: Vec::new(),
         global_drop_params: false,
+        openai_system_messages_first: false,
         provider_affinity_header: None,
+        legacy: None,
         anthropic: None,
         regional: None,
         self_hosted: None,

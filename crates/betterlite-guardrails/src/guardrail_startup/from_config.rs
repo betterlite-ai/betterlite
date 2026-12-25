@@ -17,6 +17,8 @@ pub(crate) const fn skips_startup(error: &RegistryError) -> bool {
         | RegistryError::ScanOnlyWithSkipTool { .. }
         | RegistryError::Base(_)
         | RegistryError::Initializer(_)
+        | RegistryError::ReferenceNotText { .. }
+        | RegistryError::Reference { .. }
         | RegistryError::InitFailed { .. } => true,
         RegistryError::Class(source) => source.skips_startup(),
         RegistryError::Hook(hook) => hook.skips_startup(),

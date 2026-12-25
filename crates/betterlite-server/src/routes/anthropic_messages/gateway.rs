@@ -1,10 +1,16 @@
 use std::sync::{Arc, Mutex};
 
+use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::stream_facts::StreamFacts;
+use crate::app::inference::router_routing::failure::class_failure;
+use crate::app::inference::sdk_hooks::SdkHooks;
+use crate::app::inference::sdk_hooks::messages::{pre_call, settle, status_class};
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
+use crate::proxy_logging::state::ProxyLogging;
 use crate::server::error::ChatCallsError;
 use crate::state::ServerState;
+use crate::state::sdk_callbacks::Slot as CallbackSlot;
 use async_trait::async_trait;
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_config::types::Config;
@@ -17,9 +23,8 @@ use betterlite_core::api::messages_native_call::records::{
 use betterlite_core::api::messages_native_call::seams::MessagesNativeCallSeams;
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 use betterlite_core::api::summary_model_access::settings::read_summary_settings;
+use betterlite_core::messages_selector_chain::MessagesSelectorChain;
 use betterlite_core::vertex_embedding_dispatch::VertexEmbeddingDispatchError;
-use betterlite_error::facts::ProviderErrorFacts;
-use betterlite_error::status::status_error_class;
 use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
 use betterlite_models::catalog::CatalogError;
 use betterlite_models::model_metadata_resolution::names::ModelCostMapError;
@@ -58,7 +63,7 @@ mod service;
 mod standins;
 mod tests;
 pub(crate) use chat::GatewayChatCompletion;
-pub(crate) use selector::{GatewayMessagesConfig, GatewaySelector};
+pub(crate) use selector::{GatewayMessagesConfig, gateway_selector};
 
 #[derive(Debug, Error)]
 pub(crate) enum GatewaySetupError {
@@ -82,6 +87,8 @@ pub(crate) enum GatewaySetupError {
 pub(crate) struct GatewayMessagesDispatch {
     parts: Arc<GatewayParts>,
     interceptors: Arc<[Arc<dyn MessagesInterceptor>]>,
+    callbacks: CallbackSlot,
+    logging: Arc<ProxyLogging>,
 }
 
 pub(super) struct GatewayParts {
@@ -89,7 +96,7 @@ pub(super) struct GatewayParts {
     pub(super) summary_model: Option<String>,
     pub(super) executor: Arc<ChatExecutor>,
     host: Result<Arc<host::GatewayHost>, Arc<GatewaySetupError>>,
-    pub(super) selector: GatewaySelector,
+    pub(super) selector: MessagesSelectorChain<GatewayMessagesConfig>,
     pub(super) chat: Result<GatewayChatCompletion, GatewaySetupError>,
     pub(super) polyfill: Result<context::GatewayPolyfill, GatewaySetupError>,
     pub(super) cache: cache::GatewayCache,
@@ -126,7 +133,7 @@ impl GatewayMessagesDispatch {
                 summary_model: read_summary_settings(Some(&config.sections.summary_model_access)).0,
                 executor: Arc::clone(&state.executor),
                 host,
-                selector: GatewaySelector::new(),
+                selector: gateway_selector(),
                 chat: state
                     .chat_calls()
                     .map(|calls| GatewayChatCompletion {
@@ -139,10 +146,13 @@ impl GatewayMessagesDispatch {
                 redactor: Arc::clone(&state.redactor),
             }),
             interceptors,
+            callbacks: state.sdk_callbacks.clone(),
+            logging: Arc::clone(&state.shared.proxy_logging),
         }
     }
 }
 
+// litellm.anthropic_messages under its client wrapper: the deployment hooks of one list read run around the send
 #[async_trait]
 impl MessagesDispatch for GatewayMessagesDispatch {
     async fn dispatch(
@@ -150,15 +160,18 @@ impl MessagesDispatch for GatewayMessagesDispatch {
         data: JsonMap,
         logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
-        let interceptors = self.interceptors.as_ref();
-        service::dispatch_with(
-            &self.parts,
-            interceptors,
-            &policies::GatewayMcp,
-            data,
-            logging,
-        )
-        .await
+        let hooks = SdkHooks::snapshot(&self.callbacks, &self.logging)
+            .map_err(|error| render::plain(error.to_string()))?;
+        let request = pre_call(&hooks, data).await?;
+        let hooked = converted(&request).map_err(|class| class_failure(&class))?;
+        let entry = service::EntryHooks {
+            interceptors: self.interceptors.as_ref(),
+            sdk: &hooks,
+        };
+        let sent =
+            service::dispatch_with(&self.parts, entry, &policies::GatewayMcp, hooked, logging)
+                .await;
+        settle(&hooks, &request, sent).await
     }
 }
 fn call_settings(config: &Config) -> CallSettings {
@@ -257,13 +270,15 @@ impl MessagesDispatcher for GatewayRouterMessages {
 // the chat bridge fails with OpenAI wire types, and the router's failure table reads LiteLLM class names
 pub(crate) fn chat_failure(error: MessagesCallError) -> MessagesFailure {
     let status = error.status();
+    // the class a provider error that names none gets; a status below 400 maps to no class, so it stays an APIError
+    let fallback = status_class(status, "").map_or("APIError", |class| class_name(&class));
     let MessagesCallError::Call(failure) = error else {
-        return MessagesFailure::with_status(status, failure_class(status), error.to_string());
+        return MessagesFailure::with_status(status, fallback, error.to_string());
     };
     let class = failure
         .error_type
         .filter(|named| named.starts_with(char::is_uppercase))
-        .unwrap_or_else(|| String::from(failure_class(status)));
+        .unwrap_or_else(|| String::from(fallback));
     MessagesFailure {
         class,
         message: failure.message,
@@ -271,19 +286,4 @@ pub(crate) fn chat_failure(error: MessagesCallError) -> MessagesFailure {
         model: None,
         provider: None,
     }
-}
-
-// _map_exception_by_status names the class for a provider error that names none; a status below 400 maps to no class there, so it stays an APIError
-fn failure_class(status: u16) -> &'static str {
-    let facts = ProviderErrorFacts {
-        status_code: Some(status),
-        status_code_is_synthesized: false,
-        message: None,
-        body: None,
-        headers: None,
-        response: None,
-        litellm_response_headers: None,
-        request: None,
-    };
-    status_error_class(&facts, "", "", None, None).map_or("APIError", |class| class_name(&class))
 }

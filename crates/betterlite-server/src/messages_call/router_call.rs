@@ -7,7 +7,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::outcome::{MessagesOutcome, MessagesRouting};
 use super::plan::MessagesRouteInput;
-use super::{CallFailure, MessagesCallError};
+use super::{CallFailure, MessagesCallError, team_model};
 
 pub(super) async fn call_router(
     routing: &dyn MessagesRouting,
@@ -16,11 +16,7 @@ pub(super) async fn call_router(
     specific_deployment: bool,
     logging: Option<&Arc<Mutex<LoggingState>>>,
 ) -> Result<MessagesOutcome, MessagesCallError> {
-    if !input.has_api_key_or_base.0
-        && !input.has_override.0
-        && let Some(team_id) = input.team_id.as_deref()
-        && let Some(mapped) = routing.map_team_model(input.model.as_deref(), team_id)
-    {
+    if let Some(mapped) = team_model(routing, input) {
         data.insert("model".to_owned(), JsonValue::String(mapped));
     }
     routing

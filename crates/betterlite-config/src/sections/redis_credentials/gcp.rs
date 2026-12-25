@@ -10,7 +10,7 @@ use thiserror::Error;
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::resolve::resolve_string;
 
-use super::{RawSettings, config_or_environment_flag};
+use super::{ConfiguredCredentials, config_or_environment_flag};
 
 const GCP_TOKEN_TTL_SECONDS: u64 = 3300;
 
@@ -130,7 +130,7 @@ pub struct GcpIamCredentialProvider {
 }
 
 pub(super) fn build_gcp<L>(
-    settings: &RawSettings,
+    settings: &ConfiguredCredentials,
     lookup: &L,
 ) -> Result<Option<GcpSettings>, ConfigError>
 where

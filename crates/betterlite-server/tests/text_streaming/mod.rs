@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::agent_host_settings::Settings;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
@@ -112,7 +113,7 @@ async fn text_stream(
     let redactor = Redactor::new(0).expect("redactor");
     let mut logger = TracingCompletionLog;
     let transport = executor
-        .text_transport(deployment, request, true)
+        .text_transport(deployment, request, true, &Settings::default())
         .await
         .expect("transport");
     let answered = executor

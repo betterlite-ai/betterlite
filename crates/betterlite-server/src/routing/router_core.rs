@@ -37,8 +37,7 @@ use crate::proxy_router::handle::RouterHandle;
 use crate::routing::model_rate_limits::ModelRateLimitInputs;
 use crate::routing::prompt_affinity::{self, PromptAffinityError, PromptAffinityInputs};
 use crate::routing::request_scheduler;
-use crate::routing::routing_budgets::Installed;
-use crate::state::request_setup;
+use crate::state::{ServerState, request_setup};
 
 mod budgets;
 mod health;
@@ -65,7 +64,8 @@ pub struct RouterServices {
     cooldowns: Option<HandleCooldowns>,
     health: Option<HealthReads>,
     rpm: RpmReads,
-    budgets: Option<RouterBudgets>,
+    // the routing port reads the slot through it, and asks it whether a later list adds the limiter
+    pub(crate) budgets: Option<RouterBudgets>,
     // litellm.credential_list, which the encrypted content affinity check resolves a litellm_credential_name against
     credentials: Option<Arc<CredentialRegistry>>,
     // the selectors routing_strategy_init and _init_routing_groups build once over the router cache
@@ -107,16 +107,11 @@ impl RouterServices {
         self
     }
 
-    // Router.__init__ appends RouterBudgetLimiting over the runtime startup installed, and with none the pool passes unchanged
+    // Router.__init__ appends RouterBudgetLimiting over the runtime startup installed, and every call reads the slot a later list may fill
     #[must_use]
-    pub fn with_routing_budgets(
-        mut self,
-        installed: Option<Arc<Installed>>,
-        config: &Config,
-    ) -> Self {
-        let settings = config.sections.routing_budgets;
+    pub fn with_routing_budgets(mut self, state: &Arc<ServerState>) -> Self {
         let after_listed = self.optional.affinity_after_listed;
-        self.budgets = installed.map(|runtime| RouterBudgets::new(runtime, settings, after_listed));
+        self.budgets = Some(RouterBudgets::new(state, after_listed));
         self
     }
 
@@ -190,11 +185,11 @@ impl RouteServices for RouterServices {
     }
 
     fn model_rate_limits(&self) -> Option<&ModelRateLimits> {
-        self.optional.model_rate_limits()
+        self.optional.model_rate_limit_check()
     }
 
     fn routing_budgets(&self) -> Option<BudgetStage<'_>> {
-        self.budgets.as_ref().map(RouterBudgets::stage)
+        self.budgets.as_ref().and_then(RouterBudgets::stage)
     }
 
     fn request_scheduler(&self) -> Option<&RequestScheduler> {

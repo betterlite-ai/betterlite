@@ -77,11 +77,12 @@ fn generic_messages_headers(call: &Call) -> Helper<Value> {
     serde_json::to_value(headers).or_value_error()
 }
 
+// the helper builds OpenAILikeAnthropicMessagesConfig() with its default cache_control_ttl=False
 fn generic_messages_transform(call: &Call, model: &str) -> Helper<Value> {
     let mut capabilities = NoCapabilities;
     let messages = call.messages.clone();
     let params = call.optional_params.clone();
-    let future = generic_transform_request(&mut capabilities, model, messages, params);
+    let future = generic_transform_request(&mut capabilities, model, messages, params, false);
     serde_json::to_value(runtime()?.block_on(future).or_value_error()?).or_value_error()
 }
 

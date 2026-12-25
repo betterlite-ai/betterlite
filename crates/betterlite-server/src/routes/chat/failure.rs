@@ -34,29 +34,70 @@ pub(super) fn not_found_failure(
     )
 }
 
-pub(super) fn chat_failure(
-    chat_error: &ChatFailure,
-    call: &CallContext<'_>,
-    deployment: Option<&ChatDeployment>,
-) -> Response {
-    if let ChatFailure::Route(route) = chat_error {
-        return failure(route, call, deployment);
+// what a dispatch failure raised, before the route answers it: a route error, an exception with its own status, or an internal error
+pub(super) enum DispatchRaised {
+    Route(ChatError),
+    Status(Rejected),
+    Internal(String),
+}
+
+pub(super) struct Rejected {
+    pub(super) status: u16,
+    pub(super) error_type: String,
+    pub(super) param: Option<String>,
+    pub(super) message: String,
+}
+
+pub(super) fn raised(error: DispatchError) -> DispatchRaised {
+    match error {
+        DispatchError::Chat { source } => chat_raised(source),
+        DispatchError::Rules { source } => DispatchRaised::Internal(source.to_string()),
+        DispatchError::DeadlineExpired { .. } => DispatchRaised::Route(ChatError::Timeout),
+        DispatchError::MissingDeployment { model_id } => {
+            DispatchRaised::Route(ChatError::UnknownModel { model: model_id })
+        }
+        DispatchError::Rejected {
+            status,
+            error_type,
+            param,
+            message,
+            ..
+        } => DispatchRaised::Status(Rejected {
+            status,
+            error_type,
+            param,
+            message,
+        }),
+        // an xAI or Mistral native failure answers its own status with the type openai names for it
+        DispatchError::Native { status, source } => DispatchRaised::Status(Rejected {
+            status,
+            error_type: openai_error_type_for(status).to_owned(),
+            param: None,
+            message: source.to_string(),
+        }),
+        DispatchError::Embedding { .. }
+        | DispatchError::NotBuilt { .. }
+        | DispatchError::UnknownOperation { .. }
+        | DispatchError::MismatchedOperation { .. } => {
+            DispatchRaised::Internal("the chat call could not be dispatched".to_owned())
+        }
     }
-    if let ChatFailure::InvalidControl { source } = chat_error {
-        let param = Some(source.param().to_owned());
-        return plain_failure(
-            call,
-            deployment,
-            FailureShape {
-                status: StatusCode::BAD_REQUEST,
-                error_type: "invalid_request_error",
-                param,
-                message: source.to_string(),
-                repeat_message: false,
-            },
-        );
+}
+
+// what the chat operation itself failed with: a route error, a refused control with its param, or an internal error
+fn chat_raised(source: ChatFailure) -> DispatchRaised {
+    match source {
+        ChatFailure::Route(route) => DispatchRaised::Route(route),
+        ChatFailure::InvalidControl { source } => DispatchRaised::Status(Rejected {
+            status: StatusCode::BAD_REQUEST.as_u16(),
+            error_type: "invalid_request_error".to_owned(),
+            param: Some(source.param().to_owned()),
+            message: source.to_string(),
+        }),
+        internal @ (ChatFailure::Internal { .. } | ChatFailure::Mismatched) => {
+            DispatchRaised::Internal(internal.to_string())
+        }
     }
-    internal_failure(&chat_error.to_string(), call, deployment)
 }
 
 pub(super) fn dispatch_failure(
@@ -64,57 +105,10 @@ pub(super) fn dispatch_failure(
     call: &CallContext<'_>,
     deployment: Option<&ChatDeployment>,
 ) -> Response {
-    match error {
-        DispatchError::Chat { source } => chat_failure(&source, call, deployment),
-        DispatchError::Rules { source } => internal_failure(&source.to_string(), call, deployment),
-        DispatchError::DeadlineExpired { .. } => failure(&ChatError::Timeout, call, deployment),
-        DispatchError::MissingDeployment { model_id } => failure(
-            &ChatError::UnknownModel { model: model_id },
-            call,
-            deployment,
-        ),
-        DispatchError::Rejected {
-            status,
-            error_type,
-            param,
-            message,
-            ..
-        } => plain_failure(
-            call,
-            deployment,
-            rejection(status, &error_type, param, message),
-        ),
-        DispatchError::Native { status, source } => {
-            let shape = rejection(
-                status,
-                openai_error_type_for(status),
-                None,
-                source.to_string(),
-            );
-            plain_failure(call, deployment, shape)
-        }
-        DispatchError::Embedding { .. }
-        | DispatchError::NotBuilt { .. }
-        | DispatchError::UnknownOperation { .. }
-        | DispatchError::MismatchedOperation { .. } => {
-            internal_failure("the chat call could not be dispatched", call, deployment)
-        }
-    }
-}
-
-// the answer a dispatch rejection names: its status, or the one a native failure carries, with that type and param
-fn rejection(
-    status: u16,
-    error_type: &str,
-    param: Option<String>,
-    message: String,
-) -> FailureShape<'_> {
-    FailureShape {
-        status: StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-        error_type,
-        param,
-        message,
-        repeat_message: false,
+    match raised(error) {
+        DispatchRaised::Route(route) => failure(&route, call, deployment),
+        DispatchRaised::Status(rejected) => rejected_failure(rejected, call, deployment),
+        DispatchRaised::Internal(message) => internal_failure(&message, call, deployment),
     }
 }
 
@@ -124,15 +118,28 @@ pub(super) fn internal_failure(
     deployment: Option<&ChatDeployment>,
 ) -> Response {
     let redacted = call.errors.redactor.redact_internal_details(message);
-    plain_failure(
-        call,
-        deployment,
-        FailureShape {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            error_type: "internal_server_error",
-            param: None,
-            message: redacted,
-            repeat_message: false,
-        },
-    )
+    let rejected = Rejected {
+        status: StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
+        error_type: "internal_server_error".to_owned(),
+        param: None,
+        message: redacted,
+    };
+    rejected_failure(rejected, call, deployment)
+}
+
+// an exception's own status, type and param, its message never repeated in provider_specific_fields
+fn rejected_failure(
+    rejected: Rejected,
+    call: &CallContext<'_>,
+    deployment: Option<&ChatDeployment>,
+) -> Response {
+    let status = StatusCode::from_u16(rejected.status);
+    let shape = FailureShape {
+        status: status.unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        error_type: &rejected.error_type,
+        param: rejected.param,
+        message: rejected.message,
+        repeat_message: false,
+    };
+    plain_failure(call, deployment, shape)
 }

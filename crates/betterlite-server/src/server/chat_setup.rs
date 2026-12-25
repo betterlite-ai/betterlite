@@ -18,11 +18,10 @@ use betterlite_openai::chat::deployment::{
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_prompts::media_fetch::fetcher::Fetcher;
-use betterlite_provider::aiohttp_openai_dispatch::{DEFAULT_AIOHTTP_BASE, complete_url};
+use betterlite_provider::aiohttp_openai_dispatch::{DISPATCH_AIOHTTP_BASE, complete_url};
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicBases;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::bedrock_dispatch::runtime::{chat_deployment_id, user_urls};
-use betterlite_provider::legacy_dispatch::Legacy;
 use betterlite_provider::provider::Provider;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_router::strategy_dispatch::accepted::accepted;
@@ -57,7 +56,12 @@ pub fn chat_executor(
     // the bundled model cost map lets a deployment without a provider prefix resolve like LiteLLM's
     let catalog = BundledCatalog::default().get();
     let known_names = BTreeSet::new();
-    let custom_providers = BTreeSet::new();
+    // custom_llm_setup registers each custom_provider_map name, so my-provider/my-model resolves to that provider
+    let custom_map = &config.sections.proxy_custom_dispatch.custom_provider_map;
+    let custom_providers = custom_map
+        .iter()
+        .map(|item| item.provider.clone())
+        .collect();
     let resolution = resolution_context(
         GlobalCredentials::from(config),
         &catalog,
@@ -151,14 +155,12 @@ fn chat_deployments(
         chat.request_params = request_parameters.get(index).cloned().unwrap_or_default();
         prefix_provider(&mut chat, custom_llm_provider);
         let provider = Provider::from_deployment(&chat, azure);
-        if let Ok(Provider::Legacy(legacy)) = &provider {
-            refuse_unbuilt_chain(&chat, deployment, *legacy)?;
-        }
         if let Ok(Provider::Anthropic(adapter)) = &provider {
-            apply_anthropic_defaults(&mut chat, deployment, &bases, adapter.surface)?;
+            let credentials = &config.sections.anthropic_credentials;
+            apply_anthropic_defaults(&mut chat, deployment, &bases, credentials, adapter.surface)?;
         }
         if matches!(provider, Ok(Provider::AiohttpOpenAi(_))) {
-            apply_aiohttp_defaults(&mut chat, deployment)?;
+            apply_aiohttp_defaults(&mut chat, deployment, defaults)?;
         }
         if matches!(provider, Ok(Provider::XaiMistral(_))) {
             let flags = &config.sections.xai_oauth_settings.deployments;
@@ -174,30 +176,6 @@ fn chat_deployments(
     Ok(resolved)
 }
 
-// B10006 adds the process-wide chains these three providers fall back to, so until then a deployment needs its own values
-fn refuse_unbuilt_chain(
-    resolved: &ChatDeployment,
-    deployment: &ModelDeployment,
-    legacy: Legacy,
-) -> Result<(), ChatSetupError> {
-    let params = &deployment.litellm_params;
-    let key_missing = params
-        .api_key
-        .as_ref()
-        .is_none_or(|key| key.expose_secret().is_empty());
-    let base_missing = params.api_base.as_deref().is_none_or(str::is_empty);
-    let field = match legacy {
-        Legacy::AlephAlpha | Legacy::LitellmProxy if key_missing => "api_key",
-        Legacy::AlephAlpha | Legacy::LitellmProxy | Legacy::Custom if base_missing => "api_base",
-        Legacy::AlephAlpha | Legacy::LitellmProxy | Legacy::Custom => return Ok(()),
-    };
-    Err(ChatSetupError::UnbuiltChain {
-        model_name: resolved.model_group.clone(),
-        provider: legacy.slug(),
-        field,
-    })
-}
-
 // the resolver keeps only the model, so the provider LiteLLM took from custom_llm_provider goes back on as a prefix
 fn prefix_provider(resolved: &mut ChatDeployment, custom_llm_provider: Option<&str>) {
     if let (Some(slug), DeploymentProvider::Unsupported { model }) =
@@ -208,22 +186,42 @@ fn prefix_provider(resolved: &mut ChatDeployment, custom_llm_provider: Option<&s
     }
 }
 
-// the aiohttp transformation defaults to the bare OpenAI host and appends /chat/completions itself (B010's deviation)
+// _complete_aiohttp_openai: the deployment's base, litellm.api_base, OPENAI_BASE_URL, OPENAI_API_BASE, then the /v1 host, and the key in OpenAiDefaults' order; the organization stays unset
 fn apply_aiohttp_defaults(
     resolved: &mut ChatDeployment,
     deployment: &ModelDeployment,
+    defaults: &OpenAiDefaults,
 ) -> Result<(), ChatSetupError> {
-    let base = deployment
-        .litellm_params
+    let params = &deployment.litellm_params;
+    let fallback = defaults
+        .api_bases
+        .iter()
+        .map(String::as_str)
+        .find(|base| !base.is_empty());
+    let base = params
         .api_base
         .as_deref()
-        .unwrap_or(DEFAULT_AIOHTTP_BASE);
+        .filter(|base| !base.is_empty())
+        .or(fallback)
+        .unwrap_or(DISPATCH_AIOHTTP_BASE);
     resolved.endpoint =
         Url::parse(&complete_url(base)).map_err(|source| ChatSetupError::AiohttpBase {
             model_name: resolved.model_group.clone(),
             source,
         })?;
     base.clone_into(&mut resolved.api_base);
+    let own_key = params
+        .api_key
+        .as_ref()
+        .filter(|key| !key.expose_secret().is_empty());
+    resolved.api_key = own_key
+        .or_else(|| {
+            defaults
+                .api_keys
+                .iter()
+                .find(|key| !key.expose_secret().is_empty())
+        })
+        .cloned();
     Ok(())
 }
 
@@ -278,6 +276,7 @@ fn outbound_client(
 }
 
 mod anthropic_defaults;
+pub mod legacy_providers;
 mod mock;
 pub(crate) mod provider_call;
 mod tests;

@@ -3,6 +3,7 @@ mod callback_filters;
 mod clients;
 mod encrypted_affinity;
 mod filters;
+pub mod healthy;
 pub mod pre_routing;
 pub mod select;
 

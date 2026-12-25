@@ -15,6 +15,7 @@ use url::Url;
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::azure_dispatch::call::Composition;
 use crate::bedrock_dispatch::runtime::{BedrockRuntime, identity};
+use crate::legacy_dispatch::settings::LegacyInputs;
 use crate::operation::OperationError;
 use crate::provider::Provider;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
@@ -41,6 +42,8 @@ pub struct Deployment {
     pub additional_drop_params: Vec<String>,
     // litellm.drop_params; a call's own drop_params never turns the 422 resend on
     pub global_drop_params: bool,
+    // litellm.openai_system_messages_first, read per call: an openai or azure chat body leads with its system and developer messages
+    pub openai_system_messages_first: bool,
     pub provider_affinity_header: Option<String>,
     pub anthropic: Option<Arc<AnthropicRuntime>>,
     pub regional: Option<Arc<RegionalRuntime>>,
@@ -49,6 +52,8 @@ pub struct Deployment {
     pub subscription: Option<Arc<SubscriptionRuntime>>,
     // The model_list entry id, so the regional gateway keeps one uploader per deployment.
     pub model_id: Option<String>,
+    // the process settings and configured flags main.py's legacy arms read; None keeps B044's deployment-only values
+    pub legacy: Option<LegacyInputs>,
 }
 
 impl Deployment {
@@ -81,19 +86,19 @@ impl Deployment {
             drop_params: deployment.drop_policy.drop_params.map(DropParams::Flag),
             additional_drop_params: deployment.drop_policy.additional_drop_params.clone(),
             global_drop_params: deployment.global_drop_params,
+            openai_system_messages_first: false,
             provider_affinity_header: None,
             anthropic: None,
             regional: None,
             self_hosted: None,
             subscription: None,
             model_id: Some(deployment.model_id.clone()),
+            legacy: None,
         }
     }
 
     pub fn from_params(mut params: IndexMap<String, JsonValue>) -> Result<Self, DeploymentError> {
-        for reserved in RESERVED_PARAMS {
-            params.shift_remove(reserved);
-        }
+        params.retain(|name, _| !RESERVED_PARAMS.contains(&name.as_str()));
         let model = parse::text(params.shift_remove("model"), "model")?
             .ok_or(DeploymentError::MissingModel)?;
         let api_base = parse::text(params.shift_remove("api_base"), "api_base")?
@@ -123,12 +128,14 @@ impl Deployment {
             drop_params,
             additional_drop_params: Vec::new(),
             global_drop_params: false,
+            openai_system_messages_first: false,
             provider_affinity_header,
             anthropic: None,
             regional: None,
             self_hosted: None,
             subscription: None,
             model_id: None,
+            legacy: None,
         })
     }
 
