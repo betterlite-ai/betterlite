@@ -1,4 +1,4 @@
-# The dynamic_rate_limiter callback sets its six project and model headers on a call, and refuses a model group with no capacity in its pre-call hook, tokens before requests.
+# The dynamic_rate_limiter callback sets its six project and model headers on a call, and its pre-call hook refuses a model group with no token or no request capacity.
 name: legacy-dynamic-limits-dynamic-legacy
 config: |
   general_settings:
@@ -20,6 +20,20 @@ config: |
         api_key: oracle-key
         rpm: 0
         tpm: 0
+    - model_name: zero-token-chat
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+        rpm: 10
+        tpm: 0
+    - model_name: zero-request-chat
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+        rpm: 0
+        tpm: 1000
   router_settings: {num_retries: 0}
 env: {}
 database:
@@ -91,7 +105,7 @@ steps:
         - x-ratelimit-remaining-model-requests
       upstream_headers: [authorization, content-type]
       ignore: []
-  # tpm 0 and rpm 0 both leave no capacity; the hook checks tokens first and no provider request follows
+  # tpm 0 and rpm 0 both leave no capacity and no provider request follows; the two 429s differ only in the message, so this step cannot show which check runs first
   - request:
       method: POST
       path: /v1/chat/completions
@@ -100,6 +114,48 @@ steps:
         authorization: Bearer {{capture:project-key:raw}}
       body:
         model: zero-chat
+        messages:
+          - {role: user, content: Say hello.}
+        stream: false
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message
+        - pointer: /error/provider_specific_fields/error
+          why: the dict detail repeats the message there, with the minted key's hash in it
+  # tpm 0 alone reaches the token refusal while requests are still available
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer {{capture:project-key:raw}}
+      body:
+        model: zero-token-chat
+        messages:
+          - {role: user, content: Say hello.}
+        stream: false
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message
+        - pointer: /error/provider_specific_fields/error
+          why: the dict detail repeats the message there, with the minted key's hash in it
+  # rpm 0 alone reaches the request refusal while tokens are still available
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer {{capture:project-key:raw}}
+      body:
+        model: zero-request-chat
         messages:
           - {role: user, content: Say hello.}
         stream: false
