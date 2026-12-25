@@ -36,10 +36,8 @@ fn stored(raw: &str) -> JsonValue {
 }
 
 fn alias(defaults: &CreationDefaults) -> Option<JsonData> {
-    defaults
-        .users()
-        .params
-        .and_then(|params| params.values.get("user_alias").cloned())
+    let params = defaults.users().params?;
+    params.values.get("user_alias").cloned()
 }
 
 #[test]

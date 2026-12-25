@@ -35,8 +35,6 @@ pub struct Parts {
     pub(crate) spawner: Arc<dyn AuditTaskSpawner>,
     pub(crate) sink: Arc<AuditEventSink>,
     pub(crate) scheduler: Arc<dyn KeyAuditScheduler>,
-    // the AuditService start built; the sink delivers through it, and in-memory outputs leave it empty
-    pub(crate) service: Arc<AuditServiceSlot>,
     // the tracker the spawner reads, so a route test can hand in the tracker it drains
     pub(crate) tasks: Arc<Mutex<TaskTracker>>,
 }
@@ -73,7 +71,7 @@ impl Parts {
         config: &AuditEventsSettings,
         store: Option<&Arc<PostgresStore>>,
         service: &Arc<AuditServiceSlot>,
-        tasks: TaskTracker,
+        tracker: TaskTracker,
     ) -> Self {
         let settings: Arc<dyn AuditSettings> = Arc::new(ConfiguredAuditSettings {
             config: service
@@ -83,7 +81,7 @@ impl Parts {
         });
         let clock: Arc<dyn AuditClock> = Arc::new(SystemAuditClock);
         let new_id: Arc<dyn Fn() -> String + Send + Sync> = Arc::new(|| Uuid::new_v4().to_string());
-        let tasks = Arc::new(Mutex::new(tasks));
+        let tasks = Arc::new(Mutex::new(tracker));
         let spawner: Arc<dyn AuditTaskSpawner> = Arc::new(SlotSpawner {
             tasks: Arc::clone(&tasks),
         });
@@ -110,7 +108,6 @@ impl Parts {
             spawner,
             sink,
             scheduler,
-            service: Arc::clone(service),
             tasks,
         }
     }
