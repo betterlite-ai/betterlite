@@ -96,16 +96,15 @@ pub(crate) fn stream_flag(request: &RequestMap) -> Result<bool, RouterError> {
     }
 }
 
-pub(crate) fn optional_text_removed(
+// specific_deployment is bool | None, as Router._acompletion pops it; True pins the deployment the group names
+pub(crate) fn specific_deployment_removed(
     request: &mut RequestMap,
-    field: &str,
+    group: &str,
 ) -> Result<Option<String>, RouterError> {
-    match request.shift_remove(field) {
-        None | Some(Json::Null) => Ok(None),
-        Some(Json::Text(text)) => Ok(Some(text)),
-        Some(_) => Err(RouterError::from(format!(
-            "the {field} value must be a string"
-        ))),
+    match request.shift_remove("specific_deployment") {
+        None | Some(Json::Null | Json::Bool(false)) => Ok(None),
+        Some(Json::Bool(true)) => Ok(Some(group.to_owned())),
+        Some(_) => Err(RouterError::from("specific_deployment must be a boolean")),
     }
 }
 

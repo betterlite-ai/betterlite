@@ -1,10 +1,12 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
@@ -14,6 +16,7 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::{HiddenParams, Json};
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -21,7 +24,9 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
-use betterlite_sdk::router_generic::RouterGeneric;
+use betterlite_sdk::router_completion::types::{
+    AttemptScope, NoDeploymentFacts, RouterError, RouterStream,
+};
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
@@ -29,8 +34,9 @@ use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
 
-use super::failure::{class_failure, generic_failure, stream_failure};
-use super::{routed, router_routing, stream_items, take_hidden_params};
+use super::completion::chunk_items;
+use super::failure::{class_failure, generic_failure, router_failure, stream_failure};
+use super::{RoutedCalls, routed, router_routing, stream_items, take_hidden_params};
 use crate::app::inference::google_sdk_call::executors::SourceStream;
 use crate::app::inference::router_calls::router_calls;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
@@ -55,6 +61,10 @@ const GEMINI_STREAM: &str = concat!(
 const CHAT_ANSWER: &str = include_str!("../google_sdk_call/fixtures/chat_answer.json");
 const CHAT: &str = include_str!("fixtures/chat.yaml");
 const CHAT_GENERATED: &str = include_str!("fixtures/chat_generated.yaml");
+const CHAT_STREAM: &str = concat!(
+    include_str!("../google_sdk_call/fixtures/chat_stream.sse"),
+    "\n"
+);
 const JSON_HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
 const SSE_HEADERS: [(&str, &str); 1] = [("content-type", "text/event-stream")];
 const COOLDOWN_MESSAGE: &str = "No deployments available for selected model, Try again in 12.5 seconds. Passed model=primary. pre-call-checks=true, cooldown_list=[]";
@@ -114,12 +124,17 @@ fn facts() -> Arc<ServerState> {
     state
 }
 
-fn generic(state: &Arc<ServerState>) -> Arc<RouterGeneric> {
-    router_calls(state).unwrap().generic
+fn calls(state: &Arc<ServerState>) -> RoutedCalls {
+    RoutedCalls::from(&router_calls(state).unwrap())
 }
 
 fn routing_for(route_type: &'static str, state: &Arc<ServerState>) -> Arc<dyn MessagesRouting> {
-    router_routing(route_type, Arc::clone(&state.shared.router), generic(state))
+    router_routing(
+        route_type,
+        Arc::clone(&state.shared.router),
+        calls(state),
+        AttemptScope::default(),
+    )
 }
 
 fn upstream(status: &str, headers: &[(&str, &str)], body: &str) -> Serving {
@@ -409,7 +424,8 @@ async fn router_facts_answer_no_while_the_handle_is_empty(#[case] fact: Fact, #[
     let routing = router_routing(
         "agenerate_content",
         Arc::new(RouterHandle::default()),
-        generic(&state),
+        calls(&state),
+        AttemptScope::default(),
     );
     assert!(!ask(routing.as_ref(), fact, model));
     assert!(
@@ -623,4 +639,222 @@ fn take_hidden_params_takes_only_an_object(#[case] text: &str, #[case] model_id:
     assert_eq!(hidden.is_empty(), model_id.is_none());
     assert!(!fields.contains_key("_hidden_params"));
     assert!(fields.contains_key("id"));
+}
+
+fn chat_request(model: &str, stream: bool) -> JsonMap {
+    serde_json::from_str(&format!(
+        r#"{{"model":"{model}","stream":{stream},"messages":[{{"role":"user","content":"hi"}}]}}"#
+    ))
+    .unwrap()
+}
+
+fn chat_state(openai: &Serving) -> Arc<ServerState> {
+    installed(&CHAT.replace("OPENAI_HOST", &openai.address.to_string()))
+}
+
+// getattr(llm_router, "acompletion") is Router.acompletion, so the call reaches the chat deployment where the generic dispatch knew no such call type
+#[tokio::test]
+async fn acompletion_reaches_the_chat_deployment_through_the_router() {
+    let openai = upstream("200 OK", &JSON_HEADERS, CHAT_ANSWER);
+    let state = chat_state(&openai);
+    let routing = routing_for("acompletion", &state);
+    let outcome = routing
+        .route_call(chat_request("chat", false), false)
+        .await
+        .unwrap();
+    assert_eq!(model_id(&outcome), Some("chat-one"));
+    let MessagesOutcome::Message { body, .. } = outcome else {
+        panic!("the router answered no message");
+    };
+    assert!(body.contains_key("choices"));
+    assert!(!body.contains_key("_hidden_params"));
+    let sent = openai.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
+}
+
+// route_request passes specific_deployment=True for a deployment name, and the router pins the deployment that name serves
+#[tokio::test]
+async fn acompletion_specific_deployment_routes_a_deployment_name() {
+    let openai = upstream("200 OK", &JSON_HEADERS, CHAT_ANSWER);
+    let state = chat_state(&openai);
+    let routing = routing_for("acompletion", &state);
+    let outcome = routing
+        .route_call(chat_request("openai/oracle-model", false), true)
+        .await
+        .unwrap();
+    assert_eq!(model_id(&outcome), Some("chat-one"));
+    assert!(
+        openai
+            .finish()
+            .unwrap()
+            .line
+            .contains("/v1/chat/completions")
+    );
+}
+
+#[tokio::test]
+async fn acompletion_stream_answers_the_chunks_as_items() {
+    let openai = upstream("200 OK", &SSE_HEADERS, CHAT_STREAM);
+    let state = chat_state(&openai);
+    let routing = routing_for("acompletion", &state);
+    let outcome = routing
+        .route_call(chat_request("chat", true), false)
+        .await
+        .unwrap();
+    assert_eq!(model_id(&outcome), Some("chat-one"));
+    let MessagesOutcome::Stream { source, .. } = outcome else {
+        panic!("the router answered no stream");
+    };
+    let chunks: Vec<JsonObject> = source
+        .items
+        .map(|item| {
+            let Ok(StreamItem::Chunk(chunk)) = item else {
+                panic!("a routed chunk is no chunk item");
+            };
+            chunk.body
+        })
+        .collect()
+        .await;
+    assert!(!chunks.is_empty());
+    assert!(chunks[0].contains_key("choices"));
+    assert!(
+        chunks
+            .iter()
+            .all(|body| !body.contains_key("_hidden_params"))
+    );
+}
+
+// the no-deployment facts carry the router's cooldown_time, which wins over the seconds the message repeats
+#[rstest]
+#[case::facts(Some(30.0_f64), Some(30.0_f64))]
+#[case::message_only(None, Some(12.5_f64))]
+fn acompletion_failure_reads_the_no_deployment_cooldown(
+    #[case] facts: Option<f64>,
+    #[case] cooldown: Option<f64>,
+) {
+    let class = api_class(429, Some("all_deployments_in_cooldown"), COOLDOWN_MESSAGE);
+    let mut error = RouterError::from(class);
+    error.no_deployment = facts.map(|cooldown_time| {
+        Box::new(NoDeploymentFacts {
+            error_type: "all_deployments_in_cooldown".to_owned(),
+            cooldown_time,
+        })
+    });
+    let failure = call_failure(Err(router_failure(error)));
+    assert_eq!(failure.status, Some(429));
+    assert_eq!(
+        failure.error_type.as_deref(),
+        Some("all_deployments_in_cooldown")
+    );
+    assert_eq!(
+        failure.cooldown.map(f64::to_bits),
+        cooldown.map(f64::to_bits)
+    );
+}
+
+#[rstest]
+#[case::seconds("3.5", Some(3.5_f64))]
+#[case::text(r#""soon""#, None)]
+fn acompletion_failure_keeps_the_timeout_and_the_provider_headers(
+    #[case] timeout: &str,
+    #[case] seconds: Option<f64>,
+) {
+    let headers: ResponseHeaders = [(String::from("x-request-id"), String::from("req-7"))]
+        .into_iter()
+        .collect();
+    let mut error = RouterError::from(api_class(500, None, "the upstream broke"));
+    error.timeout = Some(Box::new(serde_json::from_str(timeout).unwrap()));
+    error.response_headers = Some(Box::new(headers.clone()));
+    let failure = call_failure(Err(router_failure(error)));
+    assert_eq!(failure.status, Some(500));
+    assert_eq!(failure.timeout.map(f64::to_bits), seconds.map(f64::to_bits));
+    assert_eq!(failure.provider_headers, Some(Box::new(headers)));
+    assert!(failure.cooldown.is_none());
+}
+
+type Read = Result<Option<Json>, RouterError>;
+
+// a router stream that answers its reads in order and counts how often it was closed
+struct ScriptedStream {
+    reads: VecDeque<Read>,
+    closed: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl RouterStream for ScriptedStream {
+    async fn next_chunk(&mut self) -> Read {
+        self.reads.pop_front().unwrap_or(Ok(None))
+    }
+
+    async fn close(&mut self) {
+        self.closed.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn hidden_params(&self) -> JsonObject {
+        JsonObject::new()
+    }
+}
+
+fn scripted(reads: Vec<Read>) -> (Box<dyn RouterStream>, Arc<AtomicUsize>) {
+    let closed = Arc::new(AtomicUsize::new(0));
+    let source = ScriptedStream {
+        reads: VecDeque::from(reads),
+        closed: Arc::clone(&closed),
+    };
+    (Box::new(source), closed)
+}
+
+fn chunk_json(text: &str) -> Json {
+    serde_json::from_str(text).unwrap()
+}
+
+#[tokio::test]
+async fn acompletion_stream_items_take_the_hidden_params_and_skip_a_null_chunk() {
+    let (source, closed) = scripted(vec![
+        Ok(Some(chunk_json(
+            r#"{"id":"one","_hidden_params":{"model_id":"m-1"}}"#,
+        ))),
+        Ok(Some(Json::Null)),
+        Ok(Some(chunk_json(r#"{"id":"two"}"#))),
+    ]);
+    let read: Vec<_> = chunk_items(source).collect().await;
+    assert_eq!(read.len(), 2);
+    let Ok(StreamItem::Chunk(first)) = &read[0] else {
+        panic!("the first chunk was lost");
+    };
+    assert_eq!(first.body.get("id"), Some(&Json::Text("one".to_owned())));
+    assert!(!first.body.contains_key("_hidden_params"));
+    assert_eq!(
+        first.hidden.get("model_id"),
+        Some(&Json::Text("m-1".to_owned()))
+    );
+    let Ok(StreamItem::Chunk(second)) = &read[1] else {
+        panic!("the chunk after the null was lost");
+    };
+    assert_eq!(second.body.get("id"), Some(&Json::Text("two".to_owned())));
+    assert!(second.hidden.is_empty());
+    assert_eq!(closed.load(Ordering::SeqCst), 1);
+}
+
+#[rstest]
+#[case::router_error(Err(RouterError::from("the provider broke")), "the provider broke")]
+#[case::no_object(Ok(Some(Json::Text("plain".to_owned()))), "no JSON object")]
+#[tokio::test]
+async fn acompletion_stream_items_end_on_a_failed_read(
+    #[case] failed: Read,
+    #[case] message: &str,
+) {
+    let (source, closed) = scripted(vec![
+        Ok(Some(chunk_json(r#"{"id":"one"}"#))),
+        failed,
+        Ok(Some(chunk_json(r#"{"id":"two"}"#))),
+    ]);
+    let read: Vec<_> = chunk_items(source).collect().await;
+    assert_eq!(read.len(), 2);
+    assert!(matches!(&read[0], Ok(StreamItem::Chunk(_))));
+    let Err(failure) = &read[1] else {
+        panic!("the failed read was not reported");
+    };
+    assert!(failure.message.contains(message), "{}", failure.message);
+    assert_eq!(closed.load(Ordering::SeqCst), 1);
 }

@@ -23,7 +23,7 @@ async fn acompletion_attempt_builds_arguments_in_litellm_order() {
     call.insert(String::from("reasoning_effort"), text("high"));
     call.insert(String::from("include_fallback_errors"), Json::Bool(true));
     call.insert(String::from("silent_model"), text("shadow"));
-    call.insert(String::from("specific_deployment"), text("dep-1"));
+    call.insert(String::from("specific_deployment"), Json::Bool(true));
     // the fallback walk's attempted keys ride on the hop request for the router's own gates, never to the provider
     call.insert(
         String::from(ATTEMPTED_TARGETS),

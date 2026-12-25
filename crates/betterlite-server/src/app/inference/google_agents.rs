@@ -12,19 +12,19 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_vertex::studio_agents::config::GeminiAgentsConfig;
 
 use self::pipeline::{failed, processed};
 use crate::api::agents::collection_routes::processing::{AgentCall, AgentRequestProcessing};
 use crate::api::llm_api_exception::LlmApiFailure;
 use crate::app::inference::router_calls::RouterCalls;
+use crate::app::inference::router_routing::RoutedCalls;
 use crate::state::ServerState;
 
-// ProxyBaseLLMRequestProcessing for the five managed agent routes, built once per server; generic is RouterCalls' generic call
+// ProxyBaseLLMRequestProcessing for the five managed agent routes, built once per server; calls are RouterCalls' completion and generic calls
 pub struct GoogleAgents {
     state: Arc<ServerState>,
-    generic: Arc<RouterGeneric>,
+    calls: RoutedCalls,
     setup: Arc<AgentSetup>,
 }
 
@@ -44,7 +44,7 @@ impl GoogleAgents {
         let sections = &state.config.sections;
         Ok(Self {
             state: Arc::clone(state),
-            generic: Arc::clone(&calls.generic),
+            calls: RoutedCalls::from(calls),
             setup: Arc::new(AgentSetup {
                 config: GeminiAgentsConfig {
                     settings: sections.studio_identity.clone(),

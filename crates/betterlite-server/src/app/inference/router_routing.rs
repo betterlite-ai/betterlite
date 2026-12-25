@@ -1,3 +1,4 @@
+mod completion;
 pub mod failure;
 mod tests;
 
@@ -11,13 +12,17 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
+use betterlite_sdk::router_completion::RouterCompletion;
+use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::RouterGeneric;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 
+use self::completion::routed_completion;
 use self::failure::{class_failure, generic_failure, stream_failure};
 use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::router_calls::RouterCalls;
 use crate::keepalive_interval::DeploymentLookup;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
@@ -30,11 +35,31 @@ use crate::stream_chunks::StreamItem;
 const A2A_PREFIX: &str = "a2a/";
 const HIDDEN_PARAMS: &str = "_hidden_params";
 const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
+// getattr(llm_router, route_type) reaches Router.acompletion for this route type and the generic dispatch for the rest
+const ACOMPLETION: &str = "acompletion";
+
+// The router calls a route type reaches, cloned out of the process's one RouterCalls so its counters and scheduler stay shared
+#[derive(Clone)]
+pub struct RoutedCalls {
+    pub completion: Arc<RouterCompletion>,
+    pub generic: Arc<RouterGeneric>,
+}
+
+impl From<&RouterCalls> for RoutedCalls {
+    fn from(calls: &RouterCalls) -> Self {
+        Self {
+            completion: Arc::clone(&calls.completion),
+            generic: Arc::clone(&calls.generic),
+        }
+    }
+}
 
 struct RouterRouting {
     route_type: &'static str,
     views: RouterViews,
-    generic: Arc<RouterGeneric>,
+    calls: RoutedCalls,
+    // the request's logging handle and caller, which Router.acompletion hands every attempt
+    scope: AttemptScope,
 }
 
 // route_request's llm_router branch for one route type; every fact reads the router the handle holds now, so a reload reaches the next call
@@ -42,12 +67,14 @@ struct RouterRouting {
 pub fn router_routing(
     route_type: &'static str,
     router: Arc<RouterHandle>,
-    generic: Arc<RouterGeneric>,
+    calls: RoutedCalls,
+    scope: AttemptScope,
 ) -> Arc<dyn MessagesRouting> {
     Arc::new(RouterRouting {
         route_type,
         views: RouterViews { handle: router },
-        generic,
+        calls,
+        scope,
     })
 }
 
@@ -134,7 +161,12 @@ impl MessagesRouting for RouterRouting {
         if specific_deployment {
             request.insert(SPECIFIC_DEPLOYMENT.to_owned(), Json::Bool(true));
         }
+        if self.route_type == ACOMPLETION {
+            let completion = routed_completion(&self.calls.completion, request, &self.scope);
+            return Box::pin(completion).await;
+        }
         let outcome = self
+            .calls
             .generic
             .dispatch_generic_call_type(self.route_type, request)
             .await

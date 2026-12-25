@@ -16,6 +16,7 @@ use self::hooks::DecisionLogging;
 use self::preparation::DecisionSetup;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::router_calls::RouterCalls;
+use crate::app::inference::router_routing::RoutedCalls;
 use crate::state::ServerState;
 
 // LiteLLM's proxy version, which the pre-call step, the success headers and the exception handler report
@@ -29,7 +30,7 @@ pub fn decisions_router(state: &Arc<ServerState>, calls: &RouterCalls) -> Router
         }),
         dispatch: Arc::new(RouterDecisions {
             state: Arc::clone(state),
-            generic: Arc::clone(&calls.generic),
+            calls: RoutedCalls::from(calls),
             decisions: Arc::clone(&calls.decisions),
         }),
         hooks: Arc::new(DecisionLogging {

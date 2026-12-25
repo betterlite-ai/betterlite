@@ -9,6 +9,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_sdk::router_completion::types::AttemptScope;
 use futures_util::TryFutureExt as _;
 use futures_util::future::try_join;
 use tokio::sync::Mutex;
@@ -124,7 +125,8 @@ fn agent_steps(
         router_routing(
             route_type,
             Arc::clone(&state.shared.router),
-            Arc::clone(&agents.generic),
+            agents.calls.clone(),
+            AttemptScope::default(),
         )
     });
     MessagesCallSteps::new(
