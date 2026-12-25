@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ::http::HeaderMap;
+use betterlite_config::sections::agent_host_settings::Settings;
 use betterlite_error::dispatch::{DispatchInput, RawException, RawExceptionBody, dispatch};
 use betterlite_error::envelope::WireField;
 use betterlite_http::proxy::ProxiedClient;
@@ -18,7 +19,7 @@ use crate::completion_chat_bridge::CompletionEndpoint;
 use crate::fireworks_ai_text_completion::extra_body::map_extra_body_params;
 use crate::fireworks_ai_text_completion::request::project_completion_request;
 use crate::text_completion_policy::transform_completion_request;
-use crate::text_completion_request::{CompletionPrompt, CompletionRequest, PromptRefusal};
+use crate::text_completion_request::CompletionRequest;
 use crate::text_completion_response::CompletionResponse;
 use crate::text_completion_transport::call::{
     TextCompletionOutcome, TextCompletionReply, TextCompletionRequest as TransportRequest,
@@ -33,17 +34,14 @@ use crate::together_ai_completion;
 use self::catalog::{CompletionCatalog, CompletionRoute, route_for};
 use self::failure::{CompletionFailure, INTERNAL_ERROR, transport_failure};
 use self::http::{HttpCompletionConstructor, UpstreamFacts};
+use self::request::{fim_request, transport_request};
 
 pub mod catalog;
 pub mod failure;
 pub mod http;
 pub mod log;
+mod request;
 mod tests;
-
-const MISSING_PROMPT: &str =
-    "Unmapped prompt format. The prompt must be a string, a list of strings or token ids.";
-
-const INVALID_REQUEST_ERROR: &str = "invalid_request_error";
 
 // main.py's text completion switch reaches these four provider tags; Together and Fireworks run their own configs
 const TRANSFORMS: TextCompletionConfigs = TextCompletionConfigs {
@@ -107,6 +105,7 @@ impl CompletionExecutor {
         deployment: &ChatDeployment,
         request: &CompletionRequest,
         streamed: bool,
+        agent_hosts: &Settings,
     ) -> Result<TransportRequest, CompletionFailure> {
         let route = self.route(deployment).await;
         let CompletionRoute::Text { model, provider } = &route else {
@@ -124,6 +123,9 @@ impl CompletionExecutor {
             built.optional_params =
                 map_extra_body_params(&mut capabilities, model, &built.optional_params).await;
         }
+        if *provider == ProviderId::TextCompletionInception {
+            fim_request(&mut built, request, deployment, agent_hosts)?;
+        }
         Ok(built)
     }
 
@@ -132,7 +134,10 @@ impl CompletionExecutor {
         call: CompletionSend<'_>,
     ) -> Result<CompletionCallAnswer, CompletionFailure> {
         let facts = Arc::new(Mutex::new(None));
-        let transport = self.transport(call.deployment, &facts);
+        // a provider branch may resolve a key past the deployment's own, and the SDK sends the key its call carries
+        let mut keyed = call.deployment.clone();
+        keyed.api_key.clone_from(&call.request.api_key);
+        let transport = self.transport(&keyed, &facts);
         let provider = self.route(call.deployment).await.text_provider();
         let streamed = call.streamed;
         let outcome = drive(&transport, call, provider).await?;
@@ -185,40 +190,6 @@ impl CompletionExecutor {
             next_id: Uuid::new_v4,
         }
     }
-}
-
-// the prompt dispatch builds the messages the OpenAI handler transforms into the provider prompt
-fn transport_request(
-    deployment: &ChatDeployment,
-    request: &CompletionRequest,
-    model: &str,
-) -> Result<TransportRequest, CompletionFailure> {
-    let Some(messages) = request.prompt.messages() else {
-        let message = String::from(MISSING_PROMPT);
-        // main.py's own "Unmapped prompt format" Exception is the APIConnectionError shape; the empty list is the client's 400
-        let empty = matches!(&request.prompt, CompletionPrompt::Empty);
-        let error_type = match request.prompt.refusal() {
-            Some(PromptRefusal::Unreadable) => Some(INTERNAL_ERROR),
-            Some(PromptRefusal::Unmapped) | None => empty.then_some(INVALID_REQUEST_ERROR),
-        };
-        let status = if empty { 400 } else { 500 };
-        return Err(CompletionFailure::new(status, error_type, message));
-    };
-    Ok(TransportRequest {
-        model: Some(model.to_owned()),
-        messages: Some(messages),
-        api_key: deployment.api_key.clone(),
-        api_base: Some(deployment.api_base.clone()),
-        // a body timeout is the completion call's deadline; the deployment's applies only when the body names none
-        timeout: request.timeout.unwrap_or(deployment.timeout_seconds),
-        // main.py's text dispatch leaves the handler's organization at None, so no openai-organization header is sent
-        organization: None,
-        optional_params: request.optional_params().map_err(|error| {
-            CompletionFailure::new(400, Some(INVALID_REQUEST_ERROR), error.to_string())
-        })?,
-        headers: None,
-        acompletion: true,
-    })
 }
 
 fn read_reply(reply: TextCompletionReply) -> Result<CompletionResponse, CompletionFailure> {
