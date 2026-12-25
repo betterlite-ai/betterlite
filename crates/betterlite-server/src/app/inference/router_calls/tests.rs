@@ -360,6 +360,8 @@ async fn container_and_video_call_types_are_unknown(#[case] call_type: &str) {
         .generic_call(GenericRequest {
             call_type: String::from(call_type),
             args: RequestMap::new(),
+            logging: None,
+            caller: None,
         })
         .await;
     let Err(GenericError::UnknownCallType(name)) = answer else {
@@ -406,6 +408,8 @@ async fn passthrough_call_falls_back_on_a_500() {
         .generic_call(GenericRequest {
             call_type: String::from(ALLM_PASSTHROUGH_ROUTE),
             args: json_request(PASSTHROUGH_ARGS),
+            logging: None,
+            caller: None,
         })
         .await
         .unwrap();

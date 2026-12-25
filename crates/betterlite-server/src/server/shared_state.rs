@@ -1,6 +1,6 @@
 #![allow(
     clippy::disallowed_types,
-    reason = "the pass-through logging, MCP area, router completion, chat calls and router calls slots start empty and their owners fill each once"
+    reason = "the pass-through logging, MCP area, router completion, chat calls, router calls and SSO slots start empty and their owners fill each once"
 )]
 
 use std::collections::BTreeMap;
@@ -171,6 +171,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         gateway_requests: values.startup.gateway_requests,
         vantage_loggers: values.startup.vantage_loggers,
         spend_producer: values.startup.spend_producer,
+        spend_runtime: values.startup.spend_runtime,
         failure_alerts: values.startup.failure_alerts,
         spend_counter_cache: values.startup.spend_counter_cache,
         proxy_config: values.startup.proxy_config,
@@ -186,6 +187,8 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         router_completion: OnceLock::new(),
         chat_calls: ChatCallsSlot::default(),
         router_calls: OnceLock::new(),
+        spend_logs_row_count: values.startup.spend_logs_row_count,
+        sso: OnceLock::new(),
     }
 }
 
