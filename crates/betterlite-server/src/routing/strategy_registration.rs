@@ -14,7 +14,7 @@ use betterlite_router::routing_plugins::TierPlugins;
 use betterlite_router::semantic_router::service::RouteEmbedder;
 use betterlite_router::strategy_registration::declarations::{Marker, declarations};
 use betterlite_router::strategy_registration::error::RegistrationError;
-use betterlite_router::strategy_registration::registry::{Registries, StrategyKey};
+use betterlite_router::strategy_registration::registry::{AdaptiveEntry, Registries, StrategyKey};
 use betterlite_router::strategy_registration::{Ports, StrategyRegistration};
 use rand::make_rng;
 use rand::rngs::StdRng;
@@ -42,29 +42,40 @@ impl LiveStrategies {
         };
         let mut loaded = self.loaded.lock().await;
         let published = self.registration.published.load_full();
-        let entries = published
-            .adaptive
-            .entries
-            .iter()
-            .flat_map(|(model_name, tagged)| tagged.iter().map(move |entry| (model_name, entry)));
-        for (model_name, entry) in entries {
-            let key = StrategyKey {
-                model_name: model_name.clone(),
-                tags: entry.tags.clone(),
-            };
-            if loaded.contains(&key) {
-                continue;
+        // plain loops: an adapter closure held across the await makes the server future fail Send
+        for (model_name, tagged) in &published.adaptive.entries {
+            for entry in tagged {
+                let key = StrategyKey {
+                    model_name: model_name.clone(),
+                    tags: entry.tags.clone(),
+                };
+                self.load_entry(&state, &mut loaded, key, &entry.strategy)
+                    .await?;
             }
-            let sampler = (self.registration.ports.sampler)();
-            let Some(parts) = entry.strategy.persistence_parts(sampler) else {
-                continue;
-            };
-            if let Some(service) = state.adaptive_persistence.service(&state, parts).await? {
-                entry.strategy.adopt_cells(&cells_snapshot(&service));
-            }
-            loaded.insert(key);
         }
         drop(loaded);
+        Ok(())
+    }
+
+    // one adaptive router's persisted cells, adopted the first time its slot is seen
+    async fn load_entry(
+        &self,
+        state: &Arc<ServerState>,
+        loaded: &mut BTreeSet<StrategyKey>,
+        key: StrategyKey,
+        strategy: &AdaptiveEntry,
+    ) -> Result<(), AdaptivePersistenceError> {
+        if loaded.contains(&key) {
+            return Ok(());
+        }
+        let sampler = (self.registration.ports.sampler)();
+        let Some(parts) = strategy.persistence_parts(sampler) else {
+            return Ok(());
+        };
+        if let Some(service) = state.adaptive_persistence.service(state, parts).await? {
+            strategy.adopt_cells(&cells_snapshot(&service));
+        }
+        loaded.insert(key);
         Ok(())
     }
 }

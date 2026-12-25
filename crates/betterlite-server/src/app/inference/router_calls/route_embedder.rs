@@ -34,12 +34,12 @@ impl RouterRouteEmbedder {
 impl RouteEmbedder for RouterRouteEmbedder {
     type Error = EmbedError;
 
-    fn embed_documents(
+    async fn embed_documents(
         &self,
         model: &str,
         texts: Vec<String>,
-    ) -> impl Future<Output = Result<Vec<Vec<f64>>, Self::Error>> + Send {
-        async move { route_embed(&self.calls()?.single, model, Embed::Documents(texts)).await }
+    ) -> Result<Vec<Vec<f64>>, Self::Error> {
+        route_embed(&self.calls()?.single, model, Embed::Documents(texts)).await
     }
 
     fn embed_query(
