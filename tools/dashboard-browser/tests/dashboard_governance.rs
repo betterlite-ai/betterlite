@@ -57,26 +57,31 @@ fn governance_seed() -> FixtureSeed {
             logs: Vec::new(),
             error_logs: Vec::new(),
         }),
-        dashboard_governance: Some(DashboardGovernanceSeed {
-            metrics: Vec::new(),
-            usage_units: Vec::new(),
-            guardrail_index: Vec::new(),
-            tool_index: Vec::new(),
-            tools: Vec::from(["root", "prefixed"].map(|pass| ToolRow {
-                tool_id: format!("tool-notes-{pass}"),
-                tool_name: format!("notes_read_{pass}"),
-                origin: Some("mcp".to_owned()),
-                input_policy: InputPolicy::Untrusted,
-                output_policy: OutputPolicy::Trusted,
-                call_count: 3,
-                key_index: None,
-                team_id: None,
-                key_alias: None,
-                user_agent: None,
-                last_used_at: None,
-            })),
-        }),
+        dashboard_governance: Some(pass_tools()),
         ..admin_seed()
+    }
+}
+
+// One discovered tool per pass for the tool policies page, with an untrusted input and a trusted output policy.
+fn pass_tools() -> DashboardGovernanceSeed {
+    DashboardGovernanceSeed {
+        metrics: Vec::new(),
+        usage_units: Vec::new(),
+        guardrail_index: Vec::new(),
+        tool_index: Vec::new(),
+        tools: Vec::from(["root", "prefixed"].map(|pass| ToolRow {
+            tool_id: format!("tool-notes-{pass}"),
+            tool_name: format!("notes_read_{pass}"),
+            origin: Some("mcp".to_owned()),
+            input_policy: InputPolicy::Untrusted,
+            output_policy: OutputPolicy::Trusted,
+            call_count: 3,
+            key_index: None,
+            team_id: None,
+            key_alias: None,
+            user_agent: None,
+            last_used_at: None,
+        })),
     }
 }
 
