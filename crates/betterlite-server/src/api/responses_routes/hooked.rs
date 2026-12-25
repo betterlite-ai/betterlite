@@ -2,20 +2,27 @@ use std::sync::{Arc, Mutex};
 
 use axum::http::HeaderMap;
 use axum::response::Response;
+use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
+use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::responses::ResponsesResult;
 use betterlite_error::envelope::WireField;
+use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_setup::hooks::pre_call_deployment_hook;
 use chrono::{DateTime, FixedOffset, Utc};
 
 use super::answer::{CalledRequest, RequestLog};
 use super::blocked::hook_answer;
 use super::cached::{self, Lookup, StreamCache};
 use super::dispatch::Dispatched;
-use super::handler::Planned;
+use super::handler::{Planned, placed, projected};
+use super::provider::Provider;
 use crate::api::responses_read_routes::error::{failure_response, internal};
 use crate::api::responses_read_routes::processor::ProviderFailure;
 use crate::app::inference::response_cache::step::ResponseCacheStep;
+use crate::app::inference::sdk_hooks::responses::CALL_TYPE;
 use crate::pre_call::step_port::PreCallOutput;
 use crate::routes::chat::call_hooks::{CallFailure, Hooked, RouteHooks};
 
@@ -26,11 +33,12 @@ pub(super) async fn call(
     step: Option<&ResponseCacheStep>,
 ) -> Result<(ResponsesResult, CalledRequest), Box<Response>> {
     let Planned {
-        create,
+        create: projected_call,
         provider,
         exit,
         hooks,
     } = planned;
+    let (create, request) = deployment_hooked(&provider, &prepared.data, projected_call).await?;
     let streaming = create.stream == Some(true);
     let deferring = Mutex::new(prepared.logging);
     exit.defer_for_guardrails(&deferring, streaming).await;
@@ -43,9 +51,10 @@ pub(super) async fn call(
     let (looked, logging) = cached::look_up(lookup, deferring).await?;
     let stream_cache = looked.stream_cache();
     let call_id = logging.litellm_call_id.clone();
+    let sdk = Arc::clone(&provider.sdk);
     let dispatched = Dispatched::new(provider, logging);
     let stamped = async {
-        let answer = cached::create(looked, &dispatched, create).await;
+        let answer = cached::create(looked, &dispatched, create, &sdk, &request).await;
         answer.map(|created| (created, Utc::now().fixed_offset()))
     };
     let result = hooks.during(&mut prepared.data, &call_id, stamped).await;
@@ -58,6 +67,38 @@ pub(super) async fn call(
     };
     let called = served(log, hooks, prepared.data, answered_at, stream_cache)?;
     Ok((created, called))
+}
+
+// litellm.aresponses' wrapper before the send: the hooks see the request with the deployment merged, and the call sends what they leave
+async fn deployment_hooked(
+    provider: &Provider,
+    data: &Object,
+    create: ResponsesCreateCall,
+) -> Result<(ResponsesCreateCall, RequestMap), Box<Response>> {
+    let unreadable = |error: ResponseRewriteError| Box::new(internal(&error.to_string()));
+    let mut request: RequestMap = transcode(data).map_err(unreadable)?;
+    let deployment = &provider.deployment;
+    request.insert(
+        "model".to_owned(),
+        Json::Text(deployment.litellm_model.clone()),
+    );
+    request.insert(
+        "api_base".to_owned(),
+        Json::Text(deployment.api_base.clone()),
+    );
+    // with no hooks the call stays the one the route projected, so an empty list sends the request unchanged
+    if provider.sdk.deployment.is_empty() {
+        return Ok((create, request));
+    }
+    let hooked = pre_call_deployment_hook(&provider.sdk.deployment, &request, CALL_TYPE)
+        .await
+        .map_err(|error| {
+            let refused = ProviderFailure::status(500, error.to_string());
+            Box::new(failure_response(&refused, None))
+        })?;
+    let fields = transcode(&hooked).map_err(unreadable)?;
+    let call = projected(&fields)?;
+    Ok((placed(call, deployment), hooked))
 }
 
 // a served call hands the answer its success log with a stream miss's cache write, the hooks over the request data, and a cache hit's key

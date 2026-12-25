@@ -16,7 +16,7 @@ use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
 
 // litellm.anthropic_messages' name, the call type its client wrapper hands every deployment hook
-const CALL_TYPE: &str = "anthropic_messages";
+pub const CALL_TYPE: &str = "anthropic_messages";
 
 // The wrapper's step before the send: the request the deployment hooks leave is the one the attempt sends
 pub async fn pre_call(hooks: &SdkHooks, data: JsonMap) -> Result<RequestMap, MessagesCallError> {

@@ -35,12 +35,20 @@ use crate::state::logging_wiring;
 use crate::state::sdk_callbacks::list::SdkCallbackEntry;
 use crate::state::sdk_callbacks::tests::entry;
 
+mod responses;
+mod routed;
+
 const MESSAGE: &str = r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-3-haiku-20240307","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":2,"output_tokens":1}}"#;
 
 const HOOKED: &str = r#"{"id":"msg_2","type":"message","role":"assistant","model":"claude-3-haiku-20240307","content":[{"type":"text","text":"hooked"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":2,"output_tokens":1}}"#;
 
 const RENAMED_TOOLS: &str =
     r#"[{"name":"renamed","description":"a tool","input_schema":{"type":"object"}}]"#;
+
+const RENAMED_FUNCTIONS: &str =
+    r#"[{"type":"function","name":"renamed","parameters":{"type":"object"}}]"#;
+
+const RESPONSES_HOOKED: &str = r#"{"id":"resp_hooked","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o","output":[{"type":"message","id":"msg_hooked","status":"completed","role":"assistant","phase":null,"content":[{"type":"output_text","text":"hooked","annotations":[],"logprobs":null}]}],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}"#;
 
 const REFUSED: &str =
     r#"{"type":"error","error":{"type":"invalid_request_error","message":"bad tool"}}"#;
@@ -55,11 +63,9 @@ enum Script {
     Listen,
 }
 
-// a refusing hook stops the call before the send, so its other fields never act
+// one scripted behaviour per hook, with a count of the failure calls it saw
 struct Scripted {
-    rename: bool,
-    refuse: bool,
-    replacement: Option<Json>,
+    script: Script,
     failures: AtomicUsize,
 }
 
@@ -76,14 +82,19 @@ impl DeploymentHook for Scripted {
         request: &mut RequestMap,
         call_type: Option<CallType>,
     ) -> Result<Option<RequestMap>, HookError> {
-        if self.refuse {
+        if matches!(self.script, Script::Refuse) {
             return Err(HookError::Failed {
                 hook: "scripted".to_owned(),
                 message: "refused by the hook".to_owned(),
             });
         }
-        if self.rename && matches!(call_type, Some(CallType::AnthropicMessages)) {
-            request.insert("tools".to_owned(), json(RENAMED_TOOLS));
+        if matches!(self.script, Script::Rename) {
+            let tools = if matches!(call_type, Some(CallType::Aresponses)) {
+                RENAMED_FUNCTIONS
+            } else {
+                RENAMED_TOOLS
+            };
+            request.insert("tools".to_owned(), json(tools));
         }
         Ok(None)
     }
@@ -92,9 +103,14 @@ impl DeploymentHook for Scripted {
         &self,
         _request_data: &RequestMap,
         _response: &Json,
-        _call_type: Option<CallType>,
+        call_type: Option<CallType>,
     ) -> Result<Option<Json>, HookError> {
-        Ok(self.replacement.clone())
+        let answer = if matches!(call_type, Some(CallType::Aresponses)) {
+            RESPONSES_HOOKED
+        } else {
+            HOOKED
+        };
+        Ok(matches!(self.script, Script::Replace).then(|| json(answer)))
     }
 
     async fn failure_deployment_hook(
@@ -196,9 +212,7 @@ fn messages_dispatch(state: &ServerState) -> GatewayMessagesDispatch {
 
 fn install(state: &ServerState, script: Script) -> Arc<Scripted> {
     let hook = Arc::new(Scripted {
-        rename: matches!(script, Script::Rename),
-        refuse: matches!(script, Script::Refuse),
-        replacement: matches!(script, Script::Replace).then(|| json(HOOKED)),
+        script,
         failures: AtomicUsize::new(0),
     });
     let deployment: Arc<dyn DeploymentHook> = Arc::<Scripted>::clone(&hook);
