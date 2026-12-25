@@ -7,20 +7,17 @@ use crate::api::realtime_websocket_route::{
 
 // a logged success leaves both, a logged failure leaves the slot, and nothing logged frees budget then slot
 #[rstest]
-#[case::success(true, false, &[][..])]
-#[case::success_and_failure(true, true, &[][..])]
-#[case::failure(false, true, &["budget"][..])]
-#[case::neither(false, false, &["budget", "parallel"][..])]
+#[case::success(SessionLogged { success: true, failure: false }, &[][..])]
+#[case::success_and_failure(SessionLogged { success: true, failure: true }, &[][..])]
+#[case::failure(SessionLogged { success: false, failure: true }, &["budget"][..])]
+#[case::neither(SessionLogged { success: false, failure: false }, &["budget", "parallel"][..])]
 #[tokio::test]
 async fn finally_releases_what_the_logged_keys_left(
-    #[case] success: bool,
-    #[case] failure: bool,
+    #[case] logged: SessionLogged,
     #[case] expected: &[&str],
 ) {
     let (_socket, releases, journal) = recorded();
-    release_after_session(&releases, SessionLogged { success, failure })
-        .await
-        .unwrap();
+    release_after_session(&releases, logged).await.unwrap();
     assert_eq!(entries(&journal), expected);
 }
 

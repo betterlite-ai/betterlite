@@ -23,6 +23,9 @@ const POLICY_CLOSE_CODE: u16 = 1008;
 const ERROR_CLOSE_CODE: u16 = 1011;
 const DENIAL_REASON_CHARS: usize = 120;
 const INTERNAL_REASON: &str = "Internal server error";
+// the cached function's two arguments, absent and empty kept apart
+type TemplateKey = (Option<String>, Option<String>);
+
 const QUERY_TEMPLATE_CAPACITY: NonZeroUsize = match NonZeroUsize::new(1000) {
     Some(capacity) => capacity,
     None => NonZeroUsize::MIN,
@@ -90,7 +93,7 @@ pub fn selected_subprotocol(scope: &WebSocketScope) -> Option<&str> {
 // _realtime_query_params_template's lru_cache: 1000 model and intent pairs, and every connection gets its own copy
 #[derive(Debug)]
 pub struct QueryTemplates {
-    entries: Mutex<LruCache<(Option<String>, Option<String>), IndexMap<String, String>>>,
+    entries: Mutex<LruCache<TemplateKey, IndexMap<String, String>>>,
 }
 
 impl QueryTemplates {
