@@ -21,8 +21,7 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use crate::cache_settings_update::manager::CacheParams;
-use crate::routes::router;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{router, state_for};
 
 const JSON: &str = "application/json";
 const SSE: &str = "text/event-stream";
