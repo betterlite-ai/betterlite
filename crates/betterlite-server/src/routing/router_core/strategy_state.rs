@@ -61,6 +61,7 @@ impl StrategyState {
             || -> Arc<dyn UsageWindows + Send + Sync> {
                 Arc::new(CacheWindows {
                     cache: Arc::clone(stores.cache),
+                    local_only: false,
                 })
             },
         );

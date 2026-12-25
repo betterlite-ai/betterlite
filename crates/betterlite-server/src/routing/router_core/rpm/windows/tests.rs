@@ -20,6 +20,7 @@ fn windows() -> CacheWindows {
     let settings = DualCacheSettings::from_environment(&BTreeMap::new());
     CacheWindows {
         cache: Arc::new(DualCache::new(Arc::new(memory), None, settings)),
+        local_only: true,
     }
 }
 
