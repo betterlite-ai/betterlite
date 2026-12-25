@@ -25,7 +25,7 @@ use super::{mount, start};
 use crate::app::guardrails::routes::GuardrailRouteState;
 use crate::app::inference::success_logging::tests::guarded::installed_parts;
 use crate::proxy_logging::stream_guardrails::install_stream_parts;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 

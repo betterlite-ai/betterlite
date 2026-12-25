@@ -24,6 +24,7 @@ use crate::api::vector_store_http_write::service::ClientSource;
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_logging::logging_pre_post::context::LogContext;
 
+pub mod configs;
 mod log;
 
 // The wrapper's named arguments and the call's **kwargs

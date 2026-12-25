@@ -152,6 +152,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         cache_settings: values.startup.cache_settings,
         cache_writes: values.startup.cache_writes,
         secrets: values.startup.secrets,
+        live_secrets: values.startup.live_secrets,
         plugins: values.startup.plugins,
         jwt_signer: values.startup.jwt_signer,
         proxy_logging: values.startup.proxy_logging,
@@ -194,7 +195,7 @@ pub(crate) async fn shared_from_startup(
     tasks: &TaskTracker,
     reservations_enabled: bool,
 ) -> Result<Arc<Shared>, SharedStateError> {
-    let environment = startup.environment.lock().await.clone();
+    let environment = startup.live_secrets.environment.lock().await.clone();
     let values = SharedValues {
         catalog: Arc::clone(&executor.bundled_catalog),
         client: executor.client.clone(),

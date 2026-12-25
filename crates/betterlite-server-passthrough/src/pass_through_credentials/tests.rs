@@ -7,12 +7,12 @@ use betterlite_auth::auth_model_lists::credential::{CredentialEntry, CredentialS
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::vertex::vertex_config_from;
 use super::{
-    CredentialError, DeploymentParameters, PassThroughDeployment, PassThroughSecrets,
-    PassthroughEndpointRouter,
+    CredentialError, DeploymentParameters, PassThroughDeployment, PassthroughEndpointRouter,
 };
 
 fn resolve_provider(model: &str, custom_provider: Option<&str>) -> Option<String> {
@@ -76,16 +76,16 @@ fn snapshot(pairs: &[(&str, JsonObject)]) -> CredentialSnapshot {
     )
 }
 
-fn secrets(env: &[(&str, &str)]) -> PassThroughSecrets {
-    PassThroughSecrets {
-        environment: Arc::new(AsyncMutex::new(environment(env))),
+fn secrets(env: &[(&str, &str)]) -> LiveSecrets {
+    LiveSecrets {
         lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(environment(env))),
     }
 }
 
 fn router_with_secrets(
     deployments: Vec<PassThroughDeployment>,
-    secrets: PassThroughSecrets,
+    secrets: LiveSecrets,
 ) -> PassthroughEndpointRouter {
     PassthroughEndpointRouter {
         deployments,

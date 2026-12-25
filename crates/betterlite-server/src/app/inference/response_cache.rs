@@ -2,6 +2,7 @@ pub(crate) mod attempt;
 pub(crate) mod embedding;
 pub(crate) mod facade;
 pub(crate) mod kwargs;
+mod native_tests;
 pub(crate) mod replay;
 pub(crate) mod step;
 pub(crate) mod tests;
