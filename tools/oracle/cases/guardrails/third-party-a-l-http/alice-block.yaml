@@ -40,4 +40,4 @@ compare:
   headers_present: []
   upstream_headers: [af-api-key, content-type]
   ignore:
-    - {pointer: /upstream/0/body/request_data, why: Alice receives the gateway's whole internal request context, with its own host, logging object and timestamps}
+    - {pointer: /upstream/0/body/request_data, why: Alice receives the gateway's internal request context, whose proxy_server_request url carries each gateway's own listening port}
