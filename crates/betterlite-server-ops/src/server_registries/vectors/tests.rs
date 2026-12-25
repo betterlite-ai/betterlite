@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use betterlite_core::api::managed_store_access::lookup::ManagedStoreRegistry as _;
 use betterlite_core::api::vector_store_registry::index::VectorStoreIndexRegistry;
 use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
 use betterlite_openai::api::vector_store_records::records::pydantic::{
@@ -64,4 +65,18 @@ fn vectors_an_empty_created_registry_is_not_none() {
     let indexes = reader.indexes.read().unwrap();
     assert!(indexes.as_ref().unwrap().indexes.is_empty());
     assert!(reader.stores.read().unwrap().is_none());
+}
+
+#[test]
+fn vectors_lookup_answers_none_until_the_store_registry_exists() {
+    let vector_stores = VectorStores::default();
+    assert_eq!(vector_stores.lookup("vs-1").unwrap(), None);
+    let mut created = VectorStoreRegistry::default();
+    created.add_store(store("vs-1"));
+    *vector_stores.stores.write().unwrap() = Some(created);
+
+    let found = vector_stores.lookup("vs-1").unwrap().unwrap();
+
+    assert_eq!(found.vector_store_id.as_deref(), Some("vs-1"));
+    assert_eq!(vector_stores.lookup("vs-2").unwrap(), None);
 }

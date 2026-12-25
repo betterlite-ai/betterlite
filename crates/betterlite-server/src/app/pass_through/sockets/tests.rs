@@ -1,5 +1,5 @@
 #![cfg(test)]
 
 mod client;
-mod support;
+pub(crate) mod support;
 mod upstream;

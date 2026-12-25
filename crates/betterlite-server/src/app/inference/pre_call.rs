@@ -49,6 +49,21 @@ struct ProductionStep {
 // B8801's step over the production ports; callers build it once with their routes and keep the Arc
 #[must_use]
 pub fn pre_call_step(state: &Arc<ServerState>) -> Arc<dyn PreCall<UserAPIKeyAuth>> {
+    step_over(
+        state,
+        step_settings(
+            &state.config,
+            ModelDefaults::from(&state.config.sections.moderation_model),
+        ),
+    )
+}
+
+// the same production ports under a route's own settings: image generation's empty defaults, vector search's CLI flags
+#[must_use]
+pub fn step_over(
+    state: &Arc<ServerState>,
+    settings: PreCallSettings,
+) -> Arc<dyn PreCall<UserAPIKeyAuth>> {
     Arc::new(ProductionStep {
         tables: Arc::new(CatalogTables::new(Arc::clone(
             &state.shared.model_cost.load().catalog,
@@ -62,15 +77,15 @@ pub fn pre_call_step(state: &Arc<ServerState>) -> Arc<dyn PreCall<UserAPIKeyAuth
         router: ServingRouter::configured(state, |error| {
             tracing::warn!(%error, "the config router did not build");
         }),
-        settings: step_settings(&state.config),
+        settings,
         loggers: state.callback_loggers.resolver(),
         state: Arc::clone(state),
     })
 }
 
 // the binary has no CLI model or parameter flags, so every override stays unset
-fn step_settings(config: &Config) -> PreCallSettings {
-    let moderation = &config.sections.moderation_model;
+#[must_use]
+pub fn step_settings(config: &Config, model_defaults: ModelDefaults) -> PreCallSettings {
     PreCallSettings {
         fallback_errors: config.sections.fallback_errors.clone(),
         pre_call: config.sections.pre_call.clone(),
@@ -81,11 +96,7 @@ fn step_settings(config: &Config) -> PreCallSettings {
             api_base: None,
         },
         user_model: None,
-        model_defaults: ModelDefaults {
-            completion_model: moderation.completion_model.clone(),
-            image_generation_model: moderation.image_generation_model.clone(),
-            moderation_model: moderation.moderation_model.clone(),
-        },
+        model_defaults,
     }
 }
 
