@@ -30,13 +30,13 @@ const CACHED_PROVIDER: &str = "cached_response";
 
 // the client decorator's lookup before aresponses: a stored answer to send, the attempt a miss stores its body through, or the one B926's hook writes a stream through
 pub(super) enum Looked {
-    // a replayed stream has no hidden params, so it carries the key the handler stamped beside it
+    // a replayed stream has no hidden params, so every hit carries the key the handler stamped beside it for get_custom_headers
     Hit(Box<ResponsesResult>, Option<String>),
     Call(Option<Box<CacheAttempt>>),
     Stream(Arc<StreamWrite>),
 }
 
-// what a stream answer keeps from the lookup: the write its response.completed event goes through, or the key a replayed hit answers with
+// what an answer keeps from the lookup: the write a stream miss's response.completed event goes through, or the key a hit answers with
 #[derive(Default)]
 pub(super) struct StreamCache {
     pub(super) write: Option<Arc<StreamWrite>>,
@@ -110,11 +110,12 @@ async fn find_answer(lookup: Lookup<'_>, logging: &Arc<Mutex<LoggingState>>) -> 
         return missed(attempt, lookup.streaming);
     };
     let replayed = if lookup.streaming {
-        stream_hit(&body, cache_key)
+        stream_hit(&body)
     } else {
-        hit_result(&body, hidden, cache_key)
+        hit_result(&body, hidden, cache_key.clone())
     };
-    replayed.unwrap_or_else(|error| {
+    let looked = replayed.map(|result| Looked::Hit(Box::new(result), cache_key));
+    looked.unwrap_or_else(|error| {
         tracing::warn!(%error, "the cached Responses answer could not be read");
         missed(attempt, lookup.streaming)
     })
@@ -134,23 +135,17 @@ fn hit_result(
     body: &JsonObject,
     mut hidden: JsonObject,
     cache_key: Option<String>,
-) -> Result<Looked, ResponseRewriteError> {
+) -> Result<ResponsesResult, ResponseRewriteError> {
     if let Some(key) = cache_key {
         hidden.insert("cache_key".to_owned(), Json::Text(key));
     }
     let response = transcode(body)?;
     let stamped = StampedResponse { response, hidden };
-    Ok(Looked::Hit(
-        Box::new(ResponsesResult::Responses(Box::new(stamped))),
-        None,
-    ))
+    Ok(ResponsesResult::Responses(Box::new(stamped)))
 }
 
 // CachedResponsesAPIStreamingIterator: the stored response streams as its synthetic events, with no request data to estimate from
-fn stream_hit(
-    body: &JsonObject,
-    cache_key: Option<String>,
-) -> Result<Looked, ResponseRewriteError> {
+fn stream_hit(body: &JsonObject) -> Result<ResponsesResult, ResponseRewriteError> {
     let response: ResponsesApiResponse = transcode(body)?;
     let setup = StreamSetup {
         model: response.model.clone().unwrap_or_default(),
@@ -160,10 +155,7 @@ fn stream_hit(
         call_type: Some("aresponses".to_owned()),
     };
     let replayed = CreateSynthetic { setup, response };
-    Ok(Looked::Hit(
-        Box::new(ResponsesResult::Synthetic(Box::new(replayed))),
-        cache_key,
-    ))
+    Ok(ResponsesResult::Synthetic(Box::new(replayed)))
 }
 
 // aresponses under the client decorator: a hit answers without the provider, and a body miss is stored as the call returns, before the route restamps it

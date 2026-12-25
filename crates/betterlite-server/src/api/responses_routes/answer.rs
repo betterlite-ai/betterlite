@@ -44,7 +44,7 @@ pub(super) struct RequestLog {
     pub(super) cache: Option<Arc<StreamWrite>>,
 }
 
-// a served call: its success log, B8803's hooks over the request data, the headers the hooks add to the answer, and a replayed stream's cache key
+// a served call: its success log, B8803's hooks over the request data, the headers the hooks add to the answer, and a cache hit's key
 pub(super) struct CalledRequest {
     pub(super) log: RequestLog,
     pub(super) hooked: Hooked,

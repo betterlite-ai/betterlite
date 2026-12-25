@@ -60,7 +60,7 @@ pub(super) async fn call(
     Ok((created, called))
 }
 
-// a served call hands the answer its success log with a stream miss's cache write, the hooks over the request data, and a replay's cache key
+// a served call hands the answer its success log with a stream miss's cache write, the hooks over the request data, and a cache hit's key
 fn served(
     kept_log: Option<RequestLog>,
     hooks: RouteHooks,

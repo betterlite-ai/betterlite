@@ -27,7 +27,6 @@ use crate::api::genai_routes::ports::{
 use crate::api::genai_routes::routes;
 use crate::api::llm_api_exception::LlmApiAnswer;
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
-use crate::auth::auth_identity::AuthContext;
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
 

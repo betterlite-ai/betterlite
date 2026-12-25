@@ -46,7 +46,7 @@ pub(super) async fn cached_dispatch(
             match transcode::<_, Json>(&body) {
                 Ok(stored) => attempt.store(&CacheableResult::Other(stored)),
                 Err(error) => {
-                    tracing::warn!(%error, "the answer was not stored in the response cache")
+                    tracing::warn!(%error, "the answer was not stored in the response cache");
                 }
             }
             Ok(MessagesOutcome::Message { body, hidden })

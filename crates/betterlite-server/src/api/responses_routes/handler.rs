@@ -12,7 +12,6 @@ use crate::first_byte_sse::ProducedResponse;
 use crate::sse_data_generator::types::StreamSource;
 use axum::http::HeaderMap;
 use axum::response::Response;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
@@ -135,6 +134,8 @@ async fn complete(
     let (mut response, hook_headers) = match called {
         Ok((created, mut served)) => {
             let produced = answered(state, created, headers, request, &mut served).await;
+            // get_custom_headers reads the key a cache hit stamped, on the hidden params or beside a replayed stream
+            headers.cache_key = served.cache_key;
             (produced, served.headers)
         }
         Err(failure) => (ProducedResponse::Plain(*failure), HeaderMap::new()),
@@ -161,13 +162,6 @@ async fn answered(
     } else {
         Ok(())
     };
-    // get_custom_headers reads the key a cache hit stamped on the hidden params, or the one a replayed stream carries
-    headers.cache_key = headers
-        .hidden_params
-        .get("cache_key")
-        .and_then(JsonValue::as_str)
-        .map(str::to_owned)
-        .or_else(|| called.cache_key.clone());
     match hidden {
         Ok(()) => answer(state, created, request, &headers.hidden_params, called).await,
         Err(error) => ProducedResponse::Plain(internal(&error.to_string())),
