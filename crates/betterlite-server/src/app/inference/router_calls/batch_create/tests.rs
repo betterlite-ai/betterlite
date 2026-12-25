@@ -142,7 +142,7 @@ async fn built_from_shared_router() {
         calls[0].args.get("input_file_id"),
         Some(&Json::Text(String::from("file-1")))
     );
-    let shared_router = state.shared.router_completion.get().unwrap();
+    let shared_router = &state.shared.router_completion.get().unwrap().completion;
     let counts = shared_router.counters.lock().unwrap();
     assert_eq!(
         counts.get("openai/gpt-4o"),
@@ -191,7 +191,7 @@ async fn fallback_selects_backup_group() {
     assert_eq!(calls.len(), 2);
     assert_deployment(&calls[0], "openai/gpt-4o", "first");
     assert_deployment(&calls[1], "openai/gpt-4o-mini", "second");
-    let shared_router = state.shared.router_completion.get().unwrap();
+    let shared_router = &state.shared.router_completion.get().unwrap().completion;
     let counts = shared_router.counters.lock().unwrap();
     assert_eq!(counts.get("jobs").unwrap().fail, 1);
     assert_eq!(counts.get("openai/gpt-4o-mini").unwrap().success, 1);
@@ -214,7 +214,7 @@ async fn retries_file_in_original_group() {
         calls[1].args.get("input_file_id"),
         Some(&Json::Text(String::from("file-1")))
     );
-    let shared_router = state.shared.router_completion.get().unwrap();
+    let shared_router = &state.shared.router_completion.get().unwrap().completion;
     let counts = shared_router.counters.lock().unwrap();
     assert_eq!(counts.get("jobs").unwrap().fail, 1);
     assert_eq!(
