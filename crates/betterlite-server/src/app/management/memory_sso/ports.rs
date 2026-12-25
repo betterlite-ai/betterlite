@@ -98,6 +98,7 @@ fn database(state: &Arc<ServerState>) -> Result<Option<Arc<SsoDatabase>>, SsoPor
         jitter: SystemJitter::try_new()?,
     });
     let objects: Arc<dyn ManagementObjectCache> = Arc::<UserCache>::clone(&state.shared.auth_cache);
+    let codec = &state.config.sections.session_token_codec;
     Ok(Some(Arc::new(Database {
         rows: Arc::new(DatabaseSsoSettings { stores }),
         org_adder: Arc::<UserEffects>::clone(&effects),
@@ -110,7 +111,15 @@ fn database(state: &Arc<ServerState>) -> Result<Option<Arc<SsoDatabase>>, SsoPor
         team_adder: teams,
         enroller: Arc::new(AgentIdentityStore::from_client(store, Some(objects))),
         keys: Arc::new(KeyDatabase::build(state, store)),
-        experimental: Arc::new(session_codec(state)),
+        experimental: Arc::new(SessionTokenCodec {
+            cipher: StoredCipher {
+                settings: state.config.general_settings.cipher.clone(),
+                nonces: OsNonces,
+                diagnostics: TracingDiagnostics,
+            },
+            max_ui_session_budget: codec.max_ui_session_budget,
+            cli_expiration_hours: codec.cli_expiration_hours,
+        }),
         zones: TimeZoneDatabase::bundled(),
         caller: CreateCaller::from_auth(&auth)?,
         auth,
@@ -134,18 +143,4 @@ fn user_effects(
         tasks: state.auth_key_lookup.tasks.clone(),
     };
     (teams, Arc::new(effects))
-}
-
-// the experimental UI session token the browser session mints when its config asks for one
-fn session_codec(state: &ServerState) -> SessionTokenCodec<OsNonces, TracingDiagnostics> {
-    let codec = &state.config.sections.session_token_codec;
-    SessionTokenCodec {
-        cipher: StoredCipher {
-            settings: state.config.general_settings.cipher.clone(),
-            nonces: OsNonces,
-            diagnostics: TracingDiagnostics,
-        },
-        max_ui_session_budget: codec.max_ui_session_budget,
-        cli_expiration_hours: codec.cli_expiration_hours,
-    }
 }
