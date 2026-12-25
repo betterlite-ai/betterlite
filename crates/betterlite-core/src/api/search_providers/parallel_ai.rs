@@ -17,7 +17,7 @@ use reply::decode_parallel_ai_reply;
 use request::{SearchBody, search_body};
 
 pub const PARALLEL_AI_API_BASE: &str = "https://api.parallel.ai";
-const CREDENTIAL: ServerCredential = ServerCredential {
+pub(crate) const CREDENTIAL: ServerCredential = ServerCredential {
     key_vars: &["PARALLEL_AI_API_KEY", "PARALLEL_API_KEY"],
     base_var: Some("PARALLEL_AI_API_BASE"),
     default_base: Some(PARALLEL_AI_API_BASE),
