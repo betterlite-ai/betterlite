@@ -3,7 +3,7 @@ pub mod bedrock;
 pub mod managed;
 pub mod nvidia;
 
-mod permissive_base64;
+pub(crate) mod permissive_base64;
 
 mod tests;
 

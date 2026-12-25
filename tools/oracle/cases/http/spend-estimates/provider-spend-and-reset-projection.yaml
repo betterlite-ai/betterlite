@@ -1,0 +1,72 @@
+name: b8662-estimates-provider-spend-and-reset-projection
+config: |
+  general_settings:
+    master_key: oracle-b8662-estimates-provider
+  model_list:
+    - model_name: budgeted
+      litellm_params:
+        model: openai/b8662-budgeted-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+        input_cost_per_token: 0.25
+        output_cost_per_token: 0.5
+  router_settings:
+    provider_budget_config:
+      openai:
+        budget_limit: 100
+        time_period: 1d
+      anthropic:
+        budget_limit: 0.5
+        time_period: 10d
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-b8662-budget
+      object: chat.completion
+      created: 1700000000
+      model: b8662-budgeted-upstream
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!}
+          finish_reason: stop
+      usage:
+        prompt_tokens: 10
+        completion_tokens: 4
+        total_tokens: 14
+steps:
+  - request:
+      method: GET
+      path: /provider/budgets
+      headers: {authorization: Bearer oracle-b8662-estimates-provider, content-type: application/json}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {authorization: Bearer oracle-b8662-estimates-provider, content-type: application/json}
+      body:
+        model: budgeted
+        messages:
+          - {role: user, content: Say hello.}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [content-type]
+      ignore: []
+  - request:
+      method: GET
+      path: /provider/budgets
+      headers: {authorization: Bearer oracle-b8662-estimates-provider}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /providers/openai/budget_reset_at, why: "the reset time is the spend counter's TTL added to each server's own clock"}

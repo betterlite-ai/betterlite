@@ -1,0 +1,17 @@
+name: b8608-milvus-collection-not-string
+config: |
+  general_settings:
+    master_key: oracle-b8608-milvus
+env: {}
+request:
+  method: POST
+  path: /milvus/v2/vectordb/entities/search
+  headers:
+    authorization: Bearer oracle-b8608-milvus
+    content-type: application/json
+  body:
+    collectionName: 7
+    data: [[1, 2]]
+    limit: 3
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

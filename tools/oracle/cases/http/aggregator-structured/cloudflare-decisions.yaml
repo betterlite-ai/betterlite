@@ -1,0 +1,99 @@
+# Cloudflare decisions with a base ending /ai/v1 post to /ai/run/@cf/cloudflare/clef with model clef and unwrap the answers from result
+kind: http_scenario
+name: http-aggregator-structured-cloudflare-decisions
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: cf-clef
+      litellm_params:
+        model: cloudflare/@cf/cloudflare/clef
+        api_key: oracle-cloudflare-key
+        api_base: "{{upstream}}/client/v4/accounts/oracle-account/ai/v1"
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: openai-format-decisions
+    request:
+      method: POST
+      path: /decisions
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: cf-clef
+        input: "Ticket (billing): The export job hangs at 99% and never finishes"
+        questions:
+          - {type: predicate, name: defect, instructions: Is this a defect?}
+          - type: choice
+            name: severity
+            instructions: How severe is it?
+            choices: [{value: low, description: cosmetic}, {value: high, description: blocks users}]
+          - type: score
+            name: confidence
+            instructions: How sure are you?
+            levels: [{label: unsure}, {label: sure}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          result:
+            model: clef
+            answers:
+              defect: {type: noul, noul: 0.9345}
+              severity: {type: choice, choice: high, confidence: 0.8067, probabilities: {low: 0.0509, high: 0.9491}}
+              confidence: {type: score, score: 0.9036, confidence: 0.6515, legend: {"0": unsure, "1": sure}, probabilities: {"0": 0.0964, "1": 0.9036}}
+            usage: {input_tokens: 290, output_tokens: 0}
+          success: true
+          errors: []
+          messages: []
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - name: systemone-format-v1-systemone
+    request:
+      method: POST
+      path: /v1/systemone
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: cf-clef
+        state: {ticket: 4411, text: I was charged twice and want one charge refunded today.}
+        questions:
+          refund: {type: noul, instructions: Is the customer asking for a refund?}
+          urgency: {type: choice, instructions: How urgent is this?, criteria: {low: can wait a week, high: needs action today}}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          result:
+            model: clef
+            answers:
+              refund: {type: noul, noul: 0.9921}
+              urgency: {type: choice, choice: high, confidence: 0.8812, probabilities: {low: 0.1188, high: 0.8812}}
+            usage: {input_tokens: 184, output_tokens: 0}
+          success: true
+          errors: []
+          messages: []
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - name: no-authorization
+    request:
+      method: POST
+      path: /decisions
+      headers: {content-type: application/json}
+      body:
+        model: cf-clef
+        input: "Ticket (billing): The export job hangs at 99% and never finishes"
+        questions:
+          - {type: predicate, name: defect, instructions: Is this a defect?}
+    upstream: []
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error message}

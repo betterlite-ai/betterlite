@@ -1,0 +1,62 @@
+# a response.incomplete stream keeps its incomplete status, incomplete_details and usage while the pipeline rewrites the partial output in the envelope and in its deltas
+name: guardrails-native-stream-responses-incomplete-rewrite
+config: |
+  general_settings:
+    master_key: sk-test
+  model_list:
+    - model_name: responses-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/v1"
+        api_key: sk-upstream
+  guardrails:
+    - guardrail_name: stream-mask
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
+        default_on: false
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+  policies:
+    stream-writeback:
+      guardrails:
+        add: [stream-mask]
+      pipeline:
+        mode: post_call
+        steps:
+          - {guardrail: stream-mask, on_pass: allow, on_fail: block}
+  policy_attachments:
+    - {policy: stream-writeback, scope: "*"}
+  router_settings:
+    num_retries: 0
+env: {}
+request:
+  method: POST
+  path: /responses
+  headers:
+    authorization: Bearer sk-test
+    content-type: application/json
+    x-litellm-call-id: oracle-call-native-responses-incomplete
+    x-litellm-trace-id: oracle-trace-native-responses-incomplete
+  body: {model: responses-model, input: Read my SSN back., max_output_tokens: 8, stream: true}
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"type":"response.created","sequence_number":0,"response":{"id":"resp_native_incomplete","object":"response","created_at":1741476542,"status":"in_progress","model":"gpt-4o-2024-08-06","output":[],"parallel_tool_calls":true,"tool_choice":"auto","tools":[]}}'
+      - '{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_native_incomplete","status":"in_progress","role":"assistant","content":[]}}'
+      - '{"type":"response.content_part.added","sequence_number":2,"item_id":"msg_native_incomplete","output_index":0,"content_index":0,"part":{"type":"output_text","text":"","annotations":[]}}'
+      - '{"type":"response.output_text.delta","sequence_number":3,"item_id":"msg_native_incomplete","output_index":0,"content_index":0,"delta":"Your SSN is 078-"}'
+      - '{"type":"response.output_text.delta","sequence_number":4,"item_id":"msg_native_incomplete","output_index":0,"content_index":0,"delta":"05-1120 and your"}'
+      - '{"type":"response.incomplete","sequence_number":5,"response":{"id":"resp_native_incomplete","object":"response","created_at":1741476542,"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"model":"gpt-4o-2024-08-06","output":[{"type":"message","id":"msg_native_incomplete","status":"incomplete","role":"assistant","content":[{"type":"output_text","text":"Your SSN is 078-05-1120 and your","annotations":[]}]}],"parallel_tool_calls":true,"tool_choice":"auto","tools":[],"usage":{"input_tokens":7,"output_tokens":8,"total_tokens":15}}}'
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: GUARDRAIL_INTERVENED, texts: ["Your SSN is [ssn] and your"]}
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: []
+  upstream_headers: [authorization, content-type, x-api-key]
+  ignore:
+    - {pointer: /0/response/id, why: Response ID encryption uses a fresh random nonce.}
+    - {pointer: /5/response/id, why: Response ID encryption uses a fresh random nonce.}
+    - {pointer: /upstream/1/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}

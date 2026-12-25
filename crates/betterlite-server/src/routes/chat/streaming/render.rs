@@ -6,7 +6,6 @@ use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::operation::chat::ChatStreamAnswer;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::chat::execution::ChatExecutor;
 use futures_util::StreamExt as _;
 
 use super::relay::relay_bytes;
@@ -17,14 +16,14 @@ use crate::app::inference::chat_stream::{
 use crate::routes::chat::call_hooks::Hooked;
 use crate::routes::chat::failure::internal_failure;
 use crate::routes::chat::headers::stream_headers;
-use crate::routes::chat::{CallContext, PreparedChat, Stepped};
+use crate::routes::chat::{CallContext, ChatRouteState, PreparedChat, Stepped};
 use crate::routes::completions::streaming::chunks::{Origin, first_answer};
 
 pub(crate) async fn render_stream(
     answer: ChatStreamAnswer,
     deployment: &ChatDeployment,
     call: &CallContext<'_>,
-    executor: &Arc<ChatExecutor>,
+    state: &ChatRouteState,
     prepared: PreparedChat,
 ) -> Response {
     let PreparedChat {
@@ -47,9 +46,10 @@ pub(crate) async fn render_stream(
                 caller,
                 deployment,
                 request: &request,
-                executor: Arc::clone(executor),
+                executor: Arc::clone(&state.executor),
                 call_id: call.id,
                 now: SystemTime::now,
+                counter: Arc::clone(&state.counter),
             };
             match Box::pin(chat_stream(input)).await {
                 Ok(frames) => frames,
@@ -60,7 +60,7 @@ pub(crate) async fn render_stream(
             answer.body,
             &request,
             Origin::from(deployment),
-            Arc::clone(executor),
+            Arc::clone(&state.executor),
         )
         .boxed(),
     };
