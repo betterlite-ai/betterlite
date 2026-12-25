@@ -33,7 +33,7 @@ use crate::auth::auth_identity::AuthContext;
 use crate::auth_context::testing::{caller_through_key_stage, master_caller};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::failure::PreCallError;
-use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput};
+use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::proxy_logging::testing::RecordingProxyHooks;
 use crate::routes::tests::state_for;
