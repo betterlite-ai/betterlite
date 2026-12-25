@@ -46,6 +46,7 @@ use crate::health_readiness::shutdown_state::ShutdownState;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_router::handle::RouterHandle;
 use crate::shared_ports::cache::{ResponseCacheReinit, ResponseCacheSlot};
+use crate::spend::runtime::SpendRuntimeSlot;
 use crate::spend::startup::SpendProducerHandle;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
 use crate::state::shared::{SharedCli, SharedGuardrails, SharedModelSync, SharedRedis};
@@ -89,6 +90,7 @@ pub struct StartupOutputs {
     pub gateway_requests: Arc<GatewayRequestAccumulator>,
     pub vantage_loggers: Arc<VantageLoggers>,
     pub spend_producer: Arc<OnceLock<SpendProducerHandle>>,
+    pub spend_runtime: SpendRuntimeSlot,
     pub failure_alerts: Arc<DbFailureAlerts>,
     pub spend_counter_cache: Arc<DualCache<LocalMemoryOps>>,
     pub proxy_config: Arc<ProxyConfigState>,
@@ -101,6 +103,8 @@ pub struct StartupOutputs {
     pub in_flight: Arc<InFlightRequests>,
     pub shutdown: Arc<ShutdownState>,
     pub tool_calls: Arc<ToolCallStore>,
+    // ui_sso.py reads proxy_state's spend_logs_row_count on each request, so this reads the lifespan's live count
+    pub spend_logs_row_count: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
 pub struct ServerInputs {

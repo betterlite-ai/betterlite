@@ -2,12 +2,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_config::collector::TracebackPolicy;
 use betterlite_config::sections::{includes::IncludeError, settings::JsonValue};
 use betterlite_server_management::bucket_config::error::BucketConfigError;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_ops::config_overlay_port::ConfigOverlayPortError::{PassThrough, Reload};
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio_util::task::TaskTracker;
 
 use super::environ::{Workers, restore_oidc_tokens};
@@ -23,6 +24,7 @@ use super::rows::fetch_db_rows;
 use super::runtime_sink::is_row_transport_failure;
 use super::source::{ConfigSource, read_config};
 use super::state::{OverlayDatabase, OverlayState};
+use super::tracebacks::follow_tracebacks;
 
 pub struct OverlayParts {
     pub state: Arc<Mutex<OverlayState>>,
@@ -31,6 +33,8 @@ pub struct OverlayParts {
     pub environment: Arc<Mutex<BTreeMap<String, String>>>,
     pub installer: Arc<dyn PassThroughInstaller>,
     pub workers: Arc<Workers>,
+    // the stored environment_variables reach os.environ here, so the spend traceback policy is re-read after each write
+    pub tracebacks: watch::Sender<TracebackPolicy>,
 }
 
 pub enum Mutation {
@@ -112,6 +116,7 @@ async fn run_reload(parts: &OverlayParts) -> Result<ConfigWithBaseline, OverlayE
         current.extend(written);
         current.clone()
     };
+    follow_tracebacks(&parts.tracebacks, &merged);
     let (resolved_config, oidc_cache) = resolve_reload(pending?, merged, &parts.workers).await?;
     let settled = parts.state.lock().await;
     restore_oidc_tokens(&settled.secrets.lookup, oidc_cache);
