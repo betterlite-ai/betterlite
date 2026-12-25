@@ -1,0 +1,3 @@
+seed:
+  users: [{user_id: budget-owner}]
+  keys: [{token: sk-b071-budget-key, user_id: budget-owner}]

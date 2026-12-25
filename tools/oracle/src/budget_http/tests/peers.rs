@@ -1,0 +1,200 @@
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::Path;
+
+use betterlite_oracle_runner::case::UpstreamAnswer;
+use betterlite_oracle_runner::mock::{MockProvider, ProviderRequest};
+use betterlite_oracle_runner::routing_mock_scripts::MockScript;
+use betterlite_postgres_fixture::connection::RandomDatabaseName;
+use betterlite_postgres_fixture::error::FixtureError;
+use betterlite_postgres_fixture::seed::DatabaseFixture;
+use betterlite_redis_fixture::server::RedisFixture;
+use redis::{Client as RedisClient, cmd};
+use reqwest::blocking::Client;
+use secrecy::{ExposeSecret as _, SecretString};
+use tempfile::{TempDir, tempdir};
+use tokio::runtime::Builder;
+
+use crate::case::Request;
+use crate::cli::Options;
+use crate::gateway::{self, GatewayInput};
+use crate::http::{self, Response};
+use crate::insights_http::pair::GATEWAY_BINARY;
+use crate::model_insights_http::dataset::query;
+use crate::process::Gateway;
+use crate::runner::DatabaseEnvironment;
+use crate::runner::config::database_document;
+use crate::runner::fixtures::{FixtureGuard, provision_pair};
+
+const SEED: &str = include_str!("../../../fixtures/budget-lifecycle/seed.yaml");
+const REDIS: &str = "{{redis}}";
+
+// one boot: the config template, the answers each peer's own mock gives, and the pinned columns both databases get first
+pub(super) struct Setup<'input> {
+    pub(super) config: &'input str,
+    pub(super) answers: &'input str,
+    pub(super) columns: &'input str,
+}
+
+// fields drop in this order, so the gateway stops before its provider, its Redis and its folder go
+pub(super) struct Peer {
+    pub(super) gateway: Gateway,
+    pub(super) provider: MockProvider,
+    pub(super) redis: Option<RedisFixture>,
+    pub(super) database: SecretString,
+    pub(super) _folder: TempDir,
+}
+
+// the last field of BudgetPeers and the first local of its start, so it drops after both gateways stopped
+pub(super) struct Databases(Option<FixtureGuard>);
+
+// fields drop in this order, so a failed assertion still stops both gateways before the databases go
+pub(super) struct BudgetPeers {
+    pub(super) litellm: Peer,
+    pub(super) betterlite: Peer,
+    pub(super) client: Client,
+    pub(super) databases: Databases,
+}
+
+impl Drop for Databases {
+    fn drop(&mut self) {
+        // close() already took the guard on the passing path, so this runs only behind a failed assertion
+        if let Some(guard) = self.0.take() {
+            let _closed = guard.close();
+        }
+    }
+}
+
+impl Peer {
+    fn start(
+        setup: &Setup<'_>,
+        answers: &[UpstreamAnswer],
+        database: SecretString,
+        first: bool,
+    ) -> Self {
+        query(&database, setup.columns).unwrap();
+        let provider = MockProvider::start(MockScript::try_from(answers).unwrap()).unwrap();
+        let redis = setup.config.contains(REDIS).then(|| {
+            let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(RedisFixture::start()).unwrap()
+        });
+        let mut text = setup.config.replace("{{upstream}}", &provider.base_url);
+        if let Some(server) = &redis {
+            let socket: &str = server.as_ref();
+            // redis-py opens a socket only from a unix:// URL, and the Rust client reads that form too
+            text = text.replace(REDIS, &socket.replace("redis+unix://", "unix://"));
+        }
+        let folder = tempdir().unwrap();
+        let config = folder.path().join("config.yaml");
+        fs::write(
+            &config,
+            database_document(&text, database.expose_secret()).unwrap(),
+        )
+        .unwrap();
+        let options = Options {
+            self_check: false,
+            paths: Vec::new(),
+        };
+        let input = GatewayInput {
+            options: &options,
+            group_dir: folder.path(),
+            config_path: &config,
+            case_env: &BTreeMap::new(),
+        };
+        let gateway = gateway::start(&input, first).unwrap();
+        Self {
+            gateway,
+            provider,
+            redis,
+            database,
+            _folder: folder,
+        }
+    }
+
+    pub(super) fn provider_requests(&self) -> Vec<ProviderRequest> {
+        let recording = self.provider.recording.lock().unwrap();
+        recording
+            .trace
+            .iter()
+            .map(|call| call.request.clone())
+            .collect()
+    }
+
+    // a GET reads the counter without touching its value or its expiry
+    pub(super) fn counter(&self, key: &str) -> Option<String> {
+        let server = self.redis.as_ref()?;
+        let socket: &str = server.as_ref();
+        let mut connection = RedisClient::open(socket).unwrap().get_connection().unwrap();
+        cmd("GET")
+            .arg(key)
+            .query::<Option<String>>(&mut connection)
+            .unwrap()
+    }
+}
+
+impl BudgetPeers {
+    pub(super) fn start(setup: &Setup<'_>) -> Option<Self> {
+        // edited test shards run this package without building the gateway binary; booted-tests builds it
+        if !Path::new(GATEWAY_BINARY).exists() {
+            return None;
+        }
+        let environment =
+            <DatabaseEnvironment as clap::Parser>::try_parse_from([env!("CARGO_PKG_NAME")])
+                .unwrap();
+        let fixture: DatabaseFixture = serde_saphyr::from_str(SEED).unwrap();
+        let guard = provision_pair(
+            environment.postgres_test_url.as_ref(),
+            &fixture,
+            &mut RandomDatabaseName,
+        )
+        .unwrap();
+        let (first, second) = guard.databases.as_ref().unwrap();
+        let urls = (first.options.url.clone(), second.options.url.clone());
+        let databases = Databases(Some(guard));
+        let answers: Vec<UpstreamAnswer> = serde_saphyr::from_str(setup.answers).unwrap();
+        let litellm = Peer::start(setup, &answers, urls.0, true);
+        let betterlite = Peer::start(setup, &answers, urls.1, false);
+        Some(Self {
+            litellm,
+            betterlite,
+            client: http::client().unwrap(),
+            databases,
+        })
+    }
+
+    pub(super) fn send(&self, request: &Request) -> [Response; 2] {
+        [&self.litellm, &self.betterlite]
+            .map(|peer| http::send(&self.client, &peer.gateway.base_url, request).unwrap())
+    }
+
+    // how many calls each peer's own mock provider answered so far
+    pub(super) fn calls(&self) -> [usize; 2] {
+        [&self.litellm, &self.betterlite].map(|peer| peer.provider_requests().len())
+    }
+
+    // the tail of both gateway logs, for a failure that has to show what each peer did
+    pub(super) fn transcripts(&self) -> String {
+        let mut text = String::new();
+        for (label, peer) in [("litellm", &self.litellm), ("betterlite", &self.betterlite)] {
+            let log = fs::read_to_string(&peer.gateway.log_path).unwrap_or_default();
+            let skipped = log.lines().count().saturating_sub(40);
+            writeln!(text, "--- the last lines of the {label} log ---").unwrap();
+            for line in log.lines().skip(skipped) {
+                writeln!(text, "{line}").unwrap();
+            }
+        }
+        text
+    }
+
+    pub(super) fn close(self) -> Result<(), FixtureError> {
+        let Self {
+            litellm,
+            betterlite,
+            client,
+            mut databases,
+        } = self;
+        drop((litellm, betterlite, client));
+        databases.0.take().map_or(Ok(()), FixtureGuard::close)
+    }
+}

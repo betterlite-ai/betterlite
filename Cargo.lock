@@ -2763,6 +2763,7 @@ dependencies = [
  "betterlite-rate-limit",
  "betterlite-redact",
  "betterlite-redis",
+ "betterlite-redis-fixture",
  "betterlite-router",
  "betterlite-router-ports",
  "betterlite-sdk",
