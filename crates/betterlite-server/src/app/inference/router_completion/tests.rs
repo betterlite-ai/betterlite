@@ -2,6 +2,7 @@
 
 pub(crate) mod applied_checks;
 mod budget_selection;
+pub(crate) mod check_loggers;
 mod compaction;
 mod cooldown_selection;
 mod runtime_settings;
@@ -252,7 +253,9 @@ fn assembled(state: &Arc<ServerState>, target: &Arc<StandIn>) -> RouterCompletio
     let sync_stand_in = Arc::clone(target);
     let async_target: Arc<dyn CallTarget> = async_stand_in;
     let sync_target: Arc<dyn CallTarget> = sync_stand_in;
-    assemble_with_targets(state, runtime, async_target, sync_target).unwrap()
+    assemble_with_targets(state, runtime, async_target, sync_target)
+        .unwrap()
+        .completion
 }
 
 fn response_body(answer: AsyncAnswer) -> Json {
