@@ -467,7 +467,7 @@ pub(crate) fn error_information(message: &str) -> ErrorInformation {
     }
 }
 
-fn series(registry: &CollectorRegistry, metric: &str) -> Vec<(Vec<String>, Sample)> {
+pub(crate) fn series(registry: &CollectorRegistry, metric: &str) -> Vec<(Vec<String>, Sample)> {
     registry
         .get(metric)
         .map_or_else(Vec::new, |collector| collector.series_in_use_order())
