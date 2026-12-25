@@ -18,13 +18,19 @@ use betterlite_config::sections::guardrail_params::records::{
 };
 use betterlite_db::budget_permission_rows::Timestamp;
 use chrono::{DateTime, NaiveDateTime, Utc};
+use futures_util::future::BoxFuture;
+use rstest::rstest;
 use secrecy::ExposeSecret;
+use tokio::sync::RwLock;
 
 use super::build::GuardrailFactories;
 use super::callback::{CallbackScoping, CallbackSpec, GuardrailCallback};
 use super::changed::params_changed;
 use super::classes::{ClassBuildError, ClassBuilder};
 use super::error::RegistryError;
+use super::handler::locked::{
+    initialize_guardrail, reinitialize_guardrail, update_in_memory_guardrail,
+};
 use super::handler::{HandlerSettings, InMemoryGuardrailHandler};
 use super::integrations::{CompressionKind, compression_kind};
 use super::postgres_rows;
@@ -51,7 +57,7 @@ fn params(json: &str) -> LitellmParams {
     decode_litellm_params(json.as_bytes()).unwrap()
 }
 
-fn guardrail(id: Option<&str>, name: &str, params_json: &str) -> Guardrail {
+pub(super) fn guardrail(id: Option<&str>, name: &str, params_json: &str) -> Guardrail {
     Guardrail {
         guardrail_id: id.map(str::to_owned),
         guardrail_name: name.to_owned(),
@@ -114,13 +120,14 @@ impl RequestToolNames for NoNames {
     }
 }
 
-fn factories() -> GuardrailFactories {
+pub(super) fn factories() -> GuardrailFactories {
     GuardrailFactories::new(Arc::new(NoPolicies), Arc::new(NoNames))
 }
 
-fn build_one(kind: &str, params_json: &str, name: &str) -> GuardrailCallback {
+async fn build_one(kind: &str, params_json: &str, name: &str) -> GuardrailCallback {
     let mut callbacks = factories()
         .build(kind, &params(params_json), name, true)
+        .await
         .unwrap();
     callbacks.remove(0)
 }

@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
-use betterlite_config::sections::vigil_runtime::Settings as EnvironmentDefaults;
 use reqwest::StatusCode;
 use reqwest::header::HeaderMap;
 use secrecy::ExposeSecret as _;
@@ -23,7 +22,9 @@ use crate::vigil_guard::handler_protocol::{AsyncPostHandler, HttpResponse, Reque
 use crate::vigil_guard::metadata::MetadataValue;
 use crate::vigil_guard::transient::TransportError;
 use crate::vigil_runtime::error::VigilRuntimeError;
-use crate::vigil_runtime::{SUPPORTED_EVENT_HOOKS, VIGIL_SWITCHES, VigilGuard, VigilGuardParams};
+use crate::vigil_runtime::{
+    SUPPORTED_EVENT_HOOKS, VIGIL_SWITCHES, VigilDefaults, VigilGuard, VigilGuardParams,
+};
 
 use super::cases::{BuildCase, BuildExpectation, BuiltSettings, Expected, Scenario};
 
@@ -207,7 +208,7 @@ pub(crate) async fn run_scan(scenario: Scenario) {
     let handler = Arc::new(FakeHandler::new(responses));
     let params = VigilGuardParams {
         args,
-        defaults: EnvironmentDefaults::default(),
+        defaults: VigilDefaults::default(),
         supported_event_hooks: None,
         strict_modes: true,
         handler: Arc::<FakeHandler>::clone(&handler),
