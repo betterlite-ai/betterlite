@@ -22,11 +22,13 @@ use betterlite_ocr::response::OCRResponse;
 use betterlite_openai::openai_base_config::Object;
 
 use self::failure::{RouteError, failed};
+use crate::api::anthropic_messages_routes::restamp::override_model;
 use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::ocr_request::{
     OcrDocument, ParsedForm, ParsedOcrRequest, RawOcrRequest, native_response, parse_ocr_request,
 };
 use crate::api::response_tail::{finish_body, header_cost, header_input};
+use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::custom_headers::custom_headers;
 use crate::custom_headers::input::KeyHeaderView;
 use crate::pre_call::route_type::RouteType;
@@ -86,6 +88,13 @@ impl Call<'_> {
         let parsed = parse_ocr_request(&raw_request(self.parts, body)).map_err(RouteError::from)?;
         let format = parsed.req_format;
         let upload = self.unpack(parsed)?;
+        let client_model = self
+            .parts
+            .extensions
+            .get::<Markers>()
+            .and_then(|markers| markers.client_model.as_deref())
+            .or_else(|| self.data.get("model")?.as_str())
+            .map(str::to_owned);
         let prepared = self.prepare(step).await?;
         let hooks = RouteHooks::for_key(
             self.server,
@@ -103,7 +112,8 @@ impl Call<'_> {
                 CallFailure::Hook(hook) => LlmApiFailure::from(hook),
                 CallFailure::Call(failure) => LlmApiFailure::from(failure),
             })?;
-        self.answer(&hooked.hooks, response, format).await
+        self.answer(&hooked.hooks, response, format, client_model.as_deref())
+            .await
     }
 
     async fn prepare(
@@ -186,6 +196,7 @@ impl Call<'_> {
         hooks: &RouteHooks,
         response: OCRResponse,
         format: Option<RequestFormat>,
+        client_model: Option<&str>,
     ) -> Result<Response, LlmApiFailure> {
         let body = serde_json::to_value(&response).map_err(RouteError::from)?;
         let mut headers = HeaderMap::new();
@@ -207,6 +218,7 @@ impl Call<'_> {
             return Ok(result);
         }
         if let JsonValue::Object(fields) = &mut answered {
+            override_model(fields, &hidden, &self.data, client_model);
             finish_body(fields, &self.data);
         }
         Ok((custom, Json(answered)).into_response())

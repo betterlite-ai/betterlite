@@ -21,6 +21,7 @@ use betterlite_ocr::ocr_config::connection::OcrInputSource;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
+use secrecy::ExposeSecret as _;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
@@ -30,6 +31,7 @@ use crate::api::ocr_request::{FormField, FormValue};
 use crate::app::callbacks::start;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::tests::started_state;
+use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
@@ -39,7 +41,7 @@ use crate::state::ServerState;
 
 const OK: &str =
     r#"{"pages":[{"index":0,"markdown":"Answer"}],"usage_info":{"pages_processed":1}}"#;
-const DOCUMENT: &str = r#"{"model":"scan","document":{"type":"document_url","document_url":"https://example.org/a.pdf"},"pages":[0],"include_image_base64":false,"api_key":"wrong","api_base":"https://wrong.invalid"}"#;
+const DOCUMENT: &str = r#"{"model":"scan","document":{"type":"document_url","document_url":"https://example.org/a.pdf"},"pages":[0],"include_image_base64":false}"#;
 const MULTIPART: &str = "multipart/form-data; boundary=report";
 
 fn state(base: &str) -> (Arc<ServerState>, TestProxyLogging) {
@@ -105,6 +107,7 @@ async fn aliases_use_aocr(#[case] path: &str) {
     let request = input(path, "application/json", DOCUMENT);
     let (headers, body) = send(&app, request, StatusCode::OK).await;
     assert_eq!(body["object"], "ocr");
+    assert_eq!(body["model"], "scan");
     assert_eq!(body["pages"][0]["markdown"], "Answer");
     assert_eq!(headers["content-type"], "application/json");
     assert_eq!(headers["x-litellm-call-id"], "scan-id");
@@ -138,7 +141,8 @@ async fn format_after_success(
     recorded
         .hooks
         .set_headers(BTreeMap::from([("x-hook".to_owned(), "kept".to_owned())]));
-    let masked = serde_json::from_str(r#"{"pages":[{"markdown":"masked"}]}"#).unwrap();
+    let masked =
+        serde_json::from_str(r#"{"model":"hook-model","pages":[{"markdown":"masked"}]}"#).unwrap();
     recorded.hooks.set_success(Ok(masked));
     let mut data: JsonValue = serde_json::from_str(DOCUMENT).unwrap();
     data["req_format"] = JsonValue::from(format);
@@ -154,6 +158,7 @@ async fn format_after_success(
     if native {
         assert_eq!(body, serde_json::from_str::<JsonValue>(OK).unwrap());
     } else {
+        assert_eq!(body["model"], "scan");
         assert_eq!(body["pages"][0]["markdown"], "masked");
     }
     assert!(capture_request(server).await.1.get("req_format").is_none());
@@ -172,6 +177,10 @@ async fn uploads_inline_pdf(#[case] cached: bool) {
     let mut request = input("/v1/ocr", MULTIPART, if cached { "" } else { form });
     if cached {
         cached_upload(&mut request);
+        request.extensions_mut().insert(Markers {
+            client_model: Some("requested".to_owned()),
+            ..Markers::default()
+        });
         let response = mount(Pipeline {
             step: pre_call_step(&app),
             server: app,
@@ -180,14 +189,51 @@ async fn uploads_inline_pdf(#[case] cached: bool) {
         .await
         .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+        let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["model"], "requested");
     } else {
         let (_, body) = send(&app, request, StatusCode::OK).await;
         assert_eq!(body["object"], "ocr");
+        assert_eq!(body["model"], "scan");
     }
     assert_eq!(
         capture_request(server).await.1["document"]["document_url"],
         "data:application/pdf;base64,JVBERi0xLjQ="
     );
+}
+
+#[tokio::test]
+async fn deployment_credentials_stay_on_the_configured_endpoint() {
+    let (app, recorded) = state("http://127.0.0.1:1");
+    let mut data: Object = serde_json::from_str(DOCUMENT).unwrap();
+    data.insert("api_key".to_owned(), JsonValue::from("wrong"));
+    data.insert(
+        "api_base".to_owned(),
+        JsonValue::from("https://wrong.invalid"),
+    );
+    let deployment = app.config.model_list.first().unwrap();
+    let connection = connection_inputs(Some(&deployment.litellm_params), &data).unwrap();
+    assert_eq!(
+        connection.api_base.as_deref(),
+        Some("http://127.0.0.1:1/v1")
+    );
+    assert_eq!(
+        connection.api_key.as_ref().unwrap().expose_secret(),
+        "deployed"
+    );
+
+    let wire = serde_json::to_string(&data).unwrap();
+    let request = input("/v1/ocr", "application/json", &wire);
+    let (_, body) = send(&app, request, StatusCode::UNAUTHORIZED).await;
+    assert_eq!(body["error"]["type"], "auth_error");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("api_base")
+    );
+    assert!(recorded.hooks.calls().during.is_empty());
 }
 
 #[rstest]
