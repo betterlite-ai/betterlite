@@ -633,7 +633,7 @@ impl ReasoningSteps for Unused {
 // generic_call_with_fallbacks opens one handle per call, and the passthrough rule leaves it unused
 impl Compaction for Unused {
     fn begin(&self, _surface: &str) -> Arc<dyn CallCompaction> {
-        Arc::new(Unused)
+        Arc::new(Self)
     }
 }
 
