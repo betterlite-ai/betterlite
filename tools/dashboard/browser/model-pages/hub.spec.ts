@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { uiPath } from "../shared/environment";
+import { dashboard, uiPath } from "../shared/environment";
 import { dialogNamed, nextCall, signInAt, succeeded, textField } from "../admin-pages/flows";
 import { CHAT_MODEL } from "./pages";
 
@@ -27,7 +27,7 @@ test("publishes a model on the AI Hub and a browser without a session finds it o
   const visitor = await browser.newContext();
   const outside = await visitor.newPage();
   const listed = nextCall(outside, "GET", "/public/model_hub");
-  await outside.goto(uiPath("model_hub_table/"));
+  await outside.goto(`${dashboard.origin}${uiPath("model_hub_table/")}`);
   const hub: unknown = await (await succeeded(listed)).json();
   if (!Array.isArray(hub)) throw new Error(`the public hub answered ${JSON.stringify(hub)}`);
   const names = hub.map((entry) => textField(entry, "model_group"));

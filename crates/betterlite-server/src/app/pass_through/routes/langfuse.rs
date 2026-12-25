@@ -1,3 +1,7 @@
+pub mod adapters;
+
+mod tests;
+
 use axum::Router;
 
 use super::deps::PassThroughState;

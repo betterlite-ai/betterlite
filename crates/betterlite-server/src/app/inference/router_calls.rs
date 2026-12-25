@@ -6,6 +6,7 @@ pub mod embedder;
 pub mod error;
 pub(crate) mod executors;
 mod ports;
+pub mod route_embedder;
 pub(crate) mod stream_facts;
 mod tests;
 
@@ -28,6 +29,7 @@ use crate::api::agents::collection_routes::processing::AgentRequestProcessing;
 use crate::app::inference::google_agents::GoogleAgents;
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::app::inference::google_sdk_call::executors::genai_executors;
+use crate::app::inference::route_ports::rerank_executor;
 // The batch builders also need the settings and counters kept alongside the shared parts.
 use crate::app::inference::router_completion::{
     AssembledCompletion, router_completion as completion_parts,
@@ -57,6 +59,7 @@ pub fn router_calls(state: &Arc<ServerState>) -> Result<RouterCalls, RouterCalls
     let sdk_call = Arc::new(genai);
     let mut executors = genai_executors(&sdk_call);
     executors.extend(passthrough(state)?);
+    executors.push(rerank_executor(state)?);
     let assembled = completion_parts(state)?;
     assemble(state, assembled, executors, sdk_call)
 }
