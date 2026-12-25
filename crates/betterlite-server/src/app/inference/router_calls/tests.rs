@@ -761,7 +761,8 @@ async fn router_messages_read_the_proxy_call_settings() {
         upstream.address
     );
     let state = installed(&source);
-    let dispatcher = GatewayRouterMessages::new(&state).unwrap();
+    let seam = proxy_seam(&state).unwrap();
+    let dispatcher = GatewayRouterMessages::new(&state, &seam).unwrap();
     let input = serde_json::from_str(
         r#"{"request":{"model":"openai/gpt-4o-mini","max_tokens":77,"messages":[{"role":"user","content":"hi"}]}}"#,
     ).unwrap();

@@ -29,9 +29,10 @@ const ANSWER: &str = r#"{"id":"answer","model":"gpt-4o","object":"chat.completio
 const RATE_LIMITED: &str = r#"{"error":{"message":"slow down","type":"rate_limit_error"}}"#;
 const UNREACHABLE: &str = "127.0.0.1:1";
 
+// config.yaml sends OpenAI rows to the chat bridge, since the router's messages call has no Responses API leg
 fn proxy_config(address: &str) -> String {
     format!(
-        "model_list:\n  - model_name: proxy-model\n    model_info:\n      id: proxy-one\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://{address}/v1\n      api_key: proxy-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n  allowed_fails: 0\n"
+        "litellm_settings:\n  use_chat_completions_url_for_anthropic_messages: true\nmodel_list:\n  - model_name: proxy-model\n    model_info:\n      id: proxy-one\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://{address}/v1\n      api_key: proxy-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n  allowed_fails: 0\n"
     )
 }
 
@@ -299,18 +300,41 @@ async fn a_null_redis_argument_is_its_default() {
     assert_eq!(model_names(&built), vec!["user-model".to_owned()]);
 }
 
+// the router calls a row reaches: the completion's ChatTarget and the generic anthropic_messages' chat bridge
+enum CallLeg {
+    Completion,
+    Messages,
+}
+
+#[rstest]
+#[case::completion(CallLeg::Completion)]
+#[case::messages(CallLeg::Messages)]
 #[tokio::test]
-async fn refuse_a_config_yaml_id_to_reach_the_proxy_key() {
+async fn refuse_a_config_yaml_id_to_reach_the_proxy_key(#[case] leg: CallLeg) {
     let upstream = answering();
     let address = upstream.address.to_string();
     let users = source_at(&address);
     let config = format!(r#"{{"model_list":[{}]}}"#, user_row(&address, "proxy-one"));
     let built = users.build(user_config(&config)).await.unwrap();
-    let completion = &built.calls.completion;
-    completion
-        .acompletion(chat_request("user-model"), None, None)
-        .await
-        .unwrap();
+    match leg {
+        CallLeg::Completion => {
+            let completion = &built.calls.completion;
+            completion
+                .acompletion(chat_request("user-model"), None, None)
+                .await
+                .unwrap();
+        }
+        CallLeg::Messages => {
+            let text = r#"{"model":"user-model","messages":[{"role":"user","content":"hi"}],"max_tokens":16}"#;
+            let request: RequestMap = serde_json::from_str(text).unwrap();
+            built
+                .calls
+                .generic
+                .anthropic_messages(request)
+                .await
+                .unwrap();
+        }
+    }
     let head = sent_head(upstream);
     assert!(head.contains("authorization: bearer user-key"), "{head}");
     assert!(!head.contains("proxy-key"), "{head}");

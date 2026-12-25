@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use crate::app::inference::router_calls::stream_facts::StreamFacts;
+use crate::app::inference::router_completion::RouterSeam;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::server::error::ChatCallsError;
@@ -16,7 +17,6 @@ use betterlite_core::api::messages_native_call::records::{
 };
 use betterlite_core::api::messages_native_call::seams::MessagesNativeCallSeams;
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
-use betterlite_core::api::summary_model_access::settings::read_summary_settings;
 use betterlite_core::vertex_embedding_dispatch::VertexEmbeddingDispatchError;
 use betterlite_error::facts::ProviderErrorFacts;
 use betterlite_error::status::status_error_class;
@@ -29,7 +29,7 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::
     FailureContext, MessagesFailure,
 };
 use betterlite_redact::error::RedactionError;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use betterlite_router_ports::call_ports::{
     MessagesDispatchResult as RouterDispatch, MessagesDispatcher,
 };
@@ -50,6 +50,7 @@ mod context;
 mod entry_error;
 mod host;
 mod optional_params;
+mod parts;
 mod policies;
 mod port;
 mod projection;
@@ -119,25 +120,15 @@ impl GatewayMessagesDispatch {
         vertex_google: GoogleAuth,
         vertex_credential_clock: Arc<dyn CredentialClock>,
     ) -> Self {
-        let config = &state.config;
-        let executor = Arc::clone(&state.executor);
-        let host = host::build(state, clock, vertex_google, vertex_credential_clock)
-            .map(Arc::new)
-            .map_err(Arc::new);
+        let rows = parts::GatewayRows {
+            config: &state.config,
+            executor: Arc::clone(&state.executor),
+            chat: GatewayChatCompletion::new(&state.config, Arc::clone(&state.executor), state),
+        };
+        let built =
+            parts::gateway_parts(state, rows, clock, vertex_google, vertex_credential_clock);
         Self {
-            parts: Arc::new(GatewayParts {
-                settings: call_settings(config),
-                summary_model: read_summary_settings(Some(&config.sections.summary_model_access)).0,
-                executor: Arc::clone(&executor),
-                host,
-                selector: GatewaySelector::new(),
-                chat: GatewayChatCompletion::new(config, executor, state),
-                polyfill: context::GatewayPolyfill::new(config, &state.executor),
-                cache: cache::GatewayCache::new(config, &state.shared.environment),
-                redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
-                    .map(Arc::new)
-                    .map_err(GatewaySetupError::Redactor),
-            }),
+            parts: Arc::new(built),
             interceptors,
         }
     }
@@ -176,9 +167,27 @@ pub(crate) struct GatewayRouterMessages {
 }
 
 impl GatewayRouterMessages {
-    pub(crate) fn new(state: &ServerState) -> Result<Self, Arc<GatewaySetupError>> {
+    // the seam's rows and ChatCalls, so a user_config row never resolves to a config.yaml deployment or its key
+    pub(crate) fn new(
+        state: &ServerState,
+        seam: &RouterSeam<'_>,
+    ) -> Result<Self, Arc<GatewaySetupError>> {
         let clock: host::Clock = Arc::new(|| Utc::now().fixed_offset());
-        let parts = GatewayMessagesDispatch::new(state, Arc::from(Vec::new()), clock).parts;
+        let google = GoogleAuth {
+            client: state.executor.client.clone(),
+            policy: HttpPolicy::default(),
+        };
+        let chat = GatewayChatCompletion {
+            calls: Arc::clone(&seam.calls),
+            context: None,
+        };
+        let rows = parts::GatewayRows {
+            config: seam.config,
+            executor: Arc::clone(&seam.calls.executor),
+            chat: Ok(chat),
+        };
+        let built = parts::gateway_parts(state, rows, clock, google, Arc::new(SystemClock));
+        let parts = Arc::new(built);
         let host = parts.host.clone()?;
         Ok(Self { parts, host })
     }

@@ -60,8 +60,10 @@ pub(super) struct GatewayHost {
     pub(super) subscription: Arc<SubscriptionRuntime>,
 }
 
+// rows is the routing router's config: the pinned Vertex credentials come from its model_list, never config.yaml's
 pub(super) fn build(
     state: &ServerState,
+    rows: &Config,
     clock: Clock,
     vertex_google: GoogleAuth,
     vertex_credential_clock: Arc<dyn CredentialClock>,
@@ -71,7 +73,7 @@ pub(super) fn build(
     let hosts = config.sections.native_messages_hosts_settings.clone();
     let vertex = config.sections.vertex_credential_sources.clone();
     let vertex_embedding = config.sections.vertex_embedding_dispatch.clone();
-    let bindings = pinned_models(config)?;
+    let bindings = pinned_models(rows)?;
     let eden = EdenAiEnv {
         api_key: environment
             .get("EDENAI_API_KEY")
@@ -80,7 +82,7 @@ pub(super) fn build(
         global_api_key: hosts.global_api_key.clone(),
     };
     Ok(GatewayHost {
-        anthropic: anthropic_host(state)?,
+        anthropic: anthropic_host(state, rows)?,
         hosts,
         eden,
         clock,
@@ -175,7 +177,10 @@ pub(super) fn logging_state(
     .map_err(GatewaySetupError::Logging)
 }
 
-fn anthropic_host(state: &ServerState) -> Result<AnthropicMessagesHost, GatewaySetupError> {
+fn anthropic_host(
+    state: &ServerState,
+    rows: &Config,
+) -> Result<AnthropicMessagesHost, GatewaySetupError> {
     let config = &state.config;
     let environment = &state.shared.environment;
     let bytes = (BundledCatalog::default().asset)().map_err(GatewaySetupError::Asset)?;
@@ -192,7 +197,7 @@ fn anthropic_host(state: &ServerState) -> Result<AnthropicMessagesHost, GatewayS
         patterns,
         provider_catalog: Catalog::new(),
         environment: environment.clone(),
-        known_model_names: config
+        known_model_names: rows
             .model_list
             .iter()
             .map(|deployment| deployment.model_name.clone())

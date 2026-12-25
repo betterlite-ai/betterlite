@@ -56,7 +56,7 @@ pub(super) fn call_ports(
     let router_handle = Arc::clone(&seam.router);
     let source: Arc<dyn RouterSource> = router_handle;
     let fallbacks = Arc::new(fallbacks_config(state, seam)?);
-    let messages = messages_ports(state, seam.config, &source, Arc::clone(&fallbacks))?;
+    let messages = messages_ports(state, seam, &source, Arc::clone(&fallbacks))?;
     let generic = RouterGenericParts {
         completion: completion.clone(),
         fallbacks: Arc::new(GenericFallbacksAdapter {
@@ -97,12 +97,12 @@ pub(super) fn call_ports(
 
 fn messages_ports(
     state: &Arc<ServerState>,
-    router_config: &Config,
+    seam: &RouterSeam<'_>,
     source: &Arc<dyn RouterSource>,
     fallbacks: Arc<FallbacksConfig>,
 ) -> Result<MessagesPorts, RouterCallsError> {
-    let sections = &router_config.sections;
-    let dispatcher = GatewayRouterMessages::new(state)
+    let sections = &seam.config.sections;
+    let dispatcher = GatewayRouterMessages::new(state, seam)
         .map_err(|error| RouterCallsError::Messages(MessagesSetup(error)))?;
     let config = MessagesConfig {
         fallbacks,
