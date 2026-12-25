@@ -89,6 +89,10 @@ async fn launch(
         tasks: prepared.tasks,
     };
     let served = Box::pin(serve(layered, shared, background, &prepared.host, listener)).await;
+    // the stream workers' queued logs still reach the callbacks, so they drain before the pipeline stops
+    if let Some(runtime) = state.shared.pass_through_logging.get() {
+        runtime.stop_workers().await;
+    }
     logging_wiring::Slot::wiring(&state)?.pipeline.stop().await;
     served
 }

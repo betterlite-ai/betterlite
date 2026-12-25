@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use super::host::GatewayHost;
 use super::live_keys::anthropic_send;
+use super::stream_logging::NativeStreams;
 use super::{GatewayMessagesConfig, GatewaySetupError};
 use async_trait::async_trait;
 use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
@@ -25,6 +26,7 @@ type PortResult<T> = Result<T, Box<NativeMessagesFailure>>;
 pub(crate) struct GatewayNativePort {
     pub(super) host: Result<Arc<GatewayHost>, Arc<GatewaySetupError>>,
     pub(super) logging: Option<Arc<Mutex<LoggingState>>>,
+    pub(super) streams: Option<Arc<NativeStreams>>,
 }
 
 impl GatewayNativePort {
@@ -33,12 +35,9 @@ impl GatewayNativePort {
             .as_ref()
             .map_err(|error| MessagesFailure::plain(error.to_string()))
     }
-}
 
-#[async_trait]
-impl NativeMessagesPort<GatewayMessagesConfig> for GatewayNativePort {
     #[cfg_attr(test, mutants::skip)]
-    async fn execute(
+    async fn send(
         &self,
         call: NativeMessagesCall<GatewayMessagesConfig>,
     ) -> Result<MessagesEntryResult, NativeMessagesFailure> {
@@ -79,6 +78,22 @@ impl NativeMessagesPort<GatewayMessagesConfig> for GatewayNativePort {
                     .map_err(|failure| *failure)
             }
         }
+    }
+}
+
+#[async_trait]
+impl NativeMessagesPort<GatewayMessagesConfig> for GatewayNativePort {
+    #[cfg_attr(test, mutants::skip)]
+    async fn execute(
+        &self,
+        call: NativeMessagesCall<GatewayMessagesConfig>,
+    ) -> Result<MessagesEntryResult, NativeMessagesFailure> {
+        let answered = Box::pin(self.send(call)).await?;
+        // LiteLLM logs a native stream on the request's own logging object, so a call without one logs nothing
+        let (Some(streams), Some(request)) = (&self.streams, &self.logging) else {
+            return Ok(answered);
+        };
+        Ok(streams.logged(answered, request))
     }
 }
 

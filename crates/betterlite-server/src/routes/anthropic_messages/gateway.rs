@@ -37,6 +37,7 @@ pub(crate) mod router_messages;
 mod selector;
 mod service;
 mod standins;
+mod stream_logging;
 mod summary_call;
 mod tests;
 pub(crate) use chat::GatewayChatCompletion;
@@ -70,6 +71,8 @@ pub(super) struct GatewayParts {
     pub(super) redactor: Arc<Redactor>,
     // what a bridged reply and the summary call log through; None when the logging wiring did not start
     pub(super) success: Option<SuccessExit>,
+    // what a native stream logs through; None when the logging wiring did not start
+    pub(super) streams: Option<Arc<stream_logging::NativeStreams>>,
 }
 impl GatewayMessagesDispatch {
     pub(crate) fn new(
@@ -121,6 +124,13 @@ impl GatewayMessagesDispatch {
                     Arc::clone(&state.shared.model_cost),
                 ),
                 redactor: Arc::clone(&state.redactor),
+                streams: success.as_ref().map(|exit| {
+                    Arc::new(stream_logging::NativeStreams {
+                        shared: Arc::clone(&state.shared),
+                        callbacks: Arc::clone(&exit.handler),
+                        redactor: Arc::clone(&state.redactor),
+                    })
+                }),
                 success,
             }),
             interceptors,

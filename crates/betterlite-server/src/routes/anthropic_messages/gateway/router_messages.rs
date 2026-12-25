@@ -76,6 +76,7 @@ impl MessagesDispatcher for GatewayRouterMessages {
         let native_port = port::GatewayNativePort {
             host: Ok(Arc::clone(&self.host)),
             logging: None,
+            streams: self.parts.streams.clone(),
         };
         let dispatched = MessagesPublicDispatch { native: &native }
             .dispatch::<GatewayMessagesConfig, port::GatewayNativePort>(&input, &native_port)

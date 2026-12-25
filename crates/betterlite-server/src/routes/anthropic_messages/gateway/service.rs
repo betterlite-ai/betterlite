@@ -119,6 +119,7 @@ async fn native_entry(
     let port = GatewayNativePort {
         host: parts.host.clone(),
         logging: call.logging.clone(),
+        streams: parts.streams.clone(),
     };
     let loaded = host.anthropic.catalogs.load();
     let catalogs = loaded.sources(&host.anthropic.patterns);

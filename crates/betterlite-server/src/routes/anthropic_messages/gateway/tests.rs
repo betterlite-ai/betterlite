@@ -81,11 +81,11 @@ const RELOADED_MODEL: &str = "betterlite-reloaded-model";
 const RELOADED_MAP: &str =
     r#"{"betterlite-reloaded-model": {"litellm_provider": "anthropic", "mode": "chat"}}"#;
 
-fn no_interceptors() -> Arc<[Arc<dyn MessagesInterceptor>]> {
+pub(super) fn no_interceptors() -> Arc<[Arc<dyn MessagesInterceptor>]> {
     Arc::from(Vec::new())
 }
 
-fn clock() -> super::host::Clock {
+pub(super) fn clock() -> super::host::Clock {
     Arc::new(|| chrono::Utc::now().fixed_offset())
 }
 
@@ -97,7 +97,7 @@ fn answering(answer: &str) -> Serving {
     .unwrap()
 }
 
-fn anthropic_request(api_base: &str, extra: &str) -> JsonMap {
+pub(super) fn anthropic_request(api_base: &str, extra: &str) -> JsonMap {
     object(&format!(
         r#"{{"model":"anthropic/claude-3-haiku-20240307","max_tokens":16,"messages":[{{"role":"user","content":"hello"}}],"api_base":"{api_base}","api_key":"sk-upstream"{extra}}}"#
     ))
@@ -217,7 +217,7 @@ fn text_of(body: &JsonMap) -> Option<&str> {
         .and_then(|text| text.as_str())
 }
 
-fn anthropic_config(api_base: &str) -> Config {
+pub(super) fn anthropic_config(api_base: &str) -> Config {
     load(&format!(
         "model_list:\n  - model_name: messages-test\n    litellm_params:\n      model: anthropic/claude-3-haiku-20240307\n      api_base: {api_base}\n      api_key: sk-upstream\n"
     ))
