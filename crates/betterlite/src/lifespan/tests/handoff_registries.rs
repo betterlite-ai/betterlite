@@ -8,6 +8,8 @@ const PROMPT_CONFIG: &str = "general_settings:\n  master_key: sk-test\nprompts:\
 
 const VECTOR_CONFIG: &str = "general_settings:\n  master_key: sk-test\nvector_store_registry:\n  - vector_store_name: docs\n    litellm_params:\n      vector_store_id: vs-1\n      custom_llm_provider: openai\n";
 
+const CUSTOM_PROVIDER_CONFIG: &str = "general_settings:\n  master_key: sk-test\nlitellm_settings:\n  custom_provider_map:\n    - {provider: my-llm, custom_handler: json.JSONDecoder}\n";
+
 #[tokio::test]
 async fn handoff_prompts_reach_started() {
     let with_prompt = HandoffSetup {
@@ -63,5 +65,27 @@ async fn handoff_vector_stores_are_one() {
         .map(|store| store.vector_store_id.clone())
         .collect();
     assert_eq!(ids, vec![Some("vs-1".to_owned())]);
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_legacy_providers() {
+    let with_handler = HandoffSetup {
+        config: CUSTOM_PROVIDER_CONFIG,
+        ..PLAIN
+    };
+    let handoff = start_handoff(with_handler).await;
+    let started = handoff.started();
+    let legacy = &started.legacy_providers;
+    let names: Vec<&str> = legacy
+        .handlers
+        .iter()
+        .map(|(name, _hook)| name.as_str())
+        .collect();
+    assert_eq!(names, ["my-llm"]);
+    assert_eq!(legacy.handler("my-llm").unwrap().value, "json.JSONDecoder");
+    let outputs = started.outputs();
+    assert!(Arc::ptr_eq(legacy, &outputs.legacy_providers));
+    drop(outputs);
     handoff.stop().await;
 }

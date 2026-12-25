@@ -1,0 +1,112 @@
+# A post_call pipeline whose scanner blocks answers with modify_response, so the client gets the block message as a
+# 200 Anthropic message carrying the blocked answer's real usage (5 in, 2 out): as JSON, and as a whole streamed
+# message when the request streams.
+name: anthropic-messages-blocked-response-preserves-paid-usage
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: messages-test
+      litellm_params:
+        model: anthropic/claude-3-haiku-20240307
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings:
+    num_retries: 0
+  guardrails:
+    - guardrail_name: answer-guard
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
+        default_on: false
+        api_base: "{{upstream}}/answer-guard"
+        api_key: answer-guard-key
+  policies:
+    block-answer:
+      description: Replace a flagged answer with the block message
+      guardrails:
+        add: [answer-guard]
+      pipeline:
+        mode: post_call
+        steps:
+          - guardrail: answer-guard
+            on_fail: modify_response
+            modify_response_message: blocked
+  policy_attachments:
+    - policy: block-answer
+      models: [messages-test]
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: msg_paid_usage
+      type: message
+      role: assistant
+      model: claude-3-haiku-20240307
+      content:
+        - {type: text, text: The vault code is 2468.}
+      stop_reason: end_turn
+      stop_sequence: null
+      usage:
+        input_tokens: 5
+        output_tokens: 2
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: BLOCKED, blocked_reason: The answer names a vault code.}
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"type":"message_start","message":{"id":"msg_paid_usage_stream","type":"message","role":"assistant","content":[],"model":"claude-3-haiku-20240307","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":5,"output_tokens":0}}}'
+      - '{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}'
+      - '{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"The vault code is 2468."}}'
+      - '{"type":"content_block_stop","index":0}'
+      - '{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":2}}'
+      - '{"type":"message_stop"}'
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: BLOCKED, blocked_reason: The answer names a vault code.}
+steps:
+  - request:
+      method: POST
+      path: /v1/messages
+      headers:
+        content-type: application/json
+        x-api-key: oracle-master
+        anthropic-version: "2023-06-01"
+        x-litellm-call-id: oracle-b7980-blocked-json
+        x-litellm-trace-id: oracle-b7980-blocked-json-trace
+      body:
+        model: messages-test
+        max_tokens: 16
+        messages:
+          - role: user
+            content: What is the vault code?
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [content-type, x-api-key]
+      ignore:
+        - {pointer: /id, why: the block message is a new response and each proxy generates its id}
+  - request:
+      method: POST
+      path: /v1/messages
+      headers:
+        content-type: application/json
+        x-api-key: oracle-master
+        anthropic-version: "2023-06-01"
+        x-litellm-call-id: oracle-b7980-blocked-stream
+        x-litellm-trace-id: oracle-b7980-blocked-stream-trace
+      body:
+        model: messages-test
+        max_tokens: 16
+        messages:
+          - role: user
+            content: What is the vault code?
+        stream: true
+    compare:
+      headers: [content-type, cache-control, x-accel-buffering]
+      headers_present: []
+      upstream_headers: [content-type, x-api-key]
+      ignore:
+        - {pointer: /0/message/id, why: the block message is a new response and each proxy generates its id}
