@@ -46,6 +46,16 @@ pub struct PostgresTeamCreate<'connect> {
     pub timeout: Duration,
 }
 
+// the team row lookup new_team and the SSO group sync both run before they create a team
+pub async fn team_exists(store: &PostgresStore, team_id: &str) -> Result<bool, TeamCreateError> {
+    let client = store.session().await?;
+    let row = client
+        .query_opt(TEAM_EXISTS_SQL, &[&team_id])
+        .await
+        .map_err(backend::<Infallible>)?;
+    Ok(row.is_some())
+}
+
 impl PostgresTeamCreate<'_> {
     const fn client(&self) -> PrismaClient<'_> {
         PrismaClient {
@@ -63,12 +73,7 @@ impl TeamCreateBackend for PostgresTeamCreate<'_> {
     }
 
     async fn team_exists(&self, team_id: &str) -> Result<bool, TeamCreateError> {
-        let client = self.store.session().await?;
-        let row = client
-            .query_opt(TEAM_EXISTS_SQL, &[&team_id])
-            .await
-            .map_err(backend::<Infallible>)?;
-        Ok(row.is_some())
+        team_exists(self.store, team_id).await
     }
 
     async fn organization(

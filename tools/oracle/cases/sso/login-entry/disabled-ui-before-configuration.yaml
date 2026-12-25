@@ -1,0 +1,11 @@
+# DISABLE_ADMIN_UI answers the disabled page before the entry looks for a master key or a provider.
+name: sso-login-entry-disabled-ui-before-configuration
+config: |
+  general_settings: {}
+env:
+  DISABLE_ADMIN_UI: "True"
+  GENERIC_CLIENT_ID: oracle-generic-client
+upstream: []
+steps:
+  - request: {method: GET, path: /sso/key/generate, headers: {}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

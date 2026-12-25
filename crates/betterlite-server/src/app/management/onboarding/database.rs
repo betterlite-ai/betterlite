@@ -44,7 +44,7 @@ use crate::key_persistence::settings::{KeyPersistenceSettings, KeyPersistenceSta
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
 
-pub(super) struct Database {
+pub(crate) struct Database {
     server: Arc<ServerState>,
     invitations: PostgresInvitations,
     sessions: PostgresUiSessions,
@@ -56,7 +56,7 @@ pub(super) struct Database {
 }
 
 impl Database {
-    pub(super) fn build(server: &Arc<ServerState>, stores: RoutedStores) -> Self {
+    pub(crate) fn build(server: &Arc<ServerState>, stores: RoutedStores) -> Self {
         let config = &server.config;
         let store = &stores.writer;
         Self {
@@ -79,7 +79,8 @@ impl Database {
         }
     }
 
-    async fn generate(&self, input: &GenerateKeyInput) -> Result<Row, LoginError> {
+    // the onboarding session and the SSO dashboard key both answer the minted token alone
+    pub(crate) async fn issue(&self, input: &GenerateKeyInput) -> Result<SecretString, LoginError> {
         let store = self.sessions.store.as_ref();
         let jitter = self
             .jitter
@@ -106,9 +107,10 @@ impl Database {
                 database: &self.zones,
             },
         };
-        generate_key_helper_fn(&persistence, input, &self.cipher, &OsNonces)
+        let row = generate_key_helper_fn(&persistence, input, &self.cipher, &OsNonces)
             .await
-            .map_err(mint_error)
+            .map_err(mint_error)?;
+        session_token(row)
     }
 }
 
@@ -150,16 +152,19 @@ impl Backend for Database {
             models: request.models.clone(),
             ..defaults
         };
-        let mut row = self.generate(&input).await?;
-        let Some(JsonData::String(token)) = row.remove("token") else {
-            return Err(LoginError::from(rejection(
-                500,
-                "None",
-                "Missing UI session key",
-            )));
-        };
-        Ok(SecretString::from(token))
+        self.issue(&input).await
     }
+}
+
+fn session_token(mut row: Row) -> Result<SecretString, LoginError> {
+    let Some(JsonData::String(token)) = row.remove("token") else {
+        return Err(LoginError::from(rejection(
+            500,
+            "None",
+            "Missing UI session key",
+        )));
+    };
+    Ok(SecretString::from(token))
 }
 
 pub(super) fn mint_error(error: KeyPersistenceError) -> LoginError {

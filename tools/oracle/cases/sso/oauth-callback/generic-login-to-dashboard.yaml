@@ -1,0 +1,32 @@
+# A generic OIDC login creates the user on its first callback and sends the browser to the dashboard with its session cookie.
+name: sso-oauth-callback-generic-login-to-dashboard
+config: |
+  general_settings:
+    master_key: sk-b8770-generic-dashboard
+env:
+  PROXY_BASE_URL: https://proxy.example
+  GENERIC_CLIENT_ID: oracle-generic-client
+  GENERIC_CLIENT_SECRET: oracle-generic-secret
+  GENERIC_AUTHORIZATION_ENDPOINT: "{{upstream}}/authorize"
+  GENERIC_TOKEN_ENDPOINT: "{{upstream}}/token"
+  GENERIC_USERINFO_ENDPOINT: "{{upstream}}/userinfo"
+database:
+  seed: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {access_token: dashboard-access, token_type: Bearer}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {sub: dana, preferred_username: dana, email: dana@example.org}
+steps:
+  - request: {method: GET, path: /sso/key/generate, headers: {}, body: null}
+    captures:
+      - {name: state, secret: true, source: {location_query: {name: state}}}
+    compare: {headers: [], headers_present: [location, set-cookie], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: "/sso/callback?state={{capture:state:query}}&code=dashboard"
+      headers: {}
+      body: null
+    compare: {headers: [location], headers_present: [set-cookie], upstream_headers: [authorization], ignore: []}
