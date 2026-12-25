@@ -71,7 +71,7 @@ struct Scripted {
 }
 
 impl CallbackLogger for Scripted {
-    fn callback_name(&self) -> &str {
+    fn callback_name(&self) -> &'static str {
         "scripted"
     }
 }
@@ -136,7 +136,7 @@ struct EntryHook {
 
 #[async_trait]
 impl PreRequestHook for EntryHook {
-    fn callback_name(&self) -> &str {
+    fn callback_name(&self) -> &'static str {
         "entry"
     }
 
@@ -162,7 +162,7 @@ impl PreRequestHook for EntryHook {
 
 #[async_trait]
 impl SearchShortCircuit for EntryHook {
-    fn callback_name(&self) -> &str {
+    fn callback_name(&self) -> &'static str {
         "entry"
     }
 

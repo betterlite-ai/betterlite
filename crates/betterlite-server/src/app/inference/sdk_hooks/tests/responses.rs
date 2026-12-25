@@ -31,7 +31,7 @@ struct Gate {
 
 #[async_trait]
 impl AgenticCallback for Gate {
-    fn callback_name(&self) -> &str {
+    fn callback_name(&self) -> &'static str {
         "gate"
     }
 
