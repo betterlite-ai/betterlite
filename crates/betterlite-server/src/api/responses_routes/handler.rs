@@ -5,6 +5,7 @@ use super::answer::{AnswerRequest, CalledRequest, answer};
 use super::chat::BridgedReply;
 use super::{blocked, hooked, processing};
 use crate::app::inference::response_cache::{CacheStepSlot, cache_step};
+use crate::app::inference::sdk_hooks::SdkHooks;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::custom_headers::{custom_headers, input::CustomHeadersInput};
 use crate::data_generator_select::AsyncDataGenerator;
@@ -19,12 +20,14 @@ use betterlite_core::api::responses_id_security::ResponsesCall;
 use betterlite_core::api::responses_routes::public_dispatch::{PublicSignature, public_request};
 use betterlite_core::operation::responses::ResponsesResult;
 use betterlite_core::routes::CallType;
+use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
 use bytes::Bytes;
 use futures_util::stream::BoxStream;
 use indexmap::IndexMap;
+use std::collections::BTreeMap;
 use std::io;
 
 use super::provider::Provider;
@@ -182,12 +185,19 @@ fn plan(
     let key = default_management_auth(source_key)
         .map_err(|error| Box::new(internal(&error.to_string())))?;
     let hooks = RouteHooks::for_key(&state.server, key, &caller.headers, CallType::Aresponses);
+    // one read of the SDK callback list per request, shared by the attempt and its agentic follow-ups
+    let sdk = SdkHooks::snapshot(
+        &state.server.sdk_callbacks,
+        &state.server.shared.proxy_logging,
+    )
+    .map_err(|error| Box::new(internal(&error.to_string())))?;
     let provider = Provider {
         server: Arc::clone(&state.server),
         deployment,
         chat: state.chat.clone(),
         tool_calls: request_tool_calls(&state.server, source_key),
         bridged: BridgedReply::default(),
+        sdk: Arc::new(sdk),
     };
     Ok(Planned {
         create,
@@ -204,25 +214,40 @@ fn prepare_call(
 ) -> Result<(ResponsesCreateCall, ChatDeployment), Box<Response>> {
     authorize(state, data, context)?;
     let fields = transcode(data).map_err(|error| Box::new(internal(&error.to_string())))?;
-    let projection = public_request(PublicSignature::Async, &[], &fields)
-        .map_err(|error| Box::new(internal(&format!("{error:?}"))))?;
-    let mut call = projection.create_call().map_err(|error| {
-        Box::new(failure_response(
-            &ProviderFailure::status(400, format!("{error:?}")),
-            None,
-        ))
-    })?;
+    let call = projected(&fields)?;
     let deployment = pick_deployment(&state.server.executor, &call.model).map_err(|_error| {
         Box::new(failure_response(
             &ProviderFailure::deployment(Some(&call.model)),
             None,
         ))
     })?;
+    Ok((placed(call, deployment), deployment.clone()))
+}
+
+// the create call aresponses' signature binds from the request fields
+pub(super) fn projected(
+    fields: &BTreeMap<String, JsonValue>,
+) -> Result<ResponsesCreateCall, Box<Response>> {
+    let projection = public_request(PublicSignature::Async, &[], fields)
+        .map_err(|error| Box::new(internal(&format!("{error:?}"))))?;
+    projection.create_call().map_err(|error| {
+        Box::new(failure_response(
+            &ProviderFailure::status(400, format!("{error:?}")),
+            None,
+        ))
+    })
+}
+
+// the router's merge of the picked deployment: its model, base, key and timeout over the client's call
+pub(super) fn placed(
+    mut call: ResponsesCreateCall,
+    deployment: &ChatDeployment,
+) -> ResponsesCreateCall {
     call.model.clone_from(&deployment.litellm_model);
     call.api_base = Some(deployment.api_base.clone());
     call.api_key.clone_from(&deployment.api_key);
     call.timeout = Some(deployment.timeout_seconds);
-    Ok((call, deployment.clone()))
+    call
 }
 
 fn authorize(

@@ -1,0 +1,3 @@
+litellm_settings:
+  custom_provider_map:
+    - provider: my-custom-llm

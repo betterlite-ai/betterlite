@@ -4,7 +4,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_auth::auth_model_lists::complete_list::{ListingRequest, get_complete_model_list};
 use betterlite_auth::auth_model_lists::parameters::ModelParameters;
-use betterlite_auth::auth_model_lists::providers::ProviderModels;
 use betterlite_auth::auth_model_lists::wildcard::{
     DeploymentLookup, ExpansionContext, WildcardError,
 };
@@ -75,7 +74,7 @@ impl GroupInfoPorts for RoutePorts<'_> {
         };
         let deployments: Option<&dyn DeploymentLookup> = Some(&listing);
         let context = ExpansionContext {
-            providers: &NO_PROVIDERS,
+            providers: &*self.state.providers,
             credentials: &self.state.credentials,
             deployments,
         };
@@ -105,7 +104,7 @@ impl GroupInfoPorts for RoutePorts<'_> {
                 .as_ref()
                 .map(|found| -> &dyn ListingRouter { found }),
             access: &access,
-            providers: &NO_PROVIDERS,
+            providers: &*self.state.providers,
             credentials: &self.state.credentials,
         };
         available_models_for_user(auth, request, &sources)
@@ -247,18 +246,3 @@ impl ListingRouter for RouterListing<'_> {
         None
     }
 }
-
-// No provider enumeration: wildcard names stay unexpanded, as they were before this route.
-struct NoProviders;
-
-impl ProviderModels for NoProviders {
-    fn valid_models(
-        &self,
-        _provider: Option<&str>,
-        _parameters: Option<&ModelParameters>,
-    ) -> Option<Vec<String>> {
-        None
-    }
-}
-
-static NO_PROVIDERS: NoProviders = NoProviders;

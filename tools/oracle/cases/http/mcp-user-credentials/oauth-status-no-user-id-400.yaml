@@ -1,0 +1,40 @@
+# B4723 through B8700's mount: a key the admin mints with no user_id has no user, so the status route answers 400 "User ID not found in token" without authorizing the server
+name: mcp-user-credentials-oauth-status-no-user-id-400
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-user-cred-master
+  mcp_servers:
+    oracle_plain:
+      server_id: oracle-plain
+      url: https://mcp.example.test/plain/mcp
+      transport: http
+      allow_all_keys: true
+env: {}
+database: {}
+upstream: []
+steps:
+  # seeded keys always name a user, so each proxy mints the user-less key itself
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer sk-user-cred-master, content-type: application/json}
+      body: {}
+    captures:
+      - {name: userless-key, source: {body: {pointer: /key}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: "", why: setup step that mints the key and the key route cases compare its answer}
+  - request:
+      method: GET
+      path: /v1/mcp/server/oracle-plain/oauth-user-credential/status
+      headers: {authorization: "Bearer {{capture:userless-key:raw}}"}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

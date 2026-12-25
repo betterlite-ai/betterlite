@@ -5,6 +5,7 @@ mod cache;
 mod callers;
 mod compaction_calls;
 mod compaction_messages;
+mod eligibility;
 mod encrypted_affinity;
 mod errors;
 mod flows;
@@ -34,7 +35,7 @@ use betterlite_router::deployment_catalog::lookup::CatalogResolver;
 use betterlite_router::deployment_catalog::types::Authority;
 use betterlite_router::router_core::pipeline::{self, Resolved, StrategyRoute};
 use betterlite_router::router_core::route::{
-    PromptInputs, RouteContext, RoutePolicy, RouteRequest,
+    PromptInputs, RouteContext, RouteKind, RoutePolicy, RouteRequest,
 };
 use betterlite_router::static_eligibility::optional::DeploymentPreCallCheck;
 use betterlite_router::static_eligibility::request::RequestFacts;
@@ -131,6 +132,7 @@ async fn router_pick(router: &ProxyRouter, request: &RequestMap, skipped: &[Stri
             enable_pre_call_checks: true,
             drop_params: false,
             prompt: PromptInputs::default(),
+            kind: RouteKind::Selection,
         },
         clients: None,
         catalog: None,
