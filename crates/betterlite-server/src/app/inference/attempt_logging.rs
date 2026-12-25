@@ -10,8 +10,10 @@ use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::function_setup::environment::setup_environment;
 use betterlite_sdk::call_wrapper::error::{class_name, class_status, field_error, plain_error};
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use chrono::{DateTime, FixedOffset};
+use indexmap::IndexMap;
 
 use crate::app::inference::failure_logging::FailureExit;
 
@@ -48,14 +50,17 @@ impl AttemptLogging {
             .map_err(|error| plain_error(&error.to_string()))
     }
 
-    // the wrapper's except branch before the router retries; should_run_logging keeps it to the first failed attempt on the object
+    // the wrapper's except branch before the router retries, with the provider headers exception_type put on the exception; should_run_logging keeps it to the first failed attempt on the object
     pub(crate) async fn failed(
         &self,
         handle: &LoggingHandle,
         class: &ErrorClass,
+        headers: Option<&ResponseHeaders>,
         started: DateTime<FixedOffset>,
     ) {
-        let exception = failure_facts(class_name(class), class_message(class), class_status(class));
+        let mut exception =
+            failure_facts(class_name(class), class_message(class), class_status(class));
+        exception.litellm_response_headers = headers.map(IndexMap::from);
         let report = FailureReport {
             exception: Arc::new(exception),
             traceback: String::new(),

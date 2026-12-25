@@ -22,13 +22,17 @@ impl GenericCallExecutor for AttemptExecutor {
         };
         let started = self.attempts.stamp(&handle, &request.args)?;
         let answer = self.inner.call(request).await;
-        // the class is read before the await, since an outcome may hold a stream that is Send but not Sync
+        // the class and headers are read before the await, since an outcome may hold a stream that is Send but not Sync
         let failed = answer.as_ref().err().map(|error| match error {
-            GenericError::UnknownCallType(_) => plain_error(&error.to_string()),
-            GenericError::Failed(failure) => failure.cause.class(),
+            GenericError::UnknownCallType(_) => (plain_error(&error.to_string()), None),
+            GenericError::Failed(failure) => {
+                (failure.cause.class(), failure.response_headers.clone())
+            }
         });
-        if let Some(class) = failed {
-            self.attempts.failed(&handle, &class, started).await;
+        if let Some((class, headers)) = failed {
+            self.attempts
+                .failed(&handle, &class, headers.as_deref(), started)
+                .await;
         }
         answer
     }

@@ -233,8 +233,12 @@ async fn the_metadata_step_counts_with_the_slot_chat_calls_counter() {
 }
 
 #[tokio::test]
-async fn a_failed_attempt_logs_once_on_the_handle_and_the_next_attempt_answers() {
-    let headers = [("content-type", "application/json")];
+async fn provider_headers_of_a_failed_attempt_reach_its_one_failure_log() {
+    let headers = [
+        ("content-type", "application/json"),
+        ("x-request-id", "req-7"),
+        ("retry-after", "2"),
+    ];
     let failure = reply("500 Internal Server Error", &headers, FAILURE);
     let failing = serve(failure, Duration::ZERO).unwrap();
     let state = installed(failing.address);
@@ -255,9 +259,16 @@ async fn a_failed_attempt_logs_once_on_the_handle_and_the_next_attempt_answers()
         upstream.address
     ))
     .unwrap();
-    let outcome = chat.call(second, Some(&handle)).await.unwrap();
-    assert!(matches!(outcome, CallOutcome::Response(_)));
-    assert_eq!(seen.ids(), vec![Some(Json::Text(String::from("dep-one")))]);
+    chat.call(second, Some(&handle)).await.unwrap();
+    let heard = seen.heard();
+    assert_eq!(heard.len(), 1);
+    assert_eq!(heard[0].id, Some(Json::Text(String::from("dep-one"))));
+    let logged = heard[0].headers.as_ref().expect("the provider's headers");
+    assert_eq!(
+        logged.get("x-request-id").map(String::as_str),
+        Some("req-7")
+    );
+    assert_eq!(logged.get("retry-after").map(String::as_str), Some("2"));
     assert_bearer(failing, "startup-key");
     assert_bearer(upstream, "direct-key");
 }

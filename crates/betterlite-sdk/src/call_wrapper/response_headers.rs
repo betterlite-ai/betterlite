@@ -57,6 +57,13 @@ impl FromIterator<(String, String)> for ResponseHeaders {
     }
 }
 
+// the exception's litellm_response_headers, as the failure log reads them for the provider's request id
+impl From<&ResponseHeaders> for IndexMap<String, String> {
+    fn from(headers: &ResponseHeaders) -> Self {
+        headers.0.clone()
+    }
+}
+
 // never the derived Debug: a vendor Set-Cookie value must not escape through format!("{:?}")
 impl fmt::Debug for ResponseHeaders {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

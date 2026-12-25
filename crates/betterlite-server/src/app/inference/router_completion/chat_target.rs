@@ -56,10 +56,15 @@ impl ChatTarget {
             None => None,
         };
         let answer = call_target(self, request, logging, kind).await;
-        // the class is read before the await, since a chat outcome may hold a stream that is Send but not Sync
-        let failed = answer.as_ref().err().map(|error| error.class.clone());
-        if let (Some(class), Some((handle, started))) = (failed, stamped) {
-            self.attempts.failed(handle, &class, started).await;
+        // the class and headers are read before the await, since a chat outcome may hold a stream that is Send but not Sync
+        let failed = answer
+            .as_ref()
+            .err()
+            .map(|error| (error.class.clone(), error.response_headers.clone()));
+        if let (Some((class, headers)), Some((handle, started))) = (failed, stamped) {
+            self.attempts
+                .failed(handle, &class, headers.as_deref(), started)
+                .await;
         }
         answer
     }

@@ -10,7 +10,9 @@ use betterlite_logging::logging_failure::deployment::{
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use chrono::Utc;
+use indexmap::IndexMap;
 
 use super::AttemptLogging;
 use crate::app::inference::attempt_metadata::tests::logging;
@@ -21,15 +23,22 @@ use crate::state::ServerState;
 // the kwargs an embedding attempt hands its executor once _update_kwargs_with_deployment merged the pick in
 const ATTEMPT: &str = r#"{"model":"openai/text-embedding-3-small","api_base":"http://127.0.0.1:1/v1","input":["hi"],"model_info":{"id":"embed-one"},"metadata":{"model_group":"embed","deployment":"openai/text-embedding-3-small"}}"#;
 
-// Router.deployment_callback_on_failure's seat: the model_info.id of each failed call it hears
+// what the listener heard of one failed call: the stamped model_info.id and the provider headers on its exception
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Heard {
+    pub(crate) id: Option<Json>,
+    pub(crate) headers: Option<IndexMap<String, String>>,
+}
+
+// Router.deployment_callback_on_failure's seat, recording each failed call it hears
 #[derive(Default)]
 pub(crate) struct SeenDeployments {
-    ids: Mutex<Vec<Option<Json>>>,
+    heard: Mutex<Vec<Heard>>,
 }
 
 impl SeenDeployments {
-    pub(crate) fn ids(&self) -> Vec<Option<Json>> {
-        self.ids
+    pub(crate) fn heard(&self) -> Vec<Heard> {
+        self.heard
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -44,10 +53,11 @@ impl DeploymentFailureListener for SeenDeployments {
             Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
             | None => None,
         };
-        self.ids
+        let headers = event.exception.litellm_response_headers.clone();
+        self.heard
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(id);
+            .push(Heard { id, headers });
     }
 }
 
@@ -100,14 +110,21 @@ fn stamp_without_a_text_model_leaves_the_state_alone() {
 }
 
 #[tokio::test]
-async fn failed_logs_once_with_the_stamped_model_info() {
+async fn failed_logs_once_with_the_stamped_model_info_and_the_provider_headers() {
     let (attempts, seen) = recording(&state_for(&empty_config()));
     let handle = logging(0.0);
     let started = attempts.stamp(&handle, &attempt()).unwrap();
     let class = plain_error("upstream broke");
-    attempts.failed(&handle, &class, started).await;
-    let logged = vec![Some(Json::Text(String::from("embed-one")))];
-    assert_eq!(seen.ids(), logged);
-    attempts.failed(&handle, &class, started).await;
-    assert_eq!(seen.ids(), logged);
+    let pair = (String::from("x-request-id"), String::from("req-7"));
+    let headers: ResponseHeaders = [pair.clone()].into_iter().collect();
+    attempts
+        .failed(&handle, &class, Some(&headers), started)
+        .await;
+    let logged = vec![Heard {
+        id: Some(Json::Text(String::from("embed-one"))),
+        headers: Some(IndexMap::from([pair])),
+    }];
+    assert_eq!(seen.heard(), logged);
+    attempts.failed(&handle, &class, None, started).await;
+    assert_eq!(seen.heard(), logged);
 }

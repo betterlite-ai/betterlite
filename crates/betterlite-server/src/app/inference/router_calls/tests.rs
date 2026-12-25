@@ -52,7 +52,7 @@ use super::ports::deployments_config;
 use super::slot::chat_calls;
 use super::stream_facts::StreamFacts;
 use super::{CallExecutors, RouterCalls, assemble, completion_parts, router_calls};
-use crate::app::inference::attempt_logging::tests::recording;
+use crate::app::inference::attempt_logging::tests::{Heard, recording};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::failure_hook::hook::FailureHookInput;
@@ -650,8 +650,11 @@ async fn attempt_executor_logging_a_retry_on_the_same_handle_logs_nothing_more()
         .err()
         .expect("the retry fails");
     assert_eq!(executor.seen.lock().unwrap().len(), 2);
-    let logged = vec![Some(Json::Text(String::from("embed-one")))];
-    assert_eq!(deployments.ids(), logged);
+    let logged = vec![Heard {
+        id: Some(Json::Text(String::from("embed-one"))),
+        headers: None,
+    }];
+    assert_eq!(deployments.heard(), logged);
 }
 
 #[tokio::test]
