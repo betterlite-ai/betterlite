@@ -65,7 +65,7 @@ async fn directory_includes_itself() {
     }
     .load(MASTER)
     .unwrap();
-    let app = routes::router(state_for(&config), Router::new(), Router::new());
+    let app = routes::tests::router(state_for(&config), Router::new(), Router::new());
     assert!(admit("/v1/routes", "GET").is_err());
     let entries = read(&app).await;
     let matching: Vec<_> = entries
@@ -154,7 +154,7 @@ async fn custom_auth_still_runs(#[case] public: Vec<String>) {
     config.sections.auth_route_patterns.public_routes = public;
     let mut state = state_for(&config);
     Arc::get_mut(&mut state).unwrap().virtual_key_auth.custom = Some(Arc::new(Reject));
-    let app = routes::router(state, Router::new(), Router::new());
+    let app = routes::tests::router(state, Router::new(), Router::new());
     let request = Request::get("/routes").body(Body::empty()).unwrap();
     let denied = app.oneshot(request).await.unwrap();
     assert_eq!(denied.status(), StatusCode::FORBIDDEN);
@@ -173,7 +173,7 @@ async fn docs_enablement_matches_catalog(#[case] disabled: &str, #[case] status:
         ("REDOC_URL", Some("/reference")),
     ];
     let app = temp_env::with_vars(env, || {
-        routes::router(state_for(&empty_config()), Router::new(), Router::new())
+        routes::tests::router(state_for(&empty_config()), Router::new(), Router::new())
     });
     let entries = read(&app).await;
     let paths: Vec<_> = entries.iter().map(|entry| entry.path.as_str()).collect();
@@ -200,7 +200,7 @@ fn probe_app() -> Router {
         }),
     );
     let wrong_method = Router::new().route("/v1/embeddings", get(|| async { StatusCode::OK }));
-    routes::router(state_for(&empty_config()), inspect, wrong_method)
+    routes::tests::router(state_for(&empty_config()), inspect, wrong_method)
 }
 
 #[tokio::test]
@@ -265,7 +265,7 @@ async fn root_redirect_yields_to_swagger_and_openapi_has_priority() {
         ("DOCS_URL", Some("/")),
     ];
     let app = temp_env::with_vars(env, || {
-        routes::router(state_for(&empty_config()), Router::new(), Router::new())
+        routes::tests::router(state_for(&empty_config()), Router::new(), Router::new())
     });
     let entries = read(&app).await;
     let docs: Vec<_> = entries
@@ -285,7 +285,7 @@ async fn redoc_at_root_prevents_duplicate_redirect() {
         ("DOCS_URL", Some("/guide")),
     ];
     let app = temp_env::with_vars(env, || {
-        routes::router(state_for(&empty_config()), Router::new(), Router::new())
+        routes::tests::router(state_for(&empty_config()), Router::new(), Router::new())
     });
     let directory = read(&app).await;
     let roots: Vec<_> = directory

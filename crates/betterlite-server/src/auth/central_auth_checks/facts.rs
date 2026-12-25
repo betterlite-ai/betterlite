@@ -13,6 +13,7 @@ use betterlite_auth::budget_admission_handoff::skip::{SkipError, should_skip_bud
 use betterlite_auth::budget_admission_handoff::token_identity;
 use betterlite_auth::reservation_admission::error::AdmissionError;
 use betterlite_auth::reservation_request::error::ReservationRequestError;
+use betterlite_auth::reservation_request::ports::ReservationCounterSource;
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_destination::parameters::tags_from_request_body;
@@ -22,9 +23,10 @@ use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
+use betterlite_tokenizer::count::Counter;
 
 use crate::state::ServerState;
-use crate::state::budget_admission_handoff::ReservationParts;
+use crate::state::budget_admission_handoff::{RequestInputs, RequestReservation};
 
 // _raise_reservation_unavailable's HTTPException detail, which the handler keeps as the message
 pub(super) const UNAVAILABLE_DETAIL: &str = "Budget enforcement unavailable: the budget reservation could not be written to the spend counter backend, and fail_closed_budget_enforcement is enabled, so the request was rejected to avoid exceeding the configured budget. Retry shortly.";
@@ -38,6 +40,10 @@ pub(crate) struct RequestFacts<'request> {
     pub(crate) query: &'request JsonObject,
     pub(crate) catalog: Option<&'request dyn PricingCatalog>,
     pub(crate) release: Option<&'request ReservationSlot<ReservationHandle>>,
+    // the central checks' counter list; a request without one reserves nothing, as with no reservation parts
+    pub(crate) reservation_counters: Option<&'request dyn ReservationCounterSource>,
+    // the routes' tokenizer the auth stack carries as a request extension; without it the estimate counts no tokens
+    pub(crate) counter: Option<&'request Arc<Counter>>,
 }
 
 pub(crate) struct ReserveTargets<'request> {
@@ -100,7 +106,8 @@ pub(crate) async fn reserve(
         skip_budget_checks: skip,
         request: Some(&release),
     };
-    let services = slot.reservation.as_deref().map(ReservationParts::services);
+    let reservation = request_reservation(facts);
+    let services = reservation.as_ref().map(RequestReservation::services);
     reserve_after_common_checks(input, services.as_ref())
         .await
         .map(|_reservation| ())
@@ -108,6 +115,32 @@ pub(crate) async fn reserve(
             let ReservationError::Request(cause) = error;
             Box::new(reservation_exception(&cause))
         })
+}
+
+// the slot's reservation for this request: one router read and one counter backend with the Redis tier it sees now
+fn request_reservation<'request>(
+    facts: &RequestFacts<'request>,
+) -> Option<RequestReservation<'request>> {
+    let parts = facts
+        .state
+        .budget_admission_handoff
+        .reservation
+        .as_deref()?;
+    let counters = facts.reservation_counters?;
+    let lookup = facts
+        .state
+        .cost_service
+        .service
+        .as_ref()
+        .ok()
+        .map(|service| &service.lookup);
+    Some(parts.request(RequestInputs {
+        counters,
+        counter: facts.counter,
+        lookup,
+        catalog: Some(facts.resolver.catalog.as_ref()),
+        decoders: facts.resolver.decoders.as_ref(),
+    }))
 }
 
 // the release layer's slot the handoff writes through; an absent slot takes nothing, like no request state
