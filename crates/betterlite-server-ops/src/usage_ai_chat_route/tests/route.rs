@@ -39,7 +39,7 @@ async fn route_uses_the_default_model_when_the_body_has_none() {
 }
 
 #[tokio::test]
-async fn route_rejects_a_missing_key() {
+async fn route_answers_403_for_a_missing_caller() {
     let model = FakeModel::new().replying(answer_reply("Hi"));
     let factory = FakeFactory::new(model.clone(), FakeSource::new());
     let response = send(
@@ -47,12 +47,12 @@ async fn route_rejects_a_missing_key() {
         post(r#"{"messages": []}"#),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(
         parsed(&body_text(response).await),
-        parsed(
-            r#"{"error": {"message": "the API key is not valid", "type": "auth_error", "param": "None", "code": "401"}}"#
-        )
+        json!({"detail": {
+            "error": "Service-account keys cannot query user analytics. Use a user-bound key, or call as a proxy admin."
+        }})
     );
     assert!(model.calls().is_empty());
 }

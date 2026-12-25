@@ -44,19 +44,22 @@ async fn oneshot_rejects_a_get() {
 }
 
 #[tokio::test]
-async fn oneshot_returns_401_before_a_malformed_body() {
+async fn oneshot_answers_422_before_a_missing_caller() {
     let model = FakeModel::new().replying(answer_reply("Hi"));
-    let factory = FakeFactory::new(model, FakeSource::new());
+    let factory = FakeFactory::new(model.clone(), FakeSource::new());
     let response = send(
         state(factory, None, FakeCallerId::from_subject()),
         post("{"),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
         parsed(&body_text(response).await),
-        parsed(
-            r#"{"error": {"message": "the API key is not valid", "type": "auth_error", "param": "None", "code": "401"}}"#
-        )
+        json!({"detail": [{
+            "type": "json_invalid",
+            "loc": ["body"],
+            "msg": "JSON decode error"
+        }]})
     );
+    assert!(model.calls().is_empty());
 }
