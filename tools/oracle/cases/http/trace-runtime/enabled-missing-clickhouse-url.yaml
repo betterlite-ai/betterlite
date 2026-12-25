@@ -1,0 +1,19 @@
+name: enabled-missing-clickhouse-url
+config: |
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+    tracing:
+      store: clickhouse
+env: {}
+request:
+  method: GET
+  path: /v1/traces
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

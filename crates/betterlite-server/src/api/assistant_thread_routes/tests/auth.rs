@@ -8,7 +8,7 @@ use axum::Router;
 use rstest::rstest;
 
 use super::*;
-use crate::routes::router;
+use crate::routes::tests::router;
 
 fn master_key_application() -> Router {
     let config = ConfigLoader {

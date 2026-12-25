@@ -2,6 +2,7 @@
 
 mod compaction;
 mod cooldown_selection;
+mod runtime_settings;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -124,7 +125,7 @@ fn server_state(source: &str, variables: &BTreeMap<String, String>) -> ServerSta
     state
 }
 
-fn state_from(source: &str, variables: &BTreeMap<String, String>) -> Arc<ServerState> {
+pub(crate) fn state_from(source: &str, variables: &BTreeMap<String, String>) -> Arc<ServerState> {
     Arc::new(server_state(source, variables))
 }
 
@@ -155,7 +156,7 @@ fn master_key_state() -> Arc<ServerState> {
     state_from(&source, &environment())
 }
 
-fn install_router(state: &Arc<ServerState>, cache_enabled: bool) -> bool {
+pub(crate) fn install_router(state: &Arc<ServerState>, cache_enabled: bool) -> bool {
     state
         .shared
         .router
@@ -218,6 +219,7 @@ impl CallTarget for StandIn {
                 model_response: Json::List(vec![self.chunk.clone()]),
                 json_mode: false,
                 converted_from_mock: false,
+                additional_headers: JsonObject::new(),
             }));
         }
         Ok(CallOutcome::Response(self.answer.clone()))
@@ -844,4 +846,24 @@ fn default_fallbacks_count_as_a_content_policy_target() {
     assert!(install_router(&plain, false));
     let plain_adapter = routing_adapter(&plain);
     assert!(!plain_adapter.blocks("chat", &json(CONTENT_FILTER_RESPONSE), &request));
+}
+
+// BASE_CONFIG weighs dep-one alone, so only the request's scoped weights can send a call to dep-two
+#[tokio::test]
+async fn scoped_weights_send_the_call_to_the_weighted_deployment() {
+    let state = base_state();
+    assert!(install_router(&state, false));
+    let target = stand_in(None);
+    let completion = assembled(&state, &target);
+    let mut request = chat_request();
+    request.insert(
+        String::from("_router_weights"),
+        json(r#"{"chat":{"dep-two":1}}"#),
+    );
+    let body = response_body(completion.acompletion(request).await.unwrap());
+    assert_eq!(hidden_model_id(&body), Some("dep-two"));
+    assert_eq!(
+        target.seen_models(),
+        vec![String::from("openai/gpt-4o-mini")]
+    );
 }

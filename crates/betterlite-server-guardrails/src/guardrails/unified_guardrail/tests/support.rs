@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
 use betterlite_config::sections::local_ttl_cache::Settings;
 use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -277,7 +278,7 @@ pub(crate) fn capture_logs() -> (LogBuffer, DefaultGuard) {
     (buffer, set_default(subscriber))
 }
 
-fn cache() -> DualLocalCache {
+pub(crate) fn cache() -> DualLocalCache {
     let diagnostics = Diagnostics {
         redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
         emit: Arc::new(|_event| {}),
@@ -305,7 +306,6 @@ where
         stamps: FixedStamp,
         assembler,
         limits: ApiLimits::default(),
-        cache: Arc::new(cache()),
         hook: NoHook,
         bedrock_skip: SkipFlags::default(),
         guardrail_name: None,
@@ -390,6 +390,7 @@ pub(crate) fn applied(guardrail: &Arc<FakeGuardrail>) -> GuardrailToApply<FakeGu
         guardrail: Arc::clone(guardrail),
         guardrail_name: Some(NAME.to_owned()),
         principal: principal(),
+        tool_calls: Arc::new(cache()),
         skip_flags: GuardrailSkipFlags::default(),
         global_flags: GlobalSkipFlags::default(),
     }
@@ -417,6 +418,14 @@ pub(crate) fn settings() -> GuardrailSettings {
         timeout: None,
         switches: GuardrailSwitches::default(),
     }
+}
+
+// a default-on guardrail that runs on the one event it names
+pub(crate) fn hooked(event: &str) -> GuardrailSettings {
+    let mut chosen = settings();
+    chosen.default_on = true;
+    chosen.event_hook = Some(LitellmParamsMode::One(event.to_owned()));
+    chosen
 }
 
 pub(crate) fn to_run(

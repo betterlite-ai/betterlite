@@ -2,9 +2,10 @@ pub(crate) mod attempt;
 pub(crate) mod embedding;
 pub(crate) mod facade;
 pub(crate) mod kwargs;
+mod native_tests;
 pub(crate) mod replay;
 pub(crate) mod step;
-mod tests;
+pub(crate) mod tests;
 
 use std::num::TryFromIntError;
 use std::sync::Arc;

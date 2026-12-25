@@ -10,6 +10,8 @@ use super::error::RouterSettingsError;
 use super::target::RouterSettingsTarget;
 use super::{RouterRuntimeSettings, SettingsView, UPDATABLE_ROUTER_SETTINGS};
 
+mod applied;
+
 type Calls = Vec<(&'static str, JsonValue)>;
 
 #[derive(Default)]
@@ -17,6 +19,7 @@ struct Recorder {
     calls: Calls,
     fail_groups: bool,
     fail_strategy: bool,
+    published: Vec<BTreeMap<String, JsonValue>>,
 }
 
 type Step = Result<(), RouterSettingsError>;
@@ -67,6 +70,11 @@ impl RouterSettingsTarget for Recorder {
         if self.fail_groups {
             return failure("init_routing_groups", "invalid routing_groups");
         }
+        Ok(())
+    }
+
+    fn publish(&mut self, values: &BTreeMap<String, JsonValue>) -> Step {
+        self.published.push(values.clone());
         Ok(())
     }
 }
@@ -686,6 +694,7 @@ fn update_strategy_failed_init_does_not_store_the_strategy() {
         calls: Vec::new(),
         fail_groups: false,
         fail_strategy: true,
+        published: Vec::new(),
     };
 
     let error = settings
@@ -846,6 +855,7 @@ fn update_groups_failed_rebuild_keeps_the_old_input_and_every_earlier_pair() {
         calls: Vec::new(),
         fail_groups: true,
         fail_strategy: false,
+        published: Vec::new(),
     };
 
     let error = settings
