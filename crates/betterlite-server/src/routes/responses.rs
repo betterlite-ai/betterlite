@@ -6,10 +6,8 @@ use tokio::sync::OnceCell;
 
 use crate::api::responses_read_routes::state::ResponsesReadState;
 use crate::api::responses_routes::handler::{CreateState, create};
-use crate::api::responses_routes::stream::StreamState;
 use crate::app::inference::pre_call::pre_call_step;
-use crate::shared_stream::passthrough::PassThroughHooks;
-use crate::sse_data_generator::types::SseDataGenerator;
+use crate::app::inference::route_ports::responses::ResponsesGenerator;
 use crate::state::ServerState;
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
@@ -22,20 +20,8 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         failure: None,
         chat: state.chat_calls(),
         cache: Arc::new(OnceCell::new()),
-        generator: Arc::new(SseDataGenerator {
-            hooks: Arc::new(PassThroughHooks),
-            error_state: Arc::new(StreamState),
-            cleanup: Arc::new(StreamState),
-            router: None,
-            global_keepalive: state
-                .config
-                .sections
-                .assistant_keepalive
-                // ast-grep-ignore: no-long-names - the shared config field retains its wire name
-                .sse_keepalive_ping_interval_seconds
-                .clone(),
-            expose_fallback_errors: false,
-            is_model_router: |_model| false,
+        generator: Arc::new(ResponsesGenerator {
+            server: Arc::clone(state),
         }),
     });
     Router::new()

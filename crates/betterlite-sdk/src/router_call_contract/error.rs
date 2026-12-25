@@ -5,6 +5,7 @@ use betterlite_core::api::passthrough_call::PassthroughCallError;
 use betterlite_error::error::{ErrorClass, class_message};
 use thiserror::Error;
 
+use crate::call_wrapper::error::plain_error;
 use crate::call_wrapper::response_headers::ResponseHeaders;
 use crate::router_passthrough::logging::HopError;
 
@@ -48,6 +49,22 @@ pub enum FailureCause {
         #[source]
         error: Arc<HopError>,
     },
+}
+
+impl FailureCause {
+    // the class a retry, a cooldown or a route reads; a pass-through or argument failure is a bare Exception, so a plain class
+    #[must_use]
+    pub fn class(&self) -> ErrorClass {
+        match self {
+            Self::Class(class) | Self::Messages { class, .. } | Self::Hop { class, .. } => {
+                class.clone()
+            }
+            Self::Passthrough(error) => plain_error(&error.to_string()),
+            Self::Argument { key, expected } => {
+                plain_error(&format!("the {key} argument is not {expected}"))
+            }
+        }
+    }
 }
 
 impl From<ErrorClass> for GenericError {
