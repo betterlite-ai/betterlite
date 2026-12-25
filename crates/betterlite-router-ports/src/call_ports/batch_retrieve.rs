@@ -96,6 +96,7 @@ impl HealthyDeploymentList for HealthyListAdapter {
             affinity_pinned: false,
             excluded_deployment_ids: &[],
             retry_skipped_deployment_ids: &[],
+            scoped_weights: None,
         };
         let matched = candidates(&router, &route, model)?;
         let context = RouteContext {
