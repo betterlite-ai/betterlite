@@ -34,7 +34,7 @@ use crate::router_completion::ports::{
     FallbackStreamHelpers, PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers,
     StreamWrappers,
 };
-use crate::router_completion::tests::TestLookup;
+use crate::router_completion::tests::{NoMetadata, TestLookup};
 use crate::router_completion::types::{
     AsyncAnswer, AsyncAttempt, CallCounts, Deployment, DeploymentSlot, FallbackRun, PreparedHidden,
     PromptCalls, RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer,
@@ -161,6 +161,7 @@ impl Scenario {
                 runtime: Handle::current(),
             },
             clock: Arc::new(Unused),
+            metadata: Arc::new(NoMetadata),
             bridge: Arc::new(Unused),
             async_target: Arc::new(Unused),
             sync_target: Arc::new(Unused),
@@ -718,7 +719,7 @@ async fn failure_keeps_selection_error() {
     scenario.assert_counts(0, 0, 1);
 }
 
-struct Unused;
+pub(crate) struct Unused;
 
 impl ErrorStamps for Unused {
     fn stamp(&self, _: &mut RouterError, _: &Deployment, _: &RequestMap) {

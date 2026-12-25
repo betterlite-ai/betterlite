@@ -34,5 +34,9 @@ fn logging_pre_post_behavior_tests_behavior(
     #[case] knobs: &[Knob],
     #[case] expected: &str,
 ) {
-    assert_eq!(classifier_input(&run_pre(extra, call, knobs)), expected);
+    let run = run_pre(extra, call, knobs);
+    assert_eq!(classifier_input(&run), expected);
+    let kept = run.state.classifier_input.as_deref();
+    let state_text = kept.map_or_else(|| "none".to_owned(), python_json::dumps_object);
+    assert_eq!(state_text, expected);
 }

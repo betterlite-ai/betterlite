@@ -11,6 +11,7 @@ use betterlite_models::model_registration::JsonObject;
 use thiserror::Error;
 
 use super::acompletion::{RouterAsyncAttempt, finish_outcome};
+use super::answer_metadata::{ASYNC_CALL, timed_call};
 use super::ports::CallCompaction;
 use super::support::{AttemptContext, message_list, text_field};
 use super::{CHAT_SURFACE, CountKind, ORIGINAL_FUNCTION, RouterCompletion};
@@ -217,13 +218,13 @@ impl PromptCalls<'_> {
             request,
             scope: self.1.clone(),
         };
-        let compaction = self.0.parts.compaction.begin(CHAT_SURFACE);
-        let outcome = self
-            .0
-            .parts
-            .async_target
-            .call(context.request.clone(), self.1.logging.as_ref());
-        finish_outcome(self.0, &context, &compaction, None, outcome.await?)
+        let parts = self.0.parts.as_ref();
+        let compaction = parts.compaction.begin(CHAT_SURFACE);
+        let arguments = context.request.clone();
+        let target = parts.async_target.as_ref();
+        let logging = self.1.logging.as_ref();
+        let answered = timed_call(parts, target, ASYNC_CALL, arguments, logging).await?;
+        finish_outcome(self.0, &context, &compaction, None, answered).await
     }
 
     // async_function_with_fallbacks: B310 walking an attempt that runs one deployment.
@@ -233,7 +234,7 @@ impl PromptCalls<'_> {
             compaction: self.0.parts.compaction.begin(CHAT_SURFACE),
             scope: self.1.clone(),
         });
-        let run = self.0.fallback_run(request);
+        let run = self.0.fallback_run(request, self.1.caller.clone());
         self.0.parts.fallbacks.run(Box::new(run), attempt).await
     }
 }
@@ -255,13 +256,15 @@ pub struct StreamTakeover {
     pub attempt: Arc<dyn AsyncAttempt>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct FallbackRun {
     pub request: RequestMap,
     pub fallbacks: Json,
     pub context_window_fallbacks: Json,
     pub content_policy_fallbacks: Json,
     pub include_fallback_errors: bool,
+    // the key authentication resolved for the call, which every hop's access and budget checks decide on
+    pub caller: Option<Arc<UserAPIKeyAuth>>,
 }
 
 // Router.fallbacks and context_window_fallbacks as update_settings left them, None where no runtime value replaced the startup one

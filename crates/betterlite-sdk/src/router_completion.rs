@@ -2,11 +2,12 @@ pub mod ports;
 pub mod types;
 
 mod acompletion;
+mod answer_metadata;
 mod batch;
 mod completion;
 mod mirror;
 mod stream_fallback;
-mod support;
+pub(crate) mod support;
 
 pub(crate) mod tests;
 
@@ -21,6 +22,7 @@ use futures_util::future::join_all;
 use futures_util::stream::FuturesUnordered;
 
 use crate::call_setup::RequestMap;
+use crate::call_wrapper::metadata::ResponseMetadataUpdater;
 use crate::call_wrapper::ports::WrapperClock;
 use crate::call_wrapper::state::LoggingHandle;
 use crate::call_wrapper::target::CallTarget;
@@ -66,6 +68,7 @@ pub struct RouterCompletionParts {
     pub prompts: Arc<dyn PromptManagement>,
     pub silent: SilentExperiments,
     pub clock: Arc<dyn WrapperClock>,
+    pub metadata: Arc<dyn ResponseMetadataUpdater>,
     pub bridge: Arc<dyn SyncBridge>,
     pub async_target: Arc<dyn CallTarget>,
     pub sync_target: Arc<dyn CallTarget>,
@@ -122,7 +125,11 @@ impl RouterCompletion {
     }
 
     // initial_kwargs.get(key, self.key): a request may carry its own chain, and an explicit null is one.
-    pub(crate) fn fallback_run(&self, request: RequestMap) -> FallbackRun {
+    pub(crate) fn fallback_run(
+        &self,
+        request: RequestMap,
+        caller: Option<Arc<UserAPIKeyAuth>>,
+    ) -> FallbackRun {
         let settings = self.settings.as_ref();
         // self.fallbacks is what update_settings last set, the startup value until then
         let router = self.parts.fallbacks.router_chains();
@@ -141,6 +148,7 @@ impl RouterCompletion {
                 Some(Json::Bool(true))
             ),
             request,
+            caller,
         }
     }
 

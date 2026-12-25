@@ -7,11 +7,11 @@ use betterlite_models::model_registration::JsonObject;
 
 use super::RouterCompletion;
 use super::acompletion::attempt_request;
+use super::answer_metadata::{SYNC_CALL, stamped, timed_call};
 use super::mirror::silent_mirrors;
 use super::stream_fallback::completion_stream_fallback;
 use super::support::{
-    AttemptContext, ClientKind, content_policy_error, finish_arguments, initial_hidden_params,
-    provider_name, text_field, with_identity,
+    AttemptContext, ClientKind, content_policy_error, finish_arguments, provider_name, text_field,
 };
 use super::types::{
     AttemptScope, RouterError, Selection, SyncAnswer, SyncAttempt, SyncChunkStream,
@@ -37,11 +37,11 @@ pub(crate) async fn run_sync_fallbacks(
     scope: AttemptScope,
     request: RequestMap,
 ) -> Result<SyncAnswer, RouterError> {
+    let run = router.fallback_run(request, scope.caller.clone());
     let attempt: Arc<dyn SyncAttempt> = Arc::new(RouterSyncAttempt {
         router: router.clone(),
         scope,
     });
-    let run = router.fallback_run(request);
     router
         .parts
         .fallbacks
@@ -97,13 +97,11 @@ async fn run_sync_attempt(
 ) -> Result<SyncAnswer, RouterError> {
     let parts = router.parts.as_ref();
     let arguments = sync_arguments(router, context).await?;
-    let outcome = parts
-        .sync_target
-        .call(arguments, context.scope.logging.as_ref())
-        .await
-        .map_err(RouterError::from)?;
+    let target = parts.sync_target.as_ref();
+    let logging = context.scope.logging.as_ref();
+    let answered = timed_call(parts, target, SYNC_CALL, arguments, logging).await?;
     let model_name = context.model_name.clone().unwrap_or_default();
-    let hidden = initial_hidden_params(&context.deployment, parts.api_base.as_ref());
+    let (outcome, hidden) = stamped(parts, context, answered).await;
     match outcome {
         CallOutcome::Response(response) => {
             if parts
@@ -112,9 +110,7 @@ async fn run_sync_attempt(
             {
                 return Err(content_policy_error(&context.group));
             }
-            Ok(SyncAnswer::Response(Box::new(with_identity(
-                response, hidden,
-            ))))
+            Ok(SyncAnswer::Response(Box::new(response)))
         }
         CallOutcome::ChatStream(stream) => {
             let provider = provider_name(&context.deployment.litellm_params, &model_name);
@@ -128,9 +124,7 @@ async fn run_sync_attempt(
             );
             Ok(SyncAnswer::Stream(Box::new(fallback)))
         }
-        CallOutcome::ResponsesStream(body) => {
-            Ok(SyncAnswer::Response(Box::new(with_identity(body, hidden))))
-        }
+        CallOutcome::ResponsesStream(body) => Ok(SyncAnswer::Response(Box::new(body))),
     }
 }
 

@@ -74,6 +74,7 @@ impl Routes {
                 request_timeout: options.user_request_timeout,
                 max_tokens: options.user_max_tokens,
                 api_base: options.user_api_base,
+                headers: server.shared.cli.cli_overrides.headers.clone(),
             },
             user_model: options.user_model,
             model_defaults: ModelDefaults::from(&server.config.sections.moderation_model),

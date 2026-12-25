@@ -36,6 +36,7 @@ use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::apply_vendor_error::ApplyVendorError;
 use betterlite_guardrails::guardrail_registry::error::RegistryError;
+use betterlite_guardrails::guardrail_registry::handler::locked::initialize_guardrail;
 use betterlite_guardrails::hiddenlayer::evaluation::error::EvaluationError;
 use betterlite_guardrails::hiddenlayer::hiddenlayer_authentication::error::HiddenlayerError;
 use betterlite_guardrails::hiddenlayer::hiddenlayer_authentication::token::JwtError;
@@ -256,18 +257,16 @@ fn apply_deepkeep_negative_timeout_is_an_error_naming_the_field() {
 #[tokio::test]
 async fn apply_deepkeep_missing_secret_fails_startup() {
     let (held, _store) = runtime(ports());
-    let error = held
-        .handler()
-        .write()
-        .await
-        .initialize_guardrail(
-            row(
-                "apply-test",
-                r#"{"guardrail":"deepkeep","mode":"pre_call"}"#,
-            ),
-            GuardrailDefinitionLocation::Config,
-        )
-        .unwrap_err();
+    let error = initialize_guardrail(
+        held.handler(),
+        row(
+            "apply-test",
+            r#"{"guardrail":"deepkeep","mode":"pre_call"}"#,
+        ),
+        GuardrailDefinitionLocation::Config,
+    )
+    .await
+    .unwrap_err();
     let RegistryError::Class(cause) = error else {
         panic!("expected a class build error");
     };

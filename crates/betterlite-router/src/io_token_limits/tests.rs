@@ -7,14 +7,12 @@ use async_trait::async_trait;
 use betterlite_core::api::responses_usage::{UsageInput, normalize_usage};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
-use betterlite_prompts::arguments::json::Object;
 use betterlite_tokenizer::reservation::RequestBody;
 use rstest::rstest;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::{Attempt, FinalUsage, Outcome, settle};
-use crate::context::RouteStage;
 use crate::io_token_reservations::counter::{CountObservation, IoCounter};
 use crate::io_token_reservations::error::{IoChannel, IoPreCallError, RateLimitExceeded};
 use crate::io_token_reservations::estimate::{InputTokenCounter, IoInputField};
@@ -25,11 +23,8 @@ use crate::io_token_reservations::service::IoTokenReservations;
 use crate::io_token_reservations::usage::{UsageTokens, resolve_reconcile_usage};
 use crate::model_rate_limits::error::ModelRateLimitError;
 use crate::model_rate_limits::tests::support::{FakeCache, service, spec, tpm_key, with_param};
-use crate::router_core::route::stage_single;
-use crate::router_core::tests::support::{NoLimits, Providers, route_context, route_request};
 use crate::routing_retries::attempt::AttemptRequest;
 use crate::routing_retries::trail::RetryTrail;
-use crate::static_eligibility::request::RequestFacts;
 
 #[derive(Default)]
 struct Counts(Mutex<Vec<i64>>);
@@ -124,28 +119,22 @@ fn retry(trail: &RetryTrail) -> AttemptRequest<'_> {
 async fn io_token_limits_boundaries(#[case] limit: i64, #[case] accepted: bool, #[case] raw: &str) {
     let counts = Arc::new(Counts::default());
     let owner = attempt(&counts, Arc::new(FakeCache::new()));
-    let facts = RequestFacts::default();
-    let request = route_request("group", &facts);
-    let mut route = route_context(&request, &owner, &NoLimits, &Providers::Unknown);
-    let kwargs: Object = serde_json::from_str(raw).unwrap();
-    let messages: Vec<_> = serde_json::from_str(r#"[{"role":"user","content":"one"}]"#).unwrap();
-    route.policy.prompt.messages = (kwargs.len() == 1).then_some(&messages);
-    route.policy.prompt.request_kwargs = Some(&kwargs);
+    let mut body: RequestBody = serde_json::from_str(raw).unwrap();
+    if body.len() == 1 {
+        let messages = serde_json::from_str(r#"[{"role":"user","content":"one"}]"#).unwrap();
+        body.insert(String::from("messages"), messages);
+    }
     let input = with_param(spec("group", "a", "model"), "itpm", limit);
     let selected = with_param(input, "otpm", 2);
-    let pick = stage_single(&route, RouteStage::ModelRateLimits, selected.clone()).await;
-    let kept = pick.unwrap();
+    let result = owner.check.async_pre_call_check(&selected, &mut body).await;
     if accepted {
-        assert_eq!(kept, Some(selected));
+        result.unwrap();
         let trail = RetryTrail::default();
         let cancelled = retry(&trail);
         cancelled.cancellation.cancel();
         owner.run(&cancelled, async { Ok(()) }).await.unwrap_err();
         assert_eq!(*counts.0.lock().unwrap(), [4, 2, -4, -2]);
     } else {
-        assert_eq!(kept, None);
-        let mut body = serde_json::from_str(r#"{"prompt":"one"}"#).unwrap();
-        let result = owner.check.async_pre_call_check(&selected, &mut body).await;
         let ModelRateLimitError::IoToken(IoPreCallError::RateLimit(fields)) = result.unwrap_err()
         else {
             panic!("unexpected error")
@@ -155,7 +144,7 @@ async fn io_token_limits_boundaries(#[case] limit: i64, #[case] accepted: bool, 
         assert_eq!(RateLimitExceeded::STATUS_CODE, 429);
         assert_eq!(RateLimitExceeded::CODE, "429");
         assert_eq!(RateLimitExceeded::ERROR_TYPE, "throttling_error");
-        assert_eq!(*counts.0.lock().unwrap(), [4, -4, 4, -4]);
+        assert_eq!(*counts.0.lock().unwrap(), [4, -4]);
     }
 }
 

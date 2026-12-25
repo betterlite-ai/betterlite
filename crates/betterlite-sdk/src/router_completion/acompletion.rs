@@ -5,12 +5,12 @@ use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
+use super::answer_metadata::{ASYNC_CALL, Answered, stamped, timed_call};
 use super::mirror::silent_mirrors;
 use super::ports::CallCompaction;
 use super::support::{
-    AttemptContext, ClientKind, content_policy_error, debug_value, finish_arguments,
-    initial_hidden_params, message_list, optional_text_removed, provider_name, release_slot,
-    text_field, with_identity,
+    AttemptContext, ClientKind, content_policy_error, debug_value, finish_arguments, message_list,
+    optional_text_removed, provider_name, release_slot, text_field,
 };
 use super::types::{
     AsyncAnswer, AsyncAttempt, AttemptScope, Deployment, DeploymentSlot, PromptCalls, RouterError,
@@ -120,18 +120,16 @@ pub(crate) async fn complete_attempt(
         release_slot(slot);
         return Err(error);
     }
-    let outcome = match parts
-        .async_target
-        .call(arguments, context.scope.logging.as_ref())
-        .await
-    {
-        Ok(outcome) => outcome,
+    let target = parts.async_target.as_ref();
+    let logging = context.scope.logging.as_ref();
+    let answered = match timed_call(parts, target, ASYNC_CALL, arguments, logging).await {
+        Ok(answered) => answered,
         Err(error) => {
             release_slot(slot);
             return Err(RouterError::from(error));
         }
     };
-    finish_outcome(router, context, compaction, slot, outcome)
+    finish_outcome(router, context, compaction, slot, answered).await
 }
 
 fn async_attempt(
@@ -147,16 +145,16 @@ fn async_attempt(
 }
 
 // The three shapes a provider answer takes, each releasing or handing on the deployment slot.
-pub(super) fn finish_outcome(
+pub(super) async fn finish_outcome(
     router: &RouterCompletion,
     context: &AttemptContext,
     compaction: &Arc<dyn CallCompaction>,
     slot: Option<Box<dyn DeploymentSlot>>,
-    outcome: CallOutcome,
+    answered: Answered,
 ) -> Result<AsyncAnswer, RouterError> {
     let parts = router.parts.as_ref();
     let model_name = context.model_name.clone().unwrap_or_default();
-    let hidden = initial_hidden_params(&context.deployment, parts.api_base.as_ref());
+    let (outcome, hidden) = stamped(parts, context, answered).await;
     match outcome {
         CallOutcome::Response(response) => {
             release_slot(slot);
@@ -167,9 +165,7 @@ pub(super) fn finish_outcome(
                 return Err(content_policy_error(&context.group));
             }
             router.record_count(&model_name, CountKind::Success);
-            Ok(AsyncAnswer::Response(Box::new(with_identity(
-                response, hidden,
-            ))))
+            Ok(AsyncAnswer::Response(Box::new(response)))
         }
         CallOutcome::ChatStream(stream) => {
             router.record_count(&model_name, CountKind::Success);
@@ -178,7 +174,8 @@ pub(super) fn finish_outcome(
                 hidden,
                 provider,
                 messages: context.messages.clone(),
-                run: router.fallback_run(context.stream_request.clone()),
+                run: router
+                    .fallback_run(context.stream_request.clone(), context.scope.caller.clone()),
                 stream,
                 model: model_name,
                 slot,
@@ -189,7 +186,7 @@ pub(super) fn finish_outcome(
         CallOutcome::ResponsesStream(body) => {
             release_slot(slot);
             router.record_count(&model_name, CountKind::Success);
-            Ok(AsyncAnswer::Response(Box::new(with_identity(body, hidden))))
+            Ok(AsyncAnswer::Response(Box::new(body)))
         }
     }
 }
