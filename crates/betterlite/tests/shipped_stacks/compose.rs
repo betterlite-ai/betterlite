@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::iter::once;
+use std::mem;
 
 use betterlite::proxy_cli::args::Cli;
 use clap::Parser as _;
@@ -76,13 +77,13 @@ impl Compose {
     }
 
     pub(super) fn merge(&mut self, overlay: Self) {
-        overlay.services.into_iter().for_each(|(name, service)| {
+        for (name, service) in overlay.services {
             if let Some(base) = self.services.get_mut(&name) {
                 base.merge(service);
             } else {
                 self.services.insert(name, service);
             }
-        });
+        }
     }
 }
 
@@ -126,13 +127,12 @@ impl Service {
                 self.build = Some(build);
             }
         }
-        self.image = overlay.image.or(self.image.take());
-        self.command = overlay.command.or(self.command.take());
-        self.healthcheck = overlay.healthcheck.or(self.healthcheck.take());
+        self.image = overlay.image.or_else(|| self.image.take());
+        self.command = overlay.command.or_else(|| self.command.take());
+        self.healthcheck = overlay.healthcheck.or_else(|| self.healthcheck.take());
         self.environment.extend(overlay.environment);
-        let mut volumes = self
-            .volumes
-            .drain(..)
+        let mut volumes = mem::take(&mut self.volumes)
+            .into_iter()
             .map(|volume| {
                 let destination = volume
                     .split(':')
@@ -167,8 +167,7 @@ impl Service {
     pub(super) fn config_mount(&self, path: &str) -> &str {
         self.bind_mounts()
             .into_iter()
-            .find(|(_source, destination)| *destination == path)
-            .map(|(source, _destination)| source)
+            .find_map(|(source, destination)| (destination == path).then_some(source))
             .unwrap_or_else(|| panic!("--config {path} has no bind mount in this service"))
     }
 
@@ -188,9 +187,9 @@ impl Service {
 
 impl Build {
     fn merge(&mut self, overlay: Self) {
-        self.context = overlay.context.or(self.context.take());
-        self.dockerfile = overlay.dockerfile.or(self.dockerfile.take());
-        self.target = overlay.target.or(self.target.take());
+        self.context = overlay.context.or_else(|| self.context.take());
+        self.dockerfile = overlay.dockerfile.or_else(|| self.dockerfile.take());
+        self.target = overlay.target.or_else(|| self.target.take());
         self.args.extend(overlay.args);
         self.additional_contexts.extend(overlay.additional_contexts);
     }

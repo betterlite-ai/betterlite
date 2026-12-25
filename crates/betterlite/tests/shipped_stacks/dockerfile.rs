@@ -93,7 +93,7 @@ impl Instruction {
             .skip_while(|word| word.starts_with("--"))
             .collect::<Vec<_>>();
         assert!(
-            !paths.first().is_some_and(|word| word.starts_with('[')),
+            paths.first().is_none_or(|word| !word.starts_with('[')),
             "{}: JSON-array {} must be checked explicitly: {}",
             path.display(),
             self.name,

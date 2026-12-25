@@ -33,12 +33,12 @@ fn rust_image_matches_toolchain(#[case] image: &str) {
     let dockerfile = Dockerfile::read(&repo.root.join(image));
     let tags = dockerfile.rust_tags();
     assert!(!tags.is_empty(), "{image}: no Rust builder");
-    tags.iter().for_each(|tag| {
+    for tag in &tags {
         assert!(
             tag.starts_with(&prefix),
             "{image}: {tag} must start with {prefix}"
         );
-    });
+    }
 }
 
 #[rstest]
@@ -131,7 +131,7 @@ fn compose_build_wiring(#[case] stack: Stack) {
         .filter_map(|(name, service)| service.build.as_ref().map(|build| (name, build)))
         .collect::<Vec<_>>();
     assert!(!builds.is_empty(), "{stack:?}: no build services");
-    builds.iter().for_each(|(name, build)| {
+    for (name, build) in &builds {
         let context = repo.packaging.join(build.context.as_deref().unwrap_or("."));
         assert_eq!(
             context
@@ -156,7 +156,7 @@ fn compose_build_wiring(#[case] stack: Stack) {
                 repo.root.join("target/dashboard/dist")
             );
         }
-    });
+    }
 }
 
 #[rstest]
@@ -188,7 +188,10 @@ fn command_parses_in_stack(#[case] startup: Startup) {
         }
         Startup::Stack(stack) => {
             let compose = Compose::read(&repo, stack);
-            let service = compose.services.get("litellm").unwrap();
+            let service = compose
+                .services
+                .get("litellm")
+                .expect("stack needs litellm service");
             let command = service
                 .command
                 .as_ref()
@@ -222,7 +225,7 @@ fn prometheus_scrapes_proxy() {
         .flat_map(|job| job.static_configs.iter().flat_map(|config| &config.targets))
         .collect::<Vec<_>>();
     assert!(!targets.is_empty(), "prometheus.yml: no scrape targets");
-    targets.iter().for_each(|target| {
+    for target in &targets {
         let (name, port) = target
             .split_once(':')
             .expect("prometheus.yml: target must be service:port");
@@ -235,7 +238,7 @@ fn prometheus_scrapes_proxy() {
             service.port(&repo),
             "prometheus.yml: {target}"
         );
-    });
+    }
 }
 
 #[rstest]
@@ -266,11 +269,7 @@ fn image_repository_is_shared() {
             let repository = image_repository(&image);
             let last = repository.rsplit('/').next().unwrap();
             assert_ne!(last, "litellm", "{image}");
-            if last == "betterlite" {
-                Some(repository.to_owned())
-            } else {
-                None
-            }
+            (last == "betterlite").then_some(repository.to_owned())
         })
         .collect::<BTreeSet<_>>();
     assert_eq!(

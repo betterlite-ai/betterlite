@@ -19,7 +19,10 @@ impl Repository {
         Self { root, packaging }
     }
 
-    pub(super) fn yaml<T: DeserializeOwned>(&self, relative: &str) -> T {
+    pub(super) fn yaml<T>(&self, relative: &str) -> T
+    where
+        T: DeserializeOwned,
+    {
         let path = self.root.join(relative);
         let source =
             fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));

@@ -63,7 +63,7 @@ pub(super) fn environment(
 ) -> BTreeMap<String, String> {
     let interpolation = Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)[^}]*\}").unwrap();
     let mut variables = BTreeMap::new();
-    values.into_iter().for_each(|(name, value)| {
+    for (name, value) in values {
         interpolation.captures_iter(&value).for_each(|capture| {
             let host = capture.get(1).unwrap().as_str();
             variables
@@ -74,7 +74,7 @@ pub(super) fn environment(
             placeholder(capture.get(1).unwrap().as_str()).to_owned()
         });
         variables.insert(name, resolved.into_owned());
-    });
+    }
     let references = Regex::new(r"os\.environ/([A-Za-z_][A-Za-z0-9_]*)").unwrap();
     references.captures_iter(source).for_each(|capture| {
         let name = capture.get(1).unwrap().as_str();
@@ -99,14 +99,14 @@ pub(super) fn assert_loads(path: &Path, variables: BTreeMap<String, String>) {
         fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     let expected: Deployments = serde_saphyr::from_str(&source)
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    let loader = ConfigLoader {
+    let config_loader = ConfigLoader {
         lookup: HomeEnvironment {
             variables: environment(&source, variables),
             home: None,
         },
     };
-    let loaded =
-        load_file(&loader, path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let loaded = load_file(&config_loader, path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     assert_eq!(
         loaded.model_list.len(),
         expected.model_list.len(),
