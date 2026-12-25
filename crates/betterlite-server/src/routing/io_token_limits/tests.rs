@@ -3,18 +3,23 @@
 use super::token_attempt;
 use crate::routes::tests::{empty_config, snapshot_over, state_for};
 use crate::state::audit_sink::Slot;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::cooldown_decisions::failure::Seconds;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::io_token_reservations::error::IoPreCallError;
 use betterlite_router::model_rate_limits::error::ModelRateLimitError;
 use betterlite_router::router_core::services::RouteServices as _;
+use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_router::routing_state_store::test_support::FakeRedis;
 use betterlite_router::routing_value_store::RouteKey;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use betterlite_tokenizer::reservation::RequestBody;
 use rust_decimal::Decimal;
 use serde_json::Number;
+use std::collections::BTreeMap;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::oneshot;
 use tokio::task::yield_now;
@@ -112,4 +117,25 @@ async fn io_token_limits_follows_a_swapped_cost_map() {
         .async_pre_call_check(&deployment, &mut RequestBody::new())
         .await
         .expect("the swapped map's 512 output tokens fit the limit");
+}
+
+#[tokio::test]
+async fn applied_cooldown_time_follows_the_installed_router() {
+    let config = empty_config();
+    let state = state_for(&config);
+    let runtime = state.token_limits.as_ref().unwrap();
+    let startup = Seconds(config.sections.cooldown_decisions.cooldown_time);
+    assert_eq!(runtime.cooldowns.applied.cooldown_time(), startup);
+    assert!(
+        state
+            .shared
+            .router
+            .install_from_config(&config, false, RouterConstruction::default())
+            .unwrap()
+    );
+    assert_eq!(runtime.cooldowns.applied.cooldown_time(), startup);
+    let values = BTreeMap::from([(String::from("cooldown_time"), JsonValue::from(60_i64))]);
+    let applied = AppliedSettings::from_values(&values).unwrap();
+    *state.shared.router.get().unwrap().applied.write().unwrap() = Arc::new(applied);
+    assert_eq!(runtime.cooldowns.applied.cooldown_time(), Seconds(60.0_f64));
 }
