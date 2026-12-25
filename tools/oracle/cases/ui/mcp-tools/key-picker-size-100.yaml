@@ -7,6 +7,7 @@ env: {}
 upstream: []
 database:
   seed:
+    dashboard: {logs: []}
     users:
       - {user_id: owner1, user_email: owner@example.com}
       - {user_id: other1, user_email: other@example.com}

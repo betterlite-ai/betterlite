@@ -102,7 +102,7 @@ fn application(scene: &Scenario, seen: &Arc<AtomicBool>) -> (Router, Arc<Members
         claim_settings: scene.claim_settings.clone(),
         trusted_issuers: Vec::new(),
     };
-    let application = routes::router(
+    let application = routes::tests::router(
         Arc::clone(&state),
         Router::new().route(&scene.request.route, post(downstream)),
         Router::new(),

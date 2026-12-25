@@ -1,0 +1,5 @@
+task: B10443
+deviations:
+  - what: With a response cache configured, batch_redis_requests replaces the cache read whatever the order of cache and callbacks in litellm_settings. LiteLLM patches only when cache comes first in the file, because it reads litellm_settings in key order.
+    why: The key order of a YAML mapping is not meant to change what a callback does, and no setup relies on the unpatched read. betterlite opens the response cache in the lifespan, before application() starts the callbacks.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6303-L6426

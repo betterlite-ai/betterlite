@@ -1,0 +1,147 @@
+# Cloning with an explicit source_policy_id keeps the parent link and content, starts a draft at the next
+# version_number, and the compare route reports only the content fields the draft edit changed.
+name: policy-composition-source-version-and-compare
+config: |
+  general_settings:
+    master_key: oracle-b079-lineage
+  guardrails:
+    - guardrail_name: lineage-guard
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: false
+        api_base: "{{upstream}}/lineage-guard"
+        api_key: lineage-guard-key
+    - guardrail_name: lineage-review
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: false
+        api_base: "{{upstream}}/lineage-review"
+        api_key: lineage-review-key
+env: {}
+database:
+  seed:
+    dashboard: {logs: []}
+    dashboard_governance: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /policies
+      headers: &admin-json {authorization: Bearer oracle-b079-lineage, content-type: application/json}
+      body:
+        policy_name: lineage
+        description: Production lineage
+        guardrails_add: [lineage-guard]
+        condition: {model: chat-b079}
+    captures:
+      - {name: production-id, source: {body: {pointer: /policy_id}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: &production-row
+        - {pointer: /policy_id, why: each database generates its own policy id}
+        - {pointer: /created_at, why: each database stamps its own creation time}
+        - {pointer: /updated_at, why: each database stamps its own update time}
+        - {pointer: /production_at, why: each gateway stamps its own promotion time}
+  - request:
+      method: POST
+      path: /policies/name/lineage/versions
+      headers: *admin-json
+      body: {source_policy_id: missing-source}
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /policies/name/lineage/versions
+      headers: *admin-json
+      body: {source_policy_id: "{{capture:production-id:raw}}"}
+    captures:
+      - {name: draft-id, source: {body: {pointer: /policy_id}}}
+      - {name: draft-parent, source: {body: {pointer: /parent_version_id}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: &draft-row
+        - {pointer: /policy_id, why: each database generates its own policy id}
+        - {pointer: /parent_version_id, why: the parent is the production id each database generated; the next step reads it back}
+        - {pointer: /created_at, why: each database stamps its own creation time}
+        - {pointer: /updated_at, why: each database stamps its own update time}
+  - request:
+      method: GET
+      path: /policies/{{capture:draft-parent:query}}
+      headers: &admin {authorization: Bearer oracle-b079-lineage}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: *production-row
+  - request:
+      method: PUT
+      path: /policies/{{capture:draft-id:query}}
+      headers: *admin-json
+      body:
+        description: Draft lineage
+        guardrails_add: [lineage-guard, lineage-review]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: *draft-row
+  - request:
+      method: GET
+      path: /policies/compare?version_a={{capture:draft-parent:query}}&version_b={{capture:draft-id:query}}
+      headers: *admin
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /version_a/policy_id, why: each database generates its own policy id}
+        - {pointer: /version_a/created_at, why: each database stamps its own creation time}
+        - {pointer: /version_a/updated_at, why: each database stamps its own update time}
+        - {pointer: /version_a/production_at, why: each gateway stamps its own promotion time}
+        - {pointer: /version_b/policy_id, why: each database generates its own policy id}
+        - {pointer: /version_b/parent_version_id, why: the parent is the production id each database generated}
+        - {pointer: /version_b/created_at, why: each database stamps its own creation time}
+        - {pointer: /version_b/updated_at, why: each database stamps its own update time}
+  - request:
+      method: GET
+      path: /policies/compare?version_a={{capture:draft-id:query}}&version_b={{capture:draft-id:query}}
+      headers: *admin
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /version_a/policy_id, why: each database generates its own policy id}
+        - {pointer: /version_a/parent_version_id, why: the parent is the production id each database generated}
+        - {pointer: /version_a/created_at, why: each database stamps its own creation time}
+        - {pointer: /version_a/updated_at, why: each database stamps its own update time}
+        - {pointer: /version_b/policy_id, why: each database generates its own policy id}
+        - {pointer: /version_b/parent_version_id, why: the parent is the production id each database generated}
+        - {pointer: /version_b/created_at, why: each database stamps its own creation time}
+        - {pointer: /version_b/updated_at, why: each database stamps its own update time}
+  - request:
+      method: GET
+      path: /policies/name/lineage/versions
+      headers: *admin
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /versions/0/policy_id, why: each database generates its own policy id}
+        - {pointer: /versions/0/parent_version_id, why: the parent is the production id each database generated}
+        - {pointer: /versions/0/created_at, why: each database stamps its own creation time}
+        - {pointer: /versions/0/updated_at, why: each database stamps its own update time}
+        - {pointer: /versions/1/policy_id, why: each database generates its own policy id}
+        - {pointer: /versions/1/created_at, why: each database stamps its own creation time}
+        - {pointer: /versions/1/updated_at, why: each database stamps its own update time}
+        - {pointer: /versions/1/production_at, why: each gateway stamps its own promotion time}

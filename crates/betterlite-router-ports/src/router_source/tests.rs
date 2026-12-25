@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::sections::deployment_construction::RouterConstruction;
@@ -21,6 +22,7 @@ fn empty_router() -> Arc<ProxyRouter> {
             routing_groups: None,
             search_tools: Vec::new(),
             cache_responses: false,
+            environment: BTreeMap::new(),
             construction: RouterConstruction::default(),
             timezones: TimeZoneDatabase::from_env(),
         })
