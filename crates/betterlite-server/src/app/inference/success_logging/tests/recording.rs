@@ -27,6 +27,8 @@ pub(crate) struct Logged {
     pub(crate) start_time: Decimal,
     pub(crate) end_time: Decimal,
     pub(crate) guardrails: Vec<String>,
+    pub(crate) cache_hit: Option<bool>,
+    pub(crate) response_cost: Decimal,
 }
 
 #[derive(Default)]
@@ -65,6 +67,8 @@ impl CallbackLogger for SeenSuccesses {
                     .flatten()
                     .filter_map(|record| record.guardrail_name.clone().flatten())
                     .collect(),
+                cache_hit: payload.cache_hit,
+                response_cost: payload.response_cost,
             });
         Ok(())
     }

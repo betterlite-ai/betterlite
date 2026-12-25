@@ -5,9 +5,8 @@ use axum::Json;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::operation::embedding::{EmbeddingResult, route_error};
+use betterlite_core::operation::embedding::route_error;
 use betterlite_core::routes::CallType;
-use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -15,7 +14,7 @@ use betterlite_redact::secret::Redactor;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::pre_call::pre_call_step;
-use crate::app::inference::success_logging::{FullReply, SuccessExit};
+use crate::app::inference::success_logging::SuccessExit;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 use crate::routes::chat::call_hooks::failure::{
@@ -27,7 +26,7 @@ use crate::routes::chat::provider_fields::provider_body;
 use crate::routing::router_weights::strip_untrusted_root_controls;
 use crate::state::ServerState;
 
-use super::cached::embedding_attempt;
+use super::cached::{Logged, Served, embedding_attempt};
 use super::{EmbeddingState, execute, internal_message, read_through, render};
 
 pub(super) struct StepRequest<'req> {
@@ -117,12 +116,13 @@ async fn routed_embedding(
 
 // the embedding answer under the model the client named; a stepped request's body is what post_call_success_hook hands back
 pub(super) async fn answered(
-    mut result: EmbeddingResult,
+    served: Served,
     requested: Option<String>,
     deployment: &ChatDeployment,
     call: RouteCall<'_>,
     redactor: &Redactor,
 ) -> Response {
+    let mut result = served.answer;
     // common_request_processing._override_openai_response_model answers the model the client named, whichever path answered
     if let Some(model) = requested {
         result.response.model = model;
@@ -137,18 +137,21 @@ pub(super) async fn answered(
         Ok(body) => body,
         Err(error) => return internal_message(&error.to_string(), call.id, None, redactor),
     };
-    // the call's own result, read before the post-call hook rewrites the body
-    let own = match serde_json::from_value(body.clone()) {
-        Ok(parsed) => SuccessResult::Embeddings(parsed),
+    let hit = matches!(served.logged, Logged::CacheHit);
+    let reply = match served.logged.reply(&body, step.answered_at) {
+        Ok(reply) => reply,
         Err(error) => return internal_message(&error.to_string(), call.id, None, redactor),
-    };
-    let reply = FullReply {
-        result: own,
-        answered_at: step.answered_at,
     };
     let logging = Arc::clone(&step.logging);
     let post_call = step.post_call(body, &mut headers);
-    match exit.log_around_hook(&logging, reply, post_call).await {
+    let outcome = if hit {
+        // the hit's log is queued at once, ahead of the post-call hook, so a deferring guardrail never holds it
+        exit.log_full_reply(&logging, reply);
+        post_call.await
+    } else {
+        exit.log_around_hook(&logging, reply, post_call).await
+    };
+    match outcome {
         Ok(hooked) => (headers, Json(hooked)).into_response(),
         Err(error) => {
             let raised = hook_exception(error, RaisedAt::Handler);

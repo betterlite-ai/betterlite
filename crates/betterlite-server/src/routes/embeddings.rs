@@ -40,7 +40,7 @@ use crate::server::{ErrorBody, ErrorObject, RouterErrorFields};
 
 use super::chat::headers::failure_headers;
 
-use self::cached::{Lookup, finished, looked_up};
+use self::cached::{Logged, Lookup, Served, finished, looked_up};
 use self::stepped::{StepRequest, answered, stepped_embedding};
 
 mod cached;
@@ -152,7 +152,11 @@ async fn execute(
     let redactor = &state.executor.redactor;
     let pending = match Box::pin(looked_up(attempt, &mut request)).await {
         Lookup::Answered(hit) => {
-            return Box::pin(answered(hit, requested, deployment, call, redactor)).await;
+            let served = Served {
+                answer: hit,
+                logged: Logged::CacheHit,
+            };
+            return Box::pin(answered(served, requested, deployment, call, redactor)).await;
         }
         Lookup::Call(kept) => kept,
     };
@@ -164,8 +168,8 @@ async fn execute(
     });
     match dispatch_call(&state.dispatch, operation, call.id, call.stepped.as_mut()).await {
         Ok(CallResult::Embedding(result)) => {
-            let merged = finished(pending, result);
-            Box::pin(answered(merged, requested, deployment, call, redactor)).await
+            let served = finished(pending, result);
+            Box::pin(answered(served, requested, deployment, call, redactor)).await
         }
         Ok(_) => {
             let unbuilt = DispatchError::NotBuilt { entry: "embedding" };
