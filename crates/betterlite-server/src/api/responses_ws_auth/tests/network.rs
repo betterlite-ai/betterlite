@@ -20,7 +20,7 @@ use tower::ServiceExt as _;
 use uuid::Uuid;
 
 use crate::admission_control::in_flight::InFlightRequests;
-use crate::routes::{router, tests::state_for};
+use crate::routes::tests::{router, state_for};
 use crate::server::connections::serve_connection;
 use crate::server::listener::{ListenerOptions, Listening};
 use crate::state::ServerState;
