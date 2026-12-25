@@ -230,8 +230,8 @@ async fn install_skips_other_callbacks() {
 #[rstest]
 #[case::compression(
     "compression_interception",
-    "code_interpreter_interception",
-    "compression_interception"
+    "websearch_interception",
+    "websearch_interception"
 )]
 #[case::websearch(
     "websearch_interception",
@@ -281,7 +281,7 @@ async fn install_after_proxy_hooks() {
     assert!(matches!(
         error,
         ServerError::CallbackLoggers(RegistryError::UnavailableAdapter { name })
-            if name == "compression_interception"
+            if name == "websearch_interception"
     ));
     logging_wiring::Slot::wiring(&state)
         .unwrap()

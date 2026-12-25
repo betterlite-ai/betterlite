@@ -1,0 +1,54 @@
+kind: http_scenario
+name: interception-compression-below-trigger-untouched
+# A history under the 100-token trigger is skipped as below_trigger, so the upstream request keeps the client's messages and gets no tools.
+config: |-
+  model_list:
+    - model_name: claude-compress
+      litellm_params:
+        model: anthropic/claude-sonnet-4-20250514
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  litellm_settings:
+    callbacks: ["compression_interception"]
+    compression_interception_params:
+      compression_trigger: 100
+  general_settings:
+    master_key: oracle-master
+env: {}
+steps:
+  - name: short-history-reaches-the-provider-as-sent
+    request:
+      method: POST
+      path: /v1/messages
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        model: claude-compress
+        max_tokens: 64
+        messages:
+          - role: user
+            content: What is the capital of France?
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: msg_compress_answer
+          type: message
+          role: assistant
+          model: claude-sonnet-4-20250514
+          content:
+            - type: text
+              text: Paris is the capital of France.
+          stop_reason: end_turn
+          stop_sequence: null
+          usage:
+            input_tokens: 90
+            output_tokens: 8
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [x-api-key, anthropic-version, content-type]
+      ignore: []

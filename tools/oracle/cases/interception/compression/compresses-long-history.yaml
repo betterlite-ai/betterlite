@@ -1,0 +1,62 @@
+kind: http_scenario
+name: interception-compression-compresses-long-history
+# Two long turns outgrow the 70-token target of a 100-token trigger, so both go to the cache as message_0 and message_2 stubs and the litellm_content_retrieve tool joins the upstream request.
+config: |-
+  model_list:
+    - model_name: claude-compress
+      litellm_params:
+        model: anthropic/claude-sonnet-4-20250514
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  litellm_settings:
+    callbacks: ["compression_interception"]
+    compression_interception_params:
+      compression_trigger: 100
+  general_settings:
+    master_key: oracle-master
+env: {}
+steps:
+  - name: long-history-reaches-the-provider-compressed
+    request:
+      method: POST
+      path: /v1/messages
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        model: claude-compress
+        max_tokens: 64
+        messages:
+          - role: user
+            content: Every spring the community garden opens its gates and the volunteers turn the soil in the raised beds and plant rows of beans peas lettuce and carrots while the older members show the children how deep to press each seed and how much water the young shoots need on a warm afternoon and by midsummer the paths between the beds are lined with marigolds and sunflowers that lean over the fence toward the street where neighbours stop to talk about the weather and swap cuttings and jars of honey from the hives that stand at the far end of the plot beside the compost bins and the old shed
+          - role: assistant
+            content: Noted.
+          - role: user
+            content: The river starts as a thin stream high in the hills and gathers water from springs and melting snow as it runs down through pine woods and open meadows past farms and stone bridges until it widens into a slow brown current that carries barges loaded with timber and grain toward the coast where it spreads into a broad estuary full of reeds and mud banks that shelter wading birds through the winter months and the tides push salt water far upstream twice a day so the fishermen who work the channels must know every bend and sandbar by heart
+          - role: assistant
+            content: Noted.
+          - role: user
+            content: What is the capital of France?
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: msg_compress_answer
+          type: message
+          role: assistant
+          model: claude-sonnet-4-20250514
+          content:
+            - type: text
+              text: Paris is the capital of France.
+          stop_reason: end_turn
+          stop_sequence: null
+          usage:
+            input_tokens: 90
+            output_tokens: 8
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [x-api-key, anthropic-version, content-type]
+      ignore: []

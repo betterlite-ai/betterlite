@@ -1,0 +1,13 @@
+task: B9822
+deviations:
+  - what: >-
+      compression_interception with an embedding_model in compression_interception_params
+      or callback_settings.compression_interception stops startup with "compression_interception
+      cannot score with the embedding_model '<model>'". LiteLLM starts and ranks the turns
+      with BM25 and litellm.embedding() scores combined.
+    why: >-
+      betterlite has no SDK-level embedding call for a bare model name, and ranking with
+      BM25 alone while the config asks for embeddings would silently change which turns
+      are stubbed. Without embedding_model both rank with BM25 alone.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/compression/compress.py#L428-L440
+kept_bugs: []
