@@ -3,6 +3,7 @@ use std::error::Error;
 
 use thiserror::Error;
 
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
 use crate::api::resource_sdk_settings::timeout::TimeoutError;
 
 // The parts of the placeholder response LiteLLM attaches to its unsupported-provider 400
@@ -57,6 +58,8 @@ where
         function: ReadFunction,
     },
     #[error(transparent)]
+    Secret(#[from] LiveChainError),
+    #[error(transparent)]
     Dispatch(DispatchError),
 }
 
@@ -69,7 +72,10 @@ where
     pub const fn status(&self) -> Option<u16> {
         match self {
             Self::Unsupported { .. } => Some(400),
-            Self::Timeout(_) | Self::UnknownProvider { .. } | Self::Dispatch(_) => None,
+            Self::Timeout(_)
+            | Self::UnknownProvider { .. }
+            | Self::Secret(_)
+            | Self::Dispatch(_) => None,
         }
     }
 }
