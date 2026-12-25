@@ -43,6 +43,16 @@ fn two_deployments(failing: Option<&str>) -> Arc<Fakes> {
     Arc::new(setup)
 }
 
+// two_deployments with the first upload answering `first`.
+fn first_answers(first: &str) -> Arc<Fakes> {
+    let mut scenario = two_deployments(None);
+    let setup = Arc::get_mut(&mut scenario).unwrap();
+    setup
+        .pages
+        .insert(String::from("azure/gpt-batch"), json(first));
+    scenario
+}
+
 fn with_file(fields: &str, file: Json) -> RequestMap {
     let mut given = request(fields);
     given.insert(String::from("file"), file);
@@ -134,6 +144,40 @@ async fn file_answer_maps_every_deployment_id_to_its_file_id() {
         r#"{"id":"file-a","object":"file","_hidden_params":{"model_file_id_mapping":{"dep-a":"file-a","dep-b":"file-b"}}}"#,
     );
     assert_eq!(body, wanted);
+}
+
+#[tokio::test]
+async fn file_answer_with_null_hidden_params_still_carries_the_mapping() {
+    let scenario = first_answers(r#"{"id":"file-a","object":"file","_hidden_params":null}"#);
+    let calls = scenario.calls(&ALL_CALLS);
+    let given = with_file(r#"{"purpose":"batch"}"#, upload(ROWS));
+    let answer = calls
+        .batch_call(BatchCall::File, "jobs", given)
+        .await
+        .unwrap();
+    let GenericOutcome::Json(body) = answer else {
+        panic!("expected a JSON file object");
+    };
+    let wanted = json(
+        r#"{"id":"file-a","object":"file","_hidden_params":{"model_file_id_mapping":{"dep-a":"file-a","dep-b":"file-b"}}}"#,
+    );
+    assert_eq!(body, wanted);
+}
+
+#[tokio::test]
+async fn file_answer_whose_hidden_params_is_not_an_object_fails() {
+    let scenario = first_answers(r#"{"id":"file-a","object":"file","_hidden_params":"flat"}"#);
+    let calls = scenario.calls(&ALL_CALLS);
+    let given = with_file(r#"{"purpose":"batch"}"#, upload(ROWS));
+    let error = calls
+        .batch_call(BatchCall::File, "jobs", given)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.to_string(),
+        "the _hidden_params argument is not an object"
+    );
 }
 
 #[tokio::test]

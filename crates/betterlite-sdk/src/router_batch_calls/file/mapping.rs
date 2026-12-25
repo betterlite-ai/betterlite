@@ -8,6 +8,7 @@ use crate::router_call_contract::error::GenericError;
 use crate::router_completion::support::set_hidden_param;
 use crate::router_completion::types::Deployment;
 
+const HIDDEN_PARAMS: &str = "_hidden_params";
 const MAPPING: &str = "model_file_id_mapping";
 const NOT_A_FILE: &str = "the acreate_file answer is not a file object with an id";
 
@@ -45,9 +46,17 @@ pub(super) fn with_mapping(
     first: GenericOutcome,
     mapping: Json,
 ) -> Result<GenericOutcome, GenericError> {
-    let GenericOutcome::Json(Json::Object(fields)) = first else {
+    let GenericOutcome::Json(Json::Object(mut fields)) = first else {
         return Err(GenericError::from(plain_error(NOT_A_FILE)));
     };
+    // set_hidden_param writes only into an object, so a null _hidden_params becomes {} here and any other value is refused
+    match fields.get_mut(HIDDEN_PARAMS) {
+        None | Some(Json::Object(_)) => {}
+        Some(hidden @ Json::Null) => *hidden = Json::Object(JsonObject::new()),
+        Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+            return Err(argument(HIDDEN_PARAMS, "an object"));
+        }
+    }
     let mut body = Json::Object(fields);
     set_hidden_param(&mut body, MAPPING, mapping);
     Ok(GenericOutcome::Json(body))
