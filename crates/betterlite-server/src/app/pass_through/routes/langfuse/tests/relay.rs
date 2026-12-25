@@ -65,9 +65,9 @@ async fn relay_builds_the_route_with_the_query_params_and_returns_its_answer() {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::MULTI_STATUS);
-    let routed = captured.params.lock().unwrap();
-    assert_eq!(routed.len(), 1);
-    let params = &routed[0];
+    let recorded = captured.params.lock().unwrap();
+    assert_eq!(recorded.len(), 1);
+    let params = &recorded[0];
     assert_eq!(params.endpoint, "api/public/projects");
     assert_eq!(
         params.target,

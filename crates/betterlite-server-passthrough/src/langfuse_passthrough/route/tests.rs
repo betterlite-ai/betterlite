@@ -179,14 +179,18 @@ impl LoggingSettingsPort for FakeLogging {
         let failure = self
             .failure
             .lock()
-            .expect("the callback failure lock")
+            .unwrap_or_else(PoisonError::into_inner)
             .clone();
         if let Some(name) = failure {
             return Err(LoggingSettingsError::Setup(
                 RequestSetupOptionsError::CallbackSettingsVariable { name },
             ));
         }
-        Ok(self.vars.lock().expect("the callback vars lock").clone())
+        Ok(self
+            .vars
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone())
     }
 }
 
