@@ -7,6 +7,7 @@ use betterlite_models::model_capability_predicates::{
 };
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
+use betterlite_router_ports::proxy_router::model_info::tables::fireworks_catalog;
 
 use crate::roi_sync::capabilities::CapabilityLookup;
 use crate::utility_routes::metadata::MetadataState;
@@ -31,7 +32,7 @@ impl CapabilityLookup for ServerCapabilities {
             client: NoHfConfig,
             base_url: HF_CONFIG_BASE_URL.to_owned(),
         };
-        let provider_catalog = self.metadata.fireworks_catalog(provider, model);
+        let provider_catalog = fireworks_catalog(&self.metadata.cost_map, provider, model);
         let mut keys = ModelCostKeys::default();
         let mut environment = CapabilityEnvironment {
             metadata: self.metadata.environment(&resolution),

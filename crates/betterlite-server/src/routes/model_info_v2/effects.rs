@@ -41,8 +41,7 @@ use crate::team_access::caller::TeamCaller;
 #[async_trait]
 impl ModelInfoCatalog for RequestWorld {
     async fn model_info(&self, model: &str, provider: Option<&str>) -> Option<JsonObject> {
-        let router = self.world.router.as_ref()?;
-        router.model_info(model, provider)
+        self.router.as_ref()?.model_info(model, provider)
     }
 }
 
@@ -53,7 +52,7 @@ impl RouterSource for RequestWorld {
     }
 
     fn discovered_model_info(&self, model_id: Option<&str>) -> JsonObject {
-        let Some(router) = &self.world.router else {
+        let Some(router) = &self.router else {
             return JsonObject::new();
         };
         let catalog = router.catalog_snapshot();
@@ -98,7 +97,7 @@ fn scope_inputs<'view>(
 }
 
 fn loaded_router(view: &RequestWorld) -> Result<&ProxyRouter, ModelInfoV2Error> {
-    let router = view.world.router.as_deref().ok_or_else(|| {
+    let router = view.router.as_deref().ok_or_else(|| {
         ModelInfoV2Error::Internal("the model info router is not loaded".to_owned())
     })?;
     Ok(router)
@@ -154,7 +153,6 @@ impl Effects for RequestWorld {
     ) -> Result<Vec<JsonObject>, ModelInfoV2Error> {
         let reads = self.world.team_reads();
         let router = self
-            .world
             .router
             .as_deref()
             .map(|router| -> &dyn HealthRouter { router });
@@ -244,7 +242,6 @@ impl Effects for RequestWorld {
         let reads = self.world.team_reads();
         let team_caller = TeamCaller::try_from(caller).ok();
         let router = self
-            .world
             .router
             .as_deref()
             .map(|router| -> &dyn HealthRouter { router });

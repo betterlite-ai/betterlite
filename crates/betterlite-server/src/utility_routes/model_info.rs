@@ -8,10 +8,12 @@ use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::self_hosted_metadata::{SelfHostedCredentials, SelfHostedMetadata};
 use betterlite_models::decisions::Json as JsonValue;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
+use betterlite_models::model_metadata_resolution::MetadataRequest;
 use betterlite_models::model_metadata_resolution::hf_config::HF_CONFIG_BASE_URL;
 use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
-use betterlite_models::model_metadata_resolution::{MetadataRequest, get_model_info_helper};
-use betterlite_models::provider_metadata_factory::selection::{MetadataQuery, get_provider_info};
+use betterlite_models::model_registration::JsonObject;
+use betterlite_router_ports::proxy_router::model_info::model_info_caches;
+use betterlite_router_ports::proxy_router::model_info::record::{RecordTables, full_model_info};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -19,7 +21,6 @@ use super::UtilityRouteError;
 use super::decode;
 use super::error_response;
 use super::metadata::MetadataState;
-use super::supported_params::supported_openai_params;
 use crate::state::ServerState;
 
 #[derive(Deserialize)]
@@ -52,10 +53,15 @@ pub(super) async fn lookup(
     model: &str,
     custom_llm_provider: Option<&str>,
 ) -> Result<ModelInfoResponse, UtilityRouteError> {
-    let metadata =
-        MetadataState::build(&state.config, Arc::clone(&state.executor.bundled_catalog))?;
-    let mut typed = typed_model_info(state, &metadata, model, custom_llm_provider).await?;
+    let metadata = MetadataState::build(
+        &state.config,
+        Arc::clone(&state.executor.bundled_catalog),
+        state.shared.router.get().as_deref(),
+    )?;
     let missing = || not_in_map(model, custom_llm_provider);
+    let mut typed = cached_record(state, &metadata, model, custom_llm_provider)
+        .await
+        .ok_or_else(missing)?;
     let key = text_field(&typed, "key").ok_or_else(missing)?;
     let provider = text_field(&typed, "litellm_provider").ok_or_else(missing)?;
     let entry = metadata.cost_map.entries.get(&key).ok_or_else(missing)?;
@@ -68,45 +74,20 @@ pub(super) async fn lookup(
     })
 }
 
-// litellm.get_model_info's typed fields with the provider overlay and the supported parameters list
-async fn typed_model_info(
+// litellm.get_model_info through router-ports' full_model_info: the installed router's read caches, or none without a router
+async fn cached_record(
     state: &ServerState,
     metadata: &MetadataState,
     model: &str,
     custom_llm_provider: Option<&str>,
-) -> Result<IndexMap<String, JsonValue>, UtilityRouteError> {
+) -> Option<JsonObject> {
+    let resolution = metadata.resolution();
     let request = MetadataRequest {
         model,
         custom_llm_provider,
         api_base: None,
         api_key: None,
     };
-    let mut typed = model_info_fields(state, metadata, &request).await?;
-    let catalog = metadata.fireworks_catalog(custom_llm_provider, model);
-    let query = MetadataQuery {
-        catalog: &catalog,
-        generation: 0,
-    };
-    if let Some(overlay) = get_provider_info(model, custom_llm_provider, query) {
-        let fields: IndexMap<String, JsonValue> = decode(&overlay)?;
-        typed.extend(fields);
-    }
-    let supported = supported_openai_params(metadata, model, custom_llm_provider);
-    let listed = supported.map_or(JsonValue::Null, |names| {
-        JsonValue::List(names.into_iter().map(JsonValue::Text).collect())
-    });
-    typed.insert(String::from("supported_openai_params"), listed);
-    Ok(typed)
-}
-
-// get_model_info_helper's answer from the self-hosted lookup, the static cost map and the resolver's tables
-async fn model_info_fields(
-    state: &ServerState,
-    metadata: &MetadataState,
-    request: &MetadataRequest<'_>,
-) -> Result<IndexMap<String, JsonValue>, UtilityRouteError> {
-    let resolution = metadata.resolution();
-    let environment = metadata.environment(&resolution);
     let client = HfConfigClient {
         client: NoHfConfig,
         base_url: HF_CONFIG_BASE_URL.to_owned(),
@@ -117,16 +98,19 @@ async fn model_info_fields(
         credentials: &credentials,
         known: &metadata.cost_map.entries,
     };
-    let raw = get_model_info_helper(
-        request,
-        &environment,
-        &mut ModelCostKeys::default(),
-        &dynamic,
-        &client,
-    )
-    .await
-    .map_err(|_error| not_in_map(request.model, request.custom_llm_provider))?;
-    decode(&raw)
+    let tables = RecordTables {
+        cost_map: &metadata.cost_map,
+        model_cost: &metadata.cost_map.entries,
+        resolution: &resolution,
+        hf: &client,
+    };
+    let uncached = model_info_caches(0);
+    let caches = metadata
+        .live
+        .as_ref()
+        .map_or(&uncached, |live| &live.metadata_caches);
+    let mut keys = ModelCostKeys::default();
+    full_model_info(&tables, &dynamic, &request, &mut keys, caches).await
 }
 
 fn text_field(fields: &IndexMap<String, JsonValue>, name: &str) -> Option<String> {

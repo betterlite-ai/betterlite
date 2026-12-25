@@ -147,7 +147,11 @@ fn sync_manager(
         },
     );
     let capabilities = ServerCapabilities {
-        metadata: MetadataState::build(&state.config, Arc::clone(&state.executor.bundled_catalog))?,
+        metadata: MetadataState::build(
+            &state.config,
+            Arc::clone(&state.executor.bundled_catalog),
+            None,
+        )?,
         credentials: SelfHostedCredentials::from_config(&state.config),
         client: state.shared.client.clone(),
     };

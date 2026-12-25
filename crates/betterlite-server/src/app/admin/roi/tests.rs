@@ -162,7 +162,7 @@ async fn oneshot_capabilities_read_the_bundled_map(
     let config = empty_config();
     let state = state_for(&config);
     let lookup = ServerCapabilities {
-        metadata: MetadataState::build(&config, Arc::clone(&state.executor.bundled_catalog))
+        metadata: MetadataState::build(&config, Arc::clone(&state.executor.bundled_catalog), None)
             .unwrap(),
         credentials: SelfHostedCredentials::default(),
         client: state.shared.client.clone(),
