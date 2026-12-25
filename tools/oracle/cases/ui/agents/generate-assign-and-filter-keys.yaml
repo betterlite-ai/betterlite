@@ -28,7 +28,7 @@ steps:
       headers: &admin {authorization: Bearer oracle-master, content-type: application/json}
       body:
         agent_name: triage_agent
-        agent_card_params: &card
+        agent_card_params:
           protocolVersion: "1.0"
           name: triage_agent
           description: Sorts incoming requests
@@ -101,9 +101,15 @@ steps:
       body:
         agent_name: billing_agent
         agent_card_params:
-          <<: *card
+          protocolVersion: "1.0"
           name: billing_agent
           description: Answers invoice questions
+          url: ""
+          version: "1.0.0"
+          defaultInputModes: [text]
+          defaultOutputModes: [text]
+          capabilities: {streaming: false}
+          skills: []
     captures: [{name: billing-id, source: {body: {pointer: /agent_id}}}]
     compare: *record
   - request:
@@ -119,6 +125,7 @@ steps:
         - {pointer: /agent_id, why: *id}
         - {pointer: /created_at, why: *clock}
         - {pointer: /updated_at, why: *clock}
+        - {pointer: /settings_updated_at, why: *clock}
   # AgentInfo's key list for billing_agent holds only the reassigned key
   - request: {method: GET, path: "/key/list?agent_id={{capture:billing-id:query}}&page=1&size=100&return_full_object=true&include_team_keys=true&include_created_by_keys=true&substring_matching=true",
       headers: *admin, body: null}
@@ -130,6 +137,7 @@ steps:
         - {pointer: /keys/0/agent_id, why: *id}
         - {pointer: /keys/0/created_at, why: *clock}
         - {pointer: /keys/0/updated_at, why: *clock}
+        - {pointer: /keys/0/settings_updated_at, why: *clock}
   # and triage_agent's list holds only the key made for it
   - request: {method: GET, path: "/key/list?agent_id={{capture:triage-id:query}}&page=1&size=100&return_full_object=true&include_team_keys=true&include_created_by_keys=true&substring_matching=true",
       headers: *admin, body: null}

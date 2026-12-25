@@ -30,7 +30,7 @@ database:
     users: [{user_id: support-agent, user_email: agent@example.com}]
     keys: [{token: sk-support, user_id: support-agent, role: internal_user}]
 steps:
-  # the identity fields list the configured issuer, which names the tenant the form offers
+  # the identity fields list the configured issuer, and the form offers its tenant
   - request:
       method: GET
       path: /v1/agents/identity/providers
