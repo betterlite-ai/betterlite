@@ -1,6 +1,7 @@
 use http::StatusCode;
 use rstest::rstest;
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::Value;
 
 use super::peers::{
     BOTH, CANDIDATE, CANDIDATE_KEY, CURRENT, CURRENT_KEY, CachePeers, PREFIX, TOTAL, TWO_ARMS,
@@ -18,6 +19,18 @@ const SHORT_PREFIX: u32 = 900;
 // under the minimum nothing is cached, so cold and warm both bill every counted token as uncached input
 const SHORT_BUCKETS: [[u32; 4]; 2] = [[SHORT_TOTAL, 0, 0, 0]; 2];
 
+#[derive(Serialize)]
+struct Buckets {
+    #[serde(rename = "uncached_input_tokens")]
+    uncached: u32,
+    #[serde(rename = "cache_read_input_tokens")]
+    read: u32,
+    #[serde(rename = "cache_creation_5m_input_tokens")]
+    five_minutes: u32,
+    #[serde(rename = "cache_creation_1h_input_tokens")]
+    one_hour: u32,
+}
+
 #[derive(Clone, Copy)]
 enum Failure {
     ProviderError,
@@ -34,12 +47,13 @@ fn assert_priced(arm: &Value, state: &str, reason: &str, buckets: [[u32; 4]; 2])
     for (scenario, [uncached, read, five_minutes, one_hour]) in
         ["cold", "warm"].into_iter().zip(buckets)
     {
-        let expected = json!({
-            "uncached_input_tokens": uncached,
-            "cache_read_input_tokens": read,
-            "cache_creation_5m_input_tokens": five_minutes,
-            "cache_creation_1h_input_tokens": one_hour,
-        });
+        let expected = serde_json::to_value(Buckets {
+            uncached,
+            read,
+            five_minutes,
+            one_hour,
+        })
+        .unwrap();
         assert_eq!(arm[scenario]["tokens"], expected, "{arm}");
         assert!(arm[scenario]["input_cost"].is_number(), "{arm}");
     }

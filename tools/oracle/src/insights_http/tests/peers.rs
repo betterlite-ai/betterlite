@@ -2,17 +2,18 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::slice;
-use std::thread;
+use std::str;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use betterlite_oracle_runner::case::BodyKind;
 use bytes::Bytes;
 use http::{HeaderMap, StatusCode};
 use reqwest::blocking::Client;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tempfile::{TempDir, tempdir};
 use tokio::runtime::{Builder, Runtime};
+use tokio::time;
 
 use crate::case::{Compare, Request};
 use crate::compare::compare_responses;
@@ -62,6 +63,18 @@ pub(super) struct Call {
     pub(super) answered: bool,
 }
 
+#[derive(Serialize)]
+struct CountReply {
+    input_tokens: u32,
+}
+
+#[derive(Serialize)]
+struct PredictBody<'body> {
+    current_deployment_id: &'body str,
+    candidate_deployment_id: &'body str,
+    request: &'body Value,
+}
+
 // the wall clock around one peer's Messages call
 pub(super) struct Window {
     pub(super) start: SystemTime,
@@ -75,7 +88,7 @@ pub(super) struct CachePeers {
     // the LiteLLM and betterlite addresses, indexed like BOTH
     base_urls: [String; 2],
     fixtures: [AnthropicFixture; 2],
-    runtime: Runtime,
+    pub(super) runtime: Runtime,
     client: Client,
     _config: TempDir,
 }
@@ -95,7 +108,8 @@ pub(super) fn json_replies(status: StatusCode, bodies: &[Value]) -> Vec<Reply> {
 pub(super) fn counts(tokens: &[u32]) -> Vec<Reply> {
     let bodies: Vec<Value> = tokens
         .iter()
-        .map(|count| json!({"input_tokens": count}))
+        .copied()
+        .map(|input_tokens| serde_json::to_value(CountReply { input_tokens }).unwrap())
         .collect();
     json_replies(StatusCode::OK, &bodies)
 }
@@ -181,11 +195,12 @@ impl CachePeers {
     pub(super) fn predict(&self, current: &str, candidate: &str) -> Request {
         request(
             PREDICT_PATH,
-            json!({
-                "current_deployment_id": current,
-                "candidate_deployment_id": candidate,
-                "request": self.script.prompt,
-            }),
+            serde_json::to_value(PredictBody {
+                current_deployment_id: current,
+                candidate_deployment_id: candidate,
+                request: &self.script.prompt,
+            })
+            .unwrap(),
         )
     }
 
@@ -231,7 +246,7 @@ impl CachePeers {
                     Endpoint::Messages => MESSAGES_PATH,
                     Endpoint::CountTokens => COUNT_PATH,
                 };
-                let body = String::from_utf8_lossy(&recorded.body);
+                let body = str::from_utf8(&recorded.body).unwrap();
                 writeln!(text, "{label} {path}: {body}").unwrap();
             }
         }
@@ -296,7 +311,7 @@ impl CachePeers {
                 answer.body,
                 self.captures()
             );
-            thread::sleep(POLL);
+            self.runtime.block_on(time::sleep(POLL));
         }
     }
 

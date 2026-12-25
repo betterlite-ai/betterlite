@@ -1,8 +1,8 @@
 use std::slice;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use http::StatusCode;
+use tokio::time;
 
 use crate::insights_http::origin::{Endpoint, Reply};
 use crate::insights_http::tests::peers::{
@@ -120,7 +120,7 @@ fn deadline_keeps_classified_http() {
     // a peer that waited for its counts would answer only after the hold
     assert!(elapsed < HOLD, "{elapsed:?}");
     assert_routed(&peers, CURRENT_KEY);
-    thread::sleep(OUTLAST);
+    peers.runtime.block_on(time::sleep(OUTLAST));
     let answered = counted_since(&peers, before).map(|(_keys, answered)| answered);
     assert_eq!(answered, [0_usize; 2], "{}", peers.captures());
     peers.close();
