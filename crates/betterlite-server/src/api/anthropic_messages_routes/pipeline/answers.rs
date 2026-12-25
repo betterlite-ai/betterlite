@@ -39,7 +39,7 @@ pub(super) async fn stream_answer(
                 kind: FailureKind::from(error),
                 data: inputs.data,
             };
-            return fail(pipeline, key, failure, parts).await;
+            return Box::pin(fail(pipeline, key, failure, parts)).await;
         }
     };
     let mut headers = response_headers(
@@ -108,13 +108,13 @@ pub(super) async fn message_answer(
     parts: Parts,
 ) -> ProducedResponse {
     match prepare_message(&pipeline, &key, body, &mut inputs).await {
-        Ok(answer) => finish_message(pipeline, key, inputs.data, answer, parts).await,
+        Ok(answer) => Box::pin(finish_message(pipeline, key, inputs.data, answer, parts)).await,
         Err(error) => {
             let failure = MessagesFailure {
                 kind: FailureKind::from(error),
                 data: inputs.data,
             };
-            fail(pipeline, key, failure, parts).await
+            Box::pin(fail(pipeline, key, failure, parts)).await
         }
     }
 }
@@ -173,7 +173,7 @@ async fn finish_message(
                 kind: FailureKind::from(error),
                 data,
             };
-            return fail(pipeline, key, failure, parts).await;
+            return Box::pin(fail(pipeline, key, failure, parts)).await;
         }
     }
     let serialized = JsonValue::Object(answer.body.clone()).to_string();
@@ -185,7 +185,7 @@ async fn finish_message(
             kind: FailureKind::Proxy(Box::new(error.into_proxy_exception())),
             data,
         };
-        return fail(pipeline, key, failure, parts).await;
+        return Box::pin(fail(pipeline, key, failure, parts)).await;
     }
     if pipeline.settings.strip_anthropic_total_tokens {
         strip_total_tokens(&mut answer.body);

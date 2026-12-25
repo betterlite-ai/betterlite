@@ -90,7 +90,9 @@ impl MessagesPipeline {
         };
         let pipeline = Arc::clone(self);
         let produced = async move {
-            Ok::<ProducedResponse, SseFailure>(pipeline.produce(parts, key, data, call).await)
+            Ok::<ProducedResponse, SseFailure>(
+                Box::pin(pipeline.produce(parts, key, data, call)).await,
+            )
         };
         match open_sse_before_first_byte(Box::pin(produced), interval, MEDIA_TYPE, None).await {
             Ok(response) => response,
@@ -110,7 +112,7 @@ impl MessagesPipeline {
             .await;
         let output = match prepared {
             Ok(ready) => ready,
-            Err(failure) => return fail(self, caller, failure, request_parts).await,
+            Err(failure) => return Box::pin(fail(self, caller, failure, request_parts)).await,
         };
         let call_id = output.logging.litellm_call_id;
         let (outcome, data) = match run_call(
@@ -121,8 +123,8 @@ impl MessagesPipeline {
         )
         .await
         {
-            Ok(called) => called,
-            Err(failure) => return fail(self, caller, failure, request_parts).await,
+            Ok(finished) => finished,
+            Err(failure) => return Box::pin(fail(self, caller, failure, request_parts)).await,
         };
         self.hooks.update_request_status(&call_id, "success");
         let base = AnswerInputs {
@@ -134,11 +136,11 @@ impl MessagesPipeline {
         match outcome {
             MessagesOutcome::Stream { source, hidden } => {
                 let answer = AnswerInputs { hidden, ..base };
-                stream_answer(self, caller, answer, source, request_parts).await
+                Box::pin(stream_answer(self, caller, answer, source, request_parts)).await
             }
             MessagesOutcome::Message { body, hidden } => {
                 let answer = AnswerInputs { hidden, ..base };
-                message_answer(self, caller, body, answer, request_parts).await
+                Box::pin(message_answer(self, caller, body, answer, request_parts)).await
             }
         }
     }

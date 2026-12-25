@@ -98,7 +98,7 @@ impl MessagesHooks for ProxyMessagesHooks {
         data: &JsonMap,
         exception: FailureException<'_>,
     ) -> Result<(), HookError> {
-        let error = raised(exception)?;
+        let error = raised(&exception)?;
         let mut request_data = data.clone();
         let call = FailureCall {
             request_data: &mut request_data,
@@ -153,8 +153,8 @@ fn hook_error(error: ProxyHookError, data: &JsonMap) -> HookError {
 }
 
 // the original_exception post_call_failure_hook receives, in the hook port's error type
-fn raised(exception: FailureException<'_>) -> Result<ProxyHookError, HookError> {
-    match exception {
+fn raised(exception: &FailureException<'_>) -> Result<ProxyHookError, HookError> {
+    match *exception {
         FailureException::ModifyResponse(failure) => {
             raised_error(failure).map_err(|error| HookError::Other {
                 message: error.to_string(),
