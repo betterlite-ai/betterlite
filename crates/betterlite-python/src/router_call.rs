@@ -1,7 +1,6 @@
 mod assembly;
 mod convert;
 mod error;
-mod executors;
 mod messages;
 mod messages_stream;
 mod native;
@@ -21,5 +20,4 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-#[cfg(test)]
 mod tests;
