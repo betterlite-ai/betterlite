@@ -69,7 +69,7 @@ async fn execute_list(
     let stores = routed_stores(state);
     let client = stores.as_ref().map(RoutedStores::client);
     let filters = stores.as_ref().map(|routed| PostgresKeyListFiltersStore {
-        store: routed.writer.as_ref().clone(),
+        stores: routed.clone(),
     });
     let team_reads = stores.as_ref().map(|routed| PostgresTeamReads {
         store: routed.writer.as_ref().clone(),

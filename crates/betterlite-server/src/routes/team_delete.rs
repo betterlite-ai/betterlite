@@ -144,7 +144,7 @@ impl<'engine> Deletion<'engine> {
     fn new(engine: &'engine Engine, wiring: Wiring<'engine>) -> Self {
         Self {
             session: PostgresTeamDelete {
-                store: &wiring.stores.writer,
+                stores: wiring.stores,
                 cache: wiring.invalidation,
                 clock: &ARCHIVE_CLOCK,
                 timeout: engine.timeout,

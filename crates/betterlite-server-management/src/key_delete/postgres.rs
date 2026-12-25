@@ -118,7 +118,7 @@ impl KeyDeleteTables for PostgresKeyDelete<'_> {
     }
 
     async fn delete_tokens(&self, hashed_tokens: &[String]) -> Result<Option<u64>, KeyDeleteError> {
-        let tables = TokenTableOps::new(&self.stores.writer);
+        let tables = TokenTableOps::new(self.stores);
         let tokens: Vec<SecretString> = hashed_tokens
             .iter()
             .map(|token| SecretString::from(token.as_str()))
@@ -135,7 +135,7 @@ impl KeyDeleteTables for PostgresKeyDelete<'_> {
         let Some(token) = hashed_token else {
             return Ok(());
         };
-        let tables = TokenTableOps::new(&self.stores.writer);
+        let tables = TokenTableOps::new(self.stores);
         let tokens = [SecretString::from(token)];
         tables
             .operations()

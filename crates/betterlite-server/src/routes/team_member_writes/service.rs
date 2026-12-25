@@ -111,9 +111,7 @@ impl<'deps> AddWiring<'deps> {
             stores,
             deps,
             lookup,
-            identity: PostgresMemberIdentity {
-                store: stores.writer.as_ref(),
-            },
+            identity: PostgresMemberIdentity { stores },
             selection: SpendBudgetSelection {
                 reset: &engine.reset,
                 database: &engine.database,

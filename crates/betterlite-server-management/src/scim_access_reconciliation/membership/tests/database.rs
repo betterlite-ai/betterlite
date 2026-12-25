@@ -140,14 +140,9 @@ impl Harness {
         teams_to_remove: &[String],
         raise_on_error: bool,
     ) -> Result<(), ScimRosterSyncError> {
-        let identity = PostgresMemberIdentity {
-            store: self.store.as_ref(),
-        };
-        let resets = PostgresMemberResets::new(
-            &RoutedStores::writer_only(Arc::clone(&self.store)),
-            5.0,
-            TaskTracker::new(),
-        );
+        let stores = RoutedStores::writer_only(Arc::clone(&self.store));
+        let identity = PostgresMemberIdentity { stores: &stores };
+        let resets = PostgresMemberResets::new(&stores, 5.0, TaskTracker::new());
         let add_session = PostgresMemberAdd {
             client: PrismaClient {
                 writer: self.store.as_ref(),
