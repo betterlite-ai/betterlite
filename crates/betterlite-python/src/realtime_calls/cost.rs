@@ -35,7 +35,7 @@ struct RegionPorts<'call> {
 }
 
 impl<'call> RegionPorts<'call> {
-    fn over(catalog: &'call ModelCatalog, globals: &'call MantleGlobals) -> Self {
+    const fn over(catalog: &'call ModelCatalog, globals: &'call MantleGlobals) -> Self {
         Self {
             vertex: CatalogRegions { catalog },
             mantle: MantleRegions { globals },
