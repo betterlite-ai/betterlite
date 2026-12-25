@@ -13,6 +13,7 @@ pub mod google_count_tokens;
 pub mod google_generation;
 pub mod google_interactions;
 pub mod google_sdk_call;
+pub mod json_tail;
 pub mod limit_parity;
 pub mod native_compaction;
 pub mod pre_call;
@@ -62,7 +63,8 @@ pub fn mount(router: Router, state: &Arc<ServerState>, calls: &RouterCalls) -> R
     };
     let with_search = router.merge(vector_search_routes::routes(state, options));
     let with_evals = evals::mount(with_search, state);
-    google::mount(with_evals, state, calls)
+    let with_google = google::mount(with_evals, state, calls);
+    rag::mount(with_google, state)
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {

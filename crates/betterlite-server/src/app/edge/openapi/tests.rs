@@ -4,7 +4,7 @@ use betterlite_openapi::document_builder::build_document;
 use betterlite_openapi::schema_transforms::tree::{JsonObject, JsonTree};
 use rstest::rstest;
 
-use super::document_inputs;
+use super::{document_inputs, served_document};
 use crate::mcp::oauth_routes::{AUTHORIZE_PATH, REGISTER_PATH, TOKEN_PATH};
 
 #[rstest]
@@ -276,4 +276,34 @@ fn a_browser_route_stays_out_of_the_openapi_document(#[case] path: &str) {
     let document = build_document(&inputs);
     let rendered = serde_json::to_string(&document).expect("the OpenAPI document serializes");
     assert!(!rendered.contains(path), "{path}");
+}
+
+#[test]
+fn the_served_document_adds_the_key_generate_request_models() {
+    let document = served_document("", "LiteLLM API");
+    let Some(JsonTree::Object(components)) = document.get("components") else {
+        panic!("the document has components");
+    };
+    let Some(JsonTree::Object(schemas)) = components.get("schemas") else {
+        panic!("the components have schemas");
+    };
+    let names: Vec<&str> = schemas.keys().map(String::as_str).collect();
+    assert_eq!(
+        names,
+        [
+            "ErrorResponse",
+            "AllowedVectorStoreIndexItem",
+            "BudgetLimitEntry",
+            "GenerateKeyRequest",
+            "LiteLLMKeyType",
+            "LiteLLM_ObjectPermissionBase",
+            "RetryPolicy",
+            "RoutingGroup",
+            "UpdateRouterConfig",
+        ]
+    );
+    let Some(JsonTree::Object(paths)) = document.get("paths") else {
+        panic!("the document has paths");
+    };
+    assert_eq!(paths.len(), 14);
 }

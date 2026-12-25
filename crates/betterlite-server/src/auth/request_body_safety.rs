@@ -4,12 +4,13 @@ use std::sync::Arc;
 use axum::body::{Body, Bytes};
 use axum::http::{Request, header};
 use betterlite_auth::request_body_safety::{
-    FormMetadataExtractor, RequestBodySafety, SafetyError, is_request_body_safe,
+    FormMetadataExtractor, RequestBodySafety, is_request_body_safe,
 };
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_body::{MediaTypeKind, classify_media_type};
 use betterlite_core::api::request_form::metadata::extract_nested_form_metadata;
 use betterlite_core::api::request_form::values::{FormFields, FormValue, PartValue};
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
@@ -74,29 +75,32 @@ pub(crate) fn stage_input(
 
 pub(crate) fn run_stage(stage: &RequestBodySafetyStageInput) -> Result<AuthContext, StageFailure> {
     if let Some(slot) = &stage.slot {
-        scan(slot, stage).map_err(|error| {
-            StageFailure::RequestBodySafety(Box::new(error.into_proxy_exception()))
-        })?;
+        scan(slot, stage).map_err(StageFailure::RequestBodySafety)?;
     }
     Ok(stage.context.clone())
 }
 
 // The auth body reader's dict; a body it cannot parse has nothing to scan, like LiteLLM.
-fn scan(slot: &Slot, stage: &RequestBodySafetyStageInput) -> Result<(), SafetyError> {
+fn scan(slot: &Slot, stage: &RequestBodySafetyStageInput) -> Result<(), Box<ProxyException>> {
     let content_type = stage.content_type.as_deref().unwrap_or_default();
     let Some(body) = request_object(&stage.body, content_type) else {
         return Ok(());
     };
-    let model = request_model(&body);
+    scan_object(slot, &body)
+}
+
+// is_request_body_safe over one request dict, refused with the auth stage's 401; the agent routes run it over their merged data too
+pub(crate) fn scan_object(slot: &Slot, body: &JsonObject) -> Result<(), Box<ProxyException>> {
     is_request_body_safe(&RequestBodySafety {
-        body: &body,
-        model,
+        body,
+        model: request_model(body),
         allow_client_side_credentials: slot.settings.allow_client_side_credentials,
         allowed_hosts: &slot.settings.allowed_hosts,
         grants: slot,
         metadata: &CoreMetadata,
         max_fallbacks: slot.settings.max_fallbacks,
     })
+    .map_err(|error| Box::new(error.into_proxy_exception()))
 }
 
 // request_data.get("model", ""): absent or non-text answers the empty name, which no group matches
