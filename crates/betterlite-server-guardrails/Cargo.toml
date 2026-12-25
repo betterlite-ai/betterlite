@@ -34,6 +34,7 @@ betterlite-pyhost = { path = "../betterlite-pyhost" }
 betterlite-redact = { path = "../betterlite-redact" }
 betterlite-redis = { path = "../betterlite-redis" }
 betterlite-router = { path = "../betterlite-router" }
+betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-semantic = { path = "../betterlite-semantic" }
 betterlite-server-base = { path = "../betterlite-server-base" }
 betterlite-streaming = { path = "../betterlite-streaming" }
@@ -66,8 +67,9 @@ url = "2.5.8"
 uuid.workspace = true
 
 [dev-dependencies]
+betterlite-http-fixture = { path = "../../tools/http-fixture" }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
-betterlite-secret-managers = { path = "../betterlite-secret-managers" }
+betterlite-secret-managers = { path = "../betterlite-secret-managers", features = ["testing"] }
 betterlite-server-base = { path = "../betterlite-server-base", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 bytes = "1.12.1"

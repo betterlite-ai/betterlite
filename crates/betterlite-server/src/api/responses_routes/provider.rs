@@ -44,6 +44,7 @@ use crate::state::ServerState;
 
 mod configs;
 mod databricks;
+mod volcengine;
 
 #[derive(Clone)]
 pub(super) struct Provider {
@@ -151,12 +152,14 @@ impl Provider {
                 transcode(&normalize_responses_request(&params)).map_err(ConfigFailure::new)
             },
         };
-        RouteConfigs::new(
+        RouteConfigs {
             core,
-            &self.server.shared.environment,
-            self.server.shared.client.clone(),
-            SecretLookup::environment_only(),
-        )
+            environment: &self.server.shared.environment,
+            client: self.server.shared.client.clone(),
+            secrets: SecretLookup::environment_only(),
+            live_secrets: self.server.shared.live_secrets.clone(),
+            regional: &self.server.config.sections.regional_host_keys,
+        }
     }
 
     fn create_deps<'call>(

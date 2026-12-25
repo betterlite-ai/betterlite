@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 
 use super::support::{
-    ATTACK, CLEAN, NoSecrets, build, guardrail, mock, params, seen_requests, text,
+    ATTACK, CLEAN, build, guardrail, mock, no_secrets, params, seen_requests, text,
 };
 use crate::azure_prompt_shield::guardrail::SUPPORTED_EVENT_HOOKS;
 use crate::generic_guardrail_contracts::GuardrailInputType;
@@ -23,8 +23,8 @@ fn inputs(texts: &[&str]) -> GuardrailApiInputs {
     }
 }
 
-#[test]
-fn the_supported_event_hooks_are_pre_call_and_during_call() {
+#[tokio::test]
+async fn the_supported_event_hooks_are_pre_call_and_during_call() {
     assert_eq!(
         SUPPORTED_EVENT_HOOKS,
         [
@@ -32,7 +32,7 @@ fn the_supported_event_hooks_are_pre_call_and_during_call() {
             GuardrailEventHooks::DuringCall
         ]
     );
-    let guardrail = guardrail("http://127.0.0.1:1");
+    let guardrail = guardrail("http://127.0.0.1:1").await;
     assert_eq!(
         guardrail.get_supported_event_hooks(),
         Some(vec![
@@ -49,11 +49,11 @@ fn the_supported_event_hooks_are_pre_call_and_during_call() {
     );
 }
 
-#[test]
-fn a_configured_hook_list_is_kept() {
+#[tokio::test]
+async fn a_configured_hook_list_is_kept() {
     let mut params = params("http://127.0.0.1:1");
     params.settings.supported_event_hooks = Some(vec![GuardrailEventHooks::PostCall]);
-    let guardrail = build(params, &NoSecrets);
+    let guardrail = build(params, &no_secrets()).await;
     assert_eq!(
         guardrail.base.settings.supported_event_hooks,
         Some(vec![GuardrailEventHooks::PostCall])
@@ -67,9 +67,9 @@ fn a_configured_hook_list_is_kept() {
     );
 }
 
-#[test]
-fn the_native_lifecycle_and_apply_guardrail_switches_are_on() {
-    let guardrail = guardrail("http://127.0.0.1:1");
+#[tokio::test]
+async fn the_native_lifecycle_and_apply_guardrail_switches_are_on() {
+    let guardrail = guardrail("http://127.0.0.1:1").await;
     assert!(guardrail.base.settings.switches.use_native_lifecycle_hooks);
     assert!(
         guardrail
@@ -83,7 +83,7 @@ fn the_native_lifecycle_and_apply_guardrail_switches_are_on() {
 #[tokio::test]
 async fn apply_guardrail_scans_every_text_and_returns_the_inputs() {
     let server = mock(vec![CLEAN]).await;
-    let guardrail = guardrail(&server.base);
+    let guardrail = guardrail(&server.base).await;
     let given = inputs(&["first prompt", "second prompt"]);
     let mut data = BTreeMap::new();
     let returned = guardrail
@@ -97,7 +97,7 @@ async fn apply_guardrail_scans_every_text_and_returns_the_inputs() {
 #[tokio::test]
 async fn apply_guardrail_skips_empty_texts() {
     let server = mock(vec![CLEAN]).await;
-    let guardrail = guardrail(&server.base);
+    let guardrail = guardrail(&server.base).await;
     let given = inputs(&["", "hello"]);
     let returned = guardrail
         .apply_guardrail(
@@ -123,7 +123,7 @@ async fn apply_guardrail_skips_empty_texts() {
 #[tokio::test]
 async fn apply_guardrail_without_texts_sends_nothing() {
     let server = mock(vec![CLEAN]).await;
-    let guardrail = guardrail(&server.base);
+    let guardrail = guardrail(&server.base).await;
     let returned = guardrail
         .apply_guardrail(
             inputs(&[]),
@@ -140,7 +140,7 @@ async fn apply_guardrail_without_texts_sends_nothing() {
 #[tokio::test]
 async fn apply_guardrail_blocks_an_attack_with_a_400() {
     let server = mock(vec![ATTACK]).await;
-    let guardrail = guardrail(&server.base);
+    let guardrail = guardrail(&server.base).await;
     let error = guardrail
         .apply_guardrail(
             inputs(&["attack"]),

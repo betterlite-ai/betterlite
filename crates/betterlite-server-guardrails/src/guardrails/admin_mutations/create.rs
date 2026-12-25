@@ -6,6 +6,7 @@ use axum::extract::{Extension, State};
 use betterlite_config::sections::guardrail_params::records::{
     Guardrail, GuardrailDefinitionLocation,
 };
+use betterlite_guardrails::guardrail_registry::handler::locked::initialize_guardrail;
 use betterlite_guardrails::guardrail_registry::rows::GuardrailRows;
 use chrono::Utc;
 
@@ -66,12 +67,12 @@ where
     S: ReviewRows,
 {
     let name = created.guardrail_name.clone();
-    let started = database
-        .runtime
-        .handler()
-        .write()
-        .await
-        .initialize_guardrail(created, GuardrailDefinitionLocation::Db);
+    let started = initialize_guardrail(
+        database.runtime.handler(),
+        created,
+        GuardrailDefinitionLocation::Db,
+    )
+    .await;
     match started {
         Ok(_initialized) => tracing::info!(
             "Immediate sync: Successfully initialized guardrail '{name}' (ID: {guardrail_id})"

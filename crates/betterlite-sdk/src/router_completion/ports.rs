@@ -7,7 +7,7 @@ use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, FixedOffset};
 
 use super::types::{
-    AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, FallbackRun, PreparedHidden,
+    AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, FallbackRun, Picked, PreparedHidden,
     PromptCalls, RouterChains, RouterError, RouterService, RouterStream, Selection, StreamTakeover,
     SyncAnswer, SyncAttempt,
 };
@@ -18,6 +18,13 @@ use crate::call_setup::RequestMap;
 pub trait Routing: Send + Sync {
     async fn select(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError>;
     async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError>;
+    // The pick plus the request keys the route rewrote, for a caller that owns the request and replays it
+    async fn select_editing(&self, selection: &Selection<'_>) -> Result<Picked, RouterError> {
+        Ok(Picked {
+            deployment: self.select(selection).await?,
+            edits: RequestMap::new(),
+        })
+    }
     fn model_names_contains(&self, model: &str) -> bool;
     fn has_model_id(&self, model: &str) -> bool;
     async fn check(&self, deployment: &Deployment, request: &RequestMap)
