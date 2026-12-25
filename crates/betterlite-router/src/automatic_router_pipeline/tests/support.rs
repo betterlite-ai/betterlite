@@ -21,7 +21,7 @@ use crate::routing_value_store::{RoutingValueStore, StoreSettings};
 use crate::semantic_router::service::AutoRouter;
 use crate::strategy_registration::complexity::ComplexityStrategy;
 
-const ROUTES: &str = include_str!("../fixtures/routes.json");
+pub(super) const ROUTES: &str = include_str!("../fixtures/routes.json");
 pub(super) const SYSTEM: &str = r#"[{"role": "system", "content": "answer briefly"}]"#;
 pub(super) const USER: &str = r#"[{"role": "user", "content": "write a long essay on rivers"}]"#;
 
