@@ -23,9 +23,7 @@ pub async fn stream_generator(
     cleanup: Arc<dyn StreamCleanup<UserAPIKeyAuth>>,
     parking: Option<Arc<RequestParking>>,
 ) -> SseDataGenerator<UserAPIKeyAuth> {
-    let logging = Arc::clone(&state.shared.proxy_logging);
-    let listed = callbacks::callbacks(&logging).await;
-    let capabilities = logging.core.capability_cache.capabilities(&listed);
+    let hooks = proxy_stream_hooks(state, parking).await;
     let router = state
         .shared
         .router_views
@@ -33,13 +31,7 @@ pub async fn stream_generator(
         .map(|view| -> Arc<dyn KeepaliveRouter> { Arc::new(view) });
     let sections = &state.config.sections;
     SseDataGenerator {
-        hooks: Arc::new(ProxyStreamHooks {
-            logging,
-            capabilities,
-            parking,
-            raised: Mutex::new(None),
-            tool_calls: CallerToolCallStore::of_server(state),
-        }),
+        hooks: Arc::new(hooks),
         error_state: Arc::new(ResponsesErrors),
         cleanup,
         router,
@@ -51,5 +43,22 @@ pub async fn stream_generator(
         expose_fallback_errors: sections.fallback_errors.expose_to_caller,
         // _is_azure_model_router_request with the client's model and no response stamp
         is_model_router: |model| is_model_router_call(Some(model), None),
+    }
+}
+
+// ProxyLogging's stream hooks over the callbacks listed when the stream starts; the shared messages generator takes the same ones
+pub async fn proxy_stream_hooks(
+    state: &ServerState,
+    parking: Option<Arc<RequestParking>>,
+) -> ProxyStreamHooks {
+    let logging = Arc::clone(&state.shared.proxy_logging);
+    let listed = callbacks::callbacks(&logging).await;
+    let capabilities = logging.core.capability_cache.capabilities(&listed);
+    ProxyStreamHooks {
+        logging,
+        capabilities,
+        parking,
+        raised: Mutex::new(None),
+        tool_calls: CallerToolCallStore::of_server(state),
     }
 }
