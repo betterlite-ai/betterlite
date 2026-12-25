@@ -67,7 +67,7 @@ fn logger(services: &Arc<RouterServices>) -> ModelRateLimitLogger {
 }
 
 fn check(services: &RouterServices) -> &ModelRateLimits {
-    services.model_rate_limits().unwrap()
+    services.optional.model_rate_limit_check().unwrap()
 }
 
 fn limited(field: &str, limit: i64) -> DeploymentSpec {
