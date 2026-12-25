@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use super::{GROUPS, creation_identity, defaults::team_request, routes};
-use crate::server::{chat_setup::chat_executor, shared_state::shared_for};
+use crate::server::{chat_setup::chat_executor, shared_state::tests::shared_for};
 use crate::state::{ServerState, auth_key_lookup::Slot};
 use axum::Router;
 use axum::body::{Body, to_bytes};

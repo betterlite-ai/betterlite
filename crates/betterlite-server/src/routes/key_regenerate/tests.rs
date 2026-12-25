@@ -148,8 +148,9 @@ async fn scheduled_rotation_schedules_one_rotated_audit() {
 #[tokio::test]
 async fn rotation_locks_with_the_shared_spend_lock() {
     let state = state_for(&shared_config());
-    let store = cli_writer_store(&state).expect("the writer store builds");
-    let tick = super::scheduler::rotation_tick(&state, &store, TaskTracker::new());
+    let stores =
+        RoutedStores::writer_only(cli_writer_store(&state).expect("the writer store builds"));
+    let tick = super::scheduler::rotation_tick(&state, &stores, TaskTracker::new());
     assert!(std::ptr::addr_eq(
         tick.lock,
         Arc::as_ptr(&state.shared.model_sync.spend_lock)
