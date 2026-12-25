@@ -64,9 +64,9 @@ pub(crate) struct Stores {
     pub(crate) credentials: Arc<ConfigCredentials>,
     pub(crate) next_id: fn() -> Uuid,
     pub(crate) deadline: Duration,
-    teams: TeamLookup,
-    pub(super) users: Arc<UserLookup>,
-    cache: Arc<GatewayCache>,
+    pub(crate) teams: TeamLookup,
+    pub(crate) users: Arc<UserLookup>,
+    pub(crate) cache: Arc<GatewayCache>,
     reads: ReadContext,
 }
 
