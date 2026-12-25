@@ -18,6 +18,7 @@ use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::model::scalars::IntOrText;
 use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
 use betterlite_server_base::route_read_through::ModelReadThrough;
+use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_ops::redis_cache_wiring::build::RedisCacheRequest;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -352,6 +353,46 @@ async fn inputs_spend_runtime_shares_the_lifespan_slot() {
     assert!(slot.get().is_none());
     let shared = shared_over(outputs).await;
     assert!(Arc::ptr_eq(&shared.spend_runtime, &slot));
+}
+
+#[tokio::test]
+async fn inputs_config_sync_is_the_outputs_group() {
+    let outputs = StartupOutputs::in_memory().unwrap();
+    let group = outputs.config_sync.clone();
+    let shared = shared_over(outputs).await;
+    let held = &shared.config_sync;
+    assert!(Arc::ptr_eq(&held.pass_through, &group.pass_through));
+    assert!(Arc::ptr_eq(&held.config_overlay, &group.config_overlay));
+    assert!(Arc::ptr_eq(
+        &held.runtime_overrides,
+        &group.runtime_overrides
+    ));
+}
+
+#[tokio::test]
+async fn inputs_config_sync_in_memory_group_is_empty() {
+    let outputs = StartupOutputs::in_memory().unwrap();
+    let group = &outputs.config_sync;
+    let routes = &group.pass_through.routes;
+    assert!(routes.lock().unwrap().table.order().is_empty());
+    assert!(routes.lock().unwrap().endpoints.is_empty());
+    let credentials = &group.pass_through.credentials;
+    assert!(credentials.read().unwrap().deployments.is_empty());
+    assert!(
+        credentials
+            .read()
+            .unwrap()
+            .vertex_by_deployment_key
+            .is_empty()
+    );
+    assert!(group.runtime_overrides.get("default_team_params").is_none());
+    let reloaded = group.config_overlay.reload_config().await.unwrap();
+    assert_eq!(reloaded, ConfigWithBaseline::default());
+    group
+        .config_overlay
+        .serve_pass_through_endpoints(&[])
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

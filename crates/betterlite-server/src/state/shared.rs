@@ -62,10 +62,13 @@ use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::model_team_assignment::types::ModelEviction;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
+use betterlite_server_ops::config_overlay_port::ConfigOverlayPort;
+use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
+use betterlite_server_ops::server_registries::PassThroughState;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use tokio::sync::RwLock as AsyncRwLock;
@@ -109,6 +112,14 @@ pub struct SharedModelSync {
     pub lock_events: Arc<OnceLock<Arc<ServicePipeline>>>,
 }
 
+// the config sync values this crate can name; the overlay state and the object sync are binary crate types, so they stay in Started
+#[derive(Clone)]
+pub struct SharedConfigSync {
+    pub pass_through: Arc<PassThroughState>,
+    pub config_overlay: Arc<dyn ConfigOverlayPort>,
+    pub runtime_overrides: Arc<RuntimeOverrides>,
+}
+
 // the --model quick start's values, which LiteLLM keeps in proxy_server's user_model and user_* globals
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SharedCli {
@@ -138,6 +149,7 @@ pub struct Shared {
     pub routed_db: Option<RoutedStores>,
     pub redis: SharedRedis,
     pub model_sync: SharedModelSync,
+    pub config_sync: SharedConfigSync,
     pub cli: SharedCli,
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     pub cache: Arc<DualCache<LocalMemoryOps>>,

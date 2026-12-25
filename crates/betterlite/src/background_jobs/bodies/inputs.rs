@@ -1,17 +1,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use betterlite_config::sections::budget_reset::BudgetResetSettings as RotationResetSettings;
-use betterlite_config::sections::key_rotation::Settings as KeyRotationSettings;
 use betterlite_db::budget_sweep::settings::BudgetResetSettings;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::spend_retention::runner::clock::CleanupClock as SpendCleanupClock;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_server::spend::runtime::SpendRuntimeSlot;
-use betterlite_server_management::key_rotation::ports::{KeyRegenerator, RotationClock};
-use betterlite_server_management::ui_session_cleanup::ports::{
-    CleanupClock, DeletedKeyHook, VerificationTokenDeleter,
-};
 use betterlite_server_ops::periodic_reloads::sources::ReloadSources;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use jiff::tz::TimeZoneDatabase;
@@ -63,14 +57,6 @@ pub struct JobBodyInputs {
     pub reload_rows: Arc<dyn ReloadRowsPort>,
     pub fallback_metric: Arc<dyn FallbackMetricPort>,
     pub model_alert: Arc<dyn ModelAlertPort>,
-    pub key_regenerator: Arc<dyn KeyRegenerator>,
-    pub key_rotation_settings: KeyRotationSettings,
-    pub rotation_reset_settings: RotationResetSettings,
-    pub rotation_clock: Arc<dyn RotationClock>,
-    pub ui_deleter: Arc<dyn VerificationTokenDeleter>,
-    pub deleted_key_hook: Arc<dyn DeletedKeyHook>,
-    pub ui_cleanup_clock: Arc<dyn CleanupClock>,
-    pub ui_cleanup_batch_size: i64,
     // the cleanup_job body start built, moved into BackgroundJobHandles.cleanup unchanged
     pub cleanup: JobFn,
 }
