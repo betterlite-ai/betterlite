@@ -1,0 +1,19 @@
+# B4719 through B8702's mount: register uses the plain key dependency, so a request with no key is 401
+name: mcp-oauth-routes-register-requires-auth-401
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-routes-master
+env: {}
+request:
+  method: POST
+  path: /v1/mcp/server/oauth/oracle_missing/register
+  headers: {host: proxy.example.test, content-type: application/json}
+  body: {}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: the auth error text is betterlite's own (rules.yaml error rule)}
