@@ -31,6 +31,7 @@ use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use tokio::runtime::Handle;
 
+use crate::app::inference::sdk_hooks::SdkHooks;
 use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome};
 use crate::messages_call::{CallFailure, MessagesCallError};
 use crate::routes::tests::state_for;
@@ -43,11 +44,12 @@ use super::context::{GatewayEditorFailure, clear_call};
 use super::entry_error::{GatewayEntryError, failure_outcome};
 use super::optional_params::drop_host_params;
 use super::service;
-use super::{GatewayMessagesConfig, GatewayMessagesDispatch, GatewaySelector};
+use super::{GatewayMessagesConfig, GatewayMessagesDispatch, gateway_selector};
 
 mod cache_tests;
 mod chat_bridge_tests;
 mod copilot;
+mod json_tail;
 mod stream_cost_tests;
 mod vertex;
 
@@ -407,7 +409,7 @@ async fn a_raw_host_failure_is_classified_by_the_continuation() {
 
 #[test]
 fn the_anthropic_selector_matches_every_anthropic_model() {
-    let selector = GatewaySelector::new();
+    let selector = gateway_selector();
     let config = selector.select("anthropic", "claude-3-haiku-20240307");
     assert!(matches!(config, Some(GatewayMessagesConfig::Anthropic)));
 }
@@ -440,8 +442,9 @@ async fn the_mcp_outcome_answers_the_not_built_failure() {
     let data = object(&format!(
         r#"{{"model":"anthropic/claude-3-haiku-20240307","max_tokens":16,"messages":[{{"role":"user","content":"hello"}}],"api_key":"sk-upstream"{tools}}}"#
     ));
+    let hooks = SdkHooks::default();
     let message = entry_of(error_of(
-        service::dispatch_with(&dispatch.parts, &[], &ExpandingMcp, data).await,
+        service::dispatch_with(&dispatch.parts, &[], &hooks, &ExpandingMcp, data).await,
     ));
     assert!(message.contains("anthropic_messages_mcp"));
 }
