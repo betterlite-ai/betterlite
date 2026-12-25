@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_model_lists::complete_list::{ListingRequest, get_complete_model_list};
@@ -29,13 +30,14 @@ use betterlite_server_management::model_visibility::discoverable::undiscoverable
 use indexmap::IndexMap;
 
 use super::access::RouteAccess;
-use super::state::RouteState;
+use super::state::{RouteState, team_public_names};
 use crate::proxy_router::source::model_group_info as router_model_group_info;
 use crate::state::auth_model_lists::deployments::RouterListing;
 
-// The Router, listing, visibility and callback facts the group route reads.
+// The Router, listing, visibility and callback facts the group route reads, over the router one request read from the handle.
 pub(crate) struct RoutePorts<'state> {
     pub(crate) state: &'state RouteState,
+    pub(crate) router: Option<Arc<ProxyRouter>>,
 }
 
 #[async_trait]
@@ -50,11 +52,14 @@ impl GroupInfoPorts for RoutePorts<'_> {
     }
 
     fn internal_to_public(&self) -> BTreeMap<String, String> {
-        self.state.internal_to_public.clone()
+        team_public_names(
+            self.router.as_deref(),
+            self.state.use_team_public_model_name,
+        )
     }
 
     fn router_model_names(&self) -> Result<Vec<String>, DependencyError> {
-        let Some(router) = self.state.router.as_ref() else {
+        let Some(router) = self.router.as_ref() else {
             return Ok(Vec::new());
         };
         let snapshot = router.catalog_snapshot();
@@ -69,7 +74,7 @@ impl GroupInfoPorts for RoutePorts<'_> {
         &self,
         request: &CatalogRequest<'_>,
     ) -> Result<Vec<String>, DependencyError> {
-        let Some(router) = self.state.router.as_ref() else {
+        let Some(router) = self.router.as_ref() else {
             return Ok(Vec::new());
         };
         let listing = RouterListing {
@@ -98,7 +103,7 @@ impl GroupInfoPorts for RoutePorts<'_> {
         auth: &UserAPIKeyAuth,
         request: &AvailableModelsRequest<'_>,
     ) -> Result<Vec<String>, DependencyError> {
-        let listing = self.state.router.as_ref().map(|router| RouterListing {
+        let listing = self.router.as_ref().map(|router| RouterListing {
             router: router.as_ref(),
         });
         let access = RouteAccess {
@@ -123,7 +128,7 @@ impl GroupInfoPorts for RoutePorts<'_> {
         auth: &UserAPIKeyAuth,
         team_id: Option<&str>,
     ) -> Result<BTreeSet<String>, DependencyError> {
-        let Some(router) = self.state.router.as_ref() else {
+        let Some(router) = self.router.as_ref() else {
             return Ok(BTreeSet::new());
         };
         let snapshot = router.catalog_snapshot();
@@ -137,7 +142,7 @@ impl GroupInfoPorts for RoutePorts<'_> {
         &self,
         model_group: &str,
     ) -> Result<Option<ModelGroupInfo>, DependencyError> {
-        let Some(router) = self.state.router.as_ref() else {
+        let Some(router) = self.router.as_ref() else {
             return Ok(None);
         };
         router_model_group_info(router, model_group).map_err(DependencyError::from)
@@ -160,7 +165,7 @@ impl GroupInfoPorts for RoutePorts<'_> {
 impl DeprecationSource for RoutePorts<'_> {
     fn collect(&self, warn_within_days: i32) -> ModelDeprecationResponse {
         let model_cost = self.state.model_cost.load();
-        let Some(router) = self.state.router.as_ref() else {
+        let Some(router) = self.router.as_ref() else {
             return collect_model_deprecations(
                 &[],
                 model_cost.catalog.as_ref(),

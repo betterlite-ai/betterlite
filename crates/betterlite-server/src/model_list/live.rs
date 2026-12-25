@@ -32,7 +32,7 @@ use crate::management_admins::privileges::user_has_admin_privileges;
 use crate::management_admins::scope::AdminCaller;
 use crate::proxy_logging::state::callbacks::callbacks;
 use crate::routes::model_management::access::RouteAccess;
-use crate::routing::cooldown_state::listing_health::RouterHealthCache;
+use crate::routing::cooldown_state::listing_health::{HealthStates, RouterHealthCache};
 use crate::state::ServerState;
 use crate::state::auth_model_lists::deployments::RouterListing;
 use crate::state::shared::routed_stores;
@@ -91,10 +91,11 @@ impl<'request> LiveListing<'request> {
         &self,
         healthy_only: bool,
     ) -> Result<BTreeSet<String>, ListingFailure> {
-        let reader = self
-            .router
+        let health = HealthStates::new(self.state);
+        let reader = health
             .as_ref()
-            .and_then(|router| RouterHealthCache::new(self.state, Arc::clone(router)));
+            .zip(self.router.as_deref())
+            .map(|(states, router)| RouterHealthCache { states, router });
         let settings = self.state.config.sections.model_visibility;
         let Ok(mut hidden) =
             hidden_unhealthy_model_names(Some(healthy_only), settings, reader.as_ref()).await;

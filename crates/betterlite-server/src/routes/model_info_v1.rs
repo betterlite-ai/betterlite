@@ -15,6 +15,7 @@ use betterlite_server_management::model_info_v1::pipeline::{
     Loaded, Query, Request, Settings, by_id, list,
 };
 
+use self::world::{RequestWorld, World};
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
 use crate::management_effects::wrapper::default_management_auth;
@@ -29,7 +30,7 @@ mod world;
 
 // GET /model/info and GET /v1/model/info are the same handler, as LiteLLM stacks both decorators on model_info_v1.
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let world = Arc::new(world::World::new(state));
+    let world = Arc::new(World::new(state));
     let sets = Arc::clone(&state.auth_model_lists.sets);
     Router::new()
         .route("/model/info", get(model_info))
@@ -38,7 +39,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
 }
 
 async fn model_info(
-    State((world, sets)): State<(Arc<world::World>, Arc<ProviderSets>)>,
+    State((world, sets)): State<(Arc<World>, Arc<ProviderSets>)>,
     caller: Option<Extension<AuthContext>>,
     RawQuery(raw_query): RawQuery,
 ) -> Response {
@@ -65,7 +66,11 @@ async fn model_info(
         team_id: values.get("teamId").cloned(),
         healthy_only,
     };
-    match answer(&world, &sets, &auth, &values, &query).await {
+    let view = RequestWorld {
+        router: world.routers.get(),
+        world,
+    };
+    match answer(&view, &sets, &auth, &values, &query).await {
         Ok(body) => (StatusCode::OK, Json(body)).into_response(),
         Err(error) => (error.status, Json(detail_body(error.detail))).into_response(),
     }
@@ -73,7 +78,7 @@ async fn model_info(
 
 // The litellm_model_id branch answers one deployment, every other call answers the listing; the user_model global has no betterlite counterpart.
 async fn answer(
-    world: &world::World,
+    view: &RequestWorld,
     sets: &ProviderSets,
     auth: &UserAPIKeyAuth,
     values: &BTreeMap<String, String>,
@@ -85,26 +90,20 @@ async fn answer(
         caller: auth,
         query,
         settings: Settings {
-            infer_model_from_keys: world.infer_model_from_keys,
+            infer_model_from_keys: view.world.infer_model_from_keys,
         },
         provider_models: &listings.models_by_provider,
     };
+    // LiteLLM checks llm_model_list before llm_router, and startup installs a router even for an empty model_list
     let loaded = Loaded {
-        model_list: true,
-        router: world.router.is_some(),
+        model_list: view.router.is_some(),
+        router: view.router.is_some(),
     };
     let Some(model_id) = values.get("litellm_model_id") else {
-        let (rows, aliases) = world.rows()?;
-        return list(loaded, rows, aliases, &request, world).await;
+        let (rows, aliases) = view.rows()?;
+        return list(loaded, rows, aliases, &request, view).await;
     };
-    by_id(
-        loaded,
-        world.deployment(model_id)?,
-        model_id,
-        &request,
-        world,
-    )
-    .await
+    by_id(loaded, view.deployment(model_id)?, model_id, &request, view).await
 }
 
 fn detail_body(detail: JsonValue) -> JsonObject {
