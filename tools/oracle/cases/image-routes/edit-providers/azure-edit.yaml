@@ -34,4 +34,5 @@ steps:
       headers: [content-type]
       headers_present: [x-litellm-version]
       upstream_headers: [api-key]
+      body: whole
       ignore: []

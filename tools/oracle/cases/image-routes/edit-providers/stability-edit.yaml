@@ -31,7 +31,7 @@ steps:
         body: {image: aGVsbG8=, finish_reason: SUCCESS, seed: 7}
     compare:
       headers: [content-type]
-      headers_present: [x-litellm-call-id]
+      headers_present: [x-litellm-version]
       upstream_headers: [authorization, accept]
       body: whole
       ignore:
