@@ -1,17 +1,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_passthrough::passthrough_reply::hooks::{ReplyHooks as _, UpstreamView};
 use serde_json::json;
 
+use super::support::key;
 use crate::app::pass_through::llm_pipeline::hooks::ReplyHooksAdapter;
 use crate::proxy_logging::testing::proxy_logging;
-
-fn key() -> UserAPIKeyAuth {
-    UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap()
-}
 
 #[tokio::test]
 async fn ports_reply_hooks_answer_the_response_headers_hook() {

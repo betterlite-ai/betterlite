@@ -2,11 +2,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_core::api::passthrough_call::PassthroughCallError;
 use betterlite_core::dispatch::llm_passthrough::error::{LlmPassthroughError, ModelBlockedError};
-use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_openai::error::{ProviderError, ProviderErrorParts};
 use betterlite_redact::secret::Redactor;
@@ -16,6 +14,7 @@ use bytes::Bytes;
 use rstest::rstest;
 use serde_json::json;
 
+use super::support::{budget_exception, key};
 use crate::api::llm_api_exception::convert::Raised;
 use crate::api::llm_api_exception::{
     FailureCall, LlmApiAnswer, LlmApiFailure, PlainFailure, handle_llm_api_exception,
@@ -27,10 +26,6 @@ use crate::app::pass_through::llm_pipeline::errors::{
 use crate::proxy_logging::testing::proxy_logging;
 
 const REDACTOR_KEY_LENGTH: usize = 20;
-
-fn key() -> UserAPIKeyAuth {
-    UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap()
-}
 
 fn notices() -> BugReportNotices {
     BugReportNotices {
@@ -50,15 +45,7 @@ fn context() -> FailureContext {
 }
 
 fn proxy_failure() -> LlmApiFailure {
-    LlmApiFailure::from(ProxyException::new(ProxyExceptionInit {
-        message: "the key is over its budget".to_owned(),
-        error_type: "budget_exceeded".to_owned(),
-        param: None,
-        code: ExceptionCode::Status(400),
-        headers: BTreeMap::new(),
-        openai_code: None,
-        provider_specific_fields: BTreeMap::new(),
-    }))
+    LlmApiFailure::from(budget_exception())
 }
 
 fn other(status: Option<u16>, message: &str) -> LlmApiFailure {
