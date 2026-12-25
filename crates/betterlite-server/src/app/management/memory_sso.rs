@@ -1,1 +1,29 @@
+use std::sync::Arc;
 
+use axum::Router;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_server_management::team_logging_controls::access::team_access;
+use betterlite_server_ops::memory_routes::postgres::PostgresMemory;
+use betterlite_server_ops::memory_routes::state::{MemoryDatabase, MemoryRouteState};
+use betterlite_server_ops::memory_routes::{MEMORY_PATH, memory_routes};
+
+use crate::state::ServerState;
+
+// the memory paths in LiteLLM's route syntax, for the route gate and the dependency-style 401
+pub(crate) const MEMORY_ROUTES: [&str; 2] = [MEMORY_PATH, "/v1/memory/{key:path}"];
+
+// B8541's memory router, merged as is since the key path keeps its slashes; B063's SSO routers join here with B8770
+#[cfg_attr(test, mutants::skip)]
+pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
+    let database = state.shared.db.as_ref().map(|store| {
+        let rows = Arc::new(PostgresMemory {
+            store: PostgresStore::clone(store),
+        });
+        MemoryDatabase {
+            rows: Arc::<PostgresMemory>::clone(&rows),
+            teams: rows,
+            access: team_access(state.auth_key_validation.user_lookup(state, None)),
+        }
+    });
+    router.merge(memory_routes(MemoryRouteState { database }))
+}
