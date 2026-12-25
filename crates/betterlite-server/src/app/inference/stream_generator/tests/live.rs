@@ -180,7 +180,7 @@ impl LoggingFactory for Unused {
         _: &str,
         _: &JsonMap,
     ) -> Result<Arc<dyn FailureLogging>, LoggingStateError> {
-        panic!("{UNUSED}")
+        Err(LoggingStateError::FieldType { field: UNUSED })
     }
 }
 

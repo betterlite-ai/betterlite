@@ -42,7 +42,9 @@ impl LoggingFactory for Unused {
         _: &str,
         _: &Object,
     ) -> Result<Arc<dyn FailureLogging>, LoggingStateError> {
-        panic!("unexpected logging")
+        Err(LoggingStateError::FieldType {
+            field: "ModifyResponse needs no proxy-only logging",
+        })
     }
 }
 impl DeploymentCatalog for Unused {
