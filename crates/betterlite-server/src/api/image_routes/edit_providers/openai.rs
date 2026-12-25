@@ -1,0 +1,193 @@
+use std::sync::{Mutex, PoisonError};
+
+use betterlite_core::api::image_edit_call::call::ImageEditStep;
+use betterlite_core::api::image_edit_call::error::{ImageEditError, ProviderFailure};
+use betterlite_core::api::image_edit_call::send::{ImageEditProvider, ImageEditSendRequest};
+use betterlite_core::api::image_input_options::options::ImageEditOptionalRequestParams;
+use betterlite_core::api::image_input_options::selection::{
+    OptionalParamsPolicy, optional_params_image_edit,
+};
+use betterlite_core::operation::image_edit::ImageEditResult;
+use betterlite_http::proxy::multipart::MultipartPart;
+use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_models::decisions::Json;
+use betterlite_models::utf8_text::decode_replacing_invalid;
+use betterlite_openai::api::image_contracts::records::{ImageFile, ImageParams, ImageResponse};
+use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::credentials::OpenAiCredentials;
+use betterlite_openai::image_edits::environment::{complete_url, validate_environment};
+use betterlite_openai::image_edits::family::{SUPPORTED_OPENAI_PARAMS, select_image_edit_family};
+use betterlite_openai::image_edits::file::{ImageEditFile, multipart_parts};
+use betterlite_openai::image_edits::request::{
+    ImageEditRequest as SdkEditRequest, transform_image_edit_request,
+};
+use betterlite_openai::image_edits::response::transform_image_edit_response;
+use betterlite_openai::image_generation::decode::original_response;
+use betterlite_openai::openai_base_config::Headers;
+use http::Method;
+use uuid::Uuid;
+
+use super::super::success::now_seconds;
+use super::super::{ImageCalls, error};
+use super::OpenAiOptions;
+
+// the OpenAI SDK's edit for the picked deployment: its multipart request at the deployment's base, key and organization
+pub(super) struct OpenAiEdits<'call> {
+    pub(super) calls: &'call ImageCalls,
+    pub(super) deployment: &'call ChatDeployment,
+    // the SDK's own reply and raw body, which the route answers instead of B999's response
+    pub(super) kept: &'call Mutex<Option<ImageEditResult>>,
+}
+
+impl ImageEditProvider for OpenAiEdits<'_> {
+    fn supported_openai_params(&self, _model: &str) -> Vec<String> {
+        SUPPORTED_OPENAI_PARAMS.map(str::to_owned).to_vec()
+    }
+
+    fn use_multipart_form_data(&self) -> bool {
+        true
+    }
+
+    fn map_edit_options(
+        &self,
+        options: &ImageEditOptionalRequestParams,
+        model: &str,
+        policy: &OptionalParamsPolicy,
+    ) -> Result<ImageParams, ImageEditError> {
+        optional_params_image_edit(&OpenAiOptions, model, options, policy)
+    }
+
+    // the request is built before the send, so the pending edit borrows only the route
+    fn send(&self, request: ImageEditSendRequest<'_>) -> Result<ImageEditStep<'_>, ImageEditError> {
+        let outbound = edit_request(self.deployment, &request)?;
+        Ok(ImageEditStep::Pending(Box::pin(self.sent(outbound))))
+    }
+}
+
+impl OpenAiEdits<'_> {
+    async fn sent(&self, outbound: OutboundRequest) -> Result<ImageResponse, ImageEditError> {
+        let client = &self.calls.executor.client;
+        let stream = client
+            .send_following(outbound)
+            .await
+            .map_err(|source| upstream(500, source.to_string()))?;
+        let response = stream
+            .buffered(client.limits.body_bytes)
+            .await
+            .map_err(|source| upstream(500, source.to_string()))?;
+        if !(200..=299).contains(&response.status) {
+            return Err(upstream(
+                response.status,
+                decode_replacing_invalid(&response.body),
+            ));
+        }
+        let reply = transform_image_edit_response(response.status, &response.body, now_seconds())
+            .map_err(|source| {
+            upstream(source.status().unwrap_or(500), error::edit_message(&source))
+        })?;
+        let body = original_response(&response.body)
+            .map_err(|source| upstream(500, source.to_string()))?;
+        *self.kept.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(ImageEditResult { reply, body });
+        Ok(ImageResponse::default())
+    }
+}
+
+fn edit_request(
+    deployment: &ChatDeployment,
+    request: &ImageEditSendRequest<'_>,
+) -> Result<OutboundRequest, ImageEditError> {
+    let edit = SdkEditRequest {
+        model: request.model.to_owned(),
+        prompt: request.prompt.map(str::to_owned),
+        image: Some(request.images.iter().map(nameless).map(Some).collect()),
+        mask: request.mask.map(|mask| vec![Some(nameless(mask))]),
+        options: request.optional_params.clone(),
+    };
+    let family = select_image_edit_family(request.model);
+    let form = transform_image_edit_request(family, &edit)
+        .map_err(|source| upstream(source.status().unwrap_or(500), error::edit_message(&source)))?;
+    let url = complete_url(&deployment.api_base)
+        .map_err(|source| upstream(source.status().unwrap_or(500), error::edit_message(&source)))?;
+    let credentials = OpenAiCredentials {
+        api_base: deployment.api_base.clone(),
+        api_key: deployment.api_key.clone(),
+        organization: deployment.organization.clone(),
+    };
+    let headers = validate_environment(&Headers::default(), &credentials)
+        .map_err(|source| upstream(source.status().unwrap_or(500), error::edit_message(&source)))?;
+    let mut parts = Vec::new();
+    for (name, value) in &form.data {
+        push_field(&mut parts, name, value)?;
+    }
+    parts.extend(multipart_parts(&form.files));
+    Ok(OutboundRequest {
+        method: Method::POST,
+        url,
+        query: Vec::new(),
+        headers,
+        body: RequestBody::Multipart {
+            boundary: Uuid::new_v4().to_string(),
+            parts,
+        },
+        deadline: deployment.timeout,
+    })
+}
+
+// the route reads uploads with no name, so the SDK names them image.png and mask.png
+fn nameless(file: &ImageFile) -> ImageEditFile {
+    ImageEditFile {
+        content: file.content.clone(),
+        name: None,
+    }
+}
+
+// what the SDK raised, with the status it carried; image_edit's exception_type classifies it by that status
+fn upstream(status_code: u16, message: String) -> ImageEditError {
+    ImageEditError::Provider(ProviderFailure {
+        status_code,
+        message,
+        status_code_is_synthesized: false,
+    })
+}
+
+// a list repeats its field, and a nested value has no form spelling
+fn push_field(
+    parts: &mut Vec<MultipartPart>,
+    name: &str,
+    value: &Json,
+) -> Result<(), ImageEditError> {
+    if let Json::List(items) = value {
+        for item in items {
+            push_field(parts, name, item)?;
+        }
+        return Ok(());
+    }
+    let Some(text) = field_text(value) else {
+        return Err(upstream(
+            500,
+            String::from("a nested image edit field has no multipart spelling"),
+        ));
+    };
+    parts.push(field_part(name, text));
+    Ok(())
+}
+
+fn field_text(value: &Json) -> Option<String> {
+    match value {
+        Json::Null => Some(String::new()),
+        Json::Bool(flag) => Some(flag.to_string()),
+        Json::Number(number) => Some(number.to_string()),
+        Json::Text(text) => Some(text.clone()),
+        Json::List(_) | Json::Object(_) => None,
+    }
+}
+
+fn field_part(name: &str, text: String) -> MultipartPart {
+    MultipartPart {
+        name: name.to_owned(),
+        file_name: None,
+        content_type: None,
+        data: text.into_bytes(),
+    }
+}

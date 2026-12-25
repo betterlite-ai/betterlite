@@ -14,7 +14,6 @@ use betterlite_config::types::Config;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_core::dispatch::Dispatch;
-use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::chat::execution::ChatExecutor;
 use tokio_util::task::TaskTracker;
 
@@ -31,8 +30,10 @@ use crate::pre_call_step::{PreCall, PreCallSettings, PreCallStep};
 use self::operations::GenerationSetup;
 use self::success::ImageHooks;
 
+mod answer;
 mod edit;
 mod edit_outbound;
+mod edit_providers;
 mod error;
 mod generation;
 pub(crate) mod operations;
@@ -94,13 +95,6 @@ async fn read(
         auth,
         tasks: tasks.0,
     })
-}
-
-// the model the provider receives: the deployment's resolved name, stripped of the litellm provider prefix
-fn provider_model(deployment: &ChatDeployment) -> String {
-    match &deployment.provider {
-        Provider::OpenAi { model } | Provider::Unsupported { model } => model.clone(),
-    }
 }
 
 #[cfg_attr(test, mutants::skip)]

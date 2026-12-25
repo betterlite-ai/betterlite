@@ -3,6 +3,7 @@ use std::sync::Mutex;
 
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::sections::bedrock_aws_endpoints::Settings as BedrockEndpoints;
+use betterlite_config::sections::image_edit_call::Settings as EditSettings;
 use betterlite_config::sections::image_generation_call::Settings;
 use betterlite_config::types::{Config, ModelDeployment};
 use betterlite_core::api::image_generation_call::call::ImageGenerationCall;
@@ -26,7 +27,6 @@ use self::seam::RouteImageOperations;
 use super::success::now_seconds;
 use super::{ImageCalls, error};
 
-mod answer;
 mod azure;
 mod bedrock;
 mod generic;
@@ -35,16 +35,17 @@ mod openai;
 mod seam;
 pub(crate) mod tests;
 
-// What B998's plan reads beside the deployment: the litellm_settings sections, the environment and the live secret reads
+// What B998's plan and B999's edit read beside the deployment: the litellm_settings sections, the environment and the live secret reads
 pub(crate) struct GenerationSetup {
     settings: Settings,
-    environment: BTreeMap<String, String>,
+    pub(super) edit_settings: EditSettings,
+    pub(super) environment: BTreeMap<String, String>,
     known_model_names: BTreeSet<String>,
     custom_providers: BTreeSet<String>,
     registry: JSONProviderRegistry,
     globals: GlobalCredentials,
-    drop_params: bool,
-    secrets: LiveSecrets,
+    pub(super) drop_params: bool,
+    pub(super) secrets: LiveSecrets,
     // the model_list entries, whose litellm_params.api_version ChatDeployment does not carry
     model_list: Vec<ModelDeployment>,
     azure: AzureSetup,
@@ -61,6 +62,7 @@ impl GenerationSetup {
     ) -> Self {
         Self {
             settings: config.sections.image_generation_call.clone(),
+            edit_settings: config.sections.image_edit_call.clone(),
             environment,
             known_model_names: config
                 .model_list
@@ -81,7 +83,10 @@ impl GenerationSetup {
     }
 
     // the executor's resolution context, the one CatalogIdentity resolves the deployment's model through
-    fn context<'setup>(&'setup self, catalog: &'setup ModelCatalog) -> ResolutionContext<'setup> {
+    pub(super) fn context<'setup>(
+        &'setup self,
+        catalog: &'setup ModelCatalog,
+    ) -> ResolutionContext<'setup> {
         ResolutionContext {
             catalog,
             known_model_names: &self.known_model_names,
@@ -94,7 +99,7 @@ impl GenerationSetup {
     }
 
     // the executor builds one deployment per model_list entry in order, so the picked one's id names its own entry
-    fn entry(
+    pub(super) fn entry(
         &self,
         deployments: &[ChatDeployment],
         deployment: &ChatDeployment,
@@ -193,7 +198,7 @@ fn image_call(
     })
 }
 
-fn count(value: Option<Json>) -> Result<Option<i64>, ImageRouteFailure> {
+pub(super) fn count(value: Option<Json>) -> Result<Option<i64>, ImageRouteFailure> {
     let number = match value {
         None | Some(Json::Null) => return Ok(None),
         Some(Json::Number(number)) => number.as_i64(),
@@ -205,7 +210,7 @@ fn count(value: Option<Json>) -> Result<Option<i64>, ImageRouteFailure> {
         .ok_or_else(|| error::provider_failure(400, String::from("n must be an integer")))
 }
 
-fn text(
+pub(super) fn text(
     kwargs: &mut IndexMap<String, Json>,
     name: &str,
 ) -> Result<Option<String>, ImageRouteFailure> {

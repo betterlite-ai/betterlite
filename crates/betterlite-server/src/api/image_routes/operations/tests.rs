@@ -60,7 +60,7 @@ fn offline_chain() -> AwsCredentialChain {
     AwsCredentialChain::from_environment(BTreeMap::new(), &client, secrets).expect("the chain")
 }
 
-fn loaded(model: &str, base: Option<&str>, key: Option<&str>) -> Config {
+pub(crate) fn loaded(model: &str, base: Option<&str>, key: Option<&str>) -> Config {
     let base_line = base.map_or_else(String::new, |given| {
         format!("      api_base: \"{given}\"\n")
     });
@@ -70,7 +70,7 @@ fn loaded(model: &str, base: Option<&str>, key: Option<&str>) -> Config {
     ))
 }
 
-fn parsed(source: &str) -> Config {
+pub(crate) fn parsed(source: &str) -> Config {
     ConfigLoader {
         lookup: BTreeMap::new(),
     }
@@ -78,7 +78,7 @@ fn parsed(source: &str) -> Config {
     .expect("the config loads")
 }
 
-fn calls(config: &Config, environment: BTreeMap<String, String>) -> ImageCalls {
+pub(crate) fn calls(config: &Config, environment: BTreeMap<String, String>) -> ImageCalls {
     let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(7))
         .expect("the executor builds");
     ImageCalls {
@@ -88,7 +88,10 @@ fn calls(config: &Config, environment: BTreeMap<String, String>) -> ImageCalls {
 }
 
 // the route's setup over a secret manager that answers the given names and records every name it is asked for
-fn recorded(config: &Config, answers: &[(&str, &str)]) -> (ImageCalls, Arc<RecordingReader>) {
+pub(crate) fn recorded(
+    config: &Config,
+    answers: &[(&str, &str)],
+) -> (ImageCalls, Arc<RecordingReader>) {
     let reader = Arc::new(RecordingReader::default());
     reader.answers.lock().unwrap().extend(
         answers
@@ -105,11 +108,11 @@ fn recorded(config: &Config, answers: &[(&str, &str)]) -> (ImageCalls, Arc<Recor
     (route, reader)
 }
 
-fn reads(reader: &RecordingReader) -> Vec<String> {
+pub(crate) fn reads(reader: &RecordingReader) -> Vec<String> {
     reader.reads.lock().unwrap().clone()
 }
 
-fn answering(body: &str) -> Serving {
+pub(crate) fn answering(body: &str) -> Serving {
     serve(
         http_reply("200 OK", &[("content-type", "application/json")], body),
         Duration::ZERO,
@@ -134,7 +137,7 @@ fn sized(size: &str) -> IndexMap<String, Json> {
     ])
 }
 
-fn body(text: &str) -> Json {
+pub(crate) fn body(text: &str) -> Json {
     serde_json::from_str(text).expect("the request body is JSON")
 }
 

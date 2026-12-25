@@ -22,8 +22,8 @@ use betterlite_models::resolution::ProviderIdentity;
 use betterlite_openai::image_generation::reply::ImageGenerationReply;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 
+use super::super::answer::{answered, generated};
 use super::super::{ImageCalls, error};
-use super::answer::{answered, generated};
 use super::mapper::RouteMapper;
 use super::{azure, bedrock, generic, openai};
 

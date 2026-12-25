@@ -6,7 +6,7 @@ use betterlite_openai::image_generation::reply::{
 };
 use indexmap::IndexMap;
 
-use super::super::error;
+use super::error;
 
 // the ImageResponse a provider config filled, dumped the way the proxy answers it; the SDK's own fields stay unset
 pub(super) fn generated(
