@@ -22,28 +22,8 @@ use super::routes::plain_config;
 use super::support::{Services, chat_request, text, with_backup};
 use crate::completion_ports::routing::RoutingAdapter;
 
-// a pre-routing strategy that sends every call to the backup group
-struct ToBackup;
-
-#[async_trait]
-impl PreRoutingHook for ToBackup {
-    async fn pre_route(
-        &self,
-        _call: HookCall<'_>,
-        _arm: Option<&dyn CompactionArm>,
-    ) -> Result<Option<PreRoutingResponse>, HookError> {
-        Ok(Some(PreRoutingResponse {
-            model: "backup".to_owned(),
-            messages: None,
-            routing_decision: None,
-            session_affinity_ttl_seconds: None,
-            litellm_params: None,
-        }))
-    }
-}
-
-// a router that registered the backup strategy
-struct Hooked(ToBackup);
+// a router that registered a strategy that sends every call to the backup group
+struct Hooked(Handing);
 
 impl RouteServices for Hooked {
     fn pre_routing(&self) -> Option<&dyn PreRoutingHook> {
@@ -71,7 +51,14 @@ async fn pre_routing_routes_the_hooks_group_and_stamps_the_request() {
     let mut request = chat_request("chat");
     let bucket = Json::Object(JsonObject::new());
     request.insert("litellm_metadata".to_owned(), bucket);
-    let deployment = pick_chat(Arc::new(Hooked(ToBackup)), &mut request).await;
+    let deployment = pick_chat(
+        Arc::new(Hooked(Handing {
+            group: "backup",
+            own: None,
+        })),
+        &mut request,
+    )
+    .await;
     assert_eq!(deployment.model_info.get("id"), Some(&text("dep-c")));
     let stamped = JsonObject::from([("pre_routing_selected_model".to_owned(), text("backup"))]);
     assert_eq!(
@@ -105,8 +92,11 @@ async fn pre_routing_restores_the_callers_ceiling_without_a_hook() {
     assert_eq!(request.get("max_output_tokens"), None);
 }
 
-// a strategy that keeps the chat group and routes on a list of its own, or hands back the messages it was lent when it holds none
-struct Handing(Option<Vec<Message>>);
+// a strategy that sends every call to one group and routes on a list of its own, or hands back the messages it was lent when it holds none
+struct Handing {
+    group: &'static str,
+    own: Option<Vec<Message>>,
+}
 
 #[async_trait]
 impl PreRoutingHook for Handing {
@@ -117,8 +107,8 @@ impl PreRoutingHook for Handing {
     ) -> Result<Option<PreRoutingResponse>, HookError> {
         let lent = call.messages.map(<[Message]>::to_vec);
         Ok(Some(PreRoutingResponse {
-            model: "chat".to_owned(),
-            messages: self.0.clone().or(lent),
+            model: self.group.to_owned(),
+            messages: self.own.clone().or(lent),
             routing_decision: None,
             session_affinity_ttl_seconds: None,
             litellm_params: None,
@@ -171,7 +161,13 @@ async fn pre_routing_strips_the_messages_the_hook_hands_back_from_the_call() {
     let mut request = chat_request("chat");
     let sent = assistant_turns(vec![foreign_thinking(), text_block("keep")]);
     request.insert("messages".to_owned(), sent);
-    let services = HookedAffinity(Handing(None), AffinitySettings::default());
+    let services = HookedAffinity(
+        Handing {
+            group: "chat",
+            own: None,
+        },
+        AffinitySettings::default(),
+    );
     let deployment = pick_chat(Arc::new(services), &mut request).await;
     let pool = [Some(text("dep-a")), Some(text("dep-b"))];
     assert!(pool.contains(&deployment.model_info.get("id").cloned()));
@@ -186,7 +182,10 @@ async fn pre_routing_keeps_the_calls_messages_over_the_hooks_own_list() {
     let sent = request.get("messages").cloned();
     let routing = assistant_turns(vec![foreign_thinking(), text_block("summary")]);
     let services = HookedAffinity(
-        Handing(typed_messages(Some(&routing))),
+        Handing {
+            group: "chat",
+            own: typed_messages(Some(&routing)),
+        },
         AffinitySettings::default(),
     );
     let deployment = pick_chat(Arc::new(services), &mut request).await;
