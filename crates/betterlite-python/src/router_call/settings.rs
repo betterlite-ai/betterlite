@@ -18,6 +18,11 @@ mod entries;
 mod parse;
 mod retry;
 
+#[cfg(test)]
+pub(crate) use entries::sanitized_entry;
+#[cfg(test)]
+pub(crate) use parse::present;
+
 pub(crate) struct RouterConfig {
     pub(crate) config: Config,
     pub(crate) parts: RouterParts,

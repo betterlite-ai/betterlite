@@ -112,6 +112,7 @@ fn settings_every_known_key_is_read() {
         raw.extra.get("tag"),
         Some(&Json::Text(String::from("first")))
     );
+    assert_eq!(raw.extra, object(r#"{"tag": "first"}"#));
     assert_eq!(config.config.model_list.len(), 1);
     let deployment = &config.config.model_list[0];
     assert_eq!(deployment.model_name, "gpt-group");
@@ -576,5 +577,43 @@ fn settings_model_list_missing_model_stays_raw() {
     assert_eq!(
         config.parts.entries[1].litellm_params.get("model"),
         Some(&Json::Null)
+    );
+}
+
+#[test]
+fn settings_sanitized_entries_keep_only_non_null_models() {
+    let with_model = ModelEntry {
+        model_name: String::from("named"),
+        litellm_params: object(
+            r#"{"model": "provider/model", "api_base": "https://example.test"}"#,
+        ),
+        model_info: object(r#"{"id": "dep-1"}"#),
+        extra: object(r#"{"tag": "first"}"#),
+    };
+    assert_eq!(
+        settings::sanitized_entry(&with_model),
+        json(r#"{"model_name": "named", "litellm_params": {"model": "provider/model"}}"#)
+    );
+
+    let with_null_model = ModelEntry {
+        model_name: String::from("null-model"),
+        litellm_params: object(r#"{"model": null}"#),
+        model_info: JsonObject::new(),
+        extra: JsonObject::new(),
+    };
+    assert_eq!(
+        settings::sanitized_entry(&with_null_model),
+        json(r#"{"model_name": "null-model", "litellm_params": {}}"#)
+    );
+}
+
+#[test]
+fn settings_present_ignores_absent_and_null_but_keeps_false() {
+    let fields = object(r#"{"absent": null, "explicit_false": false}"#);
+    assert!(settings::present(&fields, "missing").is_none());
+    assert!(settings::present(&fields, "absent").is_none());
+    assert_eq!(
+        settings::present(&fields, "explicit_false"),
+        Some(&Json::Bool(false))
     );
 }

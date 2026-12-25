@@ -143,7 +143,7 @@ fn default_litellm_params(fields: &JsonObject, timeout: Json) -> Result<JsonObje
     Ok(defaults)
 }
 
-fn present<'fields>(fields: &'fields JsonObject, key: &str) -> Option<&'fields Json> {
+pub(super) fn present<'fields>(fields: &'fields JsonObject, key: &str) -> Option<&'fields Json> {
     match fields.get(key) {
         None | Some(Json::Null) => None,
         Some(value) => Some(value),
