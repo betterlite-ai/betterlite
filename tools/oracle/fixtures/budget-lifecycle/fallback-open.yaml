@@ -1,0 +1,22 @@
+general_settings:
+  master_key: oracle-master
+  enforce_fallback_budget: false
+model_list:
+  # the same pair as fallback.yaml, with the fallback budget check switched off
+  - model_name: budget-free
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_base: "{{upstream}}"
+      api_key: oracle-key
+      input_cost_per_token: 0
+      output_cost_per_token: 0
+  - model_name: budget-paid
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_base: "{{upstream}}"
+      api_key: oracle-key
+      input_cost_per_token: 0.0000152587890625
+      output_cost_per_token: 0.000030517578125
+router_settings:
+  num_retries: 0
+  fallbacks: [{budget-free: [budget-paid]}]
