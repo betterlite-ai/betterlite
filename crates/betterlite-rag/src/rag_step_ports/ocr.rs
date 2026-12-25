@@ -12,6 +12,7 @@ use betterlite_ocr::ocr_input::{LiteLLMOcrRequest, OcrDocumentInput};
 use betterlite_ocr::ocr_route::aocr;
 use betterlite_ocr::response::OCRResponse;
 
+pub mod client;
 mod tests;
 
 // the litellm.aocr call behind a seam, so the port is tested with a fake provider operation

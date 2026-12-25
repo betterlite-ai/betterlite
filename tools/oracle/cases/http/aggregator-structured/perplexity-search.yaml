@@ -1,0 +1,85 @@
+# the tool named in the URL wins over a conflicting body search_tool_name, only query and the four supported options reach {api_base}/search, missing title and snippet come back empty, and a 429 keeps its rate-limit envelope
+kind: http_scenario
+name: http-aggregator-structured-perplexity-search
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - search_tool_name: research
+      litellm_params: {search_provider: perplexity, api_key: oracle-research-key, api_base: "{{upstream}}"}
+    - search_tool_name: archive
+      litellm_params: {search_provider: perplexity, api_key: oracle-archive-key, api_base: "{{upstream}}/archive"}
+env: {}
+steps:
+  - name: v1-named-tool-wins
+    request:
+      method: POST
+      path: /v1/search/research
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {search_tool_name: archive, query: rust edition guide, max_results: 2, country: US, search_recency_filter: week}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: pplx-search-1
+          results:
+            - {url: "https://docs.example.test/editions"}
+            - {title: The Rust Edition Guide, url: "https://docs.example.test/edition-guide", snippet: Editions are opt-in., date: "2025-02-20", last_updated: "2025-03-01"}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - name: named-tool-alias-wins
+    request:
+      method: POST
+      path: /search/research
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {search_tool_name: archive, query: [cargo workspaces, cargo features], search_domain_filter: [docs.example.test], max_tokens_per_page: 256}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          results:
+            - {title: Workspaces, url: "https://docs.example.test/workspaces", snippet: A workspace shares one lockfile.}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - name: v1-body-tool
+    request:
+      method: POST
+      path: /v1/search
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {search_tool_name: research, query: rustfmt edition flag, max_results: 1}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          results:
+            - {title: rustfmt options, url: "https://docs.example.test/rustfmt", snippet: Pass --edition to rustfmt., date: "2025-01-05"}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - name: body-tool-rate-limited
+    request:
+      method: POST
+      path: /search
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {search_tool_name: research, query: clippy lint levels}
+    upstream:
+      - status: 429
+        headers: {content-type: application/json}
+        body: {error: {message: Rate limit exceeded, type: rate_limit_exceeded, code: 429}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error message}

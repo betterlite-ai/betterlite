@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use async_trait::async_trait;
 use betterlite_config::sections::logging_privacy::Settings;
@@ -90,7 +90,7 @@ impl SuccessClock for FixedClock {
 pub(super) fn success_log() -> (Arc<AsyncMutex<PassthroughLog>>, Arc<Calls>) {
     let calls = Arc::new(Calls::default());
     let handler = OwnedSuccessHandler {
-        registry: Arc::new(CallbackRegistry::new(10)),
+        registry: Arc::new(RwLock::new(CallbackRegistry::new(10))),
         payload_builder: Arc::new(RecordingBuilder(Arc::clone(&calls))),
         stream_assembler: Arc::new(RecordingAssembler(Arc::clone(&calls))),
         clock: Arc::new(FixedClock {

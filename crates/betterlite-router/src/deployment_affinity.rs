@@ -7,7 +7,7 @@ mod read;
 pub(crate) mod tests;
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
@@ -68,6 +68,8 @@ pub struct PreCallRequest<'request> {
 pub struct DeploymentAffinity {
     claims: AffinityClaims,
     settings: Settings,
+    // starts as settings.defaults; a later optional_pre_call_checks list ORs its flags in and never turns one off
+    defaults: RwLock<BTreeSet<AffinityFlag>>,
     is_priority_group: Option<PriorityGroups>,
 }
 
@@ -78,20 +80,35 @@ impl DeploymentAffinity {
         settings: Settings,
         is_priority_group: Option<PriorityGroups>,
     ) -> Self {
+        let defaults = RwLock::new(settings.defaults.clone());
         Self {
             claims,
             settings,
+            defaults,
             is_priority_group,
         }
+    }
+
+    // add_optional_pre_call_checks on a router that already holds the check: each flag becomes `existing or requested`
+    pub fn add_flags(&self, flags: &BTreeSet<AffinityFlag>) {
+        self.defaults
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(flags.iter().copied());
     }
 
     // _get_effective_flags: an explicit group entry wins over the global flags
     #[must_use]
     pub fn flags_for(&self, model_group: &str) -> BTreeSet<AffinityFlag> {
+        let defaults = self
+            .defaults
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         effective_flags(
             self.settings.model_group_affinity_config.as_ref(),
             model_group,
-            &self.settings.defaults,
+            &defaults,
         )
     }
 

@@ -3,7 +3,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
-use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_server_inference::judge_targets::call::JudgeCall;
@@ -11,9 +10,8 @@ use betterlite_server_inference::judge_targets::error::JudgeDispatchError;
 use betterlite_server_inference::judge_targets::router::JudgeRouter;
 use betterlite_server_inference::judge_targets::sdk::JudgeSdk;
 use betterlite_server_ops::policy_catalog_routes::sdk::SdkSuggestModel;
-use serde_json::Number;
 
-use super::router_call::{keyword_arguments, routed_body};
+use super::router_call::routed_body;
 use crate::state::ServerState;
 
 const ROUTER_STREAM: &str = "the judge router call answered a stream";
@@ -46,27 +44,10 @@ pub fn judge_sdk(state: &ServerState) -> SdkJudge {
     }
 }
 
-// judge_acompletion's keywords for both arms; the SDK arm holds no fallbacks, and LiteLLM passes none there
-pub(super) fn judge_arguments(call: JudgeCall) -> Result<RequestMap, JudgeDispatchError> {
-    let mut fixed = RequestMap::from([
-        (String::from("model"), Json::Text(call.model)),
-        (String::from("messages"), Json::List(call.messages)),
-        (
-            String::from("num_retries"),
-            Json::Number(Number::from(call.num_retries)),
-        ),
-    ]);
-    if let Some(fallbacks) = call.fallbacks {
-        fixed.insert(String::from("fallbacks"), Json::List(fallbacks));
-    }
-    fixed.insert(String::from("drop_params"), Json::Bool(call.drop_params));
-    keyword_arguments(fixed, call.params).map_err(|error| JudgeDispatchError {
-        message: error.to_string(),
-    })
-}
-
 async fn judge_dispatch(arm: JudgeArm<'_>, call: JudgeCall) -> Result<Json, JudgeDispatchError> {
-    let arguments = judge_arguments(call)?;
+    let arguments = call.arguments().map_err(|error| JudgeDispatchError {
+        message: error.to_string(),
+    })?;
     let message = match arm {
         JudgeArm::Router(completion) => {
             match routed_body(completion, arguments, ROUTER_STREAM).await {
