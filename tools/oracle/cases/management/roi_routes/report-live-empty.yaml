@@ -1,0 +1,35 @@
+# A database with no stored report answers the live mode's empty report, and a viewer may read it.
+kind: http_scenario
+name: roi-routes-report-live-empty
+config: |-
+  general_settings:
+    master_key: oracle-master
+env: {}
+setup:
+  users:
+    - user_id: roi-viewer
+  keys:
+    - token: sk-roi-viewer
+      user_id: roi-viewer
+      role: proxy_admin_viewer
+steps:
+  - name: live report by default
+    request:
+      method: GET
+      path: /roi-calculator/report
+      headers:
+        authorization: Bearer sk-roi-viewer
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole
+  - name: live report by name
+    request:
+      method: GET
+      path: /roi-calculator/report?mode=live
+      headers:
+        authorization: Bearer oracle-master
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole
