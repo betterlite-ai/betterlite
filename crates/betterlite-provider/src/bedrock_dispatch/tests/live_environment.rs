@@ -24,35 +24,41 @@ use crate::provider::{Adapter as _, Provider};
 type LiveMap = Arc<AsyncMutex<BTreeMap<String, String>>>;
 
 const VAULT_BEARER: &str = "vault-bearer";
-const NAMED_REGION: &str = "      aws_region_name: us-east-1\n";
-const UPSTREAM_BASE: &str = "      api_base: https://upstream.example\n";
+pub(super) const NAMED_REGION: &str = "      aws_region_name: us-east-1\n";
+pub(super) const UPSTREAM_BASE: &str = "      api_base: https://upstream.example\n";
+// the names the credential stage reads; the Claude platform names stay out
+const STAGE_PREFIXES: [&str; 3] = ["AWS_", "BEDROCK_MANTLE_", "AMAZON_NOVA_"];
 
-struct Live {
-    inputs: Deployment,
-    reader: Arc<RecordingReader>,
-    map: LiveMap,
+pub(super) struct Live {
+    pub(super) inputs: Deployment,
+    pub(super) reader: Arc<RecordingReader>,
+    pub(super) map: LiveMap,
 }
 
 impl Live {
-    fn answer(&self, name: &str, value: &str) {
+    pub(super) fn answer(&self, name: &str, value: &str) {
         let mut answers = self.reader.answers.lock().unwrap();
         answers.insert(name.to_owned(), value.to_owned());
     }
 
-    // the AWS names the stage asked the manager for, in order; the Claude platform names stay out
-    fn aws_reads(&self) -> Vec<String> {
+    // the stage names asked of the manager, in order
+    pub(super) fn aws_reads(&self) -> Vec<String> {
         let reads = self.reader.reads.lock().unwrap();
         reads
             .iter()
-            .filter(|name| name.starts_with("AWS_"))
+            .filter(|name| STAGE_PREFIXES.iter().any(|prefix| name.starts_with(prefix)))
             .cloned()
             .collect()
     }
 
     // Provider::prepare_with_secrets runs the credentials stage over the call's own deployment copy, which execute then reads
     async fn staged(&mut self) -> PreparedRequest {
+        self.staged_as(BedrockChat::Runtime).await
+    }
+
+    pub(super) async fn staged_as(&mut self, provider: BedrockChat) -> PreparedRequest {
         let operation = chat_operation(&self.inputs, false);
-        Provider::BedrockChat(BedrockChat::Runtime)
+        Provider::BedrockChat(provider)
             .prepare_with_secrets(&operation, &mut self.inputs, &catalog())
             .await
             .expect("the staged prepare")
@@ -66,8 +72,7 @@ impl Live {
     }
 }
 
-// one Bedrock deployment over a startup map; hosted None asks the reader for every name, Some for the listed ones only
-fn live_deployment(
+pub(super) fn live_deployment(
     model: &str,
     params: &str,
     hosted: Option<&[&str]>,
@@ -76,6 +81,13 @@ fn live_deployment(
     let source = format!(
         "model_list:\n  - model_name: first\n    litellm_params:\n      model: bedrock/{model}\n{params}"
     );
+    let mut live = live_config(&source, hosted, startup);
+    model.clone_into(&mut live.inputs.model);
+    live
+}
+
+// one deployment over a startup map; hosted None asks the reader for every name, Some for the listed ones only
+pub(super) fn live_config(source: &str, hosted: Option<&[&str]>, startup: &[(&str, &str)]) -> Live {
     let mut environment =
         BTreeMap::from([("AWS_EC2_METADATA_DISABLED".to_owned(), "true".to_owned())]);
     for (name, value) in startup {
@@ -85,8 +97,7 @@ fn live_deployment(
     let map = Arc::new(AsyncMutex::new(environment.clone()));
     let hosted_keys = hosted.map(|names| names.iter().map(|name| (*name).to_owned()).collect());
     let secrets = live_with_reader(Arc::clone(&reader), hosted_keys, Arc::clone(&map));
-    let mut inputs = configured_with(&source, environment, secrets);
-    model.clone_into(&mut inputs.model);
+    let inputs = configured_with(source, environment, secrets);
     Live {
         inputs,
         reader,
@@ -192,15 +203,19 @@ async fn live_aws_a_region_written_after_startup_reaches_the_next_call() {
 #[case::mantle(BedrockChat::Mantle)]
 #[case::nova(BedrockChat::Nova)]
 #[tokio::test]
-async fn live_aws_mantle_and_nova_read_nothing(#[case] provider: BedrockChat) {
+async fn live_aws_mantle_and_nova_read_no_runtime_endpoint(#[case] provider: BedrockChat) {
     let mut live = live_deployment("chat_completions/test", UPSTREAM_BASE, None, &[]);
     let operation = chat_operation(&live.inputs, false);
     Provider::BedrockChat(provider)
         .credentials(&operation, &mut live.inputs)
         .await
-        .expect("the stage reads nothing");
-    assert!(live.aws_reads().is_empty());
-    assert!(live.inputs.aws_environment.is_none());
+        .expect("the stage reads its own names");
+    assert!(
+        !live
+            .aws_reads()
+            .iter()
+            .any(|name| name == AWS_BEDROCK_RUNTIME_ENDPOINT)
+    );
 }
 
 #[tokio::test]

@@ -1,6 +1,6 @@
 use super::converse::Identity;
 use super::gateway::{provider_error, rejected, unavailable};
-use super::runtime::{call_values, mantle_globals, regions, signing_options};
+use super::runtime::{call_values, regions, signing_options, staged_mantle_globals};
 use super::transform::{Body, Inputs, Payload};
 use super::urls;
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
@@ -123,13 +123,12 @@ async fn sign( inputs: &Inputs<'_>, settings: &AwsSettings, region_inputs: Regio
     let api_key = call.api_key.as_ref();
     let model = Some(call.model.as_str());
     let values = call_values(runtime, settings, inputs.deployment);
-    let configured_bearer = values.bearer;
     let request_data = &payload.data;
     let stream = Some(call.stream.0);
     if let Some(api_base) = mantle_url {
-        let mut globals = mantle_globals(&runtime.globals.mantle, region_inputs);
-        if configured_bearer.is_some() {
-            globals.aws_bearer_token = configured_bearer.cloned();
+        let mut globals = staged_mantle_globals(inputs.deployment.aws_environment.as_ref(), &runtime.globals.mantle, region_inputs);
+        if values.bearer.is_some() {
+            globals.aws_bearer_token = values.bearer.cloned();
         }
         let request = mantle::SignRequest { headers, optional_params: &convert(options)?, request_data,
             api_base, api_key, model, stream, fake_stream: Some(payload.fake_stream), globals: &globals, now };
@@ -139,7 +138,7 @@ async fn sign( inputs: &Inputs<'_>, settings: &AwsSettings, region_inputs: Regio
     if matches!(call.tag, Tag::OpenAi | Tag::RuntimeChatCompletions) {
         let surface = if call.tag == Tag::OpenAi { Surface::Invoke } else { Surface::Runtime };
         let request = SignRequest { headers, optional_params: &options, request_data, api_base: &url,
-            api_key, configured_bearer, model, stream, fake_stream: Some(payload.fake_stream), region_inputs, now };
+            api_key, configured_bearer: values.bearer, model, stream, fake_stream: Some(payload.fake_stream), region_inputs, now };
         let signer = AwsSigner { credentials: Identity(credentials, settings) };
         return auth::sign_request(surface, request, &signer).await.map_err(auth_failure);
     }
@@ -150,7 +149,7 @@ async fn sign( inputs: &Inputs<'_>, settings: &AwsSettings, region_inputs: Regio
         return Ok(AwsSignedRequest { method: "POST".to_owned(), url, headers: payload.headers.into_iter().collect(), body: serde_json::to_vec(&unsigned).map_err(rejected)? });
     }
     let service = if platform { ServiceName::AwsExternalAnthropic } else { ServiceName::Bedrock };
-    let request = ServiceRequest { service, headers, optional_params: &options.into_iter().collect(), request_data, api_base: &url, model, api_key, configured_bearer, region_inputs, now };
+    let request = ServiceRequest { service, headers, optional_params: &options.into_iter().collect(), request_data, api_base: &url, model, api_key, configured_bearer: values.bearer, region_inputs, now };
     sign_service_request(request, resolve).await.map_err(signing)
 }
 

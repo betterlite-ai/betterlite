@@ -15,6 +15,8 @@ use super::{
     AwsReadError, read_environment,
 };
 
+mod mantle;
+
 const EVERY_READ: [AwsRead; 3] = [
     AwsRead::RegionNames,
     AwsRead::BearerToken,

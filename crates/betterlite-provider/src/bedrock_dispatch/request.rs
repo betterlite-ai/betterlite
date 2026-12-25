@@ -49,6 +49,7 @@ pub(super) fn parameters( chat: &ChatOperation, deployment: &Deployment, stream:
         metadata: ParamMap::new(),
         stream,
         provider,
+        aws_environment: deployment.aws_environment.clone(),
     })
 }
 

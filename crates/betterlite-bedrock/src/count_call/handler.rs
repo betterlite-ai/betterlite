@@ -7,12 +7,14 @@ use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_logging::python_json::dumps;
 use betterlite_models::decisions::Json;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use http::Method;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde_json::value::RawValue;
 use url::Url;
 
+use crate::aws_endpoints::live_reads::{AwsEnvironment, AwsRead, read_environment};
 use crate::aws_endpoints::region::{LlmRegion, llm_region_name};
 use crate::bedrock_settings::{BedrockError, HeaderError};
 use crate::count_tokens::endpoint::{CountTokensEndpoint, count_tokens_endpoint};
@@ -33,15 +35,6 @@ pub type ParamMap = BTreeMap<String, Box<RawValue>>;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CONTENT_TYPE: &str = "Content-Type";
 const JSON_CONTENT_TYPE: &str = "application/json";
-
-#[derive(Debug, Clone, Default)]
-pub struct CountTokensEnvironment {
-    pub region_name: Option<String>,
-    pub region: Option<String>,
-    pub session_region: Option<String>,
-    pub runtime_endpoint: Option<String>,
-    pub bearer_token: Option<SecretString>,
-}
 
 #[derive(Debug, Clone, Copy)]
 pub struct CountTokensHandlerRequest<'call> {
@@ -89,7 +82,17 @@ pub trait CountTokensHandler: Send + Sync {
 pub struct BedrockCountTokensHandler<T, C> {
     pub transport: T,
     pub credentials: C,
-    pub environment: CountTokensEnvironment,
+    // boto3's profile region, which no get_secret call reads
+    pub session_region: Option<String>,
+    pub secrets: LiveSecrets,
+}
+
+// what one count signs with: the body, the endpoint, the call's own key and the names its chains answered
+struct SignInputs<'call> {
+    body: &'call IndexMap<String, Json>,
+    endpoint: &'call str,
+    api_key: Option<&'call SecretString>,
+    environment: &'call AwsEnvironment,
 }
 
 impl<T, C> CountTokensHandler for BedrockCountTokensHandler<T, C>
@@ -134,66 +137,75 @@ where
         let model = request.resolved_model;
         let named = dumps(&Json::Text(model.to_owned()));
         tracing::debug!(subject = "processing", value = %named, "Processing CountTokens request for resolved model: {model}");
+        let (region, mut environment) = self.region(request).await?;
+        let body = transformed_body(request)?;
+        let api_key =
+            read_field::<String>(request.litellm_params, "api_key")?.map(SecretString::from);
+        // get_runtime_endpoint reads its name on every count, and _sign_request the bearer only without an api_key
+        let reads: &[AwsRead] = if api_key.is_some() {
+            &[AwsRead::RuntimeEndpoint]
+        } else {
+            &[AwsRead::RuntimeEndpoint, AwsRead::BearerToken]
+        };
+        let signing = read_environment(&self.secrets, reads).await?;
+        environment.runtime_endpoint = signing.runtime_endpoint;
+        environment.bearer_token = signing.bearer_token;
+        let endpoint = count_endpoint(request, &region, &environment)?;
+        let inputs = SignInputs {
+            body: &body,
+            endpoint: &endpoint,
+            api_key: api_key.as_ref(),
+            environment: &environment,
+        };
+        let response = self.signed_response(request, inputs, now).await?;
+        reply_fields(&response)
+    }
+
+    // _get_aws_region_name reads AWS_REGION_NAME and AWS_REGION only when litellm_params names no region
+    async fn region(
+        &self,
+        request: &CountTokensHandlerRequest<'_>,
+    ) -> Result<(String, AwsEnvironment), CountCallError> {
         let explicit = read_field::<String>(request.litellm_params, "aws_region_name")?;
+        let environment = if explicit.is_some() {
+            AwsEnvironment::default()
+        } else {
+            read_environment(&self.secrets, &[AwsRead::RegionNames]).await?
+        };
         let region = llm_region_name(LlmRegion {
             explicit: explicit.as_deref(),
             model: Some(request.resolved_model),
             model_id: None,
-            environment_region_name: self.environment.region_name.as_deref(),
-            environment_region: self.environment.region.as_deref(),
-            session_region: self.environment.session_region.as_deref(),
+            environment_region_name: environment.region_name.as_deref(),
+            environment_region: environment.region.as_deref(),
+            session_region: self.session_region.as_deref(),
         })?;
         let located = dumps(&Json::Text(region.clone()));
         tracing::debug!(subject = "region", value = %located, "Retrieved AWS region: {region}");
-        let body = transformed_body(request)?;
-        let endpoint = self.endpoint(request, &region)?;
-        let response = self.signed_response(request, &body, &endpoint, now).await?;
-        reply_fields(&response)
-    }
-
-    fn endpoint(
-        &self,
-        request: &CountTokensHandlerRequest<'_>,
-        region: &str,
-    ) -> Result<String, CountCallError> {
-        let api_base = read_field::<String>(request.litellm_params, "api_base")?;
-        let configured =
-            read_field::<String>(request.litellm_params, "aws_bedrock_runtime_endpoint")?;
-        let endpoint = count_tokens_endpoint(CountTokensEndpoint {
-            model: request.resolved_model,
-            aws_region_name: region,
-            api_base: api_base.as_deref(),
-            aws_bedrock_runtime_endpoint: configured.as_deref(),
-            environment_endpoint: self.environment.runtime_endpoint.as_deref(),
-        });
-        let target = dumps(&Json::Text(endpoint.clone()));
-        tracing::debug!(subject = "endpoint", value = %target, "Making request to: {endpoint}");
-        Ok(endpoint)
+        Ok((region, environment))
     }
 
     async fn signed_response(
         &self,
         request: &CountTokensHandlerRequest<'_>,
-        body: &IndexMap<String, Json>,
-        endpoint: &str,
+        inputs: SignInputs<'_>,
         now: SystemTime,
     ) -> Result<UpstreamResponse, CountCallError> {
-        let api_key =
-            read_field::<String>(request.litellm_params, "api_key")?.map(SecretString::from);
+        let environment = inputs.environment;
         let signed = sign_service_request(
             ServiceRequest {
                 service: ServiceName::Bedrock,
                 headers: &[(CONTENT_TYPE.to_owned(), Some(JSON_CONTENT_TYPE.to_owned()))],
                 optional_params: request.litellm_params,
-                request_data: body,
-                api_base: endpoint,
+                request_data: inputs.body,
+                api_base: inputs.endpoint,
                 model: Some(request.resolved_model),
-                api_key: api_key.as_ref(),
-                configured_bearer: self.environment.bearer_token.as_ref(),
+                api_key: inputs.api_key,
+                configured_bearer: environment.bearer_token.as_ref(),
                 region_inputs: RegionInputs {
-                    environment_region_name: self.environment.region_name.as_deref(),
-                    environment_region: self.environment.region.as_deref(),
-                    session_region: self.environment.session_region.as_deref(),
+                    environment_region_name: environment.region_name.as_deref(),
+                    environment_region: environment.region.as_deref(),
+                    session_region: self.session_region.as_deref(),
                 },
                 now,
             },
@@ -204,7 +216,8 @@ where
             },
         )
         .await?;
-        self.post(endpoint, &signed.headers, signed.body).await
+        self.post(inputs.endpoint, &signed.headers, signed.body)
+            .await
     }
 
     async fn post(
@@ -237,4 +250,23 @@ where
         }
         Ok(response)
     }
+}
+
+fn count_endpoint(
+    request: &CountTokensHandlerRequest<'_>,
+    region: &str,
+    environment: &AwsEnvironment,
+) -> Result<String, CountCallError> {
+    let api_base = read_field::<String>(request.litellm_params, "api_base")?;
+    let configured = read_field::<String>(request.litellm_params, "aws_bedrock_runtime_endpoint")?;
+    let endpoint = count_tokens_endpoint(CountTokensEndpoint {
+        model: request.resolved_model,
+        aws_region_name: region,
+        api_base: api_base.as_deref(),
+        aws_bedrock_runtime_endpoint: configured.as_deref(),
+        environment_endpoint: environment.runtime_endpoint.as_deref(),
+    });
+    let target = dumps(&Json::Text(endpoint.clone()));
+    tracing::debug!(subject = "endpoint", value = %target, "Making request to: {endpoint}");
+    Ok(endpoint)
 }

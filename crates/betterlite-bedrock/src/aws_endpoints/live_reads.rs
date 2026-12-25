@@ -1,6 +1,6 @@
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
 
 mod tests;
@@ -9,21 +9,30 @@ pub const AWS_REGION_NAME: &str = "AWS_REGION_NAME";
 pub const AWS_REGION: &str = "AWS_REGION";
 pub const AWS_BEDROCK_RUNTIME_ENDPOINT: &str = "AWS_BEDROCK_RUNTIME_ENDPOINT";
 pub const AWS_BEARER_TOKEN_BEDROCK: &str = "AWS_BEARER_TOKEN_BEDROCK";
+pub const BEDROCK_MANTLE_REGION: &str = "BEDROCK_MANTLE_REGION";
+pub const BEDROCK_MANTLE_API_BASE: &str = "BEDROCK_MANTLE_API_BASE";
+pub const BEDROCK_MANTLE_API_KEY: &str = "BEDROCK_MANTLE_API_KEY";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AwsRead {
     RegionNames,
     BearerToken,
     RuntimeEndpoint,
+    MantleRegion,
+    MantleApiBase,
+    MantleBearer,
 }
 
-// the get_secret answers base_aws_llm.py reads per call; a name the caller did not ask for stays None
+// the get_secret answers base_aws_llm.py and bedrock_mantle read per call; a name the caller did not ask for stays None
 #[derive(Debug, Clone, Default)]
 pub struct AwsEnvironment {
     pub region_name: Option<String>,
     pub region: Option<String>,
     pub runtime_endpoint: Option<String>,
     pub bearer_token: Option<SecretString>,
+    pub mantle_region: Option<String>,
+    pub mantle_api_base: Option<String>,
+    pub mantle_api_key: Option<SecretString>,
 }
 
 // the message names the variable and never a value the manager or the environment answered
@@ -49,21 +58,49 @@ pub async fn read_environment(
             }
             // get_secret_str followed by `token or None`, so an empty text and a boolean are both unset
             AwsRead::BearerToken => {
-                environment.bearer_token = secrets
-                    .secret_str(AWS_BEARER_TOKEN_BEDROCK)
-                    .await
-                    .map_err(|source| AwsReadError {
-                        name: AWS_BEARER_TOKEN_BEDROCK,
-                        source,
-                    })?;
+                environment.bearer_token = read_secret(secrets, AWS_BEARER_TOKEN_BEDROCK).await?;
             }
             AwsRead::RuntimeEndpoint => {
                 environment.runtime_endpoint =
                     read_text(secrets, AWS_BEDROCK_RUNTIME_ENDPOINT).await?;
             }
+            AwsRead::MantleRegion => read_mantle_region(secrets, &mut environment).await?,
+            AwsRead::MantleApiBase => {
+                environment.mantle_api_base = read_str(secrets, BEDROCK_MANTLE_API_BASE).await?;
+            }
+            AwsRead::MantleBearer => read_mantle_bearer(secrets, &mut environment).await?,
         }
     }
     Ok(environment)
+}
+
+// resolve_mantle_region's `or` chain: each name is read only while the ones before it answered nothing
+async fn read_mantle_region(
+    secrets: &LiveSecrets,
+    environment: &mut AwsEnvironment,
+) -> Result<(), AwsReadError> {
+    environment.mantle_region = read_str(secrets, BEDROCK_MANTLE_REGION).await?;
+    if environment.mantle_region.is_some() {
+        return Ok(());
+    }
+    environment.region_name = read_str(secrets, AWS_REGION_NAME).await?;
+    if environment.region_name.is_some() {
+        return Ok(());
+    }
+    environment.region = read_str(secrets, AWS_REGION).await?;
+    Ok(())
+}
+
+// resolve_mantle_bearer_token: BEDROCK_MANTLE_API_KEY, then AWS_BEARER_TOKEN_BEDROCK only when that is unset
+async fn read_mantle_bearer(
+    secrets: &LiveSecrets,
+    environment: &mut AwsEnvironment,
+) -> Result<(), AwsReadError> {
+    environment.mantle_api_key = read_secret(secrets, BEDROCK_MANTLE_API_KEY).await?;
+    if environment.mantle_api_key.is_none() {
+        environment.bearer_token = read_secret(secrets, AWS_BEARER_TOKEN_BEDROCK).await?;
+    }
+    Ok(())
 }
 
 // LiteLLM keeps the answer only when isinstance(..., str), so an empty text stays and a boolean is dropped
@@ -75,4 +112,25 @@ async fn read_text(
         .secret_if_text(name)
         .await
         .map_err(|source| AwsReadError { name, source })
+}
+
+// get_secret_str, so an empty text and a boolean both read as unset
+async fn read_secret(
+    secrets: &LiveSecrets,
+    name: &'static str,
+) -> Result<Option<SecretString>, AwsReadError> {
+    secrets
+        .secret_str(name)
+        .await
+        .map_err(|source| AwsReadError { name, source })
+}
+
+// get_secret_str for a region or a base, which is no credential, so it is kept as plain text
+async fn read_str(
+    secrets: &LiveSecrets,
+    name: &'static str,
+) -> Result<Option<String>, AwsReadError> {
+    read_secret(secrets, name)
+        .await
+        .map(|secret| secret.map(|text| text.expose_secret().to_owned()))
 }

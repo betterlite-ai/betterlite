@@ -185,7 +185,7 @@ impl Adapter for BedrockChat {
         ))))
     }
 
-    // a Runtime chat reads its AWS get_secret names here, so the sync prepare and execute both see the per-call values
+    // a Runtime, Mantle or Nova chat reads its get_secret names here, so the sync prepare and execute both see the per-call values
     async fn credentials<'call>(
         &'call self,
         _request: &'call OperationRequest,
