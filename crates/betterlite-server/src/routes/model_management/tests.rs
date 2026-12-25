@@ -55,11 +55,8 @@ const SECRET: &str = "sk-live-secret";
 
 // The config file loaded, with no router in the handle yet, as a proxy before its first install.
 fn loaded_state(source: &str) -> Arc<ServerState> {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(source)
-    .expect("config");
+    let lookup = BTreeMap::<String, String>::new();
+    let config = ConfigLoader { lookup }.load(source).expect("config");
     state_for(&config)
 }
 

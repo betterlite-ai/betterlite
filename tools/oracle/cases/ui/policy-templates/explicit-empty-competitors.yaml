@@ -1,0 +1,97 @@
+# The template modal sends competitors: [] when no name is typed, and enrichment still discovers names: first with the selected model, then with no model, which falls back to the gpt-4o-mini deployment.
+name: ui-policy-templates-explicit-empty-competitors
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: brand-guard-model
+      litellm_params:
+        model: openai/gpt-brand-guard
+        api_base: "{{upstream}}"
+        api_key: oracle-brand-key
+    - model_name: gpt-4o-mini
+      litellm_params:
+        model: openai/gpt-default-discovery
+        api_base: "{{upstream}}"
+        api_key: oracle-default-key
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-selected-discovery
+      object: chat.completion
+      created: 1700000000
+      model: gpt-brand-guard
+      choices:
+        - index: 0
+          message:
+            role: assistant
+            content: "Globex\n- Initech\nUmbrella Corp.\n"
+          finish_reason: stop
+      usage: {prompt_tokens: 40, completion_tokens: 12, total_tokens: 52}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-selected-variations
+      object: chat.completion
+      created: 1700000000
+      model: gpt-brand-guard
+      choices:
+        - index: 0
+          message:
+            role: assistant
+            content: |-
+              Globex: Globx, globex
+              Umbrella Corp: Umbrella, UmbrellaCorp
+          finish_reason: stop
+      usage: {prompt_tokens: 90, completion_tokens: 16, total_tokens: 106}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-default-discovery
+      object: chat.completion
+      created: 1700000000
+      model: gpt-default-discovery
+      choices:
+        - index: 0
+          message:
+            role: assistant
+            content: "Hooli\nPied Piper\n"
+          finish_reason: stop
+      usage: {prompt_tokens: 40, completion_tokens: 6, total_tokens: 46}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-default-variations
+      object: chat.completion
+      created: 1700000000
+      model: gpt-default-discovery
+      choices:
+        - index: 0
+          message:
+            role: assistant
+            content: |-
+              Hooli: Hooly
+              Pied Piper: PiedPiper, Pied Pipers
+          finish_reason: stop
+      usage: {prompt_tokens: 80, completion_tokens: 10, total_tokens: 90}
+steps:
+  - request:
+      method: POST
+      path: /policy/templates/enrich
+      headers: &admin_json {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        template_id: competitor-mention-detection
+        parameters: {brand_name: Acme}
+        model: brand-guard-model
+        competitors: []
+    compare: &enriched {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
+  - request:
+      method: POST
+      path: /policy/templates/enrich
+      headers: *admin_json
+      body:
+        template_id: competitor-mention-detection
+        parameters: {brand_name: Acme}
+        competitors: []
+    compare: *enriched
