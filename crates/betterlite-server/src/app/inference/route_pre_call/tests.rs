@@ -4,8 +4,9 @@ pub(crate) mod standalone;
 
 use std::time::Duration;
 
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use rstest::rstest;
@@ -35,6 +36,10 @@ const MESSAGES: &str =
 const IMAGES: &str = r#"{"model":"routed","prompt":"forbidden"}"#;
 const HELLO: &str =
     r#"{"model":"routed","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}"#;
+const COMPACT: &str = r#"{"model":"routed","max_tokens":16,"context_management":{"edits":[{"type":"compact_20260112","trigger":{"type":"input_tokens","value":10}}]},"messages":[{"role":"user","content":"hello"}]}"#;
+const TRIGGER_FLOOR: &str =
+    "context_management.compact_20260112.trigger.value must be at least 50000 tokens";
+const REQUEST_ID: &str = "req-context";
 
 // the standalone step ran no guardrail, so only the production step sends the configured generic_guardrail_api scan and answers its block
 #[rstest]
@@ -115,6 +120,41 @@ async fn messages_reach_the_router_once_it_is_installed() {
         "{}",
         exchange.sent
     );
+}
+
+// the router re-raises the polyfill's trigger refusal, so the routed call still answers its own 400 in Anthropic's shape before any provider call
+#[tokio::test]
+async fn a_context_error_keeps_its_status_through_the_router() {
+    let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, state, _test) = hooked_app(MODEL, upstream.address, CHAT_BRIDGE).await;
+    install_router(&state);
+    let mut request = posted("/v1/messages", COMPACT);
+    request
+        .headers_mut()
+        .insert("x-request-id", HeaderValue::from_static(REQUEST_ID));
+    let exchange = exchanged(app, request, upstream).await;
+    assert_eq!(
+        exchange.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        exchange.body
+    );
+    let body: JsonValue = serde_json::from_str(&exchange.body).unwrap();
+    assert_eq!(
+        body.pointer("/type").and_then(JsonValue::as_str),
+        Some("error")
+    );
+    assert_eq!(
+        body.pointer("/error/type").and_then(JsonValue::as_str),
+        Some("invalid_request_error")
+    );
+    assert_eq!(
+        body.pointer("/request_id").and_then(JsonValue::as_str),
+        Some(REQUEST_ID)
+    );
+    assert!(exchange.body.contains(TRIGGER_FLOOR), "{}", exchange.body);
+    assert!(exchange.sent.is_empty(), "{}", exchange.sent);
 }
 
 fn install_router(state: &ServerState) {
