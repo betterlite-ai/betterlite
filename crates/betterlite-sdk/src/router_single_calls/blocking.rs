@@ -130,7 +130,7 @@ pub(crate) async fn run_blocking_call(
         call,
         executor,
     });
-    let run = calls.completion.fallback_run(request);
+    let run = calls.completion.fallback_run(request, None);
     let answered = BlockingFallbacks::run(calls.blocking.as_ref(), Box::new(run), attempt).await;
     answered.map_err(|error| generic_from_router(error, retry_skip))
 }
