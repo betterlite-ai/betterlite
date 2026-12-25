@@ -1,0 +1,13 @@
+name: langfuse-passthrough-path-dot-segments-400
+# the one segment decodes to api/public/../secret, and the dot-dot segment is refused after the key check
+config: |
+  model_list: []
+env: {}
+request:
+  method: GET
+  path: /langfuse/api/public/%2e%2e%2fsecret
+  headers:
+    authorization: Basic cGstbGYtY2xpZW50Om9yYWNsZS1tYXN0ZXI=
+  body: null
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

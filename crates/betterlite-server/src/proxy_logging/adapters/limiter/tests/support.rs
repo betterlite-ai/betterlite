@@ -145,14 +145,14 @@ pub(super) fn proxy_exception(error: ProxyHookError) -> ProxyException {
     *exception
 }
 
-pub(super) fn payload(call_id: Option<&str>) -> StandardLoggingPayload {
+pub(crate) fn payload(call_id: Option<&str>) -> StandardLoggingPayload {
     let mut parsed: StandardLoggingPayload =
         serde_json::from_str(PAYLOAD).expect("the logging payload parses");
     parsed.litellm_call_id = call_id.map(str::to_owned);
     parsed
 }
 
-pub(super) fn with_usage(
+pub(crate) fn with_usage(
     mut payload: StandardLoggingPayload,
     response: Option<&str>,
     usage: Option<&str>,
@@ -166,7 +166,7 @@ fn parse_json(wire: &str) -> Json {
     serde_json::from_str(wire).expect("the usage fixture parses")
 }
 
-pub(super) fn event(
+pub(crate) fn event(
     payload: StandardLoggingPayload,
     metadata: IndexMap<String, Json>,
 ) -> LoggerEvent {
