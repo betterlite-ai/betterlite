@@ -68,8 +68,8 @@ where
     pub lock: Option<&'refresh dyn BudgetRefreshLock>,
 }
 
-// ast-grep-ignore: no-long-names
-pub async fn initialize_remaining_budget_metrics<Gauge>(refresh: &BudgetRefresh<'_, Gauge>)
+// LiteLLM's initialize_remaining_budget_metrics: the refresh job's entry, under the pod lock when Redis is attached
+pub async fn refresh_remaining_budgets<Gauge>(refresh: &BudgetRefresh<'_, Gauge>)
 where
     MetricLike<Gauge>: Collector + RemovableMetric + Send + Sync,
     <MetricLike<Gauge> as RemovableMetric>::Error: Send + Sync,
