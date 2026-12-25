@@ -174,11 +174,14 @@ impl Peer {
 }
 
 impl BudgetPeers {
+    // edited test shards run this package without building the gateway binary; booted-tests builds it
     pub(super) fn start(setup: &Setup<'_>) -> Option<Self> {
-        // edited test shards run this package without building the gateway binary; booted-tests builds it
-        if !Path::new(GATEWAY_BINARY).exists() {
-            return None;
-        }
+        Path::new(GATEWAY_BINARY)
+            .exists()
+            .then(|| Self::boot(setup))
+    }
+
+    fn boot(setup: &Setup<'_>) -> Self {
         let environment =
             <DatabaseEnvironment as clap::Parser>::try_parse_from([env!("CARGO_PKG_NAME")])
                 .unwrap();
@@ -195,12 +198,12 @@ impl BudgetPeers {
         let answers: Vec<UpstreamAnswer> = serde_saphyr::from_str(setup.answers).unwrap();
         let litellm = Peer::start(setup, &answers, urls.0, true);
         let betterlite = Peer::start(setup, &answers, urls.1, false);
-        Some(Self {
+        Self {
             litellm,
             betterlite,
             client: http::client().unwrap(),
             databases,
-        })
+        }
     }
 
     pub(super) fn send(&self, request: &Request) -> [Response; 2] {

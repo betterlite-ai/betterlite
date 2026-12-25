@@ -1,4 +1,4 @@
-use super::peers::{BudgetPeers, Setup};
+use super::peers::{BudgetPeers, Peer, Setup};
 use super::{ERROR_TEXT, REQUESTS, Requests, compared};
 use crate::case::Compare;
 use crate::compare::compare;
@@ -42,7 +42,7 @@ fn fallback_policy_disabled_http() {
     let requests: Requests = serde_saphyr::from_str(REQUESTS).unwrap();
     let [served, betterlite] = compared(&peers, &requests.free_chat, &[]);
     assert_eq!(served.status, 200);
-    let transcripts = [&peers.litellm, &peers.betterlite].map(|peer| peer.provider_requests());
+    let transcripts = [&peers.litellm, &peers.betterlite].map(Peer::provider_requests);
     let [litellm_calls, betterlite_calls] = &transcripts;
     assert_eq!(litellm_calls.len(), 2);
     let rules = Compare {
