@@ -126,7 +126,7 @@ async fn sign( inputs: &Inputs<'_>, settings: &AwsSettings, region_inputs: Regio
     let request_data = &payload.data;
     let stream = Some(call.stream.0);
     if let Some(api_base) = mantle_url {
-        let mut globals = mantle_globals(&runtime.globals, region_inputs);
+        let mut globals = mantle_globals(&runtime.globals.mantle, region_inputs);
         if configured_bearer.is_some() {
             globals.aws_bearer_token = configured_bearer.cloned();
         }
