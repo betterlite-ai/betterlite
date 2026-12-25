@@ -55,11 +55,11 @@ use crate::state::ServerState;
 pub fn mount(router: Router, state: &Arc<ServerState>, calls: &RouterCalls) -> Router {
     let options = ProcessorSettings {
         version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-        user_model: None,
-        user_temperature: None,
-        user_request_timeout: None,
-        user_max_tokens: None,
-        user_api_base: None,
+        user_model: state.shared.cli.user_model.clone(),
+        user_temperature: state.shared.cli.cli_overrides.temperature,
+        user_request_timeout: state.shared.cli.cli_overrides.request_timeout,
+        user_max_tokens: state.shared.cli.cli_overrides.max_tokens,
+        user_api_base: state.shared.cli.cli_overrides.api_base.clone(),
     };
     let with_search = router.merge(vector_search_routes::routes(state, options));
     let with_evals = evals::mount(with_search, state);
