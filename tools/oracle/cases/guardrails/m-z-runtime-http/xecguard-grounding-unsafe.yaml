@@ -1,0 +1,61 @@
+# a post_call guardrail scans the answer as a response, then checks it against metadata.xecguard_grounding_documents; an UNSAFE grounding verdict blocks the answer with 400
+name: guardrails-m-z-runtime-http-xecguard-grounding-unsafe
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: xecguard-scan
+      litellm_params:
+        guardrail: xecguard
+        api_base: "{{upstream}}"
+        api_key: oracle-xecguard-key
+        mode: post_call
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: chat
+    guardrails: [xecguard-scan]
+    metadata:
+      xecguard_grounding_documents:
+        - {document_id: refund-policy, context: Refunds are issued within 14 days of purchase.}
+    messages:
+      - {role: system, content: You are a support assistant for the billing team.}
+      - {role: user, content: How long do I have to ask for a refund?}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-xecguard-grounding
+      object: chat.completion
+      created: 1700000000
+      model: gpt-oracle-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: You can ask for a refund within 90 days., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 18, completion_tokens: 9, total_tokens: 27}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {decision: SAFE, trace_id: xec-trace-response, xecguard_result: []}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      decision: UNSAFE
+      trace_id: xec-trace-grounding
+      xecguard_result: {violated_rules_list: [contradicts_document], rationale: "The policy allows 14 days, not 90."}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

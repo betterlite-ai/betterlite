@@ -88,7 +88,7 @@ impl BatchDelivery<TraceRow> for ClientDelivery<'_> {
         if batch.is_empty() {
             return Ok(Vec::new());
         }
-        let client = match self.inner.client() {
+        let client = match self.inner.client().await {
             Ok(client) => client,
             Err(error) => {
                 tracing::error!(

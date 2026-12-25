@@ -1,0 +1,65 @@
+kind: http_scenario
+name: decisions-composed-foundry-formats
+config: |-
+  model_list:
+    - model_name: foundry-decider
+      litellm_params:
+        model: azure_ai/decision-1
+        api_key: foundry-oracle-key
+        api_base: "{{upstream}}/api/projects/demo/openai/v1?api-version=ignored"
+  general_settings:
+    master_key: oracle-master
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: systemone-reaches-the-fixed-foundry-path-with-bearer-auth
+    request:
+      method: POST
+      path: /v1/systemone
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: decisions-foundry-systemone}
+      body:
+        model: foundry-decider
+        state: {text: "My invoice shows the wrong VAT number."}
+        questions:
+          is_billing: {type: noul, instructions: "Is this a billing issue?"}
+          priority: {type: score, instructions: "How urgent is it?", criteria: [low, medium, high]}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: &reply
+          model: decision-1
+          answers:
+            is_billing: {type: noul, noul: 0.95}
+            priority:
+              type: score
+              score: 1.1
+              confidence: 0.61
+              legend: {"0": low, "1": medium, "2": high}
+              probabilities: {"0": 0.2, "1": 0.61, "2": 0.19}
+          usage: {input_tokens: 88, output_tokens: 4}
+    compare: &success
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization, content-type, api-key]
+      ignore: []
+      body: whole
+  - name: decisions-reach-the-same-path-and-return-openai-answers
+    request:
+      method: POST
+      path: /decisions
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: decisions-foundry-openai}
+      body:
+        model: foundry-decider
+        input: "My invoice shows the wrong VAT number."
+        questions:
+          - {type: predicate, name: is_billing, instructions: "Is this a billing issue?"}
+          - type: score
+            name: priority
+            instructions: "How urgent is it?"
+            levels: [{label: low}, {label: medium}, {label: high}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: *reply
+    compare: *success
