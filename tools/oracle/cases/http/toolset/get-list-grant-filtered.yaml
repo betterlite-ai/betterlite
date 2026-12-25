@@ -1,0 +1,59 @@
+# B4725's toolset_get_grant_filtered: a key sees the toolsets its object permission grants and a key with none sees an empty list
+kind: http_scenario
+name: mcp-toolset-get-list-grant-filtered
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test-master
+env: {}
+setup:
+  users:
+    - user_id: toolset-user
+  keys:
+    - token: sk-toolset-user
+      user_id: toolset-user
+      role: internal_user
+steps:
+  - name: admin-creates-the-granted-toolset
+    request:
+      method: POST
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {toolset_name: granted-toolset, tools: [{server_id: search-server, tool_name: search}]}
+    capture:
+      - name: granted_id
+        pointer: /body/toolset_id
+  - name: admin-creates-the-hidden-toolset
+    request:
+      method: POST
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {toolset_name: hidden-toolset, tools: [{server_id: search-server, tool_name: fetch}]}
+  # the fixture's key rows carry no object permission, so each proxy mints the granted key itself
+  - name: admin-mints-a-key-granted-one-toolset
+    request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body:
+        key: sk-toolset-granted
+        user_id: toolset-user
+        object_permission: {mcp_toolsets: ["${capture.granted_id}"]}
+  - name: granted-key-lists-only-its-toolset
+    request:
+      method: GET
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-toolset-granted}
+    compare:
+      body: whole
+      ignore:
+        - {pointer: /0/toolset_id, why: each proxy mints its own toolset uuid}
+        - {pointer: /0/created_at, why: each proxy stamps its own creation time}
+        - {pointer: /0/updated_at, why: each proxy stamps its own update time}
+  - name: key-without-grants-lists-nothing
+    request:
+      method: GET
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-toolset-user}
+    compare:
+      body: whole
