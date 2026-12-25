@@ -114,6 +114,7 @@ struct ClientServices {
 
 impl StartupOutputs {
     // what start makes, built without a database, Redis or config, over the store of the executor it serves
+    #[expect(clippy::too_many_lines, reason = "one line per StartupOutputs field")]
     pub fn in_memory(model_cost: &Arc<CatalogStore>) -> Result<Self, InMemoryError> {
         memory_values(model_cost).map(|values| Self {
             db: None,
