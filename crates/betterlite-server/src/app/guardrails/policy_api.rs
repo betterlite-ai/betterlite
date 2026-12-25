@@ -38,7 +38,9 @@ pub fn mount(router: Router, state: &Arc<ServerState>, _routes: &GuardrailRouteS
     let enrichment = PolicyTemplateState {
         client: RouterCompetitorClient {
             router: Arc::clone(&state.shared.router),
-            completion: router_completion(state).map_err(Arc::new),
+            completion: router_completion(state)
+                .map(|assembled| assembled.completion)
+                .map_err(Arc::new),
         },
         settings: CompetitorSettings {
             max_competitor_names: sections.policy_engine.max_competitor_names,
