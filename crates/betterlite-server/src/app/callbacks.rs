@@ -18,11 +18,18 @@ use crate::proxy_logging::hooks_service::install_hooks;
 use crate::proxy_logging::startup::init_callbacks;
 use crate::server::ServerError;
 use crate::state::ServerState;
+use crate::tracing_routes::TraceRoutesState;
+use crate::tracing_routes::access::SystemClock;
+use crate::tracing_routes::router::router as trace_router;
 
-#[cfg_attr(test, mutants::skip)]
-pub fn mount(router: Router, _state: &Arc<ServerState>) -> Router {
-    // the area owner adds its keyed routes
-    router.merge(Router::new())
+pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
+    // the routes only read the receiver Shared holds and never start or close it
+    let traces = trace_router(TraceRoutesState {
+        receiver: state.shared.trace_receiver.clone(),
+        master_key: state.config.general_settings.master_key.clone(),
+        clock: Arc::new(SystemClock),
+    });
+    router.merge(traces)
 }
 
 #[cfg_attr(test, mutants::skip)]

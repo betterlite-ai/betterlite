@@ -91,6 +91,12 @@ async fn hit_response(
             ))
             .await
         }
+        // only an Anthropic Messages call replays cached stream events
+        AnswerShape::Events(_) => internal_failure(
+            "a chat cache hit carried Messages stream events",
+            call,
+            Some(deployment),
+        ),
     }
 }
 

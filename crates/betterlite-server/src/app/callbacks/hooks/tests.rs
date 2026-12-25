@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod batch_redis;
+
 use std::collections::BTreeMap;
 use std::ptr::addr_eq;
 use std::sync::Arc;

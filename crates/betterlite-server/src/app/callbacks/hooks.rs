@@ -1,3 +1,4 @@
+pub mod batch_redis;
 pub mod names;
 pub mod rate_limit;
 mod tests;

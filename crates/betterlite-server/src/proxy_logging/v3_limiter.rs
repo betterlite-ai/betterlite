@@ -52,7 +52,7 @@ pub mod caches;
 pub mod hook_ports;
 pub mod owned;
 pub mod scripts;
-mod tests;
+pub(crate) mod tests;
 
 pub struct HookPorts {
     pub agents: Arc<dyn AgentPolicyRegistry>,
