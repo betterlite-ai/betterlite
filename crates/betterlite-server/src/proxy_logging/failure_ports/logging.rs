@@ -177,13 +177,8 @@ impl FailureLogging for ProxyFailureLogging {
 
     fn failure_handler(&self, error: &ProxyHookError, traceback: &str) {
         let report = failure_report(error, traceback);
-        run_failure(
-            &self.runtime,
-            &[],
-            &mut self.state.lock().unwrap_or_else(PoisonError::into_inner),
-            &report,
-            None,
-        );
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        run_failure(&self.runtime, &[], &mut state, &report, None);
     }
 
     async fn langfuse_trace_url(&self) -> Option<String> {

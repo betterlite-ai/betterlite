@@ -290,6 +290,7 @@ fn items_over(
             request_data: JsonObject::new(),
             tracker: tracker.clone(),
             cache: None,
+            failure: None,
         },
     };
     upstream_items(source, state.executor.deployments.first().unwrap())

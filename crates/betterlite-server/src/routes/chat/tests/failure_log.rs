@@ -10,6 +10,15 @@ use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, hooked_app,
 
 const ASKED: &str = r#"{"model":"routed","messages":[{"role":"user","content":"hi"}]}"#;
 const UPSTREAM_ERROR: &str = r#"{"error":{"message":"boom","type":"server_error"}}"#;
+const ASKED_STREAM: &str = r#"{"model":"routed","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#;
+const CUT_STREAM: &str = concat!(
+    r#"data: {"id":"c1","object":"chat.completion.chunk","created":7,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant","content":"good"},"finish_reason":null}]}"#,
+    "\n\n",
+    r#"data: {"id":"c1","object":"chat.completion.chunk","created":7,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"content":"bye"},"finish_reason":null}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#,
+    "\n\n",
+    r#"data: {"error":{"message":"boom","type":"server_error","code":500}}"#,
+    "\n\n"
+);
 
 #[tokio::test]
 async fn chat_failure_log_upstream_500_logs_once_and_runs_the_failure_hook_once() {
@@ -62,4 +71,27 @@ async fn chat_failure_log_served_call_logs_no_failure() {
     drain_tasks(&state).await;
     assert!(seen.call_ids().is_empty());
     assert_eq!(test.hooks.calls().failures, 0);
+}
+
+#[tokio::test]
+async fn chat_failure_log_stream_cut_after_two_chunks_logs_one_failure_with_their_usage() {
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "text/event-stream")],
+        CUT_STREAM,
+    );
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, state, _test) = hooked_app("openai/gpt-4o-mini", upstream.address, "").await;
+    let seen = record_failures(&state);
+    let request = posted("/v1/chat/completions", ASKED_STREAM);
+    let exchange = exchanged(app, request, upstream).await;
+    assert!(
+        exchange.body.contains(r#""content":"good""#),
+        "{}",
+        exchange.body
+    );
+    drain_tasks(&state).await;
+    assert_eq!(seen.call_ids(), vec![Some("client-call".to_owned())]);
+    // the second chunk's usage is what the two chunks billed before the cut
+    assert_eq!(seen.total_tokens(), vec![5_i64]);
 }

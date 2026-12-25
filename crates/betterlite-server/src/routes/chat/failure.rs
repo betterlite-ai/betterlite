@@ -36,13 +36,15 @@ pub(super) fn not_found_failure(
 // what a dispatch failure raised, before the route answers it: a route error, an exception with its own status, or an internal error
 pub(super) enum DispatchRaised {
     Route(ChatError),
-    Status {
-        status: u16,
-        error_type: String,
-        param: Option<String>,
-        message: String,
-    },
+    Status(Rejected),
     Internal(String),
+}
+
+pub(super) struct Rejected {
+    pub(super) status: u16,
+    pub(super) error_type: String,
+    pub(super) param: Option<String>,
+    pub(super) message: String,
 }
 
 pub(super) fn raised(error: DispatchError) -> DispatchRaised {
@@ -52,12 +54,12 @@ pub(super) fn raised(error: DispatchError) -> DispatchRaised {
         } => DispatchRaised::Route(route),
         DispatchError::Chat {
             source: ChatFailure::InvalidControl { source },
-        } => DispatchRaised::Status {
+        } => DispatchRaised::Status(Rejected {
             status: StatusCode::BAD_REQUEST.as_u16(),
             error_type: "invalid_request_error".to_owned(),
             param: Some(source.param().to_owned()),
             message: source.to_string(),
-        },
+        }),
         DispatchError::Chat { source } => DispatchRaised::Internal(source.to_string()),
         DispatchError::Rules { source } => DispatchRaised::Internal(source.to_string()),
         DispatchError::DeadlineExpired { .. } => DispatchRaised::Route(ChatError::Timeout),
@@ -70,12 +72,12 @@ pub(super) fn raised(error: DispatchError) -> DispatchRaised {
             param,
             message,
             ..
-        } => DispatchRaised::Status {
+        } => DispatchRaised::Status(Rejected {
             status,
             error_type,
             param,
             message,
-        },
+        }),
         DispatchError::Embedding { .. }
         | DispatchError::NotBuilt { .. }
         | DispatchError::UnknownOperation { .. }
@@ -92,22 +94,7 @@ pub(super) fn dispatch_failure(
 ) -> Response {
     match raised(error) {
         DispatchRaised::Route(route) => failure(&route, call, deployment),
-        DispatchRaised::Status {
-            status,
-            error_type,
-            param,
-            message,
-        } => plain_failure(
-            call,
-            deployment,
-            FailureShape {
-                status: StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                error_type: &error_type,
-                param,
-                message,
-                repeat_message: false,
-            },
-        ),
+        DispatchRaised::Status(rejected) => rejected_failure(rejected, call, deployment),
         DispatchRaised::Internal(message) => internal_failure(&message, call, deployment),
     }
 }
@@ -118,15 +105,28 @@ pub(super) fn internal_failure(
     deployment: Option<&ChatDeployment>,
 ) -> Response {
     let redacted = call.errors.redactor.redact_internal_details(message);
-    plain_failure(
-        call,
-        deployment,
-        FailureShape {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            error_type: "internal_server_error",
-            param: None,
-            message: redacted,
-            repeat_message: false,
-        },
-    )
+    let rejected = Rejected {
+        status: StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
+        error_type: "internal_server_error".to_owned(),
+        param: None,
+        message: redacted,
+    };
+    rejected_failure(rejected, call, deployment)
+}
+
+// an exception's own status, type and param, its message never repeated in provider_specific_fields
+fn rejected_failure(
+    rejected: Rejected,
+    call: &CallContext<'_>,
+    deployment: Option<&ChatDeployment>,
+) -> Response {
+    let status = StatusCode::from_u16(rejected.status);
+    let shape = FailureShape {
+        status: status.unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        error_type: &rejected.error_type,
+        param: rejected.param,
+        message: rejected.message,
+        repeat_message: false,
+    };
+    plain_failure(call, deployment, shape)
 }

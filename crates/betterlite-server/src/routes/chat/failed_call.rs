@@ -4,21 +4,17 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::dispatch::error::DispatchError;
-use betterlite_error::parse::extract_facts;
-use betterlite_error::status::status_error_class;
 use betterlite_logging::logging_failure::FailureReport;
-use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::files::stream::flatten_headers;
-use betterlite_sdk::call_wrapper::error::class_name;
 
 use crate::api::llm_api_exception::convert::Raised;
 use crate::api::llm_api_exception::{
     FailureCall, LlmApiAnswer, LlmApiFailure, PlainFailure, handle_llm_api_exception,
 };
-use crate::app::inference::failure_logging::HookStep;
+use crate::app::inference::failure_logging::{HookStep, call_exception};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::failure::PreCallError;
 use crate::state::ServerState;
@@ -29,9 +25,6 @@ use super::call_hooks::failure::{exception_response, failure_call_id};
 use super::failure::{DispatchRaised, dispatch_failure, raised};
 use super::headers::failure_headers;
 use super::{CallContext, ChatRouteState, PreparedChat, Stepped};
-
-// LiteLLM names a provider's exception after the openai SDK it raised through
-const EXCEPTION_PROVIDER: &str = "openai";
 
 // chat_completion's except branches for what ended the routed call: a call hook's error or the call's own
 pub(super) async fn call_failed(
@@ -76,7 +69,7 @@ async fn logged_failure(
     };
     let plain = raised_failure(raised, call, deployment);
     let report = FailureReport {
-        exception: Arc::new(call_exception(&plain, &upstream)),
+        exception: Arc::new(call_exception(&plain.message, plain.status, &upstream)),
         traceback: String::new(),
         start_time: None,
         // the instant the model call failed, stamped before a pending during-call hook was awaited
@@ -187,7 +180,7 @@ fn raised_failure(
     let redactor = &call.errors.redactor;
     let chat_error = match &raised {
         DispatchRaised::Route(route) => Some(route),
-        DispatchRaised::Status { .. } | DispatchRaised::Internal(_) => None,
+        DispatchRaised::Status(_) | DispatchRaised::Internal(_) => None,
     };
     let headers = failure_headers(chat_error, None, call.id, Some(deployment));
     let (status, error_type, param, message) = match raised {
@@ -199,12 +192,12 @@ fn raised_failure(
                 .log_normalized_error(&route, &redacted, failed.status);
             (failed.status, failed.error_type, failed.param, message)
         }
-        DispatchRaised::Status {
-            status,
-            error_type,
-            param,
-            message,
-        } => (status, error_type, param, message),
+        DispatchRaised::Status(rejected) => (
+            rejected.status,
+            rejected.error_type,
+            rejected.param,
+            rejected.message,
+        ),
         DispatchRaised::Internal(message) => (
             StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
             "internal_server_error".to_owned(),
@@ -220,12 +213,4 @@ fn raised_failure(
     plain.param = param;
     plain.headers = flatten_headers(&headers).into_iter().collect();
     plain
-}
-
-// the LiteLLM class of the call's exception, which the failure payload, the metrics and the cooldown read
-fn call_exception(plain: &PlainFailure, upstream: &[u8]) -> ExceptionFacts {
-    let facts = extract_facts(upstream, plain.status);
-    let class = status_error_class(&facts, &plain.message, EXCEPTION_PROVIDER, None, None);
-    let name = class.as_ref().map_or("Exception", class_name);
-    failure_facts(name, plain.message.clone(), plain.status)
 }

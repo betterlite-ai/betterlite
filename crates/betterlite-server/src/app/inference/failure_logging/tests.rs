@@ -2,22 +2,28 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use betterlite_core::cost::recording::PortFailure;
 use betterlite_logging::logging_failure::FailureReport;
 use betterlite_logging::logging_metadata::exception::failure_facts;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use chrono::Utc;
 use indexmap::IndexMap;
+use rust_decimal::Decimal;
+use serde_json::json;
 
 use super::{FailureExit, HookStep};
 use crate::failure_hook::ports::FailureLogging as _;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::management_effects::wrapper::default_management_auth;
+use crate::pass_through_logging::response_costing::{ResponseCostRequest, ResponseCostService};
 use crate::proxy_logging::failure_ports::factory::StateLoggingFactory;
 use crate::proxy_logging::failure_ports::runtime::failure_runtime;
 use crate::proxy_logging::failure_ports::tests::record_failures;
 use crate::proxy_logging::testing::{TestProxyLogging, proxy_logging};
 use crate::routes::tests::{empty_config, state_for};
+use crate::sse_data_generator::types::{FailureKind, FailureParam, FailureType, StreamFailure};
 use crate::state::ServerState;
 
 const CALL_ID: &str = "call-failed";
@@ -29,6 +35,7 @@ fn exit(server: &ServerState, test: &TestProxyLogging) -> FailureExit {
         runtime: Arc::new(failure_runtime(server).unwrap()),
         listeners: Arc::new(Vec::new()),
         proxy_logging: Arc::clone(&test.logging),
+        costs: None,
     }
 }
 
@@ -141,4 +148,44 @@ async fn failure_log_hook_step_answers_the_callbacks_replacement() {
         route: Some(ROUTE),
     };
     assert_eq!(exit.hook(step, &state).await, Some(replacement));
+}
+
+// the proxy's cost service as one fixed price, so the step's recorded cost is known
+struct FixedCost;
+
+impl ResponseCostService for FixedCost {
+    fn completion_cost(&self, _request: &ResponseCostRequest<'_>) -> Result<Decimal, PortFailure> {
+        Ok(Decimal::new(75, 2))
+    }
+}
+
+#[tokio::test]
+async fn failure_log_stream_step_writes_the_partial_usage_and_its_cost() {
+    let server = state_for(&empty_config());
+    let seen = record_failures(&server);
+    let test = proxy_logging().unwrap();
+    let mut exit = exit(&server, &test);
+    exit.costs = Some(Arc::new(FixedCost));
+    let state = request_state(&exit);
+    let usage = json!({"prompt_tokens": 3_i64, "completion_tokens": 2_i64, "total_tokens": 5_i64});
+    let partial: Json = serde_json::from_value(json!({ "usage": usage })).unwrap();
+    let failure = StreamFailure {
+        message: "boom".to_owned(),
+        error_type: FailureType::Null,
+        param: FailureParam::Null,
+        status_code: Some(500),
+        code: None,
+        body: None,
+        kind: FailureKind::Other,
+    };
+    let failed_at = Utc::now().fixed_offset();
+    exit.log_stream(&state, Some(&partial), &failure, failed_at)
+        .await;
+    let locked = state.lock().unwrap_or_else(PoisonError::into_inner);
+    let details = serde_json::to_value(&locked.model_call_details).unwrap();
+    drop(locked);
+    assert_eq!(details["combined_usage_object"]["total_tokens"], 5_i64);
+    assert_eq!(details["response_cost"].to_string(), "0.75");
+    // the failure the call step logs carries the partial usage
+    assert_eq!(seen.total_tokens(), vec![5_i64]);
 }

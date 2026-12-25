@@ -31,6 +31,7 @@ use tokio_util::task::TaskTracker;
 use self::end_of_stream::StreamEnd;
 use self::logging::{ChatRequestLogging, LoggedRequest};
 use self::snapshot::ChunkLog;
+use super::failure_logging::FailureExit;
 use super::response_cache::attempt::CacheAttempt;
 use super::stream_generator::stream_generator;
 use crate::api::proxy_endpoint_support::release_parallel_slot;
@@ -79,6 +80,7 @@ pub(crate) struct StreamCaller {
     pub(crate) logging: Option<Arc<Mutex<LoggingState>>>,
     // a cache miss stores the assembled stream once it ends; a hit or an uncached route has none
     pub(crate) cache: Option<Box<CacheAttempt>>,
+    pub(crate) failure: Option<Arc<FailureExit>>,
 }
 
 pub(crate) struct ChatStreamInput<'input> {
@@ -141,6 +143,7 @@ pub(crate) fn stream_caller(
         parts,
         logging: None,
         cache: None,
+        failure: None,
     })
 }
 
@@ -225,6 +228,7 @@ fn stream_source(
             request_data: input.caller.data,
             tracker,
             cache: input.caller.cache,
+            failure: input.caller.failure,
         },
     };
     let generated = StreamSource {
