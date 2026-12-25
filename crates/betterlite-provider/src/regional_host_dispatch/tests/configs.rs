@@ -221,8 +221,6 @@ fn volcengine_settings() -> Settings {
             dashscope_base: None,
             dashscope_image_base: None,
             dashscope_rerank_base: None,
-            gigachat_api_key: None,
-            gigachat_credentials: None,
             minimax_api_base: None,
             minimax_api_key: None,
             modelscope_api_base: None,

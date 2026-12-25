@@ -93,7 +93,7 @@ pub(crate) async fn provider_stream(
         None => OperationRequest::Stream(Box::new(ChatOperation { model: inputs.model.clone(), request: chat, control })),
     };
     let mut prepared = provider
-        .prepare_with_secrets(&operation, &inputs, &executor.catalog)
+        .prepare_with_secrets(&operation, &mut inputs, &executor.catalog)
         .await
         .map_err(chat_error)?;
     // atext_completion asks for stream usage only under always_include_stream_usage, and only then keeps the options
