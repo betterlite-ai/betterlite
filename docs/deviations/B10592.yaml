@@ -1,0 +1,5 @@
+task: B10592
+deviations:
+  - what: When litellm_settings.cold_storage_custom_logger names a logger that no callbacks, success_callback or failure_callback entry holds, a stored turn whose request is truncated replays as stored and the handler logs a warning. LiteLLM's get_active_custom_logger_for_callback_name raises ValueError there, and the create call fails.
+    why: B1729's ColdStorageHandler answers nothing for an inactive logger so the spend log detail route falls back as LiteLLM's try block does, and the session reads through that one handler. A setup whose named logger is not active fails every truncated replay in LiteLLM, so no working setup relies on the error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_callback_manager.py#L470-L491

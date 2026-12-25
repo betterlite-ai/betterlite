@@ -176,6 +176,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         proxy_config: values.startup.proxy_config,
         prompts: values.startup.prompts,
         agents: derived.agents,
+        mcp_registry: values.startup.mcp_registry,
         vector_stores: values.startup.vector_stores,
         budget: derived.budget,
         // no lifespan step starts a trace receiver yet, so the trace routes answer 501

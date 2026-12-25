@@ -1,7 +1,10 @@
 mod attempt;
 mod callback_filters;
 mod clients;
+mod encrypted_affinity;
 mod filters;
+
+use std::sync::PoisonError;
 
 use betterlite_models::deployment_filters::get_order_filtered_deployments;
 use rand::Rng;
@@ -188,7 +191,11 @@ where
         return Err(no_deployment_error(context, &resolved));
     }
     // an encrypted-content affinity pin names one deployment, so nothing is left for a strategy to pick
-    if context.request.affinity_pinned && set.deployments.len() == 1 {
+    let pinned = context
+        .request
+        .affinity
+        .is_some_and(|parts| parts.lock().unwrap_or_else(PoisonError::into_inner).pinned);
+    if pinned && set.deployments.len() == 1 {
         let Some(deployment) = set.deployments.into_iter().next() else {
             return Err(no_deployment_error(context, &resolved));
         };
@@ -222,7 +229,7 @@ async fn narrowed_pool(
         deployments: without_blocked(set.deployments),
     };
     set.deployments = context.services.filter_deployments(set.deployments)?;
-    set = callback_filters(context, set).await?;
+    set = callback_filters(context, group, set).await?;
     set = CandidateSet {
         deployments: pre_call_pool(context, group, set.deployments)?,
     };

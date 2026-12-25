@@ -68,7 +68,7 @@ impl Slot {
 }
 
 // the request tail reads credentials through the auth check's snapshot type, so the config rows become one
-fn snapshot(credentials: &[CredentialItem]) -> CredentialSnapshot {
+pub(crate) fn snapshot(credentials: &[CredentialItem]) -> CredentialSnapshot {
     CredentialSnapshot::new(
         credentials
             .iter()

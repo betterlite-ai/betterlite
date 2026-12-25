@@ -74,6 +74,7 @@ impl Started {
             proxy_config: Arc::clone(&self.proxy_config),
             prompts: Arc::clone(&self.prompts),
             agents: Arc::clone(&self.agents),
+            mcp_registry: Arc::clone(&self.mcp_registry),
             vector_stores: Arc::clone(&self.vector_stores),
             python_hooks: Arc::clone(&self.python_hooks),
             prometheus_registry: Arc::clone(&self.prometheus_registry),

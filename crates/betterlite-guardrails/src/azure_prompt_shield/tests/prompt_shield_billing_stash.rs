@@ -4,8 +4,8 @@ use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 
 use super::support::{
-    CLEAN, DiscardSink, Log, NOW, NoSecrets, build, cost, guardrail, mock, priced, request, stored,
-    text, unit, usage_with,
+    CLEAN, DiscardSink, Log, NOW, build, cost, guardrail, mock, no_secrets, priced, request,
+    stored, text, unit, usage_with,
 };
 use crate::azure_prompt_shield::billing::BillingUsage;
 use crate::azure_prompt_shield::guardrail::{AzurePromptShieldGuardrail, PreCallReturn};
@@ -18,7 +18,7 @@ fn empty_log(guardrail: &AzurePromptShieldGuardrail) -> Log {
 #[tokio::test]
 async fn the_counters_survive_a_request_data_swap_and_reach_the_record() {
     let server = mock(vec![CLEAN]).await;
-    let guardrail = guardrail(&server.base);
+    let guardrail = guardrail(&server.base).await;
     let data = request(r#"{"messages":[{"role":"user","content":"scan me"}]}"#);
     let mut usage = BillingUsage::default();
     let returned = guardrail
@@ -49,7 +49,7 @@ async fn the_counters_survive_a_request_data_swap_and_reach_the_record() {
 #[tokio::test]
 async fn each_invocation_starts_the_counters_from_zero() {
     let server = mock(vec![CLEAN]).await;
-    let guardrail = guardrail(&server.base);
+    let guardrail = guardrail(&server.base).await;
     let data = request(r#"{"messages":[{"role":"user","content":"first prompt"}]}"#);
     let mut usage = BillingUsage::default();
     guardrail
@@ -66,9 +66,9 @@ async fn each_invocation_starts_the_counters_from_zero() {
     assert_eq!(usage, BillingUsage::default());
 }
 
-#[test]
-fn a_usage_free_invocation_records_no_tracing_detail() {
-    let guardrail = guardrail("http://127.0.0.1:1");
+#[tokio::test]
+async fn a_usage_free_invocation_records_no_tracing_detail() {
+    let guardrail = guardrail("http://127.0.0.1:1").await;
     let mut log = empty_log(&guardrail);
     process_outcome(
         &guardrail,
@@ -89,16 +89,17 @@ fn a_usage_free_invocation_records_no_tracing_detail() {
     assert!(!record.contains_key("guardrail_cost_in_spend"));
 }
 
-#[test]
-fn a_priced_usage_is_recorded_but_never_counted_in_spend() {
+#[tokio::test]
+async fn a_priced_usage_is_recorded_but_never_counted_in_spend() {
     let guardrail = build(
         priced(
             "http://127.0.0.1:1",
             Some(text("paid")),
             Some(GuardrailValue::Decimal(0.5)),
         ),
-        &NoSecrets,
-    );
+        &no_secrets(),
+    )
+    .await;
     let prompt = "x".repeat(4800);
     let mut log = empty_log(&guardrail);
     process_outcome(

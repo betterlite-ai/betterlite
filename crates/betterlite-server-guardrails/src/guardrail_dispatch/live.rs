@@ -48,7 +48,7 @@ pub enum LiveGuardrail {
 }
 
 impl LiveGuardrail {
-    pub fn build(
+    pub async fn build(
         callback: &GuardrailCallback,
         ports: &ClassPorts,
     ) -> Result<Self, ClassBuildError> {
@@ -65,8 +65,8 @@ impl LiveGuardrail {
                 })))
             }
             CallbackSpec::Compression(_) => Ok(Self::Compression),
-            CallbackSpec::Presidio(args) => ports.presidio(args, callback.base.clone()),
-            CallbackSpec::Hook(spec) => ports.vendor(&spec.kind, &callback.base),
+            CallbackSpec::Presidio(args) => ports.presidio(args, callback.base.clone()).await,
+            CallbackSpec::Hook(spec) => ports.vendor(&spec.kind, &callback.base).await,
             CallbackSpec::Lakera(args) => builtin_kinds::lakera(ports, args, &callback.base),
             CallbackSpec::LakeraV2(args) => builtin_kinds::lakera_v2(ports, args, &callback.base),
             CallbackSpec::Bedrock(args) => builtin_kinds::bedrock(ports, args, &callback.base),

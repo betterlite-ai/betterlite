@@ -11,8 +11,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tracing::subscriber::with_default;
 
 use super::{
-    FixedSecrets, NoSecrets, args, build, converted_rows, environment, inputs, json, message,
-    params, payload_value, resolve, row, row_from_json, text,
+    args, build, converted_rows, environment, inputs, json, message, no_secrets, params,
+    payload_value, resolve, row, row_from_json, secrets_of, text,
 };
 use crate::generic_guardrail_contracts::GuardrailInputType;
 use crate::qualifire::convert;
@@ -41,10 +41,10 @@ impl Write for Captured {
 
 const TOOL_NOTICE: &str = "tool_selection_quality_check enabled but no available_tools provided";
 
-fn plan_log(tool_check: bool, tools: Option<&GuardrailValue>) -> String {
+async fn plan_log(tool_check: bool, tools: Option<&GuardrailValue>) -> String {
     let mut args = args();
     args.tool_selection_quality_check = Some(tool_check);
-    let guardrail = build(&args);
+    let guardrail = build(&args).await;
     let captured = Captured::default();
     let writer = captured.clone();
     let subscriber = tracing_subscriber::fmt()
@@ -64,25 +64,25 @@ fn plan_log(tool_check: bool, tools: Option<&GuardrailValue>) -> String {
     String::from_utf8(captured.0.lock().unwrap().clone()).unwrap()
 }
 
-#[test]
-fn the_tool_check_without_tools_logs_that_it_is_skipped() {
-    assert!(plan_log(true, None).contains(TOOL_NOTICE));
+#[tokio::test]
+async fn the_tool_check_without_tools_logs_that_it_is_skipped() {
+    assert!(plan_log(true, None).await.contains(TOOL_NOTICE));
 }
 
-#[test]
-fn no_tool_check_logs_nothing_about_tools() {
-    assert!(!plan_log(false, None).contains(TOOL_NOTICE));
+#[tokio::test]
+async fn no_tool_check_logs_nothing_about_tools() {
+    assert!(!plan_log(false, None).await.contains(TOOL_NOTICE));
 }
 
-#[test]
-fn the_tool_check_with_tools_logs_nothing_about_tools() {
+#[tokio::test]
+async fn the_tool_check_with_tools_logs_nothing_about_tools() {
     let tools = json(r#"[{"name": "lookup"}]"#);
-    assert!(!plan_log(true, Some(&tools)).contains(TOOL_NOTICE));
+    assert!(!plan_log(true, Some(&tools)).await.contains(TOOL_NOTICE));
 }
 
-#[test]
-fn tools_are_not_sent_when_the_tool_check_is_off() {
-    let guardrail = build(&args());
+#[tokio::test]
+async fn tools_are_not_sent_when_the_tool_check_is_off() {
+    let guardrail = build(&args()).await;
     let tools = json(r#"[{"name": "lookup"}]"#);
     let check = CheckRequest {
         rows: &[row("hi")],
@@ -98,31 +98,31 @@ fn tools_are_not_sent_when_the_tool_check_is_off() {
     );
 }
 
-#[test]
-fn update_with_an_empty_on_flagged_goes_back_to_blocking() {
+#[tokio::test]
+async fn update_with_an_empty_on_flagged_goes_back_to_blocking() {
     let mut args = args();
     args.on_flagged = Some("monitor".to_owned());
-    let mut guardrail = build(&args);
+    let mut guardrail = build(&args).await;
     guardrail
         .update_params(&params(r#", "on_flagged": """#))
         .unwrap();
     assert_eq!(guardrail.settings.on_flagged, OnFlagged::Block);
 }
 
-#[test]
-fn update_with_a_null_on_flagged_goes_back_to_blocking() {
+#[tokio::test]
+async fn update_with_a_null_on_flagged_goes_back_to_blocking() {
     let mut args = args();
     args.on_flagged = Some("monitor".to_owned());
-    let mut guardrail = build(&args);
+    let mut guardrail = build(&args).await;
     guardrail
         .update_params(&params(r#", "on_flagged": null"#))
         .unwrap();
     assert_eq!(guardrail.settings.on_flagged, OnFlagged::Block);
 }
 
-#[test]
-fn update_rejects_an_on_flagged_that_is_not_text() {
-    let mut guardrail = build(&args());
+#[tokio::test]
+async fn update_rejects_an_on_flagged_that_is_not_text() {
+    let mut guardrail = build(&args()).await;
     let error = guardrail
         .update_params(&params(r#", "on_flagged": 5"#))
         .unwrap_err();
@@ -132,11 +132,11 @@ fn update_rejects_an_on_flagged_that_is_not_text() {
     );
 }
 
-#[test]
-fn update_takes_the_new_api_base_but_not_the_key() {
+#[tokio::test]
+async fn update_takes_the_new_api_base_but_not_the_key() {
     let mut args = args();
     args.api_key = Some(SecretString::from("old-key".to_owned()));
-    let mut guardrail = build(&args);
+    let mut guardrail = build(&args).await;
     guardrail
         .update_params(&params(
             r#", "api_base": "https://new.test", "api_key": "new-key""#,
@@ -149,9 +149,9 @@ fn update_takes_the_new_api_base_but_not_the_key() {
     );
 }
 
-#[test]
-fn update_takes_the_timeout_and_defaults_it_when_absent() {
-    let mut guardrail = build(&args());
+#[tokio::test]
+async fn update_takes_the_timeout_and_defaults_it_when_absent() {
+    let mut guardrail = build(&args()).await;
     guardrail
         .update_params(&params(r#", "timeout": 2.5"#))
         .unwrap();
@@ -160,16 +160,16 @@ fn update_takes_the_timeout_and_defaults_it_when_absent() {
     assert_eq!(guardrail.settings.timeout, settings::DEFAULT_TIMEOUT);
 }
 
-#[test]
-fn update_rejects_a_negative_timeout() {
-    let mut guardrail = build(&args());
+#[tokio::test]
+async fn update_rejects_a_negative_timeout() {
+    let mut guardrail = build(&args()).await;
     let result = guardrail.update_params(&params(r#", "timeout": -1"#));
     assert!(matches!(result, Err(QualifireError::InvalidTimeout { .. })));
 }
 
-#[test]
-fn update_copies_every_check_flag() {
-    let mut guardrail = build(&args());
+#[tokio::test]
+async fn update_copies_every_check_flag() {
+    let mut guardrail = build(&args()).await;
     guardrail
         .update_params(&params(
             r#", "prompt_injections": true, "hallucinations_check": true, "grounding_check": true, "pii_check": true, "content_moderation_check": true, "tool_selection_quality_check": true"#,
@@ -190,19 +190,19 @@ fn update_copies_every_check_flag() {
     );
 }
 
-#[test]
-fn update_leaves_the_checks_empty_without_flags() {
-    let mut guardrail = build(&args());
+#[tokio::test]
+async fn update_leaves_the_checks_empty_without_flags() {
+    let mut guardrail = build(&args()).await;
     guardrail.update_params(&params("")).unwrap();
     assert!(guardrail.settings.checks.is_empty());
 }
 
-#[test]
-fn the_base_carries_the_name_hooks_and_default_flag() {
+#[tokio::test]
+async fn the_base_carries_the_name_hooks_and_default_flag() {
     let mut args = args();
     args.default_on = true;
     args.event_hook = LitellmParamsMode::One("post_call".to_owned());
-    let guardrail = build(&args);
+    let guardrail = build(&args).await;
     let base = &guardrail.base.settings;
     assert_eq!(base.guardrail_name.as_deref(), Some("qualifire"));
     assert_eq!(
@@ -217,11 +217,11 @@ fn the_base_carries_the_name_hooks_and_default_flag() {
     assert!(base.switches.uses_apply_guardrail_interface);
 }
 
-#[test]
-fn an_empty_name_leaves_the_guardrail_unnamed() {
+#[tokio::test]
+async fn an_empty_name_leaves_the_guardrail_unnamed() {
     let mut args = args();
     args.name = String::new();
-    assert_eq!(build(&args).base.settings.guardrail_name, None);
+    assert_eq!(build(&args).await.base.settings.guardrail_name, None);
 }
 
 #[test]
@@ -454,28 +454,25 @@ fn a_request_message_that_is_not_an_object_is_an_error() {
     assert!(matches!(result, Err(QualifireError::InvalidField { .. })));
 }
 
-#[test]
-fn settings_use_the_environment_when_the_secret_is_empty() {
-    let secrets = FixedSecrets(BTreeMap::from([(
-        "QUALIFIRE_API_KEY".to_owned(),
-        SecretString::from(String::new()),
-    )]));
+#[tokio::test]
+async fn settings_use_the_environment_when_the_secret_is_empty() {
+    let secrets = secrets_of(&[("QUALIFIRE_API_KEY", "")]);
     let env = environment(&[("QUALIFIRE_API_KEY", "environment-key")]);
-    let resolved = resolve(&args(), &secrets, &env);
+    let resolved = resolve(&args(), &secrets, &env).await;
     assert_eq!(resolved.api_key.unwrap().expose_secret(), "environment-key");
 }
 
-#[test]
-fn settings_treat_an_empty_evaluation_id_as_unset() {
+#[tokio::test]
+async fn settings_treat_an_empty_evaluation_id_as_unset() {
     let mut args = args();
     args.evaluation_id = Some(String::new());
-    let resolved = resolve(&args, &NoSecrets, &environment(&[]));
+    let resolved = resolve(&args, &no_secrets(), &environment(&[])).await;
     assert_eq!(resolved.evaluation_id, None);
     assert_eq!(resolved.checks, BTreeSet::from([Check::PromptInjections]));
 }
 
-#[test]
-fn settings_enable_each_check_from_its_flag() {
+#[tokio::test]
+async fn settings_enable_each_check_from_its_flag() {
     let mut args = args();
     args.prompt_injections = Some(true);
     args.hallucinations_check = Some(true);
@@ -483,7 +480,7 @@ fn settings_enable_each_check_from_its_flag() {
     args.pii_check = Some(true);
     args.content_moderation_check = Some(true);
     args.tool_selection_quality_check = Some(true);
-    let resolved = resolve(&args, &NoSecrets, &environment(&[]));
+    let resolved = resolve(&args, &no_secrets(), &environment(&[])).await;
     assert_eq!(resolved.checks.len(), 6);
 }
 
@@ -492,27 +489,29 @@ fn settings_enable_each_check_from_its_flag() {
 #[case::nan(f64::NAN)]
 #[case::infinite(f64::INFINITY)]
 #[case::too_large(f64::MAX)]
-fn a_timeout_a_duration_cannot_represent_is_rejected_at_build(#[case] seconds: f64) {
+#[tokio::test]
+async fn a_timeout_a_duration_cannot_represent_is_rejected_at_build(#[case] seconds: f64) {
     let mut args = args();
     args.timeout = Some(seconds);
-    let result = settings::resolve(&args, &NoSecrets, &environment(&[]));
+    let result = settings::resolve(&args, &no_secrets(), &environment(&[])).await;
     assert!(
         matches!(result, Err(QualifireError::InvalidTimeout { .. })),
         "timeout {seconds} is rejected"
     );
 }
 
-#[test]
-fn the_guardrail_is_built_from_its_arguments() {
+#[tokio::test]
+async fn the_guardrail_is_built_from_its_arguments() {
     let mut args = args();
     args.timeout = Some(3.0_f64);
     args.on_flagged = Some("monitor".to_owned());
     let guardrail = QualifireGuardrail::new(
         &args,
-        &NoSecrets,
+        &no_secrets(),
         &BTreeMap::new(),
         reqwest::Client::default(),
     )
+    .await
     .unwrap();
     assert_eq!(guardrail.settings.timeout, Duration::from_secs(3));
     assert_eq!(guardrail.settings.on_flagged, OnFlagged::Monitor);
