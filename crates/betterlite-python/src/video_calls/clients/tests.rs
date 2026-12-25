@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use betterlite_core::api::video_status_transport::clients::{
-    ClientFactories as _, SyncClient as _,
+    ClientFactories as _, SyncClient as _, header_map,
 };
 use betterlite_core::api::video_status_transport::error::{
-    ErrorConverter as _, ProviderFailure, StatusFailure,
+    ErrorConverter as _, ProviderFailure, StatusConverter, StatusFailure,
 };
 use betterlite_core::api::video_status_transport::records::{StatusMethod, StatusRequest};
 use betterlite_http_fixture::reply::reply;
@@ -15,7 +15,7 @@ use betterlite_http_fixture::server::serve;
 use indexmap::IndexMap;
 use rstest::rstest;
 
-use super::{NativeSource, StatusConverter, StatusFactories, user_agent};
+use super::{NativeSource, StatusFactories, user_agent};
 use crate::video_calls::convert::SettingsWire;
 use crate::video_calls::session::{VideoSession, config};
 
@@ -87,7 +87,7 @@ fn status_headers_preserve_values() {
         ]),
         body: None,
     };
-    let headers = super::header_map(&session.client, &request).unwrap();
+    let headers = header_map(&session.client, &request).unwrap();
     let values: Vec<_> = headers
         .get_all("x-note")
         .iter()
@@ -108,7 +108,7 @@ fn status_headers_reject_invalid_values(#[case] name: &str, #[case] value: &str)
         headers: IndexMap::from([(name.to_owned(), value.to_owned())]),
         body: None,
     };
-    let failure = super::header_map(&session.client, &request).unwrap_err();
+    let failure = header_map(&session.client, &request).unwrap_err();
     let mapped = StatusConverter.convert(&adapter, StatusFailure::Send(&failure));
     assert_eq!(mapped.status_code, 500);
     assert!(mapped.status_code_is_synthesized);

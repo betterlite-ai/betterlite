@@ -1,7 +1,6 @@
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::dashscope_family::{self, DashscopeFamily};
 use betterlite_prompts::arguments::json::{Json, Object};
-use secrecy::{ExposeSecret, SecretString};
 
 use crate::hosted_platform_dispatch::call::EmbeddingCall;
 
@@ -9,7 +8,7 @@ use super::context::{EmbeddingContext, first_secret};
 use super::embedding_volcengine::volcengine;
 use super::error::DispatchError;
 
-// main.py's embedding arms: volcengine, the three DashScope brands and gigachat resolve their key here; the skip keeps the exhaustive no-op arm within clippy's 40-line limit
+// main.py's embedding arms: volcengine, the three DashScope brands and gigachat build their call here; the skip keeps the exhaustive no-op arm within clippy's 40-line limit
 #[rustfmt::skip]
 #[must_use]
 pub fn dispatch(
@@ -53,41 +52,19 @@ pub(super) fn embedding_call(context: &EmbeddingContext<'_>) -> EmbeddingCall {
     }
 }
 
-// the three DashScope brands read get_llm_provider's dynamic key (the passed key, their own env key, DASHSCOPE_API_KEY), then litellm.api_key, and name the brand they were called as when none is set
+// the three DashScope brands: the credential step already resolved the key chain, and a call with none set names the brand it was called as
 fn family(
     brand: DashscopeFamily,
     context: &EmbeddingContext<'_>,
 ) -> Result<EmbeddingCall, DispatchError> {
-    let dynamic = dashscope_family::resolve_family_api_key(
-        brand,
-        context.api_key.map(ExposeSecret::expose_secret),
-        brand_key(brand, context),
-        context.settings.environment.dashscope_api_key.as_ref(),
-    );
-    let key =
-        first_secret([dynamic.as_ref(), context.settings.api_key.as_ref()]).ok_or_else(|| {
-            DispatchError::MissingKey {
-                message: dashscope_family::missing_family_key_message(brand),
-            }
-        })?;
+    let key = first_secret([context.api_key]).ok_or_else(|| DispatchError::MissingKey {
+        message: dashscope_family::missing_family_key_message(brand),
+    })?;
     let mut call = embedding_call(context);
     call.api_key = Some(key);
     call.headers = Some(context.extra_headers.cloned().unwrap_or_default());
     call.litellm_params = Object::new();
     Ok(call)
-}
-
-const fn brand_key<'request>(
-    brand: DashscopeFamily,
-    context: &EmbeddingContext<'request>,
-) -> Option<&'request SecretString> {
-    match brand {
-        DashscopeFamily::Dashscope => None,
-        DashscopeFamily::QwenCloud => context.settings.environment.qwencloud_key.as_ref(),
-        DashscopeFamily::QwenAiPlatform => {
-            context.settings.environment.qwen_ai_platform_key.as_ref()
-        }
-    }
 }
 
 // the gigachat arm keeps the passed key, since execute runs the key chain through the live reader (gigachat::completion_key); litellm_params holds only ssl_verify

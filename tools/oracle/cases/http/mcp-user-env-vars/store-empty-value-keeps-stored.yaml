@@ -1,0 +1,45 @@
+# B4724 through B8700's mount: an empty string is left out of the updates, so a second POST with USER_TOKEN "" keeps the stored value and is_set stays true
+name: mcp-user-env-vars-store-empty-value-keeps-stored
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-user-env-master
+  mcp_servers:
+    oracle_env:
+      server_id: oracle-env
+      url: https://mcp.example.test/env/mcp
+      transport: http
+      allow_all_keys: true
+      static_headers:
+        x-user-token: "${USER_TOKEN}"
+      env_vars:
+        - {name: USER_TOKEN, scope: user, description: Your personal upstream token}
+env: {}
+database:
+  seed:
+    users: [{user_id: env-user}]
+    keys: [{token: sk-env-user, user_id: env-user, role: internal_user}]
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server/oracle-env/user-env-vars
+      headers: {authorization: Bearer sk-env-user, content-type: application/json}
+      body: {values: {USER_TOKEN: oracle-user-token}}
+    compare: &plain
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/mcp/server/oracle-env/user-env-vars
+      headers: {authorization: Bearer sk-env-user, content-type: application/json}
+      body: {values: {USER_TOKEN: ""}}
+    compare: *plain
+  - request:
+      method: GET
+      path: /v1/mcp/server/oracle-env/user-env-vars
+      headers: {authorization: Bearer sk-env-user}
+      body: null
+    compare: *plain
