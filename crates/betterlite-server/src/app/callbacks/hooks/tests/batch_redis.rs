@@ -156,15 +156,12 @@ async fn startup_puts_the_hook_where_its_name_is_listed() {
         .callbacks
         .read()
         .unwrap_or_else(PoisonError::into_inner);
-    let built: Vec<&str> = callbacks
-        .iter()
-        .filter_map(|entry| match entry {
-            CallbackEntry::Built(callback) => Some(callback.class_name()),
-            CallbackEntry::Named(_) => None,
-        })
-        .collect();
+    let listed = callbacks.iter().any(|entry| match entry {
+        CallbackEntry::Built(callback) => callback.class_name() == "_PROXY_BatchRedisRequests",
+        CallbackEntry::Named(_) => false,
+    });
     drop(callbacks);
-    assert!(built.contains(&"_PROXY_BatchRedisRequests"));
+    assert!(listed);
     logging_wiring::Slot::wiring(&state)
         .unwrap()
         .pipeline
