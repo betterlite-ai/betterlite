@@ -127,9 +127,9 @@ async fn live_gigachat_completion_key_reads_in_order(
         nlp_cloud_key: None,
         environment: Environment::default(),
     };
-    let passed = passed.map(SecretString::from);
+    let passed_key = passed.map(SecretString::from);
 
-    let key = completion_key(&secrets, passed.as_ref(), &settings)
+    let key = completion_key(&secrets, passed_key.as_ref(), &settings)
         .await
         .expect("the manager answers");
 
