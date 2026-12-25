@@ -1,0 +1,13 @@
+name: langfuse-passthrough-path-leading-double-slash-400
+# a decoded path that starts with two slashes would name another host, so it is refused
+config: |
+  model_list: []
+env: {}
+request:
+  method: GET
+  path: /langfuse/%2F%2Fevil.example/x
+  headers:
+    authorization: Basic cGstbGYtY2xpZW50Om9yYWNsZS1tYXN0ZXI=
+  body: null
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
