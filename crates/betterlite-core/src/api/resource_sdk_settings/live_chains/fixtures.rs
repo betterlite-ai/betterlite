@@ -58,6 +58,15 @@ pub(crate) fn managed(
     )
 }
 
+// a manager with no hosted_keys list, which get_secret asks for every name
+pub(crate) fn every_name(reader: &Arc<RecordingReader>) -> LiveSecrets {
+    live_with_reader(
+        Arc::clone(reader),
+        None,
+        Arc::new(AsyncMutex::new(BTreeMap::new())),
+    )
+}
+
 pub(crate) fn reads(reader: &RecordingReader) -> Vec<String> {
     reader
         .reads

@@ -10,6 +10,7 @@ use betterlite_openai::api::audio_file_input::AudioFileError;
 use betterlite_redact::secret::Redactor;
 use thiserror::Error;
 
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
 use crate::dispatch::error::DispatchError;
 
 // what a downstream operation reports to exception_type: the text it reads and the raised message
@@ -66,6 +67,9 @@ where
     // main's dispatch stubs answer an unbuilt entry instead of falling through to another arm
     #[error(transparent)]
     NotBuilt(#[from] DispatchError),
+    // a get_secret read a branch makes per call failed, or answered a boolean where text belongs
+    #[error(transparent)]
+    Secret(#[from] LiveChainError),
     #[error(transparent)]
     Dispatch(OperationError),
 }
@@ -124,7 +128,8 @@ where
             | Self::CachedValue { .. }
             | Self::InvalidTimeout { .. }
             | Self::Logging { .. }
-            | Self::NotBuilt(_) => FailureFacts::from_source(None, self.to_string()),
+            | Self::NotBuilt(_)
+            | Self::Secret(_) => FailureFacts::from_source(None, self.to_string()),
         }
     }
 }

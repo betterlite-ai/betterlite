@@ -24,7 +24,7 @@ pub struct RawSettings {
     pub drop_params: Option<bool>,
 }
 
-// The globals and environment every base/key/token/organization fallback chain reads.
+// the globals the base, key, token and organization chains read before their get_secret names, which are read per call
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
     pub api_base: Option<String>,
@@ -32,17 +32,7 @@ pub struct Settings {
     pub api_key: Option<SecretString>,
     pub openai_key: Option<SecretString>,
     pub azure_key: Option<SecretString>,
-    pub azure_ad_token: Option<SecretString>,
     pub organization: Option<String>,
-    pub openai_base_url: Option<String>,
-    pub openai_api_base: Option<String>,
-    pub openai_api_key: Option<SecretString>,
-    pub openai_organization: Option<String>,
-    pub azure_api_base: Option<String>,
-    pub azure_api_version: Option<String>,
-    // loaded so the Azure key chain can be shown to skip it, as LiteLLM's does
-    pub azure_openai_api_key: Option<SecretString>,
-    pub azure_api_key: Option<SecretString>,
     pub drop_params: Option<bool>,
 }
 
@@ -53,7 +43,7 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        let mut settings = Settings {
+        Ok(Settings {
             api_base: optional_string(self.settings.api_base, "litellm_settings.api_base", lookup)?,
             api_version: optional_string(
                 self.settings.api_version,
@@ -71,43 +61,13 @@ impl Section for Raw {
                 "litellm_settings.azure_key",
                 lookup,
             )?,
-            azure_ad_token: None,
             organization: optional_string(
                 self.settings.organization,
                 "litellm_settings.organization",
                 lookup,
             )?,
-            openai_base_url: None,
-            openai_api_base: None,
-            openai_api_key: None,
-            openai_organization: None,
-            azure_api_base: None,
-            azure_api_version: None,
-            azure_openai_api_key: None,
-            azure_api_key: None,
             drop_params: self.settings.drop_params,
-        };
-        settings.apply_environment(lookup);
-        Ok(settings)
-    }
-}
-
-impl Settings {
-    fn apply_environment<L>(&mut self, lookup: &L)
-    where
-        L: EnvironmentLookup,
-    {
-        self.azure_ad_token = lookup.lookup("AZURE_AD_TOKEN").map(SecretString::from);
-        self.openai_base_url = lookup.lookup("OPENAI_BASE_URL");
-        self.openai_api_base = lookup.lookup("OPENAI_API_BASE");
-        self.openai_api_key = lookup.lookup("OPENAI_API_KEY").map(SecretString::from);
-        self.openai_organization = lookup.lookup("OPENAI_ORGANIZATION");
-        self.azure_api_base = lookup.lookup("AZURE_API_BASE");
-        self.azure_api_version = lookup.lookup("AZURE_API_VERSION");
-        self.azure_openai_api_key = lookup
-            .lookup("AZURE_OPENAI_API_KEY")
-            .map(SecretString::from);
-        self.azure_api_key = lookup.lookup("AZURE_API_KEY").map(SecretString::from);
+        })
     }
 }
 

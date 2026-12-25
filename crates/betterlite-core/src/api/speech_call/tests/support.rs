@@ -28,6 +28,7 @@ use betterlite_openai::files::transport::StreamReply;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::speech::result::SpeechTransport;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use http::HeaderMap;
@@ -37,6 +38,7 @@ use secrecy::ExposeSecret as _;
 use serde_json::Value;
 use tokio::runtime::{Builder, Runtime};
 
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 use crate::api::speech_call::call::SpeechCall;
 use crate::api::speech_call::error::{SpeechCallError, SpeechException};
 use crate::api::speech_call::logging::SpeechCallLogging;
@@ -534,6 +536,8 @@ pub(super) fn responded(model: &str, audio: Option<&str>) -> ChatResponse {
 pub(super) struct Harness<Transport> {
     fixture: Fixture,
     pub(super) settings: Settings,
+    // the get_secret reader, over the case environment unless a test installs its own
+    secrets: LiveSecrets,
     pub(super) transport: Transport,
     pub(super) completions: ScriptedCompletions,
     pub(super) configs: Configs,
@@ -552,6 +556,7 @@ where
         Self {
             fixture: Fixture::with_environment(variables),
             settings,
+            secrets: environment_only(variables),
             transport,
             completions: ScriptedCompletions::failing(SpeechCallError::Internal {
                 message: String::from("the bridge is not used"),
@@ -559,6 +564,11 @@ where
             configs: Configs::absent(),
             operations: ScriptedOperations::ok(b"unused"),
         }
+    }
+
+    pub(super) fn secrets(mut self, secrets: LiveSecrets) -> Self {
+        self.secrets = secrets;
+        self
     }
 
     pub(super) fn configs(mut self, configs: Configs) -> Self {
@@ -590,6 +600,7 @@ where
         let context = self.fixture.context();
         let dispatch = SpeechDispatch {
             settings: &self.settings,
+            secrets: &self.secrets,
             resolution: &context,
             transport: &self.transport,
             completions: &self.completions,

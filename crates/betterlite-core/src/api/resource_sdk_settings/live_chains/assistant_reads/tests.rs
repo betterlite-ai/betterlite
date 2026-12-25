@@ -1,32 +1,20 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
-
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
-use tokio::sync::Mutex as AsyncMutex;
 
 use super::{AdTokenRead, AssistantCredentials, AssistantReads, AzureOrder};
 use crate::api::resource_sdk_settings::live_chains::LiveChainError;
-use crate::api::resource_sdk_settings::live_chains::fixtures::{managed, reads, recording, tiers};
+use crate::api::resource_sdk_settings::live_chains::fixtures::{
+    every_name, managed, reads, recording, tiers,
+};
 use crate::api::resource_sdk_settings::{ResourceSdkRequestOptions, ResourceSdkSettings};
 
 const VERSION_FIRST: AssistantReads = AssistantReads {
     order: AzureOrder::VersionThenKey,
     ad_token: AdTokenRead::Skip,
 };
-
-// a manager with no hosted_keys list, which get_secret asks for every name
-fn every_name(reader: &Arc<RecordingReader>) -> LiveSecrets {
-    live_with_reader(
-        Arc::clone(reader),
-        None,
-        Arc::new(AsyncMutex::new(BTreeMap::new())),
-    )
-}
 
 async fn credentials(
     settings: &ResourceSdkSettings,

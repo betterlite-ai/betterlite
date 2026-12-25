@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use super::call_kind::CallKind;
 use super::error::SdkHttpError;
+use super::file_provider_read::case_secrets;
 use super::result::kinds::SdkResult;
 use super::vector_query_embedding::outbound_client;
 
@@ -98,6 +99,7 @@ async fn execute(
     env: &BTreeMap<String, String>,
 ) -> Result<SdkResult, SdkHttpError> {
     let settings = settings(env)?;
+    let secrets = case_secrets(env);
     let catalog = BundledCatalog::default().get();
     let names = BTreeSet::new();
     let resolution = ResolutionContext {
@@ -117,6 +119,7 @@ async fn execute(
     let service = Transcriptions {
         dispatch: &dispatch,
         settings: &settings,
+        secrets: &secrets,
         resolution,
         bundled: &catalog,
         files: &files,

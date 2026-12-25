@@ -8,7 +8,7 @@ mod bridge;
 pub mod call;
 pub mod error;
 pub mod logging;
-mod openai;
+pub(crate) mod openai;
 pub mod operations;
 pub mod service;
 mod tests;

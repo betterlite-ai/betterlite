@@ -20,6 +20,7 @@ use indexmap::IndexMap;
 
 use super::super::OpenaiChat;
 use super::super::error::SdkHttpError;
+use super::super::file_provider_read::case_secrets;
 use super::super::native;
 use super::super::result::kinds::SdkResult;
 use super::support::{self, CannedOperations, Fixture, StepConfigs};
@@ -130,6 +131,7 @@ pub(super) async fn execute(
 ) -> Result<SdkResult, SdkHttpError> {
     let environment = case_environment(env, api_base);
     let settings = support::settings(&call.globals, &environment, api_base)?;
+    let secrets = case_secrets(&environment);
     let fixture = Fixture::new(&environment, support::credentials(&call.globals, api_base))?;
     let context = fixture.context();
     let transport = outbound_client(&environment)?;
@@ -152,6 +154,7 @@ pub(super) async fn execute(
         };
         let dispatch = Dispatch {
             settings: &settings,
+            secrets: &secrets,
             resolution: &context,
             transport: &transport,
             completions: &completions,

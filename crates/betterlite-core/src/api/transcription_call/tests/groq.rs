@@ -4,6 +4,7 @@ use rstest::rstest;
 
 use super::support::request_for;
 use super::{Harness, TargetKind, params, response, runtime, secret, value, wav};
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 use crate::api::transcription_call::error::TranscriptionError;
 
 const SRT_REFUSAL: &str = "Groq doesn't support response_format=srt. To drop unsupported openai params from the call, set `litellm.drop_params = True`";
@@ -94,8 +95,10 @@ fn no_openai_key_reaches_groq(
         let mut harness = Harness::new();
         harness.settings.api_key = litellm_key.map(secret);
         harness.settings.openai_key = Some(secret("litellm-openai-key"));
-        harness.settings.openai_api_key = Some(secret("env-openai-key"));
-        harness.settings.openai_organization = Some(String::from("env-org"));
+        harness.secrets = environment_only(&[
+            ("OPENAI_API_KEY", "env-openai-key"),
+            ("OPENAI_ORGANIZATION", "env-org"),
+        ]);
         harness.dispatch.reply(response(r#"{"text":"Hello"}"#));
         let audio = wav(1);
         harness

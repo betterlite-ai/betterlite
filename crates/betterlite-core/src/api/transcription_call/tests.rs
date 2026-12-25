@@ -5,6 +5,7 @@
 )]
 mod extra;
 mod groq;
+mod live_secrets;
 mod support;
 
 use self::support::request_for;
@@ -13,6 +14,7 @@ use super::dispatch::{TranscriptionAnswer, TranscriptionDispatch, TranscriptionP
 use super::error::{AsyncTranscriptionError, TranscriptionDispatchError, TranscriptionError};
 use super::service::{DurationDecoder, Transcriptions};
 use super::target::{InjectedTranscription, TranscriptionInput, TranscriptionTarget};
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 use betterlite_config::sections::transcription_call::Settings;
 use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
 use betterlite_context::non_default_params::Params;
@@ -39,6 +41,7 @@ use betterlite_openai::api::transcription_contract::TranscriptionResponse;
 use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_openai::transcription::config::TranscriptionFamily;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -159,134 +162,6 @@ fn transcription_openai_retry_defaults() {
             .await
             .expect("the transcription succeeds");
         assert_eq!(harness.dispatch.targets()[1].max_retries, 2);
-    });
-}
-
-#[test]
-fn transcription_credential_precedence() {
-    runtime().block_on(async {
-        let mut harness = Harness::new();
-        harness.settings.api_base = Some(String::from("https://global.test/v1"));
-        harness.settings.api_key = Some(secret("global-key"));
-        harness.settings.openai_key = Some(secret("openai-key"));
-        harness.settings.openai_api_key = Some(secret("env-key"));
-        harness.settings.organization = Some(String::from("global-org"));
-        harness.settings.openai_organization = Some(String::from("env-org"));
-        let audio = wav(1);
-        harness.dispatch.reply(response(r#"{"text":"Hello"}"#));
-        let mut openai = request_for("openai/whisper-1");
-        openai.api_base = Some(String::from("https://call.test/v1"));
-        openai.api_key = Some(secret("call-key"));
-        harness
-            .service()
-            .transcription(&openai, AudioFile::Bytes(&audio))
-            .await
-            .expect("the transcription succeeds");
-        let call_base = harness.dispatch.last();
-        assert_eq!(call_base.api_base.as_deref(), Some("https://call.test/v1"));
-        assert_eq!(call_base.api_key.as_deref(), Some("call-key"));
-        assert_eq!(call_base.organization.as_deref(), Some("global-org"));
-        // a dynamic empty key replaces the call key, and the branch chain then skips it
-        harness.dispatch.reply(response(r#"{"text":"Hello"}"#));
-        let mut empty = request_for("openai/whisper-1");
-        empty.api_key = Some(secret(""));
-        harness
-            .service()
-            .transcription(&empty, AudioFile::Bytes(&audio))
-            .await
-            .expect("the transcription succeeds");
-        let second = harness.dispatch.last();
-        assert_eq!(second.api_key.as_deref(), Some("global-key"));
-        assert_eq!(second.api_base.as_deref(), Some("https://global.test/v1"));
-        // base_url stands in for a missing api_base
-        harness.dispatch.reply(response(r#"{"text":"Hello"}"#));
-        let mut from_base_url = request_for("openai/whisper-1");
-        from_base_url.base_url = Some(String::from("https://base-url.test/v1"));
-        harness
-            .service()
-            .transcription(&from_base_url, AudioFile::Bytes(&audio))
-            .await
-            .expect("the transcription succeeds");
-        assert_eq!(
-            harness.dispatch.last().api_base.as_deref(),
-            Some("https://base-url.test/v1")
-        );
-        // the environment-key fallbacks come after the globals, and OPENAI_ORGANIZATION after litellm.organization
-        harness.settings.api_key = None;
-        harness.settings.openai_key = None;
-        harness.settings.organization = Some(String::new());
-        harness.settings.api_base = None;
-        harness.settings.openai_base_url = Some(String::from("https://env-base.test/v1"));
-        harness.dispatch.reply(response(r#"{"text":"Hello"}"#));
-        let plain = request_for("openai/whisper-1");
-        harness
-            .service()
-            .transcription(&plain, AudioFile::Bytes(&audio))
-            .await
-            .expect("the transcription succeeds");
-        let env_choice = harness.dispatch.last();
-        assert_eq!(env_choice.api_key.as_deref(), Some("env-key"));
-        assert_eq!(
-            env_choice.api_base.as_deref(),
-            Some("https://env-base.test/v1")
-        );
-        assert_eq!(env_choice.organization.as_deref(), Some("env-org"));
-        // azure: base, version, token and key each take their own call/global/env order
-        let mut azure = Harness::new();
-        azure.settings.api_base = Some(String::from("https://litellm-base.test"));
-        azure.settings.api_version = Some(String::from("2023-09-01"));
-        azure.settings.api_key = Some(secret("litellm-key"));
-        azure.settings.azure_key = Some(secret("azure-key"));
-        azure.settings.azure_api_key = Some(secret("env-azure-key"));
-        azure.settings.azure_openai_api_key = Some(secret("env-azure-openai-key"));
-        azure.settings.azure_ad_token = Some(secret("env-token"));
-        azure.dispatch.reply(response(r#"{"text":"Hello"}"#));
-        let mut azure_call = request_for("azure/whisper");
-        azure_call.api_version = Some(String::from("2024-06-01"));
-        azure_call.azure_ad_token = Some(secret("call-token"));
-        azure_call.extra_headers = Some(header_map(&[("x-caller", "yes")]));
-        azure_call.params = params(r#"{"azure_ad_token":"call-token"}"#);
-        azure
-            .service()
-            .transcription(&azure_call, AudioFile::Bytes(&audio))
-            .await
-            .expect("the azure transcription succeeds");
-        let azure_target = azure.dispatch.last();
-        assert_eq!(azure_target.kind, TargetKind::Azure);
-        assert_eq!(
-            azure_target.api_base.as_deref(),
-            Some("https://litellm-base.test")
-        );
-        assert_eq!(azure_target.api_version.as_deref(), Some("2024-06-01"));
-        assert_eq!(azure_target.api_key.as_deref(), Some("litellm-key"));
-        assert_eq!(azure_target.azure_ad_token.as_deref(), Some("call-token"));
-        assert_eq!(
-            azure_target.optional_params.get("extra_headers"),
-            Some(&value(r#"{"x-caller":"yes"}"#))
-        );
-        assert_eq!(
-            azure_target.litellm_params.get("azure_ad_token"),
-            Some(&value(r#""call-token""#))
-        );
-        // an empty call key falls through, and AZURE_OPENAI_API_KEY alone never fills this branch's key
-        let mut env_only = Harness::new();
-        env_only.settings.azure_openai_api_key = Some(secret("env-azure-openai-key"));
-        env_only.settings.azure_ad_token = Some(secret("env-token"));
-        env_only.dispatch.reply(response(r#"{"text":"Hello"}"#));
-        let mut empty_key = request_for("azure/whisper");
-        empty_key.api_key = Some(secret(""));
-        env_only
-            .service()
-            .transcription(&empty_key, AudioFile::Bytes(&audio))
-            .await
-            .expect("the azure transcription succeeds");
-        let env_target = env_only.dispatch.last();
-        assert_eq!(env_target.api_key, None);
-        assert_eq!(
-            env_target.optional_params.get("extra_headers"),
-            Some(&JsonValue::Null)
-        );
-        assert_eq!(env_target.azure_ad_token.as_deref(), Some("env-token"));
     });
 }
 
@@ -840,6 +715,7 @@ impl AuthorizedAudioFiles for Files {
 
 struct Harness {
     settings: Settings,
+    secrets: LiveSecrets,
     environment: BTreeMap<String, String>,
     catalog: ModelCatalog,
     bundled: ModelCatalog,
@@ -867,6 +743,7 @@ impl Harness {
         .expect("the logging state");
         Self {
             settings: Settings::default(),
+            secrets: environment_only(&[]),
             environment: BTreeMap::new(),
             catalog: ModelCatalog::default(),
             bundled: ModelCatalog::default(),
@@ -884,6 +761,7 @@ impl Harness {
         Transcriptions {
             dispatch: &self.dispatch,
             settings: &self.settings,
+            secrets: &self.secrets,
             resolution: ResolutionContext {
                 catalog: &self.catalog,
                 known_model_names: &self.names,

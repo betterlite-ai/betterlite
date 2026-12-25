@@ -61,6 +61,7 @@ pub(super) async fn transcription(
     let service = Transcriptions {
         dispatch: &dispatch,
         settings: &state.config.sections.transcription_call,
+        secrets: &state.shared.live_secrets,
         resolution: routing.context(state),
         bundled: state.shared.bundled_catalog.as_ref(),
         files: &files,

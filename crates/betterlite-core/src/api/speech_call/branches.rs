@@ -1,6 +1,5 @@
 use std::future::Future;
 
-use betterlite_config::sections::speech_call::Settings;
 use betterlite_context::media_config_selection::text_to_speech::TextToSpeechConfigTag;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::files::records::BinaryContent;
@@ -9,12 +8,13 @@ use betterlite_openai::speech::result::SpeechTransport;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Value;
 
+use crate::api::resource_sdk_settings::AZURE_KEYS;
+use crate::api::resource_sdk_settings::live_chains::{ReadAs, live_value};
 use crate::api::speech_chat_bridge::SpeechCompletions;
 
 use super::bridge::SpeechBridge as _;
 use super::error::SpeechCallError;
 use super::logging::SpeechCallLogging;
-use super::openai::{first_secret, first_text};
 use super::operations::{
     SpeechConfigSource, SpeechOperation, SpeechOperationKind, SpeechOperations,
 };
@@ -35,11 +35,11 @@ pub(crate) trait SpeechBranches<'service> {
         kind: SpeechOperationKind,
     ) -> SpeechOperation<'service>;
 
-    fn azure_credentials(
-        &self,
-        branch: &BranchCall<'service, '_>,
-        operation: &mut SpeechOperation<'service>,
-    );
+    fn azure_credentials<'call>(
+        &'call self,
+        branch: &'call BranchCall<'service, '_>,
+        operation: &'call mut SpeechOperation<'service>,
+    ) -> impl Future<Output = Result<(), SpeechCallError>> + Send + 'call;
 
     fn generic<'call>(
         &'call self,
@@ -195,40 +195,7 @@ where
             });
         };
         let mut operation = self.operation(branch, SpeechOperationKind::AzureOpenAi);
-        self.azure_credentials(branch, &mut operation);
-        self.operations.execute(operation).await
-    }
-
-    // the credential tiers and the azure_ad_token handoff Azure the SDK's config supplies
-    fn azure_credentials(
-        &self,
-        branch: &BranchCall<'service, '_>,
-        operation: &mut SpeechOperation<'service>,
-    ) {
-        let settings = self.settings;
-        operation.api_base = first_text([
-            branch.resolved.api_base.as_deref(),
-            settings.api_base.as_deref(),
-            settings.azure_api_base.as_deref(),
-            None,
-        ])
-        .map(str::to_owned);
-        operation.api_version = first_text([
-            branch.call.api_version.as_deref(),
-            settings.api_version.as_deref(),
-            settings.azure_api_version.as_deref(),
-            None,
-        ])
-        .map(str::to_owned);
-        operation.api_key = first_secret([
-            branch.call.api_key.as_ref(),
-            settings.api_key.as_ref(),
-            settings.azure_key.as_ref(),
-            settings.azure_openai_api_key.as_ref(),
-            settings.azure_api_key.as_ref(),
-        ])
-        .cloned();
-        operation.azure_ad_token = take_azure_ad_token(&mut operation.optional_params, settings);
+        self.azure_credentials(branch, &mut operation).await?;
         if let Some(headers) = branch
             .kwargs
             .get("extra_headers")
@@ -240,6 +207,39 @@ where
                 .optional_params
                 .insert(String::from("extra_headers"), Value::Object(headers));
         }
+        self.operations.execute(operation).await
+    }
+
+    // Azure OpenAI TTS reads base, version and both key names through get_secret, then the token extra_body lacks
+    async fn azure_credentials(
+        &self,
+        branch: &BranchCall<'service, '_>,
+        operation: &mut SpeechOperation<'service>,
+    ) -> Result<(), SpeechCallError> {
+        let settings = self.settings;
+        let secrets = self.secrets;
+        let base = [
+            branch.resolved.api_base.as_deref(),
+            settings.api_base.as_deref(),
+        ];
+        let found_base = live_value(secrets, &base, &["AZURE_API_BASE"], ReadAs::Secret).await?;
+        operation.api_base = found_base.map(|value| value.expose_secret().to_owned());
+        let version = [
+            branch.call.api_version.as_deref(),
+            settings.api_version.as_deref(),
+        ];
+        let found_version =
+            live_value(secrets, &version, &["AZURE_API_VERSION"], ReadAs::Secret).await?;
+        operation.api_version = found_version.map(|value| value.expose_secret().to_owned());
+        let keys = [&branch.call.api_key, &settings.api_key, &settings.azure_key]
+            .map(|tier| tier.as_ref().map(SecretString::expose_secret));
+        operation.api_key = live_value(secrets, &keys, &AZURE_KEYS, ReadAs::Secret).await?;
+        operation.azure_ad_token = take_azure_ad_token(&mut operation.optional_params);
+        if operation.azure_ad_token.is_none() {
+            let token = live_value(secrets, &[], &["AZURE_AD_TOKEN"], ReadAs::Secret).await?;
+            operation.azure_ad_token = token;
+        }
+        Ok(())
     }
 
     async fn vertex(
@@ -272,21 +272,13 @@ where
     }
 }
 
-// the options extra_body token wins over AZURE_AD_TOKEN, and an empty one falls back
-pub(super) fn take_azure_ad_token(
-    optional_params: &mut Object,
-    settings: &Settings,
-) -> Option<SecretString> {
-    let popped = optional_params
+// extra_body.pop("azure_ad_token"): a non-empty text token wins over AZURE_AD_TOKEN, and an empty one falls back
+pub(super) fn take_azure_ad_token(optional_params: &mut Object) -> Option<SecretString> {
+    optional_params
         .get_mut("extra_body")
         .and_then(Value::as_object_mut)
         .and_then(|body| body.remove("azure_ad_token"))
         .and_then(|value| value.as_str().map(str::to_owned))
-        .filter(|value| !value.is_empty());
-    popped.map(SecretString::from).or_else(|| {
-        settings
-            .azure_ad_token
-            .clone()
-            .filter(|token| !token.expose_secret().is_empty())
-    })
+        .filter(|value| !value.is_empty())
+        .map(SecretString::from)
 }

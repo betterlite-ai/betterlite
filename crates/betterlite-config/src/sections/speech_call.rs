@@ -32,7 +32,7 @@ struct RawSettings {
     request_timeout: Option<RawNumber>,
 }
 
-// the litellm globals speech reads, with the environment tiers get_secret would resolve
+// the litellm globals speech reads; the get_secret names behind them are read per call
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub request_timeout_seconds: f64,
@@ -45,29 +45,10 @@ pub struct Settings {
     pub azure_key: Option<SecretString>,
     pub api_version: Option<String>,
     pub headers: Option<BTreeMap<String, String>>,
-    pub openai_base_url: Option<String>,
-    pub openai_api_base: Option<String>,
-    pub openai_api_key: Option<SecretString>,
-    pub openai_organization: Option<String>,
-    pub openai_project: Option<String>,
-    pub azure_api_base: Option<String>,
-    pub azure_api_version: Option<String>,
-    pub azure_openai_api_key: Option<SecretString>,
-    pub azure_api_key: Option<SecretString>,
-    pub azure_ad_token: Option<SecretString>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self::from_environment(&BTreeMap::<String, String>::new())
-    }
-}
-
-impl Settings {
-    fn from_environment<L>(lookup: &L) -> Self
-    where
-        L: EnvironmentLookup,
-    {
         Self {
             request_timeout_seconds: RequestTimeout::DEFAULT_SECONDS,
             num_retries: None,
@@ -79,28 +60,6 @@ impl Settings {
             azure_key: None,
             api_version: None,
             headers: None,
-            openai_base_url: lookup
-                .lookup("OPENAI_BASE_URL")
-                .filter(|value| !value.is_empty()),
-            openai_api_base: lookup
-                .lookup("OPENAI_API_BASE")
-                .filter(|value| !value.is_empty()),
-            openai_api_key: environment_secret(lookup, "OPENAI_API_KEY"),
-            openai_organization: lookup
-                .lookup("OPENAI_ORGANIZATION")
-                .filter(|value| !value.is_empty()),
-            openai_project: lookup
-                .lookup("OPENAI_PROJECT")
-                .filter(|value| !value.is_empty()),
-            azure_api_base: lookup
-                .lookup("AZURE_API_BASE")
-                .filter(|value| !value.is_empty()),
-            azure_api_version: lookup
-                .lookup("AZURE_API_VERSION")
-                .filter(|value| !value.is_empty()),
-            azure_openai_api_key: environment_secret(lookup, "AZURE_OPENAI_API_KEY"),
-            azure_api_key: environment_secret(lookup, "AZURE_API_KEY"),
-            azure_ad_token: environment_secret(lookup, "AZURE_AD_TOKEN"),
         }
     }
 }
@@ -113,7 +72,7 @@ impl Section for Raw {
         L: EnvironmentLookup,
     {
         let settings = self.settings;
-        let mut resolved = Settings::from_environment(lookup);
+        let mut resolved = Settings::default();
         resolved.request_timeout_seconds =
             RequestTimeout::resolve_configured(settings.request_timeout, lookup)?.seconds;
         resolved.num_retries = resolve_number(
@@ -152,15 +111,4 @@ where
     value
         .map(|text| resolve_string(text, path, lookup))
         .transpose()
-}
-
-// get_secret treats an empty variable as unset, so the chain never sees ""
-fn environment_secret<L>(lookup: &L, name: &str) -> Option<SecretString>
-where
-    L: EnvironmentLookup,
-{
-    lookup
-        .lookup(name)
-        .filter(|value| !value.is_empty())
-        .map(SecretString::from)
 }

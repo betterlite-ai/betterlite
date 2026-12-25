@@ -41,19 +41,19 @@ fn mapped(
     provider: &str,
     redactor: &Redactor,
 ) -> SpeechException {
-    match error {
+    let message = match error {
         SpeechCallError::Sdk { message, .. }
         | SpeechCallError::Unmapped { message, .. }
-        | SpeechCallError::Internal { message } => {
-            let raw = raw_exception(message, None, model, provider);
-            let class = dispatch(&DispatchInput::Raw(Box::new(raw)), redactor);
-            SpeechException {
-                failure: SpeechFailure::Mapped(class),
-                message: message.clone(),
-            }
-        }
+        | SpeechCallError::Internal { message } => message.clone(),
+        SpeechCallError::Secret(source) => source.to_string(),
         other @ (SpeechCallError::Resolution(_)
         | SpeechCallError::BadRequest { .. }
-        | SpeechCallError::Provider { .. }) => exception(other, model, provider, redactor),
+        | SpeechCallError::Provider { .. }) => return exception(other, model, provider, redactor),
+    };
+    let raw = raw_exception(&message, None, model, provider);
+    let class = dispatch(&DispatchInput::Raw(Box::new(raw)), redactor);
+    SpeechException {
+        failure: SpeechFailure::Mapped(class),
+        message,
     }
 }

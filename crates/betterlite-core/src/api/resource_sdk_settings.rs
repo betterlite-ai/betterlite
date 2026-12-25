@@ -15,7 +15,7 @@ pub mod live_chains;
 pub mod timeout;
 
 // get_azure_credentials and the assistant functions read AZURE_OPENAI_API_KEY before AZURE_API_KEY
-const AZURE_KEYS: [&str; 2] = ["AZURE_OPENAI_API_KEY", "AZURE_API_KEY"];
+pub(crate) const AZURE_KEYS: [&str; 2] = ["AZURE_OPENAI_API_KEY", "AZURE_API_KEY"];
 const AZURE_VERSION: [&str; 1] = ["AZURE_API_VERSION"];
 
 #[derive(Clone, Debug, Default)]
