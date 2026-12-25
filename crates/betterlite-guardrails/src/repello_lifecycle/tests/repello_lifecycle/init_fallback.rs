@@ -14,9 +14,12 @@ fn params_with_fallback(fallback: UnreachableFallback, default_on: bool) -> Repe
 #[rstest]
 #[case::fail_closed(UnreachableFallback::FailClosed)]
 #[case::fail_open(UnreachableFallback::FailOpen)]
-fn every_fallback_mode_reaches_the_settings(#[case] fallback: UnreachableFallback) {
+#[tokio::test]
+async fn every_fallback_mode_reaches_the_settings(#[case] fallback: UnreachableFallback) {
     let env = lookup(&[("ARGUS_API_KEY", "env-key")]);
-    let settings = RepelloAISettings::resolve(&params_with_fallback(fallback, true), &env).unwrap();
+    let settings = RepelloAISettings::resolve(&params_with_fallback(fallback, true), &env)
+        .await
+        .unwrap();
     assert_eq!(settings.unreachable_fallback, fallback);
 }
 

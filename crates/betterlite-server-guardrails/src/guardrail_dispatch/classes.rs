@@ -12,15 +12,9 @@ use crate::guardrails::pipeline_executor::hooks::{RegisteredEntry, RegisteredGua
 use betterlite_config::sections::guardrail_params::records::Guardrail;
 use betterlite_guardrails::guardrail_registry::callback::GuardrailCallback;
 use betterlite_guardrails::guardrail_registry::classes::{ClassBuildError, ClassBuilder};
-use betterlite_guardrails::guardrail_registry::integrations::PRESIDIO;
 use betterlite_guardrails::guardrail_registry::rows::GuardrailRows;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
-use betterlite_guardrails::hook_registry::wire::{
-    CUSTOM_CODE, LITELLM_CONTENT_FILTER, SEMANTIC_GUARD,
-};
 use futures_util::future::BoxFuture;
-use tokio::runtime::{Handle, RuntimeFlavor};
-use tokio::task::block_in_place;
 
 type Group = Vec<Arc<LiveCallback>>;
 
@@ -38,10 +32,10 @@ impl ClassStore {
         }
     }
 
-    fn construct(&self, callbacks: &[GuardrailCallback]) -> Result<Group, ClassBuildError> {
+    async fn construct(&self, callbacks: &[GuardrailCallback]) -> Result<Group, ClassBuildError> {
         let mut group = Vec::with_capacity(callbacks.len());
         for callback in callbacks {
-            let live = LiveGuardrail::build(callback, &self.ports)?;
+            let live = LiveGuardrail::build(callback, &self.ports).await?;
             group.push(Arc::new(self.ports.live_callback(
                 live,
                 callback.base.clone(),
@@ -53,34 +47,24 @@ impl ClassStore {
 }
 
 impl ClassBuilder for ClassStore {
-    fn build(
-        &self,
-        guardrail: &Guardrail,
-        callbacks: &[GuardrailCallback],
-    ) -> Result<(), ClassBuildError> {
-        let id = guardrail
-            .guardrail_id
-            .as_ref()
-            .ok_or(ClassBuildError::MissingId)?;
-        let provider = guardrail.litellm_params.guardrail.as_str();
-        let group = if matches!(
-            provider,
-            PRESIDIO | SEMANTIC_GUARD | LITELLM_CONTENT_FILTER | CUSTOM_CODE
-        ) && Handle::try_current()
-            .is_ok_and(|handle| handle.runtime_flavor() == RuntimeFlavor::MultiThread)
-        {
-            // Tokio hands off the server worker before the synchronous registry transaction reads files.
-            let _tracked = self.ports.client.tracker.token();
-            block_in_place(|| self.construct(callbacks))?
-        } else {
-            self.construct(callbacks)?
-        };
-        // Publish the primary and every sibling together after the last constructor succeeds.
-        self.groups
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(id.clone(), group);
-        Ok(())
+    fn build<'build>(
+        &'build self,
+        guardrail: &'build Guardrail,
+        callbacks: &'build [GuardrailCallback],
+    ) -> BoxFuture<'build, Result<(), ClassBuildError>> {
+        Box::pin(async move {
+            let id = guardrail
+                .guardrail_id
+                .as_ref()
+                .ok_or(ClassBuildError::MissingId)?;
+            let group = self.construct(callbacks).await?;
+            // Publish the primary and every sibling together after the last constructor succeeds.
+            self.groups
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(id.clone(), group);
+            Ok(())
+        })
     }
 
     fn remove(&self, guardrail_id: &str) {

@@ -23,6 +23,7 @@ use betterlite_guardrails::generic_guardrail_contracts::{
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_message_scope::Object;
+use betterlite_guardrails::guardrail_registry::handler::locked::initialize_guardrail;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
@@ -122,15 +123,13 @@ async fn guarded(mock: &Serving) -> Router {
 pub(crate) async fn install_guardrail(server: &ServerState) {
     let configured = &server.config.sections.guardrail_params.guardrails;
     let runtime = &server.shared.guardrails.runtime;
-    runtime
-        .handler()
-        .write()
-        .await
-        .initialize_guardrail(
-            configured.first().unwrap().clone(),
-            GuardrailDefinitionLocation::Config,
-        )
-        .unwrap();
+    initialize_guardrail(
+        runtime.handler(),
+        configured.first().unwrap().clone(),
+        GuardrailDefinitionLocation::Config,
+    )
+    .await
+    .unwrap();
     let execution = HookExecution {
         unified: Arc::new(EvalHooks),
         balancer: Arc::new(EvalHooks),
