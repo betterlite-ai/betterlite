@@ -119,6 +119,16 @@ vendor!(grayswan(grayswan) -> GraySwanArgs);
 vendor!(hiddenlayer(hiddenlayer) -> LitellmParams);
 vendor!(promptguard(promptguard) -> PromptGuardArgs);
 vendor!(qostodian_nexus(qohash) -> QohashArgs);
-vendor!(qualifire(qualifire) -> QualifireArgs);
 vendor!(singulr(singulr) -> SingulrArgs);
 vendor!(zscaler_ai_guard(zscaler) -> ZscalerArgs);
+
+// Qualifire reads its key and base through the secret manager, so its build awaits
+pub(super) async fn qualifire(
+    ports: &ClassPorts,
+    args: &QualifireArgs,
+    base: &GuardrailBase,
+) -> Result<LiveGuardrail, ClassBuildError> {
+    qualifire::build(ports, args, base)
+        .await
+        .map_err(ClassBuildError::from)
+}

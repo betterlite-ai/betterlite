@@ -1,0 +1,47 @@
+# The vigil_guard guardrail names no api_key and only Vault holds VIGIL_GUARD_API_KEY, so the guardrail build reads it through the manager at boot and the analyze call carries it as the bearer key.
+# The CLI's first load runs before LiteLLM's eligibility hook sets premium_user, so --config carries an empty config and CONFIG_FILE_PATH names the Vault config loaded at lifespan after the hook runs.
+name: vault-held-vigil-key
+native_feature_eligibility: true
+config: |
+  model_list: []
+  general_settings: {}
+files:
+  vault-config.yaml: |
+    general_settings:
+      master_key: oracle-vault-held-vigil-key
+      key_management_system: hashicorp_vault
+      key_management_settings:
+        hosted_keys:
+          - VIGIL_GUARD_API_KEY
+    guardrails:
+      - guardrail_name: vault-vigil
+        litellm_params:
+          guardrail: vigil_guard
+          mode: pre_call
+          api_base: "{{upstream}}"
+env:
+  CONFIG_FILE_PATH: "{{files}}/vault-config.yaml"
+  HCP_VAULT_ADDR: "{{upstream}}"
+  HCP_VAULT_TOKEN: oracle-vault-token
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      data:
+        data:
+          key: vault-vigil-secret
+  - status: 200
+    headers: {content-type: application/json}
+    body: {decision: ALLOWED}
+request:
+  method: POST
+  path: /guardrails/apply_guardrail
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-vault-held-vigil-key
+  body: {guardrail_name: vault-vigil, text: hello}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore: []
