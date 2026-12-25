@@ -29,7 +29,8 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::files::records::{CreatePurpose, FileUpload};
 use chrono::Utc;
-use serde_json::json;
+use serde::Serialize;
+use serde_json::to_string;
 use uuid::Uuid;
 
 use super::answer::answer;
@@ -95,7 +96,7 @@ pub(super) async fn send(
         .deployments
         .as_deref()
         .map(|rows| MockRouter { rows, api_base });
-    let steps = run_steps(call, router.as_ref(), &write, files, env).await?;
+    let steps = Box::pin(run_steps(call, router.as_ref(), &write, files, env)).await?;
     Ok(SdkResult::FileUploadRouting {
         value: Box::new(Outcome { steps }),
     })
@@ -121,15 +122,30 @@ fn load(
         });
         resolved.collect()
     });
-    let config = json!({
-        "model_list": [],
-        "files_settings": records,
-        "litellm_settings": {"enable_loadbalancing_on_batch_endpoints": call.loadbalancing},
-    });
+    #[derive(Serialize)]
+    struct ConfigDocument {
+        model_list: Vec<String>,
+        files_settings: Option<Vec<FileSettingArg>>,
+        litellm_settings: LiteLlmSettings,
+    }
+
+    #[derive(Serialize)]
+    struct LiteLlmSettings {
+        enable_loadbalancing_on_batch_endpoints: Option<bool>,
+    }
+
+    let config = ConfigDocument {
+        model_list: Vec::new(),
+        files_settings: records,
+        litellm_settings: LiteLlmSettings {
+            enable_loadbalancing_on_batch_endpoints: call.loadbalancing,
+        },
+    };
+    let config = to_string(&config).map_err(SdkHttpError::Serialize)?;
     ConfigLoader {
         lookup: env.clone(),
     }
-    .load(&config.to_string())
+    .load(&config)
     .map_err(|error| SdkHttpError::ConfigLoad(Box::new(error)))
 }
 

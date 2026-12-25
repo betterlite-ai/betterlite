@@ -105,6 +105,10 @@ scope:
     - docs/deviations/B045.yaml
     - tools/oracle/cases/chat/stream-usage-default/**
     - tools/oracle/cases/completions/stream-always-include-usage.yaml
+    - tools/oracle/src/sdk_http/file_upload_routing.rs
+    - tools/oracle/src/sdk_http/file_upload_routing/catalog.rs
+    - tools/oracle/src/sdk_http/file_upload_routing/run.rs
+    - tools/oracle/src/sdk_http/file_upload_routing/scan.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L1189-L1197

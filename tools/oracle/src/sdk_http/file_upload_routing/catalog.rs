@@ -128,18 +128,22 @@ impl ProviderModels for NoProviders {
 }
 
 // B8353 builds Router.acreate_file; until then no case has a router to balance over, so this has no value
-pub(super) enum NoBalancer {}
+pub(super) struct NoBalancer;
+
+#[derive(Debug, thiserror::Error)]
+#[error("router balancing is not available in oracle file-upload cases")]
+pub(super) struct NoBalancerError;
 
 #[async_trait]
 impl RouterFileCreate<(), ()> for NoBalancer {
-    type Error = Infallible;
+    type Error = NoBalancerError;
 
     async fn acreate_file(
         &self,
         _model: &str,
         _request: &UploadInput<(), ()>,
-    ) -> Result<FileObject, Infallible> {
-        match *self {}
+    ) -> Result<FileObject, NoBalancerError> {
+        Err(NoBalancerError)
     }
 }
 

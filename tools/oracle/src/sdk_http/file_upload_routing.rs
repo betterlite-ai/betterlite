@@ -73,11 +73,15 @@ pub struct UploadStep {
 #[serde(deny_unknown_fields)]
 pub struct ScanStep {
     pub purpose: Purpose,
-    pub passthrough: bool,
-    pub stream: bool,
-    pub guarded: bool,
+    pub passthrough: ScanFlag,
+    pub stream: ScanFlag,
+    pub guarded: ScanFlag,
     pub content: String,
 }
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ScanFlag(pub bool);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -110,9 +114,9 @@ impl CallKind for Call {
         let reads = self.steps.iter().any(|step| match step {
             Step::Scan(scan) => {
                 matches!(scan.purpose, Purpose::Batch)
-                    && scan.stream
-                    && scan.guarded
-                    && !scan.passthrough
+                    && scan.stream.0
+                    && scan.guarded.0
+                    && !scan.passthrough.0
             }
             Step::Upload(_) => false,
         });

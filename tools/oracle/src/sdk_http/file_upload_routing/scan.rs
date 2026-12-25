@@ -54,12 +54,12 @@ pub(super) async fn scan(
     let (metadata, tasks) = (IndexMap::new(), TaskTracker::new());
     let hook = GuardrailsOnlyPreCallAdapter {
         port: Arc::new(CaseGuardrails {
-            guarded: step.guarded,
+            guarded: step.guarded.0,
         }),
     };
     let gate = ScanGate {
         purpose: CreatePurpose::from(step.purpose).wire_name(),
-        passthrough: step.passthrough,
+        passthrough: step.passthrough.0,
         guarded: hook.has_pre_call_guardrails(),
     };
     let call = BatchScanCall {
@@ -71,7 +71,7 @@ pub(super) async fn scan(
         tasks: &tasks,
         redactions: Spool::default(),
     };
-    let scanned = scan_batch_upload(gate, step.stream.then_some(call)).await;
+    let scanned = scan_batch_upload(gate, step.stream.0.then_some(call)).await;
     Ok(StepOutcome {
         file_id: None,
         error: scanned.err().map(failure),
