@@ -32,6 +32,7 @@ use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rust_decimal::Decimal;
 
+use crate::background_jobs::ports::WorkerHeartbeat;
 use crate::background_jobs::{BackgroundJobInputs, ModelInfoRefresh, RegisteredJobs};
 use crate::deployment_sync::DeploymentSync;
 use crate::deployment_sync::ports::DatabaseHandle;
@@ -598,7 +599,10 @@ impl ShutdownSteps for RecordingShutdown {
         self.record_step("StopAuthInvalidation")
     }
 
-    fn deregister_heartbeat<'run>(&'run self, _running: &'run mut Running) -> StepFuture<'run, ()> {
+    fn deregister_heartbeat<'run>(
+        &'run self,
+        _heartbeat: &'run dyn WorkerHeartbeat,
+    ) -> StepFuture<'run, ()> {
         self.record_step("DeregisterHeartbeat")
     }
 

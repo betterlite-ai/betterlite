@@ -429,27 +429,6 @@ async fn configure_timezones_loads_the_configured_directory() {
 }
 
 #[tokio::test]
-async fn background_jobs_registers_supplied_inputs_once() {
-    let startup = detached_startup();
-    let mut resources = empty_resources();
-    resources.background_jobs = Some(job_inputs(Arc::new(OkTuning)));
-    startup.install_resources(resources);
-    let mut jobs = startup
-        .background_jobs()
-        .await
-        .unwrap()
-        .expect("the supplied inputs are registered");
-    assert_eq!(jobs.scheduler.state(), SchedulerState::Running);
-    assert!(
-        jobs.scheduler
-            .get_job(PROXY_WORKER_HEARTBEAT_JOB_ID)
-            .is_some()
-    );
-    jobs.scheduler.shutdown();
-    assert!(startup.background_jobs().await.unwrap().is_none());
-}
-
-#[tokio::test]
 async fn register_jobs_returns_the_scheduler_shutdown_later_pauses() {
     let startup = detached_startup();
     let jobs = startup

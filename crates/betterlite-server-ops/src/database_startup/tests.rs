@@ -29,23 +29,18 @@ use betterlite_db::database_tokens::expiry::TokenAuthKind;
 use betterlite_db::migration_deploy::catalog::Migration;
 use betterlite_db::migration_drift::comparison::SchemaCheck;
 use betterlite_db::migration_recovery::RecoveryError;
-use betterlite_db::worker_heartbeat::HostnameError;
 use rstest::rstest;
 use secrecy::SecretString;
 use tempfile::NamedTempFile;
 use tokio::task::{JoinSet, yield_now};
-use tokio::time::{advance, timeout};
+use tokio::time::timeout;
 use tracing::subscriber::{DefaultGuard, set_default};
 
 use self::postgres::{
     NoJitter, SchemaDatabase, catalog_request_log_indexes, ledger_rows, migration,
     present_request_log_indexes, row_count, scalar, table_exists, with_schema,
 };
-use super::fixtures::{
-    BuildAnswer, HeartbeatCall, JobBuild, MigrationAnswer, ScriptedHeartbeat, ScriptedRefresh,
-    ScriptedStartup, heartbeat,
-};
-use super::heartbeat::HeartbeatTask;
+use super::fixtures::{BuildAnswer, JobBuild, MigrationAnswer, ScriptedRefresh, ScriptedStartup};
 use super::native::{NativeDatabase, NativeStartup, PoolInputs, Running};
 use super::refresh::CredentialRefresh;
 use super::serving::{ServingStartup, Startup, StartupError, StartupOutcome};
@@ -394,9 +389,7 @@ async fn startup_migration_failure() {
                 "the raised migration error is carried: {source:?}"
             );
         }
-        other @ (StartupError::SetupFailed
-        | StartupError::Pool { .. }
-        | StartupError::Heartbeat { .. }) => {
+        other @ (StartupError::SetupFailed | StartupError::Pool { .. }) => {
             panic!("expected an unrecoverable migration failure, got {other:?}");
         }
     }
@@ -422,11 +415,6 @@ async fn migration_exit_codes() {
         "Database setup failed after multiple retries. The proxy cannot start safely. \
          Please check your database connection and migration status."
     );
-
-    let heartbeat = StartupError::Heartbeat {
-        source: HostnameError::Provider,
-    };
-    assert_eq!(heartbeat.exit_code(), 1);
 }
 
 #[tokio::test]
@@ -479,33 +467,6 @@ fn state_configured_reports_probe_status() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn heartbeat_beats_immediately_and_deregisters_on_stop() {
-    let fake = Arc::new(ScriptedHeartbeat::default());
-    let task = HeartbeatTask::start(Arc::new(heartbeat("worker-a")), Arc::clone(&fake)).await;
-    yield_now().await;
-    assert_eq!(
-        *fake.calls.lock().expect("calls"),
-        vec![HeartbeatCall::Upsert, HeartbeatCall::Prune]
-    );
-    advance(Duration::from_secs(60)).await;
-    yield_now().await;
-    assert_eq!(
-        *fake.calls.lock().expect("calls"),
-        vec![
-            HeartbeatCall::Upsert,
-            HeartbeatCall::Prune,
-            HeartbeatCall::Upsert,
-            HeartbeatCall::Prune
-        ]
-    );
-    task.stop().await.expect("the heartbeat task stops");
-    assert_eq!(
-        fake.calls.lock().expect("calls").last(),
-        Some(&HeartbeatCall::Deregister)
-    );
-}
-
-#[tokio::test(start_paused = true)]
 async fn shutdown_drains() {
     let (scripted, started, finished) = waiting_startup().await;
     assert_eq!(
@@ -517,14 +478,9 @@ async fn shutdown_drains() {
     let refresh = Arc::new(ScriptedRefresh::default());
     let cloned_refresh = Arc::clone(&refresh);
     let erased_refresh: Arc<dyn CredentialRefresh> = cloned_refresh;
-    let fake_heartbeat = Arc::new(ScriptedHeartbeat::default());
-    let heartbeat_task =
-        HeartbeatTask::start(Arc::new(heartbeat("worker-a")), Arc::clone(&fake_heartbeat)).await;
-    yield_now().await;
     let running = Running {
         state: DatabaseState { configured: true },
         startup: Some(started),
-        heartbeat: Some(heartbeat_task),
         refresh: Some(erased_refresh),
         pool: None,
     };
@@ -543,10 +499,6 @@ async fn shutdown_drains() {
         "the aborted build task released its database handle"
     );
     assert!(refresh.stopped.load(Ordering::SeqCst));
-    assert_eq!(
-        fake_heartbeat.calls.lock().expect("calls").last(),
-        Some(&HeartbeatCall::Deregister)
-    );
 }
 
 async fn waiting_startup() -> (Arc<ScriptedStartup>, Startup, Arc<AtomicBool>) {

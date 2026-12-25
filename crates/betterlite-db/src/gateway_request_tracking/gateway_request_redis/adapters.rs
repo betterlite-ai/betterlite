@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use betterlite_redis::cache_primitives::protocol::RedisScalar;
-use betterlite_redis::list_operations::RedisListOperations;
 use betterlite_redis::list_operations::results::LpopResult;
+use betterlite_redis::redis_cache::RedisCache;
 
 use crate::queues::pod_lock::LockCache;
 use crate::queues::pod_lock::PodLockManager;
@@ -14,8 +14,9 @@ use super::GatewayRequestsList;
 use super::LeaseFuture;
 use super::ListFuture;
 
+// the transaction buffer Redis, whose list operations hold the buffer key
 pub struct RedisGatewayRequestsList {
-    pub lists: Arc<RedisListOperations>,
+    pub cache: Arc<RedisCache>,
 }
 
 impl GatewayRequestsList for RedisGatewayRequestsList {
@@ -25,6 +26,7 @@ impl GatewayRequestsList for RedisGatewayRequestsList {
         Box::pin(async move {
             let values = [RedisScalar::Text(entry.to_owned())];
             let _pushed = self
+                .cache
                 .lists
                 .async_rpush(GATEWAY_REQUESTS_BUFFER_KEY, &values)
                 .await
@@ -42,6 +44,7 @@ impl GatewayRequestsList for RedisGatewayRequestsList {
         Box::pin(async move {
             let requested = i64::try_from(count).unwrap_or(i64::MAX);
             let popped = self
+                .cache
                 .lists
                 .async_lpop(GATEWAY_REQUESTS_BUFFER_KEY, Some(requested))
                 .await

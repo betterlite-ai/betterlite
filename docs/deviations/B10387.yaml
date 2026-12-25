@@ -1,0 +1,6 @@
+task: B10387
+deviations:
+  - what: update_gateway_requests_job commits the gateway request counts through the same bounded upsert the stop step uses, so a commit that takes longer than 5 seconds is given up and its rows go back to the accumulator for the next run. LiteLLM's job awaits prisma's execute_raw with no deadline of its own.
+    why: The task moves the stop step's writer where the job reaches it, so the job and stop write one way; a stalled statement then cannot hold the job past its next interval, and the restored rows keep the counts at least once as LiteLLM's failed commit does.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/gateway_request_tracking.py#L136-L146
+kept_bugs: []

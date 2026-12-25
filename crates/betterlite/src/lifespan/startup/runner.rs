@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use betterlite_auth::agent_registry::AgentRegistry;
+use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::types::Config;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_server::messages_call::steps::GATED_MOCK_PARAM_NAMES;
@@ -14,19 +15,17 @@ use rust_decimal::Decimal;
 use super::first::First;
 use super::guardrails::StartupConfig;
 use super::handoff::{Booted, Ending, started, stop_parts};
+use super::jobs::JobSources;
 use super::loading::{self, Loaded};
 use super::model_sync::{ModelSyncParts, deployment};
 use super::redis::{RedisSelection, Selecting, select_redis};
+use super::runtime::runtime;
 use super::shared::{self, Shared};
 use super::spend::{SpendInstall, install_spend_runtime};
 use super::{
     Runner, Startup, boot, database, limiter, model_sync, non_llm, prometheus_directory, sync,
 };
-use crate::background_jobs::ModelInfoRefresh;
-use crate::deployment_sync::ports::DatabaseHandle;
-use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::error::{LifespanError, StepError};
-use crate::lifespan::ports::ModelInfoRefreshRequest;
 use crate::lifespan::started::config_sync::ConfigSync;
 use crate::lifespan::started::model_sync::ModelSync;
 use crate::startup_checks::database_steps::OpenDatabase;
@@ -46,6 +45,8 @@ pub(super) struct Assembled {
     pub(super) mcp: Arc<McpRegistry>,
     pub(super) config_sync: ConfigSync,
     pub(super) chat: ChatExecutor,
+    // the one AWS chain start resolved, which the FinOps engines sign their uploads with
+    pub(super) aws: Arc<AwsCredentialChain>,
     pub(super) cli: SharedCli,
 }
 
@@ -87,6 +88,7 @@ impl Booting<'_, '_> {
             mcp: non_llm.mcp,
             config_sync,
             chat: resolved.chat,
+            aws: Arc::new(resolved.aws),
             cli,
         };
         Box::pin(self.finish(first, assembled, built)).await
@@ -120,6 +122,7 @@ impl Booting<'_, '_> {
             mcp,
             config_sync,
             chat,
+            aws: _,
             cli,
         } = assembled;
         limiter::install(self.runner, first, &shared)?;
@@ -215,11 +218,19 @@ impl Booting<'_, '_> {
         }
         startup_warnings(config, max_budget, database.is_some(), &redis);
         let model_sync = deployment::complete(self, assembled, built, &redis.leases).await;
-        let (model_info, scheduler) = runtime(self.runner, database).await?;
+        let sources = database.map(|handle| JobSources {
+            first,
+            assembled,
+            model_sync: &model_sync,
+            redis: &redis,
+            database: handle,
+        });
+        let (model_info, scheduler, heartbeat) = runtime(self.runner, sources).await?;
         let ending = Ending {
             audit: Arc::clone(&loaded.audit),
             model_info,
             scheduler,
+            heartbeat,
             tracing: self.runner.tracing().await?,
             jwt_handler,
             deployment_sync: Arc::clone(&model_sync.deployment_sync),
@@ -239,41 +250,4 @@ fn startup_warnings(
     warnings::warn_budget_without_db(max_budget, boot::database_presence(has_database));
     let fail_closed = config.sections.rate_limiter_settings.fail_closed;
     warnings::warn_fail_closed_without_redis(fail_closed, redis.usage_presence());
-}
-
-async fn runtime(
-    runner: &Runner<'_>,
-    database: Option<&DatabaseHandle>,
-) -> Result<(Option<ModelInfoRefresh>, Option<ProxyScheduler>), LifespanError> {
-    let (startup, config) = (runner.inputs.startup.as_ref(), &runner.inputs.config);
-    let mut scheduler = None;
-    let general_settings = if let Some(handle) = database {
-        let jobs = startup.background_jobs().await?;
-        scheduler = jobs.map(|registered| registered.scheduler);
-        startup.default_team_budgets(handle, config).await?;
-        startup.ui_settings(handle, config).await?
-    } else {
-        startup.general_settings_store(config)
-    };
-    startup.background_health_checks(database, config).await?;
-    startup.adaptive_router_flusher().await?;
-    let env = &runner.inputs.environment;
-    let configured_refresh = startup.router_refresh(config, env).await?;
-    let refresh = startup
-        .model_info_refresh(ModelInfoRefreshRequest {
-            config,
-            env,
-            refresh: configured_refresh,
-            scheduler: scheduler.as_mut(),
-            general_settings,
-        })
-        .await?;
-    let model_info = match refresh {
-        ModelInfoRefresh::Disabled => None,
-        other @ (ModelInfoRefresh::Proxy | ModelInfoRefresh::Private(_)) => Some(other),
-    };
-    if let Some(handle) = database {
-        startup.roi_scheduled_sync(handle, config).await?;
-    }
-    Ok((model_info, scheduler))
 }

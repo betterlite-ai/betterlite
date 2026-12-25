@@ -380,8 +380,6 @@ async fn shutdown_without_scheduled_or_spend_resources(shutdown: &ProductionShut
 async fn shutdown_without_running_resources(shutdown: &ProductionShutdown, running: &mut Running) {
     shutdown.stop_token_refresh(running).await.unwrap();
     shutdown.stop_token_refresh(running).await.unwrap();
-    shutdown.deregister_heartbeat(running).await.unwrap();
-    shutdown.deregister_heartbeat(running).await.unwrap();
     shutdown.disconnect_database(running).await.unwrap();
     shutdown.disconnect_database(running).await.unwrap();
     shutdown.drain_post_call_redis_batches().await.unwrap();
@@ -409,7 +407,6 @@ async fn shutdown_without_resources_is_noop() {
     let mut running = empty_running();
     shutdown_without_running_resources(&shutdown, &mut running).await;
     assert!(running.pool.is_none());
-    assert!(running.heartbeat.is_none());
 }
 
 #[tokio::test]

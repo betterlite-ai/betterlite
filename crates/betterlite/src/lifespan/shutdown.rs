@@ -147,8 +147,8 @@ impl Runner<'_> {
 
     async fn shutdown_database(&mut self) -> Result<(), LifespanError> {
         let steps = self.inputs.steps;
-        if let Some(running) = self.started.stop.running.as_mut() {
-            step!(DeregisterHeartbeat => steps.deregister_heartbeat(running));
+        if let Some(heartbeat) = self.started.stop.heartbeat.as_deref() {
+            step!(DeregisterHeartbeat => steps.deregister_heartbeat(heartbeat));
         }
         if let Some(handle) = self.started.database.as_ref() {
             step!(FlushGatewayRequests => steps.flush_gateway_requests(handle, &self.started.gateway_requests));

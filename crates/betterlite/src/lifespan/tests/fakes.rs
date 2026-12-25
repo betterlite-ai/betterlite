@@ -29,6 +29,7 @@ use rust_decimal::Decimal;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use crate::background_jobs::ports::WorkerHeartbeat;
 use crate::background_jobs::{BackgroundJobInputs, ModelInfoRefresh, RegisteredJobs};
 use crate::db_config_overlay::environ::Workers;
 use crate::deployment_sync::DeploymentSync;
@@ -59,7 +60,7 @@ const WITHOUT_DEPLOYMENT_SYNC: &str = "subscriber stop without a deployment sync
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StartupStep {
     Migrations,
-    BackgroundJobs,
+    RegisterJobs,
     ProxyBudget,
     WarmSpend,
     PromptInjection,
@@ -450,23 +451,21 @@ impl StartupSteps for RecordingStartup {
         self.log_step(StartupStep::WarmSpend)
     }
 
-    fn register_jobs(
-        &self,
-        _inputs: BackgroundJobInputs,
-    ) -> BoxFuture<'_, Result<RegisteredJobs, StepError>> {
-        Box::pin(async {
-            Err(StepError::new(
-                "register_jobs",
-                io::Error::other("background job inputs are not built yet"),
-            ))
-        })
-    }
-
-    fn background_jobs(&self) -> StepFuture<'_, Option<RegisteredJobs>> {
-        let logged = self.log_step(StartupStep::BackgroundJobs);
+    // the recorded addresses let a handoff test check which instances start handed the registration
+    fn register_jobs(&self, inputs: BackgroundJobInputs) -> StepFuture<'_, RegisteredJobs> {
+        self.point("register_jobs spend_lock", address(&inputs.spend_lock));
+        self.point(
+            "register_jobs gateway_requests",
+            address(&inputs.gateway_requests),
+        );
+        self.point("register_jobs cleanup", address(&inputs.handles.cleanup));
+        let logged = self.log_step(StartupStep::RegisterJobs);
         Box::pin(async move {
             logged.await?;
-            Ok(None)
+            Ok(RegisteredJobs {
+                scheduler: ProxyScheduler::new(inputs.defaults, Arc::clone(&inputs.clock)),
+                heartbeat: inputs.heartbeat,
+            })
         })
     }
 
@@ -674,8 +673,11 @@ impl ShutdownSteps for RecordingShutdown {
         })
     }
 
-    fn deregister_heartbeat<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run> {
-        self.trace_step(ShutdownStep::DeregisterHeartbeat, running.stop_heartbeat())
+    fn deregister_heartbeat<'run>(
+        &'run self,
+        heartbeat: &'run dyn WorkerHeartbeat,
+    ) -> StepUnit<'run> {
+        self.trace_step(ShutdownStep::DeregisterHeartbeat, heartbeat.deregister())
     }
 
     fn flush_gateway_requests<'run>(

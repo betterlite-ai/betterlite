@@ -6,11 +6,9 @@ use betterlite_db::database_refresh::native_connect::CONNECT_LIMIT;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_replica::lifecycle::connect_outcome;
 use betterlite_db::db_lifecycle::replica_fallback::initialize_reader;
-use betterlite_db::worker_heartbeat::{ProxyWorkerHeartbeat, SystemWorkerIdentity};
 use secrecy::SecretString;
 use tokio::task::JoinSet;
 
-use super::heartbeat::HeartbeatTask;
 use super::refresh::{
     CredentialError, CredentialRefresh, PoolCredentials, PoolSide, ReaderOpening,
 };
@@ -35,7 +33,6 @@ pub(super) struct PoolPlan {
 
 pub(super) struct OpenedPools {
     pub(super) pools: NativePools,
-    pub(super) heartbeat: HeartbeatTask,
     pub(super) refresh: Arc<dyn CredentialRefresh>,
 }
 
@@ -117,22 +114,14 @@ pub(super) async fn open_pools(
     let connected = first_sessions(&plan.availability, &writer, reader_pool, reader_connected)
         .await
         .map_err(|source| StartupError::Pool { source });
-    let identity = connected.and_then(|()| {
-        ProxyWorkerHeartbeat::new(None, &SystemWorkerIdentity)
-            .map_err(|source| StartupError::Heartbeat { source })
-    });
-    let beating = match identity {
-        Ok(beats) => beats,
-        Err(error) => {
-            writer.close();
-            if let Some(opened) = &reader {
-                opened.pool.close();
-            }
-            return Err(error);
+    if let Err(error) = connected {
+        writer.close();
+        if let Some(opened) = &reader {
+            opened.pool.close();
         }
-    };
-    let heartbeat = HeartbeatTask::start(Arc::new(beating), Arc::clone(&writer)).await;
-    Ok(start_refreshes(plan, url, writer, heartbeat, reader))
+        return Err(error);
+    }
+    Ok(start_refreshes(plan, url, writer, reader))
 }
 
 // PrismaClient tags the writer "[writer]" only when DATABASE_URL_READ_REPLICA is set, and both refreshes start writer first
@@ -140,7 +129,6 @@ fn start_refreshes(
     plan: &PoolPlan,
     url: &SecretString,
     writer: Arc<NativePool>,
-    heartbeat: HeartbeatTask,
     reader: Option<OpenedReader>,
 ) -> OpenedPools {
     let log_prefix = if plan.reader_url.is_some() {
@@ -174,7 +162,6 @@ fn start_refreshes(
             writer,
             reader: replica,
         },
-        heartbeat,
         refresh,
     }
 }

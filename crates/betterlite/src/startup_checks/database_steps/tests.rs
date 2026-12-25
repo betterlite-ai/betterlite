@@ -460,7 +460,7 @@ async fn open_database_handle_reads_seeded_row() {
 }
 
 #[tokio::test]
-async fn running_stops_heartbeat_refresh_pool_once() {
+async fn running_stops_refresh_pool_once() {
     let refresh_impl = Arc::new(CountingRefresh::default());
     let counting = CountingCredentials(Arc::clone(&refresh_impl));
     let (fixture, opened) = open_fixture(Some(Arc::new(counting))).await;
@@ -472,15 +472,9 @@ async fn running_stops_heartbeat_refresh_pool_once() {
     } = opened;
     lifecycle.stop().await;
     assert_eq!(refresh_impl.starts.load(Ordering::SeqCst), 1);
-    assert!(running.heartbeat.is_some());
     assert!(running.startup.is_some());
     assert!(running.refresh.is_some());
     assert!(running.pool.is_some());
-
-    running.stop_heartbeat().await;
-    assert!(running.heartbeat.is_none());
-    running.stop_heartbeat().await;
-    assert!(running.heartbeat.is_none());
 
     running.stop_refresh().await;
     assert_eq!(refresh_impl.stops.load(Ordering::SeqCst), 1);
@@ -513,7 +507,6 @@ async fn shutdown_calls_the_stop_steps_once() {
             outcome: StartupOutcome::NoDatabase,
             tasks,
         }),
-        heartbeat: None,
         refresh: Some(refresh),
         pool: None,
     };

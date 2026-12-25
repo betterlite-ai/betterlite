@@ -187,7 +187,7 @@ fn file_overlay(
     })
 }
 
-fn failures(logging: &Arc<ProxyLogging>) -> Arc<ProxyLoggingFailureSink> {
+pub(super) fn failures(logging: &Arc<ProxyLogging>) -> Arc<ProxyLoggingFailureSink> {
     Arc::new(ProxyLoggingFailureSink {
         logging: Arc::clone(logging),
         redactor: Arc::new(AlertRedactor::default()),
