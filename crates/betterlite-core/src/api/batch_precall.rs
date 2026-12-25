@@ -1,4 +1,4 @@
-mod cache;
+pub mod cache;
 mod create;
 mod fields;
 pub mod input;
@@ -10,7 +10,7 @@ mod tests;
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::batch_limit_counters::records::EpochClock;
 
-use cache::RetrieveCache;
+use cache::{BatchRedisCache, RetrieveCache};
 use create::CreateHook;
 use input::{BatchPrecallCall, BatchPrecallInput};
 use ports::{
@@ -72,11 +72,13 @@ where
             }
             BatchPrecallCall::Retrieve(call) => {
                 let cache = RetrieveCache {
-                    memory: self.memory,
-                    remote: self.remote,
-                    verbose_stdout: self.verbose_stdout,
-                    clock: &self.clock,
-                    limits: self.limits,
+                    cache: BatchRedisCache {
+                        memory: self.memory,
+                        remote: self.remote,
+                        verbose_stdout: self.verbose_stdout,
+                        clock: &self.clock,
+                        limits: self.limits,
+                    },
                 };
                 Ok(BatchPrecallResult::Retrieve(cache.run(call).await?))
             }
