@@ -84,4 +84,6 @@ pub(super) const ROUTES: &[Registration] = &[
         "/model/metrics/exceptions",
         "model_metrics_exceptions",
     ),
+    ("GET", "/model/settings", "model_settings"),
+    ("GET", "/alerting/settings", "alerting_settings"),
 ];
