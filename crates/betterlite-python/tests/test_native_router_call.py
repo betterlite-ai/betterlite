@@ -247,6 +247,36 @@ def answer_content(answer: dict[str, JsonValue]) -> str:
     return choices[0]["message"]["content"]
 
 
+def expect_chat_text(answer: str | _native.NativeRouterChatStream) -> str:
+    match answer:
+        case str() as text:
+            return text
+        case _native.NativeRouterChatStream():
+            raise AssertionError("completion did not return response text")
+
+
+def expect_chat_stream(
+    answer: str | _native.NativeRouterChatStream,
+) -> _native.NativeRouterChatStream:
+    match answer:
+        case _native.NativeRouterChatStream() as stream:
+            return stream
+        case str():
+            raise AssertionError("completion did not return a chat stream")
+
+
+def expect_messages_stream(
+    answer: str | _native.NativeRouterMessagesStream | bytes,
+) -> _native.NativeRouterMessagesStream:
+    match answer:
+        case _native.NativeRouterMessagesStream() as stream:
+            return stream
+        case str():
+            raise AssertionError("messages call did not return a messages stream")
+        case bytes():
+            raise AssertionError("messages call did not return a messages stream")
+
+
 def test_unknown_setting_key() -> None:
     with pytest.raises(_native.NativeError) as raised:
         _native.NativeRouter('{"custom_routing_strategy": 1}')
@@ -269,11 +299,7 @@ def test_blocking_completion_gil(monkeypatch: pytest.MonkeyPatch) -> None:
         worker = threading.Thread(target=progress.run_until_stopped, daemon=True)
         worker.start()
         try:
-            match router.completion(request_text("gpt-group", "hi")):
-                case str() as text:
-                    pass
-                case _native.NativeRouterChatStream():
-                    raise AssertionError("completion did not return response text")
+            text = expect_chat_text(router.completion(request_text("gpt-group", "hi")))
         finally:
             progress.stopped.set()
             worker.join()
@@ -329,12 +355,9 @@ async def drain_chat(stream: _native.NativeRouterChatStream) -> list[str]:
 async def chat_stream_session(
     router: _native.NativeRouter,
 ) -> tuple[list[str], dict[str, JsonValue]]:
-    answer = await router.acompletion(request_text("gpt-group", "hi", stream=True))
-    match answer:
-        case _native.NativeRouterChatStream() as stream:
-            pass
-        case str():
-            raise AssertionError("completion did not return a chat stream")
+    stream = expect_chat_stream(
+        await router.acompletion(request_text("gpt-group", "hi", stream=True))
+    )
     chunks = await drain_chat(stream)
     hidden = ANSWER.validate_json(stream.hidden_params())
     await stream.aclose()
@@ -367,11 +390,9 @@ def test_blocking_stream(
     with RouterServer() as chat, MessagesServer() as messages:
         prepare_env(monkeypatch, chat, messages)
         router = router_for(chat, messages)
-        match router.completion(request_text("gpt-group", "hi", stream=True)):
-            case _native.NativeRouterChatStream() as stream:
-                pass
-            case str():
-                raise AssertionError("completion did not return a chat stream")
+        stream = expect_chat_stream(
+            router.completion(request_text("gpt-group", "hi", stream=True))
+        )
         chunks = drain_blocking_chat(stream)
         stream.close()
         stream.close()
@@ -400,16 +421,11 @@ async def drain_messages(stream: _native.NativeRouterMessagesStream) -> bytes:
 async def messages_stream_session(
     router: _native.NativeRouter,
 ) -> tuple[bytes, dict[str, JsonValue], str | None]:
-    answer = await router.anthropic_messages(
-        request_text("claude-group", "Hi", stream=True, max_tokens=32)
+    stream = expect_messages_stream(
+        await router.anthropic_messages(
+            request_text("claude-group", "Hi", stream=True, max_tokens=32)
+        )
     )
-    match answer:
-        case _native.NativeRouterMessagesStream() as stream:
-            pass
-        case str():
-            raise AssertionError("messages call did not return a messages stream")
-        case bytes():
-            raise AssertionError("messages call did not return a messages stream")
     body = await drain_messages(stream)
     hidden = ANSWER.validate_json(stream.hidden_params())
     model = stream.model()
