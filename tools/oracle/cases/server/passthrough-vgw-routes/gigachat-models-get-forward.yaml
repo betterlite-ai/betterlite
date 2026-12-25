@@ -1,0 +1,28 @@
+name: passthrough-vgw-routes-gigachat-models-get-forward
+# A GET to an endpoint that is neither completions nor embeddings needs no model and goes to GIGACHAT_API_BASE with the access token as Bearer.
+config: |
+  general_settings:
+    master_key: oracle-vgw-master
+env:
+  GIGACHAT_API_BASE: "{{upstream}}"
+  GIGACHAT_ACCESS_TOKEN: oracle-vgw-gigachat-token
+request:
+  method: GET
+  path: /gigachat/models
+  headers:
+    authorization: Bearer oracle-vgw-master
+  body: null
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      object: list
+      data:
+        - id: GigaChat-2
+          object: model
+          owned_by: salutedevices
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore: []
