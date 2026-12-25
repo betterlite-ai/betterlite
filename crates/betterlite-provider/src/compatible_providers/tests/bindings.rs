@@ -54,31 +54,32 @@ pub(super) fn prepared(
     slug: &str,
     deployment: &Deployment,
     body: &str,
-) -> Result<PreparedRequest, OperationError> {
+) -> Result<PreparedChat, OperationError> {
     let request = serde_json::from_str(body).unwrap();
     let operation = OperationRequest::Chat(Box::new(ChatOperation {
         model: deployment.model.clone(),
         request,
         control: ControlOptions::default(),
     }));
-    Compatible::from_slug(slug).unwrap().prepare(
+    let prepared = Compatible::from_slug(slug).unwrap().prepare(
         &operation,
         deployment,
         &CatalogCapabilities {
             chat_models: BTreeSet::new(),
             text_models: BTreeSet::new(),
         },
-    )
-}
-
-pub(super) fn prepare(slug: &str, deployment: &Deployment, body: &str) -> PreparedChat {
-    let PreparedRequest::Compatible(binding) = prepared(slug, deployment, body).unwrap() else {
+    )?;
+    let PreparedRequest::Compatible(binding) = prepared else {
         panic!("compatible request")
     };
     let PreparedRequest::Chat(chat) = *binding.inner else {
         panic!("chat request")
     };
-    *chat
+    Ok(*chat)
+}
+
+pub(super) fn prepare(slug: &str, deployment: &Deployment, body: &str) -> PreparedChat {
+    prepared(slug, deployment, body).unwrap()
 }
 
 #[rstest]

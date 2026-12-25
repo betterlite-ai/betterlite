@@ -135,13 +135,11 @@ fn identity(request: OtherRequest, settings: &Settings) -> (Option<String>, Opti
         let api_base = base.unwrap_or(&descriptor.config.base_url);
         return (Some(api_base.to_owned()), api_key.cloned());
     }
-    native_defaults(provider).map_or_else(
-        || default_identity(request, settings),
-        |defaults| {
-            let (resolved_base, resolved_key) = resolve(base, key, defaults);
-            (Some(resolved_base), resolved_key)
-        },
-    )
+    let Some(defaults) = native_defaults(provider) else {
+        return default_identity(request, settings);
+    };
+    let (resolved_base, resolved_key) = resolve(base, key, defaults);
+    (Some(resolved_base), resolved_key)
 }
 
 fn native_defaults(provider: ProviderId) -> Option<HostDefaults> {
