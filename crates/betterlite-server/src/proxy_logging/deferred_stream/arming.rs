@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::parked_stream::{ParkedArgs, StreamCompletion};
 use betterlite_logging::passthrough_stream_lifecycle::ports::{
@@ -12,16 +13,19 @@ use tokio_util::task::TaskTracker;
 use super::guardrail_run::run_deferred_stream_guardrails;
 use super::{
     DeferredGuardrailSource, DeferredRequestData, DeferredSuccess, RequestParking, logged_success,
+    post_call_guardrails_active,
 };
+use crate::guardrails::proxy_stream_wrapper::env::SharedRequestData;
+use crate::pass_through_logging::response_costing::ResponseCostService;
 use crate::pre_call::route_type::RouteType;
+use crate::proxy_logging::state::ProxyLogging;
 
 // Who produces the stream decides which closure LiteLLM arms
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamProducer {
-    // CustomStreamWrapper, the chat completions stream
+    // CustomStreamWrapper, the chat completions stream, whose closure never enqueues
     ChatWrapper,
-    // a native or bridged anthropic_messages or aresponses iterator
-    Native,
+    // a native or bridged anthropic_messages or aresponses iterator, with the logging worker its parked Job goes to
+    Native(Arc<dyn StreamLoggingQueue>),
     // a pass-through route's raw generator, which would orphan the closure
     Raw,
 }
@@ -33,7 +37,6 @@ pub struct StreamArm<'arm> {
     pub request_data: Arc<dyn DeferredRequestData>,
     pub guardrails: Arc<dyn DeferredGuardrailSource>,
     pub success: Arc<dyn DeferredSuccess>,
-    pub worker: Arc<dyn StreamLoggingQueue>,
     pub parking: &'arm RequestParking,
 }
 
@@ -101,18 +104,18 @@ pub fn arm_deferred_stream_dispatch(arm: StreamArm<'_>) {
             success: arm.success,
             tasks: arm.parking.tasks.clone(),
         }),
-        StreamProducer::Native
+        StreamProducer::Native(worker)
             if matches!(
                 arm.route_type,
                 RouteType::AnthropicMessages | RouteType::Responses
             ) =>
         {
             DeferredCompletion::Native(NativeCompletion {
-                worker: arm.worker,
+                worker,
                 success: arm.success,
             })
         }
-        StreamProducer::Native | StreamProducer::Raw => return,
+        StreamProducer::Native(_) | StreamProducer::Raw => return,
     };
     let mut state = arm
         .parking
@@ -120,4 +123,42 @@ pub fn arm_deferred_stream_dispatch(arm: StreamArm<'_>) {
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     state.parked.on_complete = Some(Arc::new(completion));
+}
+
+// What a route hands the arming for one request: its stream producer, caller, data and logging object, and what logs and prices it
+pub struct RequestArm {
+    pub producer: StreamProducer,
+    pub route_type: RouteType,
+    pub key: Arc<UserAPIKeyAuth>,
+    pub request_data: RequestData,
+    pub state: Arc<Mutex<LoggingState>>,
+    pub success: Arc<dyn DeferredSuccess>,
+    pub costs: Arc<dyn ResponseCostService>,
+    pub logging: Arc<ProxyLogging>,
+    pub tasks: TaskTracker,
+}
+
+// The stream branch of _process_llm_request: the logging object is armed before the body starts, and only with a post_call guardrail
+pub async fn arm_request(arm: RequestArm) -> Option<Arc<RequestParking>> {
+    if !post_call_guardrails_active(&arm.logging).await {
+        return None;
+    }
+    let parking = RequestParking {
+        state: arm.state,
+        parked_job: Mutex::new(None),
+        costs: arm.costs,
+        request_data: SharedRequestData(Arc::new(Mutex::new(arm.request_data))),
+        tasks: arm.tasks,
+    };
+    let guardrails: Arc<dyn DeferredGuardrailSource> = arm.logging;
+    arm_deferred_stream_dispatch(StreamArm {
+        producer: arm.producer,
+        route_type: arm.route_type,
+        key: arm.key,
+        request_data: Arc::new(SharedRequestData::clone(&parking.request_data)),
+        guardrails,
+        success: arm.success,
+        parking: &parking,
+    });
+    Some(Arc::new(parking))
 }

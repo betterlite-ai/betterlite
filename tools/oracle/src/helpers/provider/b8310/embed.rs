@@ -6,12 +6,13 @@ use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::HelperResult;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_provider::hosted_platform_dispatch::call::EmbeddingCall;
-use betterlite_provider::hosted_platform_dispatch::context::DispatchSettings;
 use betterlite_provider::hosted_platform_dispatch::embedding::dispatch;
+use betterlite_provider::provider::credentials::{Passed, Purpose};
 use secrecy::SecretString;
 use serde_json::json;
+use tokio::runtime::Runtime;
 
-use super::fixtures::{environment, section_settings};
+use super::fixtures::{credentials, environment, section_settings};
 use super::input::{Case, as_object};
 use super::input_failure;
 use super::wire::request_view;
@@ -19,22 +20,30 @@ use super::wire::request_view;
 const EMBEDDING_ENDPOINT: &str = "/embeddings";
 const FIREWORKS_AI_API_KEY: &str = "FIREWORKS_AI_API_KEY";
 
-pub(super) fn run(case: &Case) -> HelperResult {
-    let env = environment(case);
-    let settings = section_settings(case, &env);
-    let call = embedding_call(case, &env)?;
-    let resolved = dispatch(
-        case.provider.provider_id(),
-        &call,
-        DispatchSettings::from(&settings),
-    )
-    .ok_or_else(|| {
-        input_failure(format!(
-            "{} has no embedding arm of its own",
-            case.provider.slug()
-        ))
-    })?
-    .map_err(|error| input_failure(error.to_string()))?;
+pub(super) fn run(runtime: &Runtime, case: &Case) -> HelperResult {
+    let mut call = embedding_call(case, &environment(case))?;
+    let passed = Passed {
+        api_key: call.api_key.as_ref(),
+        api_base: call.api_base.as_deref(),
+    };
+    let answered = credentials(
+        runtime,
+        case,
+        Purpose::Embedding,
+        passed,
+        &section_settings(case),
+    )?;
+    if let Some(api_key) = answered.api_key {
+        call.api_key = Some(api_key);
+    }
+    let resolved = dispatch(case.provider.provider_id(), &call)
+        .ok_or_else(|| {
+            input_failure(format!(
+                "{} has no embedding arm of its own",
+                case.provider.slug()
+            ))
+        })?
+        .map_err(|error| input_failure(error.to_string()))?;
     let base = resolved
         .api_base
         .as_deref()

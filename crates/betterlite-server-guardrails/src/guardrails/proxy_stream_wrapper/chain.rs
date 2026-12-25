@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::mem;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
@@ -41,6 +41,8 @@ where
     pub tool_calls: &'request Arc<DualLocalCache>,
     pub request_route: Option<&'request str>,
     pub logging: Option<&'request dyn ParkedStreamLogging>,
+    // the armed request's own request data: its deferred stream log reads the stage writes from here
+    pub live_data: Option<&'request SharedRequestData>,
 }
 
 impl<T, R> ProxyStreamWrapper<'_, T, R>
@@ -109,7 +111,7 @@ where
                 };
             }
         };
-        let shared = SharedRequestData(Arc::new(Mutex::new(mem::take(params.request_data))));
+        let shared = self.stage_data(params.request_data);
         let mut current = upstream_items(params.response);
         for plan in plans {
             current = stage(
@@ -129,6 +131,16 @@ where
             request_data: params.request_data,
             shared: Some(shared),
         }
+    }
+
+    // LiteLLM's closure holds the live request data, so an armed request's handle takes the data over
+    fn stage_data(&self, request_data: &mut RequestData) -> SharedRequestData {
+        let data = mem::take(request_data);
+        let Some(live) = self.live_data else {
+            return SharedRequestData(Arc::new(Mutex::new(data)));
+        };
+        *live.0.lock().unwrap_or_else(PoisonError::into_inner) = data;
+        SharedRequestData::clone(live)
     }
 
     // The kind choice for every override, with the route test and the pipeline-gated names around it

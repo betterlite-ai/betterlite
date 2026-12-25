@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod budget_stage;
 mod health_filter;
 
 use std::collections::{BTreeMap, BTreeSet};

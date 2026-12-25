@@ -8,9 +8,11 @@ mod acompletion_route;
 mod acompletion_stream;
 mod applied_chains;
 mod batch_helpers;
+mod caller_selection;
 mod completion_sync;
 mod defaults_handling;
 mod hidden_params;
+mod logging_handle;
 mod prompt_calls;
 mod stream_fallback_sync;
 
@@ -47,7 +49,7 @@ async fn provider_headers_reach_the_acompletion_caller_after_the_retry_stamps() 
     lock(&harness.async_target.queue).push_back(Err(failed));
     let error = harness
         .router
-        .acompletion(chat_request("group"))
+        .acompletion(chat_request("group"), None, None)
         .await
         .err()
         .expect("the provider fails");
