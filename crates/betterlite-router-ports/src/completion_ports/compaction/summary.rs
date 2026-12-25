@@ -83,7 +83,7 @@ impl CompactionRouter for ChildRouter {
             request.insert((*key).to_owned(), (*value).clone());
         }
         async move {
-            let AsyncAnswer::Response(body) = self.0.acompletion(request).await? else {
+            let AsyncAnswer::Response(body) = self.0.acompletion(request, None, None).await? else {
                 return Err(RouterError::from("the compaction summary call streamed"));
             };
             match *body {

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::PoisonError;
 
 use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_logging::logging_state::LoggingState;
@@ -134,7 +135,10 @@ fn sync_probe(probe: &SyncProbe) -> Result<Value, Box<HelperError>> {
     // ast-grep-ignore: no-long-names
     let should_run = should_run_sync_success_callbacks_for_async_calls(
         &state,
-        &scenario.registry,
+        &scenario
+            .registry
+            .read()
+            .unwrap_or_else(PoisonError::into_inner),
         scenario.known.as_ref(),
     );
     // ast-grep-ignore: no-long-names

@@ -1,0 +1,18 @@
+task: B10199
+deviations:
+  - what: A banned key (api_base, base_url, user_config and the rest of the list) inside litellm_params_template is refused with the 401 auth_error the auth stage gives the same key at the body root, unless general_settings.allow_client_side_credentials is true; LiteLLM merges it unchecked and sends the request to the named host.
+    why: Security fix (SSRF); LiteLLM scans only the body root, extra_body and litellm_embedding_config, and the GET routes have no body at all.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_utils.py#L477-L530
+  - what: POST /v1beta/agents without a text name answers 400 invalid_request_error with param name, where LiteLLM's acreate(**data) raises a TypeError that _handle_llm_api_exception answers with a 500. A timeout that is not a non-negative number and an argument of the wrong type answer the same 400, naming the field.
+    why: A 500 for a missing or malformed required field is a bug no setup relies on.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/agents/main.py#L98-L109
+  - what: A request whose data carries user_config (reachable only with allow_client_side_credentials true) gets a 400 with "user_config is not supported on acreate_agent" or the route type it came with, where LiteLLM builds a Router from it and runs the call.
+    why: B9800 does not build per-request routers; /v1/messages and the Google routes answer the same way.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L513-L514
+  - what: The agent calls run none of LiteLLM's @client success or failure callbacks, so logging integrations and spend logs get no row for them; the pre-call and the ProxyLogging hooks still run.
+    why: No production port of LiteLLM's client wrapper runs for proxy-side SDK calls yet; these calls cost nothing, so no budget or spend total changes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1976-L2000
+  - what: A create body with stream true answers the agent as JSON, where LiteLLM takes its streaming branch for a response that is not a stream, async_data_generator's `async for` over the record raises, and the 200 event stream carries only the error frame (proxy_server.py L9899, L10031-L10069).
+    why: The streaming branch over a pydantic record is a bug no setup relies on; the agent calls have no stream form.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2665-L2668
+kept_bugs: []

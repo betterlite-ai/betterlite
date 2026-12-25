@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -590,16 +590,16 @@ fn with_sink(loggers: &[Arc<FakeLogger>], extra: Option<CallbackSink>) -> Callba
     registry
 }
 
-pub(crate) fn registry(loggers: &[Arc<FakeLogger>]) -> CallbackRegistry {
-    with_sink(loggers, None)
+pub(crate) fn registry(loggers: &[Arc<FakeLogger>]) -> RwLock<CallbackRegistry> {
+    RwLock::new(with_sink(loggers, None))
 }
 
-pub(crate) fn registry_with_channel(loggers: &[Arc<FakeLogger>]) -> CallbackRegistry {
+pub(crate) fn registry_with_channel(loggers: &[Arc<FakeLogger>]) -> RwLock<CallbackRegistry> {
     let (sender, _receiver) = mpsc::channel(4);
-    with_sink(loggers, Some(CallbackSink::Channel(sender)))
+    RwLock::new(with_sink(loggers, Some(CallbackSink::Channel(sender))))
 }
 
-pub(crate) fn callbacks(registry: &CallbackRegistry) -> FailureCallbacks<'_> {
+pub(crate) fn callbacks(registry: &RwLock<CallbackRegistry>) -> FailureCallbacks<'_> {
     FailureCallbacks {
         registry,
         dynamic: None,
@@ -622,7 +622,7 @@ pub(crate) fn run_sync_handler(
     state: &mut LoggingState,
     record: &mut FailureRecord,
     context: &mut CorrelationContext,
-    registry: &CallbackRegistry,
+    registry: &RwLock<CallbackRegistry>,
     harness: &Harness,
 ) {
     failure_handler(
@@ -637,7 +637,7 @@ pub(crate) async fn run_async_handler(
     state: &mut LoggingState,
     record: &mut FailureRecord,
     context: &mut CorrelationContext,
-    registry: &CallbackRegistry,
+    registry: &RwLock<CallbackRegistry>,
     harness: &Harness,
 ) {
     let mut failure_call = call(state, record, context);

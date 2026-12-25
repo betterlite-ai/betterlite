@@ -31,40 +31,32 @@ fn resolved_key(key: &SecretString) -> String {
 fn host_identity_settings_default_to_nothing() {
     let loaded = settings(&[]);
     assert_eq!(revealed(loaded.clarifai_api_key.as_ref()), None);
-    assert_eq!(revealed(loaded.compactifai_api_key.as_ref()), None);
     assert_eq!(revealed(loaded.datarobot_api_token.as_ref()), None);
     assert_eq!(loaded.datarobot_endpoint, None);
 }
 
 #[rstest]
-#[case::clarifai(&[("CLARIFAI_API_KEY", "sk-clarifai")], (Some("sk-clarifai"), None, None, None))]
-#[case::compactifai(&[("COMPACTIFAI_API_KEY", "sk-compactifai")], (None, Some("sk-compactifai"), None, None))]
-#[case::datarobot_token(&[("DATAROBOT_API_TOKEN", "datarobot-token")], (None, None, Some("datarobot-token"), None))]
+#[case::clarifai(&[("CLARIFAI_API_KEY", "sk-clarifai")], (Some("sk-clarifai"), None, None))]
+#[case::datarobot_token(&[("DATAROBOT_API_TOKEN", "datarobot-token")], (None, Some("datarobot-token"), None))]
 #[case::datarobot_endpoint(
     &[("DATAROBOT_ENDPOINT", "https://tenant.example/api/v2")],
-    (None, None, None, Some("https://tenant.example/api/v2"))
+    (None, None, Some("https://tenant.example/api/v2"))
 )]
 fn loads_each_environment_key(
     #[case] environment: &[(&str, &str)],
-    #[case] expected: (Option<&str>, Option<&str>, Option<&str>, Option<&str>),
+    #[case] expected: (Option<&str>, Option<&str>, Option<&str>),
 ) {
     let loaded = settings(environment);
-    let (clarifai, compactifai, token, endpoint) = expected;
+    let (clarifai, token, endpoint) = expected;
     assert_eq!(revealed(loaded.clarifai_api_key.as_ref()), clarifai);
-    assert_eq!(revealed(loaded.compactifai_api_key.as_ref()), compactifai);
     assert_eq!(revealed(loaded.datarobot_api_token.as_ref()), token);
     assert_eq!(loaded.datarobot_endpoint.as_deref(), endpoint);
 }
 
 #[test]
 fn empty_secret_environment_values_are_unset() {
-    let loaded = settings(&[
-        ("CLARIFAI_API_KEY", ""),
-        ("COMPACTIFAI_API_KEY", ""),
-        ("DATAROBOT_API_TOKEN", ""),
-    ]);
+    let loaded = settings(&[("CLARIFAI_API_KEY", ""), ("DATAROBOT_API_TOKEN", "")]);
     assert!(loaded.clarifai_api_key.is_none());
-    assert!(loaded.compactifai_api_key.is_none());
     assert!(loaded.datarobot_api_token.is_none());
 }
 
@@ -109,9 +101,9 @@ fn resolve(
 #[case::clarifai_empty_falls_through(Host::Clarifai, &[("CLARIFAI_API_KEY", "env-key")], Some(""), Some(""), (CLARIFAI_DEFAULT, "env-key"))]
 #[case::clarifai_nothing_anywhere(Host::Clarifai, &[], None, None, (CLARIFAI_DEFAULT, ""))]
 #[case::clarifai_empty_without_environment(Host::Clarifai, &[], Some(""), Some(""), (CLARIFAI_DEFAULT, ""))]
-#[case::compactifai_explicit_wins(Host::Compactifai, &[("COMPACTIFAI_API_KEY", "env-key")], Some("https://explicit.example"), Some("explicit-key"), ("https://explicit.example", "explicit-key"))]
-#[case::compactifai_absent_takes_environment(Host::Compactifai, &[("COMPACTIFAI_API_KEY", "env-key")], None, None, (COMPACTIFAI_DEFAULT, "env-key"))]
-#[case::compactifai_empty_falls_through(Host::Compactifai, &[("COMPACTIFAI_API_KEY", "env-key")], Some(""), Some(""), (COMPACTIFAI_DEFAULT, "env-key"))]
+#[case::compactifai_explicit_wins(Host::Compactifai, &[], Some("https://explicit.example"), Some("explicit-key"), ("https://explicit.example", "explicit-key"))]
+#[case::compactifai_absent_leaves_the_variable_to_the_stage(Host::Compactifai, &[("COMPACTIFAI_API_KEY", "env-key")], None, None, (COMPACTIFAI_DEFAULT, ""))]
+#[case::compactifai_empty_falls_through(Host::Compactifai, &[("COMPACTIFAI_API_KEY", "env-key")], Some(""), Some(""), (COMPACTIFAI_DEFAULT, ""))]
 #[case::compactifai_nothing_anywhere(Host::Compactifai, &[], None, None, (COMPACTIFAI_DEFAULT, ""))]
 #[case::datarobot_nothing_set(Host::Datarobot, &[], None, None, (DATAROBOT_DEFAULT, "fake-api-key"))]
 #[case::datarobot_environment_values(Host::Datarobot, &[("DATAROBOT_ENDPOINT", "https://tenant.example"), ("DATAROBOT_API_TOKEN", "env-token")], None, None, ("https://tenant.example", "env-token"))]

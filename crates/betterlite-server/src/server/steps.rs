@@ -1,14 +1,9 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::types::Config;
 use betterlite_core::operation::embedding::EmbeddingCall;
-use betterlite_logging::callback_logger::CallbackLogger;
-use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::logging_service_events::middleware::ServiceEventState;
-use betterlite_logging::registry::CallbackRegistry;
-use betterlite_logging::registry::error::RegistryError;
 use betterlite_openai::chat::execution::ChatExecutor;
 use chrono::DateTime;
 use jiff::tz::TimeZoneDatabase;
@@ -16,14 +11,13 @@ use tokio_util::task::TaskTracker;
 
 use super::ServerError;
 use super::chat_setup::vertex_embedding::{vertex_chat_runtime, vertex_embedding_calls};
-use super::logging_start::{register_budget_logger, start_logging};
+use super::logging_start::{fill_registry, start_logging};
 use crate::api::request_intake::IntakeServiceEventRecorder;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::proxy_logging::adapters::builtin::{BuiltinHookInputs, builtin_hooks};
 use crate::proxy_logging::adapters::prompt_cache::prompt_cache_hook;
 use crate::proxy_logging::adapters::skills::skills_hook;
 use crate::proxy_logging::session_hooks::{SessionHookInputs, session_hooks};
-use crate::proxy_logging::startup::register_callback_loggers;
 use crate::routing::budget_windows::PeriodParser;
 use crate::routing::routing_baselines::AutoRouterBaselineCache;
 use crate::routing::routing_budgets;
@@ -73,7 +67,7 @@ pub(crate) async fn start_limits(state: &Arc<ServerState>, tasks: &TaskTracker) 
     }
 }
 
-// proxy_server adds the one model_max_budget_limiter to litellm.callbacks at import, before load_config adds a configured callback
+// the logging wiring reads the one registry start made, filled before the router is built
 pub(super) fn build_logging(
     config: &Config,
     state: &Arc<ServerState>,
@@ -81,20 +75,12 @@ pub(super) fn build_logging(
 ) -> Result<(ServiceEventState, Arc<IntakeServiceEventRecorder>), ServerError> {
     let logging = &state.shared.proxy_logging;
     logging.install_builtin_hooks(builtin_hooks(builtin_inputs(config, state)))?;
-    let settings = &config.sections.callback_settings;
-    let resolver = state.callback_loggers.resolver();
-    let mut registry =
-        CallbackRegistry::new(settings.max_callbacks).with_resolver(Arc::clone(&resolver));
-    let registration = shared.budget.register(&mut registry);
-    tracing::debug!(?registration, "model max budget limiter registration");
-    register_callback_loggers(&mut registry, settings)?;
-    register_budget_logger(state, &mut registry);
-    // _add_proxy_hooks appends after the configured callbacks, the limiter first, then PROXY_HOOKS order
-    logging.register_limiter_loggers(&mut registry);
-    logging.register_builtin_loggers(&mut registry);
-    // LoggingWiring registers only the service list, where an absent logger warrants a warning.
-    registry = registry.with_resolver(Arc::new(ServiceCallbacks(resolver)));
-    let built_logging = start_logging(state, registry, Arc::clone(&shared.stream_assembler))?;
+    fill_registry(config, state)?;
+    let built_logging = start_logging(
+        state,
+        Arc::clone(&state.shared.callbacks),
+        Arc::clone(&shared.stream_assembler),
+    )?;
     let wiring = logging_wiring::Slot::install(state, built_logging);
     let events = ServiceEventState {
         pipeline: Arc::clone(&wiring.pipeline),
@@ -127,21 +113,5 @@ fn builtin_inputs(config: &Config, state: &Arc<ServerState>) -> BuiltinHookInput
         environment,
         session_hooks: session,
         skills_hook: skills_hook(state),
-    }
-}
-
-struct ServiceCallbacks(Arc<dyn LoggerResolver>);
-
-impl LoggerResolver for ServiceCallbacks {
-    fn resolve(
-        &self,
-        name: &str,
-        params: &BTreeMap<String, String>,
-    ) -> Result<Option<Arc<dyn CallbackLogger>>, RegistryError> {
-        let logger = self.0.resolve(name, params)?;
-        if logger.is_none() {
-            tracing::warn!(service_callback = %name, "service callback is not installed");
-        }
-        Ok(logger)
     }
 }

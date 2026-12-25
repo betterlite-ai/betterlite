@@ -1,0 +1,63 @@
+# The GigaChat deployment names its base and no key, and only Vault holds GIGACHAT_ACCESS_TOKEN, so the authenticator reads it when the chat runs and the upstream sees it as the bearer token.
+# The CLI's first load runs before LiteLLM's eligibility hook sets premium_user, so --config carries an empty config and CONFIG_FILE_PATH names the Vault config loaded at lifespan after the hook runs.
+name: vault-held-gigachat-token
+native_feature_eligibility: true
+config: |
+  model_list: []
+  general_settings: {}
+files:
+  vault-config.yaml: |
+    general_settings:
+      master_key: oracle-vault-held-gigachat-token
+      key_management_system: hashicorp_vault
+      key_management_settings:
+        hosted_keys:
+          - GIGACHAT_ACCESS_TOKEN
+    model_list:
+      - model_name: vault-gigachat
+        litellm_params:
+          model: gigachat/GigaChat-2
+          api_base: "{{upstream}}/api/v1"
+    router_settings:
+      num_retries: 0
+env:
+  CONFIG_FILE_PATH: "{{files}}/vault-config.yaml"
+  HCP_VAULT_ADDR: "{{upstream}}"
+  HCP_VAULT_TOKEN: oracle-vault-token
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      data:
+        data:
+          key: vault-gigachat-token
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-vault-gigachat-1}
+    body:
+      id: chat-gigachat-vault
+      created: 1700000002
+      model: GigaChat-2
+      choices:
+        - index: 0
+          message: {role: assistant, content: hello from vault over gigachat}
+          finish_reason: stop
+      usage:
+        prompt_tokens: 5
+        completion_tokens: 6
+        total_tokens: 11
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-vault-held-gigachat-token
+  body:
+    model: vault-gigachat
+    messages:
+      - {role: user, content: Say hello over gigachat.}
+    stream: false
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore: []
