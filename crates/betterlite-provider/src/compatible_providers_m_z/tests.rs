@@ -580,36 +580,6 @@ fn maritalk_stream_request_prepares_a_stream() {
 }
 
 #[test]
-fn a_stream_asks_for_usage_only_where_stream_options_is_listed() {
-    let maritalk = deployment(
-        "litellm_settings:\n  maritalk_key: fixture-maritalk\n",
-        &[],
-        r#"{"model":"sabia","api_base":"https://mock.test/v1"}"#,
-    );
-    let prepared = chat(
-        "maritalk",
-        &maritalk,
-        r#"{"stream":true,"messages":[{"role":"user","content":"hi"}]}"#,
-        true,
-    );
-    let prepared_body = body(&prepared);
-    let options = object(&prepared_body["stream_options"]);
-    assert_eq!(options.get("include_usage"), Some(&Json::Bool(true)));
-    let morph = deployment(
-        "",
-        &[],
-        r#"{"model":"morph-model","api_base":"https://morph.test/v1","api_key":"morph-key"}"#,
-    );
-    let morph_prepared = chat(
-        "morph",
-        &morph,
-        r#"{"stream":true,"messages":[{"role":"user","content":"hi"}]}"#,
-        true,
-    );
-    assert!(body(&morph_prepared).get("stream_options").is_none());
-}
-
-#[test]
 fn a_buffered_call_writes_the_stream_flag_only_where_the_handler_always_adds_it() {
     let message = r#"{"messages":[{"role":"user","content":"hi"}]}"#;
     let moonshot = deployment(
@@ -999,3 +969,4 @@ mod endpoints;
 mod execution;
 mod parameters;
 mod request_headers;
+mod stream_usage;

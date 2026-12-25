@@ -27,9 +27,8 @@ use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::azure_dispatch::call_environment::PrepareWithSecrets as _;
 use betterlite_provider::operation::{
-    ChatCompletion, ChatOperation, OperationError, OperationRequest, OperationResult,
+    ChatCompletion, ChatOperation, OperationRequest, OperationResult,
 };
-use betterlite_provider::prepared::PreparedRequest;
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
@@ -82,7 +81,7 @@ pub(crate) async fn provider_stream(
     inputs.self_hosted = route.self_hosted.cloned();
     inputs.subscription = route.subscription.cloned();
     let mut chat = merged_request(deployment, request);
-    // atext_completion names its route, so the self-hosted params never ask it for usage in the general case
+    // atext_completion names its route, which native Lemonade's text_completion flag reads
     if matches!(route.usage, StreamUsage::Text) && matches!(&provider, Provider::SelfHosted(_)) {
         chat.passthrough
             .insert(String::from(TEXT_COMPLETION_ROUTE), serde_json::json!(true));
@@ -92,18 +91,10 @@ pub(crate) async fn provider_stream(
         Some(vertex) => vertex,
         None => OperationRequest::Stream(Box::new(ChatOperation { model: inputs.model.clone(), request: chat, control })),
     };
-    let mut prepared = provider
+    let prepared = provider
         .prepare_with_secrets(&operation, &inputs, &executor.catalog)
         .await
         .map_err(chat_error)?;
-    // atext_completion asks for stream usage only under always_include_stream_usage, and only then keeps the options
-    let keeps_usage = route
-        .self_hosted
-        .is_some_and(|runtime| runtime.always_include_stream_usage == Some(true));
-    if matches!(route.usage, StreamUsage::Text) && request.stream_options.is_none() && !keeps_usage
-    {
-        strip_stream_usage(&mut prepared)?;
-    }
     #[rustfmt::skip] // one line for the deployment's client keeps this dispatch within clippy's line limit
     let client = executor.client.deployments.get(&deployment.model_id).unwrap_or(&executor.client);
     let answer = provider
@@ -113,23 +104,6 @@ pub(crate) async fn provider_stream(
     let upstream_headers = answer.headers().clone();
     let result = provider.decode(&prepared, answer).map_err(chat_error)?;
     Ok((result, upstream_headers))
-}
-
-// the chat route's auto-injected usage options have no place in a bridged completion's provider body
-fn strip_stream_usage(prepared: &mut PreparedRequest) -> Result<(), CallError<ChatError>> {
-    let PreparedRequest::Stream(chat) = prepared else {
-        return Ok(());
-    };
-    let Json::Object(mut fields) = serde_json::from_slice(&chat.http.body)
-        .map_err(|source| chat_error(OperationError::Encode { source }))?
-    else {
-        return Ok(());
-    };
-    if fields.shift_remove("stream_options").is_some() {
-        chat.http.body = serde_json::to_vec(&Json::Object(fields))
-            .map_err(|source| chat_error(OperationError::Encode { source }))?;
-    }
-    Ok(())
 }
 
 // The completion route's stream headers: the text answer is an event stream the client reads at once

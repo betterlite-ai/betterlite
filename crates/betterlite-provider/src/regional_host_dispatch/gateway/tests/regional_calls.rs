@@ -182,22 +182,30 @@ fn a_buffered_minimax_call_carries_the_stream_flag_and_no_options() {
     assert!(!body.contains("stream_options"), "{body}");
 }
 
-// A streaming MiniMax body adds the usage options its config asks for.
-#[test]
-fn a_streaming_minimax_call_adds_usage_to_its_stream_options() {
+// _complete_minimax posts through base_llm_http_handler, which adds no stream_options of its own
+#[rstest]
+#[case::unasked(STREAM_CHAT, None)]
+#[case::caller_false(
+    br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":false}}"#,
+    Some("\"stream_options\":{\"include_usage\":false}")
+)]
+fn a_streaming_minimax_call_sends_only_the_callers_stream_options(
+    #[case] request: &'static [u8],
+    #[case] expected: Option<&str>,
+) {
     let entry = regional_entry("MiniMax-M2", "https://host", built_runtime());
     let prepared = Provider::Regional(Regional::Minimax)
-        .prepare(&chat_request(STREAM_CHAT, true), &entry, &catalog())
+        .prepare(&chat_request(request, true), &entry, &catalog())
         .expect("the prepared MiniMax stream");
     let Call::Minimax(chat) = prepared_call(&prepared) else {
         panic!("a MiniMax stream");
     };
     let body = sent_body(chat);
     assert!(body.contains("\"stream\":true"), "{body}");
-    assert!(
-        body.contains("\"stream_options\":{\"include_usage\":true}"),
-        "{body}"
-    );
+    match expected {
+        Some(options) => assert!(body.contains(options), "{body}"),
+        None => assert!(!body.contains("stream_options"), "{body}"),
+    }
 }
 
 fn credentials_call(api_key: Option<&str>) -> CompletionCall {
