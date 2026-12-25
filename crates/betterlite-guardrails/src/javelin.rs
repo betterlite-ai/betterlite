@@ -5,6 +5,7 @@ use std::time::Duration;
 use betterlite_config::sections::guardrail_identity::config_models::GuardrailConfigModelIdentity;
 use betterlite_prompts::message_content::Message;
 use betterlite_prompts::message_fields::last_user::get_last_user_message;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
@@ -14,7 +15,6 @@ pub mod wire;
 
 use error::{JavelinError, JavelinInitializationError};
 
-use crate::hook_initializers::secret_lookup::SecretLookup;
 use wire::{
     JavelinExtraValue, JavelinGuardInput, JavelinGuardRequest, JavelinGuardResponse, find_rejection,
 };
@@ -100,34 +100,33 @@ pub struct JavelinGuardrail {
 }
 
 impl JavelinGuardrail {
-    #[must_use]
-    pub fn new(
+    pub async fn new(
         params: JavelinGuardrailParams,
-        secrets: &dyn SecretLookup,
+        secrets: &LiveSecrets,
         client: reqwest::Client,
         timeout: Duration,
-    ) -> Self {
-        let api_key = params.api_key.unwrap_or_else(|| {
-            secrets
-                .get_secret_str("JAVELIN_API_KEY")
-                .unwrap_or_else(|| SecretString::from(String::new()))
-        });
-        let api_base =
-            params
-                .api_base
-                .unwrap_or_else(|| match secrets.get_secret_str("JAVELIN_API_BASE") {
-                    Some(value) if !value.expose_secret().is_empty() => {
-                        value.expose_secret().to_owned()
-                    }
-                    Some(_) | None => DEFAULT_API_BASE.to_owned(),
-                });
+    ) -> Result<Self, JavelinError> {
+        let api_key = match params.api_key {
+            Some(key) => key,
+            None => secrets
+                .secret_str("JAVELIN_API_KEY")
+                .await?
+                .unwrap_or_else(|| SecretString::from(String::new())),
+        };
+        let api_base = match params.api_base {
+            Some(base) => base,
+            None => secrets.secret_str("JAVELIN_API_BASE").await?.map_or_else(
+                || DEFAULT_API_BASE.to_owned(),
+                |secret| secret.expose_secret().to_owned(),
+            ),
+        };
         let guardrail_name = params
             .guardrail_name
             .unwrap_or_else(|| DEFAULT_GUARDRAIL_NAME.to_owned());
         let javelin_guard_name = params
             .javelin_guard_name
             .unwrap_or_else(|| guardrail_name.clone());
-        Self {
+        Ok(Self {
             api_key,
             api_base,
             api_version: params
@@ -141,7 +140,7 @@ impl JavelinGuardrail {
             application: params.application,
             client,
             timeout,
-        }
+        })
     }
 
     fn clean_metadata(&self) -> BTreeMap<String, JavelinExtraValue> {
@@ -264,9 +263,9 @@ fn request_error(source: reqwest::Error) -> JavelinError {
     }
 }
 
-pub fn initialize_guardrail<R>(
+pub async fn initialize_guardrail<R>(
     params: JavelinGuardrailParams,
-    secrets: &dyn SecretLookup,
+    secrets: &LiveSecrets,
     client: reqwest::Client,
     timeout: Duration,
     registry: &mut R,
@@ -283,12 +282,8 @@ where
         default_on,
         ..params
     };
-    let guardrail = Arc::new(JavelinGuardrail::new(
-        resolved_params,
-        secrets,
-        client,
-        timeout,
-    ));
+    let guardrail =
+        Arc::new(JavelinGuardrail::new(resolved_params, secrets, client, timeout).await?);
     registry.add_litellm_callback(Arc::clone(&guardrail));
     Ok(guardrail)
 }
