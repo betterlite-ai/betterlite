@@ -1,8 +1,12 @@
+use std::future::{pending, ready};
+
 use rstest::rstest;
+use tokio_util::sync::CancellationToken;
 
 use super::support::{entries, recorded};
 use crate::api::realtime_websocket_route::{
-    RejectError, Rejection, SessionLogged, reject_session, release_after_session,
+    PreCallCancelled, RejectError, Rejection, SessionLogged, pre_call_or_cancelled, reject_session,
+    release_after_session,
 };
 
 // a logged success leaves both, a logged failure leaves the slot, and nothing logged frees budget then slot
@@ -74,4 +78,43 @@ async fn a_failed_rejection_parallel_release_is_reported() {
         entries(&journal)[1..],
         [String::from("budget"), String::from("parallel")]
     );
+}
+
+// a cancelled pre-call frees only the parallel slot, never the budget, and answers the cancellation
+#[tokio::test]
+async fn a_cancelled_pre_call_releases_only_the_parallel_slot() {
+    let (_socket, releases, journal) = recorded();
+    let cancellation = CancellationToken::new();
+    cancellation.cancel();
+    let error = pre_call_or_cancelled(pending::<()>(), &cancellation, &releases)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, PreCallCancelled::Cancelled));
+    assert_eq!(entries(&journal), ["parallel"]);
+}
+
+// a failed parallel release is what the cancelled pre-call answers
+#[tokio::test]
+async fn a_cancelled_pre_call_reports_a_failed_parallel_release() {
+    let (_socket, mut releases, journal) = recorded();
+    releases.parallel_fails = true;
+    let cancellation = CancellationToken::new();
+    cancellation.cancel();
+    let error = pre_call_or_cancelled(pending::<()>(), &cancellation, &releases)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, PreCallCancelled::Parallel { .. }));
+    assert_eq!(entries(&journal), ["parallel"]);
+}
+
+// a pre-call that finishes keeps both resources for the session
+#[tokio::test]
+async fn a_finished_pre_call_releases_nothing() {
+    let (_socket, releases, journal) = recorded();
+    let cancellation = CancellationToken::new();
+    let answer = pre_call_or_cancelled(ready("data"), &cancellation, &releases)
+        .await
+        .unwrap();
+    assert_eq!(answer, "data");
+    assert!(entries(&journal).is_empty());
 }

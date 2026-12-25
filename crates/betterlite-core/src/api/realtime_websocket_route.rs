@@ -1,4 +1,5 @@
 use std::error::Error as StdError;
+use std::future::Future;
 use std::num::NonZeroUsize;
 use std::sync::{Mutex, PoisonError};
 
@@ -6,6 +7,7 @@ use async_trait::async_trait;
 use indexmap::IndexMap;
 use lru::LruCache;
 use thiserror::Error;
+use tokio_util::sync::CancellationToken;
 use url::form_urlencoded;
 
 use crate::api::realtime_connect::{GUARDRAILS_KEY, QUERY_MODEL_KEY};
@@ -200,6 +202,43 @@ where
         .await
         .map_err(|source| RejectError::Parallel { source })?;
     closed.map_err(|source| RejectError::Close { source })
+}
+
+#[derive(Debug, Error)]
+pub enum PreCallCancelled<Release>
+where
+    Release: StdError + 'static,
+{
+    #[error("the realtime pre-call was cancelled")]
+    Cancelled,
+    #[error("the cancelled realtime pre-call's parallel request slot was not released: {source}")]
+    Parallel {
+        #[source]
+        source: Release,
+    },
+}
+
+// the pre-call's BaseException branch: a cancelled pre-call frees only the parallel slot and hands the cancellation on
+pub async fn pre_call_or_cancelled<Call, Releases>(
+    pre_call: Call,
+    cancellation: &CancellationToken,
+    releases: &Releases,
+) -> Result<Call::Output, PreCallCancelled<Releases::Error>>
+where
+    Call: Future,
+    Releases: SessionReleases + ?Sized,
+{
+    tokio::select! {
+        biased;
+        output = pre_call => Ok(output),
+        () = cancellation.cancelled() => {
+            releases
+                .release_parallel()
+                .await
+                .map_err(|source| PreCallCancelled::Parallel { source })?;
+            Err(PreCallCancelled::Cancelled)
+        }
+    }
 }
 
 // the except branch for every upstream failure but a refused handshake: the redacted text as server_error, then 1011
