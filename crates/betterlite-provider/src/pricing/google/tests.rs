@@ -2,13 +2,14 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
+use std::sync::Arc;
 
 use betterlite_core::cost::call_price::policy::error::PolicyError;
 use betterlite_core::cost::call_price::policy::{
     CharacterPriceRequest, ProviderPricePolicy as _, TokenPriceRequest, VertexRoute,
 };
 use betterlite_core::routes::CallType;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::catalog::{BundledCatalog, ModelCatalog, UnknownFields};
 use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::price_lookup::PriceLookup as _;
 use betterlite_models::token_cost::GenericCostResult;
@@ -31,20 +32,35 @@ fn cost_usage(prompt_tokens: i64, completion_tokens: i64) -> CostUsage {
     }
 }
 
+// the usage, prompt extras and catalog one priced call reads
+struct PriceInputs {
+    usage: CostUsage,
+    extras: PromptExtras,
+    catalog: Arc<ModelCatalog>,
+}
+
+fn price_inputs(prompt_tokens: i64, completion_tokens: i64) -> PriceInputs {
+    PriceInputs {
+        usage: cost_usage(prompt_tokens, completion_tokens),
+        extras: PromptExtras::default(),
+        catalog: BundledCatalog::default().get(),
+    }
+}
+
 fn token_request<'request>(
     provider: &'request str,
     model: &'request str,
-    usage: &'request CostUsage,
-    extras: &'request PromptExtras,
+    inputs: &'request PriceInputs,
     service_tier: Option<&'request str>,
 ) -> TokenPriceRequest<'request> {
     TokenPriceRequest {
         provider,
         model,
-        usage,
-        prompt_extras: extras,
+        usage: &inputs.usage,
+        prompt_extras: &inputs.extras,
         service_tier,
         vertex_location: None,
+        catalog: &inputs.catalog,
     }
 }
 
@@ -70,15 +86,14 @@ where
 fn route(model: &str, call_type: CallType) -> VertexRoute {
     let pricing = ProviderPricing;
     pricing
-        .vertex_route(model, call_type)
+        .vertex_route(model, call_type, &BundledCatalog::default().get())
         .expect("the model has a cost map record")
 }
 
 #[test]
 fn a_vertex_gemini_call_prices_its_token_rates_from_the_cost_map() {
-    let usage = cost_usage(1000, 500);
-    let extras = PromptExtras::default();
-    let request = token_request("vertex_ai", "gemini-2.0-flash", &usage, &extras, None);
+    let inputs = price_inputs(1000, 500);
+    let request = token_request("vertex_ai", "gemini-2.0-flash", &inputs, None);
     let (prompt, completion) = charges(ProviderPricing.token_cost(&request));
     assert_eq!(prompt, "0.00015");
     assert_eq!(completion, "0.0003");
@@ -86,9 +101,8 @@ fn a_vertex_gemini_call_prices_its_token_rates_from_the_cost_map() {
 
 #[test]
 fn a_vertex_ai_beta_call_reads_the_vertex_record() {
-    let usage = cost_usage(1000, 500);
-    let extras = PromptExtras::default();
-    let request = token_request("vertex_ai_beta", "gemini-2.0-flash", &usage, &extras, None);
+    let inputs = price_inputs(1000, 500);
+    let request = token_request("vertex_ai_beta", "gemini-2.0-flash", &inputs, None);
     let (prompt, completion) = charges(ProviderPricing.token_cost(&request));
     assert_eq!(prompt, "0.00015");
     assert_eq!(completion, "0.0003");
@@ -96,15 +110,15 @@ fn a_vertex_ai_beta_call_reads_the_vertex_record() {
 
 #[test]
 fn a_vertex_regional_location_applies_the_endpoint_uplift() {
-    let usage = cost_usage(1000, 500);
-    let extras = PromptExtras::default();
+    let inputs = price_inputs(1000, 500);
     let request = TokenPriceRequest {
         provider: "vertex_ai",
         model: "claude-haiku-4-5",
-        usage: &usage,
-        prompt_extras: &extras,
+        usage: &inputs.usage,
+        prompt_extras: &inputs.extras,
         service_tier: None,
         vertex_location: Some("us-east5"),
+        catalog: &inputs.catalog,
     };
     let (prompt, completion) = charges(ProviderPricing.token_cost(&request));
     assert_eq!(prompt, "0.0011");
@@ -113,17 +127,17 @@ fn a_vertex_regional_location_applies_the_endpoint_uplift() {
 
 #[test]
 fn a_character_priced_vertex_model_bills_its_character_rate() {
-    let usage = cost_usage(0, 500);
-    let extras = PromptExtras::default();
+    let inputs = price_inputs(0, 500);
     let request = CharacterPriceRequest {
         provider: "vertex_ai",
         model: "chirp",
         prompt_characters: Some(1000),
         completion_characters: Some(2000),
-        usage: &usage,
-        prompt_extras: &extras,
+        usage: &inputs.usage,
+        prompt_extras: &inputs.extras,
         service_tier: None,
         vertex_location: None,
+        catalog: &inputs.catalog,
     };
     let (prompt, completion) = charges(ProviderPricing.character_cost(&request));
     assert_eq!(prompt, "0.03");
@@ -133,17 +147,17 @@ fn a_character_priced_vertex_model_bills_its_character_rate() {
 // vertex_ai_beta prices from the vertex_ai record; chirp has no bare cost map key
 #[test]
 fn a_vertex_ai_beta_character_call_reads_the_vertex_record() {
-    let usage = cost_usage(0, 500);
-    let extras = PromptExtras::default();
+    let inputs = price_inputs(0, 500);
     let request = CharacterPriceRequest {
         provider: "vertex_ai_beta",
         model: "chirp",
         prompt_characters: Some(1000),
         completion_characters: Some(2000),
-        usage: &usage,
-        prompt_extras: &extras,
+        usage: &inputs.usage,
+        prompt_extras: &inputs.extras,
         service_tier: None,
         vertex_location: None,
+        catalog: &inputs.catalog,
     };
     let (prompt, completion) = charges(ProviderPricing.character_cost(&request));
     assert_eq!(prompt, "0.03");
@@ -152,17 +166,15 @@ fn a_vertex_ai_beta_character_call_reads_the_vertex_record() {
 
 #[test]
 fn a_gemini_studio_call_prices_through_the_studio_delegate() {
-    let usage = cost_usage(1000, 500);
-    let extras = PromptExtras::default();
-    let request = token_request("gemini", "gemini/gemini-2.5-flash", &usage, &extras, None);
+    let inputs = price_inputs(1000, 500);
+    let request = token_request("gemini", "gemini/gemini-2.5-flash", &inputs, None);
     let (prompt, completion) = charges(ProviderPricing.token_cost(&request));
     assert_eq!(prompt, "0.0003");
     assert_eq!(completion, "0.00125");
     let priority = token_request(
         "gemini",
         "gemini/gemini-2.5-flash",
-        &usage,
-        &extras,
+        &inputs,
         Some("priority"),
     );
     let (tiered_prompt, tiered_completion) = charges(ProviderPricing.token_cost(&priority));
@@ -173,9 +185,8 @@ fn a_gemini_studio_call_prices_through_the_studio_delegate() {
 // get_model_info strips the stable -NNN suffix before it reads the vertex cost map
 #[test]
 fn a_vertex_gemini_snapshot_name_prices_its_stripped_record() {
-    let usage = cost_usage(1000, 500);
-    let extras = PromptExtras::default();
-    let request = token_request("vertex_ai", "gemini-2.0-flash-001", &usage, &extras, None);
+    let inputs = price_inputs(1000, 500);
+    let request = token_request("vertex_ai", "gemini-2.0-flash-001", &inputs, None);
     let (prompt, completion) = charges(ProviderPricing.token_cost(&request));
     assert_eq!(prompt, "0.00015");
     assert_eq!(completion, "0.0003");
@@ -184,9 +195,8 @@ fn a_vertex_gemini_snapshot_name_prices_its_stripped_record() {
 // get_model_info rewrites a vertex_ai mistral name to its @latest cost map key
 #[test]
 fn a_vertex_mistral_name_prices_its_latest_record() {
-    let usage = cost_usage(1000, 500);
-    let extras = PromptExtras::default();
-    let request = token_request("vertex_ai", "mistral-large", &usage, &extras, None);
+    let inputs = price_inputs(1000, 500);
+    let request = token_request("vertex_ai", "mistral-large", &inputs, None);
     let (prompt, completion) = charges(ProviderPricing.token_cost(&request));
     assert_eq!(prompt, "0.002");
     assert_eq!(completion, "0.003");
@@ -195,15 +205,8 @@ fn a_vertex_mistral_name_prices_its_latest_record() {
 // get_model_info adds the meta/ namespace a vertex_ai llama name carries in the cost map
 #[test]
 fn a_vertex_llama_name_prices_its_meta_record() {
-    let usage = cost_usage(1000, 500);
-    let extras = PromptExtras::default();
-    let request = token_request(
-        "vertex_ai",
-        "llama-3.3-70b-instruct-maas",
-        &usage,
-        &extras,
-        None,
-    );
+    let inputs = price_inputs(1000, 500);
+    let request = token_request("vertex_ai", "llama-3.3-70b-instruct-maas", &inputs, None);
     let (prompt, completion) = charges(ProviderPricing.token_cost(&request));
     assert_eq!(prompt, "0.00072");
     assert_eq!(completion, "0.00036");
@@ -212,15 +215,8 @@ fn a_vertex_llama_name_prices_its_meta_record() {
 // the Studio formula resolves a dated snapshot through its stripped gemini record
 #[test]
 fn a_studio_snapshot_name_prices_its_stripped_record() {
-    let usage = cost_usage(1000, 500);
-    let extras = PromptExtras::default();
-    let request = token_request(
-        "gemini",
-        "gemini/gemini-2.5-flash-001",
-        &usage,
-        &extras,
-        None,
-    );
+    let inputs = price_inputs(1000, 500);
+    let request = token_request("gemini", "gemini/gemini-2.5-flash-001", &inputs, None);
     let (prompt, completion) = charges(ProviderPricing.token_cost(&request));
     assert_eq!(prompt, "0.0003");
     assert_eq!(completion, "0.00125");
@@ -228,19 +224,19 @@ fn a_studio_snapshot_name_prices_its_stripped_record() {
 
 #[test]
 fn a_non_google_call_stays_unavailable_for_both_formulas() {
-    let usage = cost_usage(10, 5);
-    let extras = PromptExtras::default();
-    let token = token_request("anthropic", "claude-3-5-sonnet", &usage, &extras, None);
+    let inputs = price_inputs(10, 5);
+    let token = token_request("anthropic", "claude-3-5-sonnet", &inputs, None);
     assert_eq!(unavailable(ProviderPricing.token_cost(&token)), "anthropic");
     let character = CharacterPriceRequest {
         provider: "anthropic",
         model: "claude-3-5-sonnet",
         prompt_characters: Some(1),
         completion_characters: Some(2),
-        usage: &usage,
-        prompt_extras: &extras,
+        usage: &inputs.usage,
+        prompt_extras: &inputs.extras,
         service_tier: None,
         vertex_location: None,
+        catalog: &inputs.catalog,
     };
     assert_eq!(
         unavailable(ProviderPricing.character_cost(&character)),
@@ -252,10 +248,11 @@ fn a_non_google_call_stays_unavailable_for_both_formulas() {
         model: "gpt-4o",
         prompt_characters: Some(1),
         completion_characters: Some(2),
-        usage: &usage,
-        prompt_extras: &extras,
+        usage: &inputs.usage,
+        prompt_extras: &inputs.extras,
         service_tier: None,
         vertex_location: None,
+        catalog: &inputs.catalog,
     };
     assert_eq!(
         unavailable(ProviderPricing.character_cost(&priced_elsewhere)),
@@ -282,22 +279,26 @@ fn vertex_models_route_between_character_and_token_pricing() {
 fn a_vertex_model_outside_the_cost_map_stays_unavailable() {
     let pricing = ProviderPricing;
     assert_eq!(
-        unavailable(pricing.vertex_route("gemini", CallType::Completion)),
+        unavailable(pricing.vertex_route(
+            "gemini",
+            CallType::Completion,
+            &BundledCatalog::default().get()
+        )),
         "vertex_ai"
     );
-    let usage = cost_usage(10, 5);
-    let extras = PromptExtras::default();
-    let token = token_request("vertex_ai", "not-a-model", &usage, &extras, None);
+    let inputs = price_inputs(10, 5);
+    let token = token_request("vertex_ai", "not-a-model", &inputs, None);
     assert_eq!(unavailable(pricing.token_cost(&token)), "vertex_ai");
     let character = CharacterPriceRequest {
         provider: "vertex_ai",
         model: "not-a-model",
         prompt_characters: Some(1),
         completion_characters: None,
-        usage: &usage,
-        prompt_extras: &extras,
+        usage: &inputs.usage,
+        prompt_extras: &inputs.extras,
         service_tier: None,
         vertex_location: None,
+        catalog: &inputs.catalog,
     };
     assert_eq!(unavailable(pricing.character_cost(&character)), "vertex_ai");
 }
@@ -311,10 +312,8 @@ fn the_call_type_names_are_the_strings_the_google_router_reads() {
 
 #[test]
 fn the_delegate_lookup_resolves_prefixed_and_bare_cost_map_keys() {
-    let mut bundled = BundledCatalog::default();
-    let lookup = GoogleLookup {
-        catalog: bundled.get(),
-    };
+    let catalog = BundledCatalog::default().get();
+    let lookup = GoogleLookup { catalog: &catalog };
     assert!(
         lookup
             .effective_model_info("gemini-2.0-flash", Some("vertex_ai"))
@@ -347,4 +346,27 @@ fn the_delegate_lookup_resolves_prefixed_and_bare_cost_map_keys() {
         .effective_priced_model("chirp", Some("vertex_ai"))
         .expect("the chirp record resolves");
     assert!(priced.record.contains_key("input_cost_per_character"));
+}
+
+const ONLY_HERE: &str = r#"{"vertex_ai/gemini-2.0-lane-only": {"input_cost_per_token": 1e-06, "litellm_provider": "vertex_ai", "mode": "chat", "output_cost_per_token": 2e-06}}"#;
+
+#[test]
+fn vertex_pricing_reads_the_request_catalog() {
+    let only = ModelCatalog::parse(ONLY_HERE.as_bytes(), UnknownFields::Warn).unwrap();
+    let pricing = ProviderPricing;
+    let model = "gemini-2.0-lane-only";
+    let routed = pricing.vertex_route(model, CallType::Completion, &only);
+    assert_eq!(routed.unwrap(), VertexRoute::Token);
+    let inputs = price_inputs(1000, 500);
+    let priced = TokenPriceRequest {
+        catalog: &only,
+        ..token_request("vertex_ai", model, &inputs, None)
+    };
+    let (prompt, completion) = charges(pricing.token_cost(&priced));
+    assert_eq!(prompt, "0.001");
+    assert_eq!(completion, "0.001");
+    let missing = token_request("vertex_ai", model, &inputs, None);
+    assert_eq!(unavailable(pricing.token_cost(&missing)), "vertex_ai");
+    let bundled = pricing.vertex_route(model, CallType::Completion, &inputs.catalog);
+    assert_eq!(unavailable(bundled), "vertex_ai");
 }

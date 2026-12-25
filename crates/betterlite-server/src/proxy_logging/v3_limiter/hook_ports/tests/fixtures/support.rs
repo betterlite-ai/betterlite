@@ -22,6 +22,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_rate_limit::limiter_records::TagRateLimit;
 use betterlite_rate_limit::token_estimation::services::{
@@ -337,6 +338,7 @@ pub(super) fn base_inputs(
         responses_cache: responses_cache(),
         master_key: false,
         deadline_seconds: DatabaseFailuresSettings::default().deadline_seconds,
+        model_cost: Arc::new(CatalogStore::bundled()),
     }
 }
 

@@ -6,6 +6,7 @@ use betterlite_core::cost::call_price::policy::{
     TokenPriceRequest, VectorStorePriceRequest,
 };
 use betterlite_core::routes::CallType;
+use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::price_lookup::PriceRecord;
 use betterlite_models::token_cost::prompt_overlap::PromptExtras;
@@ -26,6 +27,7 @@ fn unavailable(error: PolicyError) -> String {
 fn an_uninstalled_token_or_character_formula_is_a_typed_unavailable_adapter() {
     let usage = CostUsage::from(&Usage::default());
     let extras = PromptExtras::default();
+    let catalog = BundledCatalog::default().get();
     let token = TokenPriceRequest {
         provider: "deepseek",
         model: "chat",
@@ -33,6 +35,7 @@ fn an_uninstalled_token_or_character_formula_is_a_typed_unavailable_adapter() {
         prompt_extras: &extras,
         service_tier: None,
         vertex_location: None,
+        catalog: &catalog,
     };
     let character = CharacterPriceRequest {
         provider: "vertex_ai",
@@ -43,6 +46,7 @@ fn an_uninstalled_token_or_character_formula_is_a_typed_unavailable_adapter() {
         prompt_extras: &extras,
         service_tier: None,
         vertex_location: None,
+        catalog: &catalog,
     };
     let pricing = ProviderPricing;
     assert_eq!(
@@ -115,10 +119,11 @@ fn installed_rerank_pricing_is_free_without_units_and_bills_query_units() {
 #[test]
 fn an_uninstalled_vertex_route_and_lyria_formula_name_their_provider() {
     let pricing = ProviderPricing;
+    let catalog = BundledCatalog::default().get();
     assert_eq!(
         unavailable(
             pricing
-                .vertex_route("gemini", CallType::Completion)
+                .vertex_route("gemini", CallType::Completion, &catalog)
                 .unwrap_err()
         ),
         "vertex_ai"
