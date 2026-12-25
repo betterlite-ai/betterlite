@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::static_eligibility::optional::{DeploymentPreCallCheck, PreCallChecks};
+use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::{Deployment, RouterError};
 
 use super::RoutingAdapter;
@@ -21,12 +22,14 @@ fn pre_call_parts<'adapter>(
 pub(super) async fn run_check(
     adapter: &RoutingAdapter,
     deployment: &Deployment,
+    request: &RequestMap,
 ) -> Result<(), RouterError> {
     let router = adapter.source.current()?;
     let (spec, checks) = pre_call_parts(adapter, deployment)?;
     let snapshot = router.catalog_snapshot();
     let pre_call = PreCallChecks {
         deployment: &spec,
+        request,
         checks: &checks,
     };
     let model = text(&deployment.litellm_params, "model").unwrap_or_default();
@@ -42,12 +45,14 @@ pub(super) async fn run_check(
 pub(super) fn run_sync_check(
     adapter: &RoutingAdapter,
     deployment: &Deployment,
+    request: &RequestMap,
 ) -> Result<(), RouterError> {
     let _router = adapter.source.current()?;
     let (spec, checks) = pre_call_parts(adapter, deployment)?;
     let model = text(&deployment.litellm_params, "model").unwrap_or_default();
     PreCallChecks {
         deployment: &spec,
+        request,
         checks: &checks,
     }
     .run()
