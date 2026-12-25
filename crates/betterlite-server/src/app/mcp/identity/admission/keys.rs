@@ -26,7 +26,7 @@ const KEY_HEADERS: [&str; 5] = [
     "ocp-apim-subscription-key",
 ];
 // a denial is one buffered JSON error, far below this
-const ANSWER_LIMIT: usize = 65_536;
+const ANSWER_LIMIT: usize = 64 * 1024;
 const SERVER_GONE: &str = "the proxy server is shutting down";
 const NO_IDENTITY: &str = "authentication returned no identity";
 
@@ -126,15 +126,15 @@ async fn raised(denied: Denied) -> AuthFailure {
     let Ok(bytes) = to_bytes(body, ANSWER_LIMIT).await else {
         return AuthFailure::Unclassified(parts.status.to_string());
     };
-    let answer = serde_json::from_slice::<RaisedAnswer>(&bytes);
+    let answer = serde_json::from_slice::<RaisedAnswer>(&bytes).ok();
     match answer {
-        Ok(RaisedAnswer {
+        Some(RaisedAnswer {
             error: Some(error), ..
         }) => AuthFailure::Proxy {
             code: error.code,
             message: error.message,
         },
-        Ok(RaisedAnswer {
+        Some(RaisedAnswer {
             error: None,
             detail: Some(detail),
         }) => AuthFailure::Http {
@@ -152,11 +152,11 @@ async fn raised(denied: Denied) -> AuthFailure {
                 })
                 .collect(),
         },
-        Ok(RaisedAnswer {
+        Some(RaisedAnswer {
             error: None,
             detail: None,
         })
-        | Err(_not_json) => AuthFailure::Unclassified(
+        | None => AuthFailure::Unclassified(
             str::from_utf8(&bytes).map_or_else(|_binary| parts.status.to_string(), str::to_owned),
         ),
     }

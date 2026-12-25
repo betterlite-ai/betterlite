@@ -7,8 +7,6 @@ use betterlite_auth::auth_backend_dispatch::ports::{AuthError, MappingOutcome, R
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::resolved_key::credential::is_jwt;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_server_management::jwt_auth::admin::ClaimIdentitySource as _;
-use betterlite_server_management::jwt_auth::verification::Authenticator as _;
 use betterlite_server_mcp::mcp::credential_write::{
     AuthRequest, AuthorizedJwt, JwtAdmission, JwtFault, JwtIdentity, JwtKeyMapping,
 };
