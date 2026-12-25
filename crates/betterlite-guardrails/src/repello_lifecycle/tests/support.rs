@@ -35,9 +35,11 @@ use betterlite_http::proxy::base_builder;
 use betterlite_logging::verbose_hooks::VerboseHooks;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_redact::structured::Payload;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::SecretString;
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tokio::task::JoinSet;
 use tokio::time::sleep;
 use tracing::{Level, Subscriber};
@@ -134,15 +136,22 @@ pub(crate) fn response_data() -> Data {
     data(r#"{"choices": [{"index": 0, "message": {"role": "assistant", "content": "answer"}}]}"#)
 }
 
-pub(crate) fn empty_env() -> BTreeMap<String, String> {
-    BTreeMap::default()
+pub(crate) fn empty_env() -> LiveSecrets {
+    lookup(&[])
 }
 
-pub(crate) fn lookup(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
+pub(crate) fn entries_map(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
     entries
         .iter()
         .map(|(name, text)| ((*name).to_owned(), (*text).to_owned()))
         .collect()
+}
+
+pub(crate) fn lookup(entries: &[(&str, &str)]) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(entries_map(entries))),
+    }
 }
 
 pub(crate) fn params() -> RepelloAIParams {
@@ -359,12 +368,13 @@ impl CallbackRegistry for Registry {
     }
 }
 
-pub(crate) fn initialize(
+pub(crate) async fn initialize(
     configured: &RepelloAIParams,
-    env: &BTreeMap<String, String>,
+    env: &LiveSecrets,
 ) -> (Result<Arc<RepelloAILifecycle>, String>, Registry) {
     let mut registry = Registry::default();
     let result = initialize_guardrail(configured, env, base_builder(), &mut registry)
+        .await
         .map_err(|error| error.to_string());
     (result, registry)
 }

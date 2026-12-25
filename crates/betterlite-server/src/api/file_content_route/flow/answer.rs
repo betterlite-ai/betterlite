@@ -26,19 +26,14 @@ pub(super) async fn buffered<Catalog, Grants>(
     caller: &Caller<'_>,
     data: &mut JsonObject,
     request: &ContentRequest<'_>,
-    chosen: &Chosen<'_>,
+    chosen: &Chosen<'_, Catalog>,
 ) -> Response
 where
     Catalog: CredentialCatalog<Error = ProxyException> + Send + Sync,
     Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync,
 {
     let (call_file_id, call_provider, trusted) = if chosen.outcome.use_model_routing {
-        match routed_call(
-            state.catalog.as_deref(),
-            data,
-            request.file_id,
-            chosen.outcome,
-        ) {
+        match routed_call(chosen.catalog, data, request.file_id, chosen.outcome) {
             Ok(parts) => parts,
             Err(envelope) => {
                 return refuse(state.hooks.as_ref(), caller, data, envelope).await;
