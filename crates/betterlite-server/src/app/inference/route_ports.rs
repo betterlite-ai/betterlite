@@ -174,11 +174,12 @@ impl GenericCallExecutor for RerankExecutor {
         let args = rerank_args(&request.args)
             .map_err(|error| GenericError::from(plain_error(&error.to_string())))?;
         let model = args.model.clone();
-        let response = self
-            .direct
-            .arerank(args)
-            .await
-            .map_err(|exception| GenericError::from(exception.class))?;
+        let response = self.direct.arerank(args).await.map_err(|exception| {
+            // LiteLLM's router re-raises the SDK's exception object, so its message rides on the class
+            let mut class = exception.class;
+            class.set_message(exception.message);
+            GenericError::from(class)
+        })?;
         let mut body = answer_body(&response)?;
         // the rerank route builds no logging object, so the step reads the merged arguments instead
         let update = MetadataUpdate {

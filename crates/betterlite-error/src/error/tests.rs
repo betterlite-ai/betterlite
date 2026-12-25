@@ -767,3 +767,22 @@ fn taxonomy_client_message_never_includes_the_cause_text() {
     assert!(!context.message.contains(secret));
     assert!(!error.to_string().contains(secret));
 }
+
+#[rstest]
+#[case::bad_request(ErrorClass::BadRequest(Box::new(ResponseDetails {
+    status: ResponseStatus::default(),
+    ..ResponseDetails::from(context("litellm.BadRequestError: mapped"))
+})))]
+#[case::internal_server(ErrorClass::InternalServer(Box::new(context("mapped"))))]
+#[case::rate_limit(ErrorClass::RateLimit(Box::new(RateLimitDetails {
+    context: context("mapped"),
+    category: RateLimitCategory::VendorRateLimit,
+    dimension: None,
+    headers: BTreeMap::new(),
+})))]
+fn set_message_is_the_message_the_class_answers(#[case] mut class: ErrorClass) {
+    let status = class.metadata().status_code;
+    class.set_message("the raw text".to_owned());
+    assert_eq!(class_message(&class), "the raw text");
+    assert_eq!(class.metadata().status_code, status);
+}
