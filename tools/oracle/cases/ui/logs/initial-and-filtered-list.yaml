@@ -1,0 +1,114 @@
+# RequestLogsPanel's table query through uiSpendLogsCall: the fresh 24 hour window, the next page by session_cursor, the stored health-check toggle and the selected team, status, model and search filters.
+# u-one owns a two-row session, a cached row with guardrail metadata and 24 singleton rows, so its 26 sessions fill one page of 25 and leave a cursor; u-two's row never shows in u-one's pages.
+name: ui-logs-initial-and-filtered-list
+config: |
+  general_settings: {master_key: sk-logs-master}
+  model_list:
+    - model_name: alpha-chat
+      litellm_params: {model: openai/alpha-backend, api_key: oracle-key}
+      model_info: {id: id-alpha}
+    - model_name: beta-chat
+      litellm_params: {model: openai/beta-backend, api_key: oracle-key}
+      model_info: {id: id-beta}
+env: {ORACLE_CASE_GROUP: ui-logs-initial-and-filtered-list}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: log-admin, user_email: admin@example.org}
+      - {user_id: u-one, user_email: one@example.org}
+      - {user_id: u-two, user_email: two@example.org}
+    teams: [{team_id: team-logs, team_alias: Logs}]
+    keys:
+      - {token: sk-log-admin, user_id: log-admin, role: proxy_admin}
+      - {token: sk-one, user_id: u-one, role: internal_user}
+      - {token: sk-two, user_id: u-two, role: internal_user}
+    dashboard:
+      logs:
+        - {request_id: one-a, call_type: acompletion, start_time: "2026-07-23 01:00:00", end_time: "2026-07-23 01:00:02", key_index: 1,
+          model: alpha-backend, model_id: id-alpha, model_group: alpha-chat, custom_llm_provider: openai, user: u-one, team_id: team-logs,
+          end_user: e-one, session_id: sess-one, status: success, spend: 0.5, total_tokens: 30, prompt_tokens: 10, completion_tokens: 20,
+          metadata: {user_api_key_alias: one-key, user_api_key_user_id: u-one, user_api_key_team_id: team-logs}}
+        - {request_id: one-b, call_type: acompletion, start_time: "2026-07-23 01:05:00", end_time: "2026-07-23 01:05:03", key_index: 1,
+          model: beta-backend, model_id: id-beta, model_group: beta-chat, custom_llm_provider: openai, user: u-one, team_id: team-logs,
+          end_user: e-one, session_id: sess-one, status: success, spend: 0.25, total_tokens: 12, prompt_tokens: 4, completion_tokens: 8,
+          metadata: {user_api_key_alias: one-key, user_api_key_user_id: u-one, user_api_key_team_id: team-logs}}
+        - {request_id: one-cache, call_type: acompletion, start_time: "2026-07-23 02:00:00", end_time: "2026-07-23 02:00:01", key_index: 1,
+          model: alpha-backend, model_id: id-alpha, model_group: alpha-chat, custom_llm_provider: openai, user: u-one, team_id: team-logs,
+          status: success, cache_hit: "True", spend: 0.0, total_tokens: 30, prompt_tokens: 10, completion_tokens: 20,
+          metadata: {user_api_key_alias: one-key, user_api_key_user_id: u-one, user_api_key_team_id: team-logs,
+            guardrail_information: [{guardrail_name: pii-mask, guardrail_mode: pre_call, guardrail_status: success, guardrail_response: masked}]}}
+        - {request_id: two-x, call_type: acompletion, start_time: "2026-07-23 01:30:00", end_time: "2026-07-23 01:30:02", key_index: 2,
+          model: alpha-backend, model_id: id-alpha, model_group: alpha-chat, custom_llm_provider: openai, user: u-two,
+          end_user: e-two, session_id: sess-two, status: success, spend: 1.0, total_tokens: 40, prompt_tokens: 15, completion_tokens: 25,
+          metadata: {user_api_key_alias: two-key, user_api_key_user_id: u-two}}
+        - &filler {request_id: one-f01, call_type: acompletion, start_time: "2026-07-23 03:01:00", end_time: "2026-07-23 03:01:01", key_index: 1,
+          model: beta-backend, model_id: id-beta, model_group: beta-chat, custom_llm_provider: openai, user: u-one, status: success,
+          spend: 0.25, total_tokens: 6, prompt_tokens: 2, completion_tokens: 4}
+        - {<<: *filler, request_id: one-f02, start_time: "2026-07-23 03:02:00", end_time: "2026-07-23 03:02:01"}
+        - {<<: *filler, request_id: one-f03, start_time: "2026-07-23 03:03:00", end_time: "2026-07-23 03:03:01"}
+        - {<<: *filler, request_id: one-f04, start_time: "2026-07-23 03:04:00", end_time: "2026-07-23 03:04:01"}
+        - {<<: *filler, request_id: one-f05, start_time: "2026-07-23 03:05:00", end_time: "2026-07-23 03:05:01"}
+        - {<<: *filler, request_id: one-f06, start_time: "2026-07-23 03:06:00", end_time: "2026-07-23 03:06:01"}
+        - {<<: *filler, request_id: one-f07, start_time: "2026-07-23 03:07:00", end_time: "2026-07-23 03:07:01"}
+        - {<<: *filler, request_id: one-f08, start_time: "2026-07-23 03:08:00", end_time: "2026-07-23 03:08:01"}
+        - {<<: *filler, request_id: one-f09, start_time: "2026-07-23 03:09:00", end_time: "2026-07-23 03:09:01"}
+        - {<<: *filler, request_id: one-f10, start_time: "2026-07-23 03:10:00", end_time: "2026-07-23 03:10:01"}
+        - {<<: *filler, request_id: one-f11, start_time: "2026-07-23 03:11:00", end_time: "2026-07-23 03:11:01"}
+        - {<<: *filler, request_id: one-f12, start_time: "2026-07-23 03:12:00", end_time: "2026-07-23 03:12:01"}
+        - {<<: *filler, request_id: one-f13, start_time: "2026-07-23 03:13:00", end_time: "2026-07-23 03:13:01"}
+        - {<<: *filler, request_id: one-f14, start_time: "2026-07-23 03:14:00", end_time: "2026-07-23 03:14:01"}
+        - {<<: *filler, request_id: one-f15, start_time: "2026-07-23 03:15:00", end_time: "2026-07-23 03:15:01"}
+        - {<<: *filler, request_id: one-f16, start_time: "2026-07-23 03:16:00", end_time: "2026-07-23 03:16:01"}
+        - {<<: *filler, request_id: one-f17, start_time: "2026-07-23 03:17:00", end_time: "2026-07-23 03:17:01"}
+        - {<<: *filler, request_id: one-f18, start_time: "2026-07-23 03:18:00", end_time: "2026-07-23 03:18:01"}
+        - {<<: *filler, request_id: one-f19, start_time: "2026-07-23 03:19:00", end_time: "2026-07-23 03:19:01"}
+        - {<<: *filler, request_id: one-f20, start_time: "2026-07-23 03:20:00", end_time: "2026-07-23 03:20:01"}
+        - {<<: *filler, request_id: one-f21, start_time: "2026-07-23 03:21:00", end_time: "2026-07-23 03:21:01"}
+        - {<<: *filler, request_id: one-f22, start_time: "2026-07-23 03:22:00", end_time: "2026-07-23 03:22:01"}
+        - {<<: *filler, request_id: one-f23, start_time: "2026-07-23 03:23:00", end_time: "2026-07-23 03:23:01"}
+        - {<<: *filler, request_id: one-f24, start_time: "2026-07-23 03:24:00", end_time: "2026-07-23 03:24:01"}
+steps:
+  # the fresh session: formatLogsWindow's UTC bounds, the first page of 25, startTime desc, grouped by session; a false health-check toggle and empty filters are left out
+  - request: {method: GET,
+      path: "/spend/logs/ui?start_date=2026-07-22+12%3A00%3A00&end_date=2026-07-23+12%3A00%3A00&page=1&page_size=25&sort_by=startTime&sort_order=desc&group_by_session=true",
+      headers: &one {authorization: Bearer sk-one, content-type: application/json}, body: null}
+    captures:
+      - {name: next-session, source: {body: {pointer: /next_session_cursor}}}
+    compare: &whole {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # Next forwards the returned next_session_cursor as session_cursor, after group_by_session
+  - request: {method: GET,
+      path: "/spend/logs/ui?start_date=2026-07-22+12%3A00%3A00&end_date=2026-07-23+12%3A00%3A00&page=2&page_size=25&sort_by=startTime&sort_order=desc&group_by_session=true&session_cursor={{capture:next-session:query}}",
+      headers: *one, body: null}
+    compare: *whole
+  # turning on the stored "exclude internal health checks" toggle sends true and drops the cursor
+  - request: {method: GET,
+      path: "/spend/logs/ui?start_date=2026-07-22+12%3A00%3A00&end_date=2026-07-23+12%3A00%3A00&page=1&page_size=25&sort_by=startTime&sort_order=desc&exclude_internal_health_checks=true&group_by_session=true",
+      headers: *one, body: null}
+    compare: *whole
+  # the second caller's own table holds only its own session
+  - request: {method: GET,
+      path: "/spend/logs/ui?start_date=2026-07-22+12%3A00%3A00&end_date=2026-07-23+12%3A00%3A00&page=1&page_size=25&sort_by=startTime&sort_order=desc&group_by_session=true",
+      headers: {authorization: Bearer sk-two, content-type: application/json}, body: null}
+    compare: *whole
+  # an administrator picks the team, status and model filters: params keep the panel's order team_id, status_filter, model_id
+  - request: {method: GET,
+      path: "/spend/logs/ui?start_date=2026-07-22+12%3A00%3A00&end_date=2026-07-23+12%3A00%3A00&page=1&page_size=25&team_id=team-logs&status_filter=success&model_id=id-alpha&sort_by=startTime&sort_order=desc&group_by_session=true",
+      headers: &admin {authorization: Bearer sk-log-admin, content-type: application/json}, body: null}
+    compare: *whole
+  # a search value goes between request_id and session_id; it lists matching rows instead of sessions
+  - request: {method: GET,
+      path: "/spend/logs/ui?start_date=2026-07-22+12%3A00%3A00&end_date=2026-07-23+12%3A00%3A00&page=1&page_size=25&team_id=team-logs&search=sess-one&status_filter=success&model_id=id-alpha&sort_by=startTime&sort_order=desc&group_by_session=true",
+      headers: *admin, body: null}
+    compare: *whole
+  # the administrator's unfiltered table holds both callers' sessions, so its first page also ends on a cursor
+  - request: {method: GET,
+      path: "/spend/logs/ui?start_date=2026-07-22+12%3A00%3A00&end_date=2026-07-23+12%3A00%3A00&page=1&page_size=25&sort_by=startTime&sort_order=desc&group_by_session=true",
+      headers: *admin, body: null}
+    captures:
+      - {name: admin-next-session, source: {body: {pointer: /next_session_cursor}}}
+    compare: *whole
+  - request: {method: GET,
+      path: "/spend/logs/ui?start_date=2026-07-22+12%3A00%3A00&end_date=2026-07-23+12%3A00%3A00&page=2&page_size=25&sort_by=startTime&sort_order=desc&group_by_session=true&session_cursor={{capture:admin-next-session:query}}",
+      headers: *admin, body: null}
+    compare: *whole

@@ -34,6 +34,8 @@ mod live;
 mod ports;
 mod tests;
 
+// the Google GenAI routes share this template for their unversioned prefix, since axum merges only identical paths
+pub(crate) const MODEL_INFO_PATH: &str = "/models/{model_id}";
 // in the order of LiteLLM's model_list signature, the order its validation errors follow
 const LIST_FLAGS: [&str; 5] = [
     "return_wildcard_routes",
@@ -55,7 +57,7 @@ pub(crate) fn model_routes() -> Router {
     Router::new()
         .route("/models", get(list_models))
         .route("/v1/models", get(list_models))
-        .route("/models/{model_id}", get(retrieve_model))
+        .route(MODEL_INFO_PATH, get(retrieve_model))
         .route("/v1/models/{model_id}", get(retrieve_model))
 }
 

@@ -1,7 +1,7 @@
 #![cfg(test)]
 use super::model_routes;
 use crate::proxy_router::router::ProxyRouter;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::routing::routing_value_store::wall_clock;
 use crate::state::ServerState;

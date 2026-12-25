@@ -131,7 +131,7 @@ async fn inputs_shared_holds_the_startup_instances() {
 #[tokio::test]
 async fn inputs_environment_is_a_snapshot_at_handoff() {
     let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
-    let overlay = Arc::clone(&outputs.environment);
+    let overlay = Arc::clone(&outputs.live_secrets.environment);
     overlay
         .lock()
         .await
@@ -362,14 +362,18 @@ async fn inputs_config_sync_is_the_outputs_group() {
 async fn inputs_config_sync_in_memory_group_is_empty() {
     let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     let group = &outputs.config_sync;
-    let pass_through = group.pass_through.routes.lock().unwrap();
-    assert!(pass_through.table.order().is_empty());
-    assert!(pass_through.endpoints.is_empty());
-    drop(pass_through);
-    let router = group.pass_through.credentials.read().unwrap();
-    assert!(router.deployments.is_empty());
-    assert!(router.vertex_by_deployment_key.is_empty());
-    drop(router);
+    let routes = &group.pass_through.routes;
+    assert!(routes.lock().unwrap().table.order().is_empty());
+    assert!(routes.lock().unwrap().endpoints.is_empty());
+    let credentials = &group.pass_through.credentials;
+    assert!(credentials.read().unwrap().deployments.is_empty());
+    assert!(
+        credentials
+            .read()
+            .unwrap()
+            .vertex_by_deployment_key
+            .is_empty()
+    );
     assert!(group.runtime_overrides.get("default_team_params").is_none());
     let reloaded = group.config_overlay.reload_config().await.unwrap();
     assert_eq!(reloaded, ConfigWithBaseline::default());

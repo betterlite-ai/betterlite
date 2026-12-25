@@ -680,6 +680,7 @@ impl Fixture {
         CacheSource {
             cache: &self.cache,
             async_support: AsyncSupport::Supported,
+            replaced_read: None,
         }
     }
 
