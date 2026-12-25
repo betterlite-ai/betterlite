@@ -110,7 +110,7 @@ fn test_envelope(
             cache: Arc::clone(cache),
         }),
     });
-    cache_facade(cache, backend, clock)
+    cache_facade(cache, backend, clock, redactor)
 }
 
 // litellm.cache's own settings over a storage bridge, shared by the ping's test write and the gateway's response cache
@@ -118,6 +118,7 @@ pub fn cache_facade(
     cache: &Cache,
     backend: Arc<dyn EnvelopeBackend>,
     clock: Clock,
+    redactor: Arc<Redactor>,
 ) -> Result<ResponseCache<ErrorLogger, SilentConsole>, CacheAdminError> {
     let redis_flush_size = match cache.redis_flush_size {
         Some(size) => Some(
