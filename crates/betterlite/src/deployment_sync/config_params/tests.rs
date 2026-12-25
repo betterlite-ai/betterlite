@@ -407,7 +407,7 @@ async fn database_store_reports_the_missing_config_accessor() {
         availability: Arc::new(Availability::default()),
         reconnect: None,
     };
-    let direct = DatabaseConfigParamStore::new(handle.clone());
+    let direct = DatabaseConfigParamStore::new(&handle);
     assert!(matches!(
         direct.find_param("general_settings").await,
         Err(TableOpsError::MissingAttribute { .. })
@@ -423,7 +423,7 @@ async fn database_store_reports_the_missing_config_accessor() {
     let params = CachedConfigParams::new(
         Arc::clone(&harness.cache),
         60.0,
-        DatabaseConfigParamStore::new(handle),
+        DatabaseConfigParamStore::new(&handle),
     );
     let Err(error) = params.read("general_settings").await else {
         panic!("the read must fail without a database pool");
@@ -507,7 +507,7 @@ async fn config_params_read_the_replica() {
         availability: Arc::new(Availability::default()),
         reconnect: None,
     };
-    let store = DatabaseConfigParamStore::new(handle.clone());
+    let store = DatabaseConfigParamStore::new(&handle);
     let routed = store.find_param("general_settings").await.unwrap();
     assert_eq!(routed.unwrap().param_value, side("reader"));
     let batch = store
