@@ -299,6 +299,7 @@ impl Harness {
             retry,
             access: None,
             budget: None,
+            caller: None,
             observers: &[],
             cooldown: None,
         };
