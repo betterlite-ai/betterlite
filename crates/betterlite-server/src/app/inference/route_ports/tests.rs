@@ -28,7 +28,7 @@ use crate::api::rerank_routes::RerankRouter as _;
 use crate::api::rerank_routes::direct::DirectRerank;
 use crate::proxy_router::handle::RouterHandle;
 use crate::route_read_through::ModelReadThrough;
-use crate::routes::tests::executor_and_shared;
+use crate::routes::tests::{empty_config, executor_and_shared, state_for};
 use crate::routes::{rerank, responses};
 use crate::state::ServerState;
 
@@ -41,20 +41,17 @@ fn fallback_server(primary: SocketAddr, backup: SocketAddr) -> Arc<ServerState> 
     let source = format!(
         "model_list:\n  - model_name: primary\n    model_info:\n      id: primary-one\n    litellm_params:\n      model: hosted_vllm/primary-rerank\n      api_base: http://{primary}\n  - model_name: backup\n    model_info:\n      id: backup-one\n    litellm_params:\n      model: hosted_vllm/backup-rerank\n      api_base: http://{backup}\nrouter_settings:\n  num_retries: 0\n  fallbacks: [{{primary: [backup]}}]\n"
     );
-    installed(&source, None)
+    installed(&source)
 }
 
-// a server whose startup router was built from the config, as the lifespan builds it, with the read-through route_request asks
-fn installed(source: &str, read_through: Option<Arc<dyn ModelReadThrough>>) -> Arc<ServerState> {
+// a server whose startup router was built from the config, as the lifespan builds it
+fn installed(source: &str) -> Arc<ServerState> {
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
     .load(source)
     .unwrap();
-    let (executor, memory) = executor_and_shared(&config);
-    let mut server = ServerState::new(&config, Arc::new(executor), Arc::new(memory));
-    server.model_read_through.read_through = read_through;
-    let state = Arc::new(server);
+    let state = state_for(&config);
     let construction = RouterConstruction::default();
     assert!(
         state
@@ -125,17 +122,10 @@ async fn reranked(app: Router, body: &str) -> (u16, Bytes) {
 }
 
 // one hosted vLLM rerank deployment named primary, served at the given base, under the given top-level settings
-fn single_server(
-    settings: &str,
-    api_base: &str,
-    read_through: Option<Arc<dyn ModelReadThrough>>,
-) -> Arc<ServerState> {
-    installed(
-        &format!(
-            "{settings}model_list:\n  - model_name: primary\n    litellm_params:\n      model: hosted_vllm/primary-rerank\n      api_base: {api_base}\nrouter_settings:\n  num_retries: 0\n"
-        ),
-        read_through,
-    )
+fn single_server(settings: &str, api_base: &str) -> Arc<ServerState> {
+    installed(&format!(
+        "{settings}model_list:\n  - model_name: primary\n    litellm_params:\n      model: hosted_vllm/primary-rerank\n      api_base: {api_base}\nrouter_settings:\n  num_retries: 0\n"
+    ))
 }
 
 const MISSING_BODY: &str = r#"{"model":"missing-model","query":"q","documents":["a","b"]}"#;
@@ -144,7 +134,7 @@ const MOCK_REFUSED: &str = "400: {'error': 'Mock testing request params are disa
 
 #[tokio::test]
 async fn rerank_unknown_model_is_not_found() {
-    let state = single_server("", "http://127.0.0.1:9", None);
+    let state = single_server("", "http://127.0.0.1:9");
     let (status, bytes) = reranked(rerank::routes(&state), MISSING_BODY).await;
     assert_eq!(status, 400, "{bytes:?}");
     let refusal: Refusal = serde_json::from_slice(&bytes).unwrap();
@@ -160,7 +150,7 @@ async fn rerank_unknown_model_is_not_found() {
 )]
 #[tokio::test]
 async fn rerank_mock_testing_params(#[case] settings: &str, #[case] message: &str) {
-    let state = single_server(settings, "http://127.0.0.1:9", None);
+    let state = single_server(settings, "http://127.0.0.1:9");
     let body = r#"{"model":"missing-model","query":"q","documents":["a","b"],"mock_delay":1,"mock_testing_fallbacks":true}"#;
     let (status, bytes) = reranked(rerank::routes(&state), body).await;
     assert_eq!(status, 400, "{bytes:?}");
@@ -189,7 +179,7 @@ impl ModelReadThrough for LateModels {
     }
 }
 
-// the dead primary deployment behind the read-through, which gets the server's router once the server exists
+// a server with no router yet, as before the database sync installs one, whose read-through gets the empty router slot
 fn late_server(installs: Option<Config>) -> (Arc<ServerState>, Arc<LateModels>) {
     let models = Arc::new(LateModels {
         installs,
@@ -197,9 +187,12 @@ fn late_server(installs: Option<Config>) -> (Arc<ServerState>, Arc<LateModels>) 
         asked: Mutex::new(Vec::new()),
     });
     let port: Arc<dyn ModelReadThrough> = Arc::<LateModels>::clone(&models);
-    let state = single_server("", "http://127.0.0.1:9", Some(port));
-    *models.router.lock().unwrap() = Some(Arc::clone(&state.shared.router));
-    (state, models)
+    let config = empty_config();
+    let (executor, memory) = executor_and_shared(&config);
+    let mut server = ServerState::new(&config, Arc::new(executor), Arc::new(memory));
+    server.model_read_through.read_through = Some(port);
+    *models.router.lock().unwrap() = Some(Arc::clone(&server.shared.router));
+    (Arc::new(server), models)
 }
 
 #[tokio::test]
@@ -242,7 +235,7 @@ async fn rerank_deployment_name_pins_its_deployment() {
         Duration::ZERO,
     )
     .unwrap();
-    let state = single_server("", &format!("http://{}", upstream.address), None);
+    let state = single_server("", &format!("http://{}", upstream.address));
     let body = r#"{"model":"hosted_vllm/primary-rerank","query":"q","documents":["a","b"]}"#;
     let (status, bytes) = reranked(rerank::routes(&state), body).await;
     assert_eq!(status, 200, "{bytes:?}");
@@ -259,7 +252,7 @@ async fn rerank_router_failure_keeps_the_sdk_message() {
     );
     let routed_upstream = serve(refused.clone(), Duration::ZERO).unwrap();
     let direct_upstream = serve(refused, Duration::ZERO).unwrap();
-    let state = single_server("", &format!("http://{}", routed_upstream.address), None);
+    let state = single_server("", &format!("http://{}", routed_upstream.address));
     let (status, bytes) = reranked(rerank::routes(&state), RERANK_BODY).await;
     assert_eq!(status, 400, "{bytes:?}");
     let refusal: Refusal = serde_json::from_slice(&bytes).unwrap();
@@ -297,13 +290,10 @@ async fn responses_quiet_upstream_gets_a_ping() {
     let answer = reply("200 OK", &[("content-type", "text/event-stream")], &events);
     let upstream = serve(answer, Duration::from_millis(1500)).unwrap();
     // only the deployment sets the interval, and only the production generator reads deployments
-    let state = installed(
-        &format!(
-            "model_list:\n  - model_name: gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://{}/v1\n      api_key: sk-provider\n      keepalive_seconds: 1\n",
-            upstream.address
-        ),
-        None,
-    );
+    let state = installed(&format!(
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://{}/v1\n      api_key: sk-provider\n      keepalive_seconds: 1\n",
+        upstream.address
+    ));
     let request = Request::post("/v1/responses")
         .header("host", "proxy.local")
         .header("content-type", "application/json")
