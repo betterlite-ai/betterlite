@@ -15,7 +15,8 @@ steps:
   # a fresh database holds no saved endpoint and the config file declares none
   - request: {method: GET, path: /config/pass_through_endpoint, headers: &admin {content-type: application/json, authorization: Bearer sk-ui-admin}, body: null}
     compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
-  # header rows become one object, an untouched methods select and empty query rows stay out, the typed timeout and a zero cost go as numbers
+  # header rows become one object, and an untouched methods select and empty query rows stay out; the form posts the timeout
+  # and cost inputs as their typed text, so the case sends the declared numbers instead (docs/compatibility.md), a zero cost too
   - request:
       method: POST
       path: /config/pass_through_endpoint
