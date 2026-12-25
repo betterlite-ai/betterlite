@@ -8,6 +8,7 @@ mod applied;
 mod behaviors;
 mod boundaries;
 mod direct;
+mod failed_call;
 mod support;
 
 #[rstest]
