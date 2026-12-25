@@ -754,7 +754,7 @@ fn a_step_upstream_selector_reaches_the_transcript_compare() {
     compare_steps(&masked_steps, &answered, &answered)
         .expect("the step compare leaves the selector to the transcript");
     let [left, right] = [r#"{"name":"first"}"#, r#"{"name":"second"}"#].map(|body| {
-        vec![ProviderRequest {
+        [ProviderRequest {
             method: "POST".to_owned(),
             path: "/v1/files".to_owned(),
             headers: BTreeMap::new(),
