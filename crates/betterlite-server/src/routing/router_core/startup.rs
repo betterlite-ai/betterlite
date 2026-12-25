@@ -12,6 +12,7 @@ use betterlite_router::io_token_reservations::reservation::{
     IoReservation, clear_reservation, read_reservation, stash_reservation,
 };
 use betterlite_router::io_token_reservations::service::IoTokenReservations;
+use betterlite_router::io_token_reservations::usage::ReconcileUsage;
 use betterlite_router::model_rate_limits::service::IoTokenReservationHook;
 use betterlite_router::prompt_affinity::service::{CountingGate, InjectionDefaults};
 use betterlite_router::routing_state::counter::RouterCounters;
@@ -32,7 +33,7 @@ use crate::routing::prompt_affinity::facts::{self, CatalogFactsError};
 use crate::routing::prompt_affinity::{PromptAffinityError, PromptAffinityInputs};
 use crate::state::ServerState;
 
-mod tests;
+pub(super) mod tests;
 
 #[derive(Debug, Error)]
 pub enum StartupServicesError {
@@ -136,6 +137,38 @@ struct RuntimeIoHook {
     tasks: TaskTracker,
 }
 
+impl RuntimeIoHook {
+    fn settle_blocking(&self, request: &mut RequestBody, outcome: Outcome) {
+        let Some(held) = read_reservation(request) else {
+            return;
+        };
+        clear_reservation(request);
+        if held.itpm_key.is_none() && held.otpm_key.is_none() {
+            return;
+        }
+        let counter = Arc::clone(&self.reservations.counter);
+        let mut body = RequestBody::new();
+        stash_reservation(&mut body, &held);
+        let mut settled = Box::pin(async move {
+            settle(counter.as_ref(), &mut body, outcome).await;
+        });
+        // A local write settles now; an unfinished remote write rides the runtime's refund tracker.
+        if settled.as_mut().now_or_never().is_none() {
+            Handle::try_current().map_or_else(
+                |error| tracing::warn!(%error, "no runtime to finish the token refund"),
+                |runtime| {
+                    self.tasks.spawn_on(settled, &runtime);
+                },
+            );
+        }
+    }
+
+    async fn settle_async(&self, request: &mut RequestBody, outcome: Outcome) {
+        settle(self.reservations.counter.as_ref(), request, outcome).await;
+        clear_reservation(request);
+    }
+}
+
 #[async_trait]
 impl IoTokenReservationHook for RuntimeIoHook {
     async fn reserve(
@@ -147,38 +180,20 @@ impl IoTokenReservationHook for RuntimeIoHook {
         self.reservations.pre_call_check(deployment, request).await
     }
 
+    // io_token_reconcile_success settles the reservation the success event's metadata carries against the reported usage
+    fn reconcile(&self, request: &mut RequestBody, usage: ReconcileUsage) {
+        self.settle_blocking(request, Outcome::Success(usage));
+    }
+
+    async fn async_reconcile(&self, request: &mut RequestBody, usage: ReconcileUsage) {
+        self.settle_async(request, Outcome::Success(usage)).await;
+    }
+
     fn refund(&self, request: &mut RequestBody) {
-        let Some(held) = read_reservation(request) else {
-            return;
-        };
-        clear_reservation(request);
-        if held.itpm_key.is_none() && held.otpm_key.is_none() {
-            return;
-        }
-        let counter = Arc::clone(&self.reservations.counter);
-        let mut body = RequestBody::new();
-        stash_reservation(&mut body, &held);
-        let mut refund = Box::pin(async move {
-            settle(counter.as_ref(), &mut body, Outcome::Failure).await;
-        });
-        // A local refund settles now; an unfinished remote write rides the runtime's refund tracker.
-        if refund.as_mut().now_or_never().is_none() {
-            Handle::try_current().map_or_else(
-                |error| tracing::warn!(%error, "no runtime to finish the token refund"),
-                |runtime| {
-                    self.tasks.spawn_on(refund, &runtime);
-                },
-            );
-        }
+        self.settle_blocking(request, Outcome::Failure);
     }
 
     async fn async_refund(&self, request: &mut RequestBody) {
-        settle(
-            self.reservations.counter.as_ref(),
-            request,
-            Outcome::Failure,
-        )
-        .await;
-        clear_reservation(request);
+        self.settle_async(request, Outcome::Failure).await;
     }
 }

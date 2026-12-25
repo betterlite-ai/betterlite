@@ -29,10 +29,10 @@ pub(super) fn run(
     secrets: &SecretLookup,
     references: &BTreeMap<String, String>,
     timezones: &TimeZoneDatabase,
-) -> Result<Vec<ModelEntry>, RouterBootError> {
+) -> Result<(Vec<ModelEntry>, Vec<Option<String>>), RouterBootError> {
     let models = raw_models(&config.document.values)?;
     if models.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let resolver = Resolver {
         secrets,
@@ -51,10 +51,7 @@ pub(super) fn run(
     for (index, deployment) in deployments.iter_mut().enumerate() {
         check_deployment(config, deployment, index, timezones)?;
     }
-    Ok(deployments
-        .into_iter()
-        .map(Deployment::into_entry)
-        .collect())
+    Ok(deployments.into_iter().map(Deployment::into_entry).unzip())
 }
 
 fn check_deployment(

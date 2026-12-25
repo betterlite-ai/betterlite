@@ -114,6 +114,7 @@ struct ClientServices {
 
 impl StartupOutputs {
     // what start makes, built without a database, Redis or config, so a test builds a ServerState without the lifespan
+    #[expect(clippy::too_many_lines, reason = "one line per StartupOutputs field")]
     pub fn in_memory() -> Result<Self, InMemoryError> {
         memory_values().map(|values| Self {
             db: None,
@@ -126,7 +127,7 @@ impl StartupOutputs {
             cache_reinit: values.cache.reinit,
             cache_settings: values.cache.settings,
             cache_writes: values.cache_writes,
-            secrets: Arc::clone(&values.services.live_secrets.lookup),
+            legacy_providers: Arc::default(),
             plugins: Arc::default(),
             jwt_signer: values.services.jwt_signer,
             guardrails: values.services.guards,
@@ -140,6 +141,7 @@ impl StartupOutputs {
             gateway_requests: Arc::default(),
             vantage_loggers: Arc::default(),
             spend_producer: Arc::default(),
+            spend_runtime: Arc::default(),
             failure_alerts: Arc::default(),
             spend_counter_cache: values.spend_counter_cache,
             proxy_config: Arc::new(ProxyConfigState::new(PathBuf::new(), false)),
@@ -153,6 +155,7 @@ impl StartupOutputs {
             shutdown: values.shutdown,
             live_secrets: values.services.live_secrets,
             tool_calls: values.services.tool_calls,
+            spend_logs_row_count: Arc::new(|| 0_i64),
         })
     }
 }

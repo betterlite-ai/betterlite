@@ -4,7 +4,7 @@ pub mod batch_retrieve;
 pub mod decisions;
 pub mod embedder;
 pub mod error;
-mod executors;
+pub(crate) mod executors;
 mod ports;
 pub(crate) mod stream_facts;
 mod tests;

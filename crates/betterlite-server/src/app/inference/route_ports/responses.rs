@@ -9,9 +9,8 @@ use futures_util::future::ready;
 use futures_util::stream::{BoxStream, once};
 
 use crate::api::responses_routes::stream::StreamCall;
-use crate::app::inference::chat_stream::cleanup::disconnect_cleanup;
 use crate::app::inference::chat_stream::logged_request;
-use crate::app::inference::chat_stream::logging::ChatRequestLogging;
+use crate::app::inference::chat_stream::logging::{ChatRequestLogging, disconnect_cleanup};
 use crate::app::inference::stream_generator::stream_generator;
 use crate::data_generator_select::{AsyncDataGenerator, GeneratorInput};
 use crate::management_effects::wrapper::default_management_auth;
@@ -43,7 +42,7 @@ impl ResponsesGenerator {
             tracker: self.server.shared.http.tracker.clone(),
             now: SystemTime::now,
         };
-        let cleanup = disconnect_cleanup(&self.server, Arc::new(logging), call_id);
+        let cleanup = disconnect_cleanup(&self.server, Arc::new(logging), &call_id);
         Ok((key, cleanup))
     }
 }
