@@ -130,7 +130,7 @@ impl StreamOptionsCheck for StreamOptions {
         let resolution = router.lookup.resolution(&router.lookup_snapshot);
         let parameters = ChatParams {
             resolution: &resolution,
-            cost_map: &router.cost_map,
+            cost_map: &router.cost_map_snapshot(),
         };
         match parameters.supported_openai_params(litellm_model, None) {
             Ok(listed) => {

@@ -3,6 +3,7 @@ use std::time::TryFromFloatSecsError;
 
 use betterlite_logging::rubrik_delivery::error::RubrikError;
 use betterlite_logging::rubrik_delivery::transport::ClientBuildError;
+use rand::rngs::SysError;
 use thiserror::Error;
 
 use crate::agent_365_tokens::error::Agent365Error;
@@ -30,6 +31,8 @@ pub enum ScanVendorError {
     Rubrik(#[from] RubrikError),
     #[error(transparent)]
     RubrikClient(#[from] ClientBuildError),
+    #[error("the Rubrik event sampler could not be seeded from the OS: {0}")]
+    RubrikSampler(#[from] SysError),
     #[error(transparent)]
     PromptShield(#[from] PromptShieldError),
     #[error(transparent)]
@@ -84,7 +87,10 @@ impl ScanVendorError {
                     | NomaV2Error::Base { .. }
             ),
             // OvalixGuardrailMissingSecrets is a plain Exception, outside the startup handler's ValueError catch
-            Self::Ovalix(_) | Self::RubrikClient(_) | Self::NotScanVendor => false,
+            Self::Ovalix(_)
+            | Self::RubrikClient(_)
+            | Self::RubrikSampler(_)
+            | Self::NotScanVendor => false,
             Self::Rubrik(error) => matches!(
                 error,
                 RubrikError::MissingWebhookUrl | RubrikError::InvalidApiKey { .. }

@@ -32,6 +32,7 @@ fn parts(
 ) -> RouterParts {
     RouterParts {
         entries,
+        generated_ids: Vec::new(),
         settings: RouterSettings::default(),
         model_group_alias: IndexMap::new(),
         routing_groups: None,
@@ -142,8 +143,13 @@ fn deployment_pricing_registered_by_id() {
         Some(CUSTOM_INPUT_COST)
     );
     drop(registry);
-    assert!(router.cost_map.entries.contains_key("deploy-price"));
-    assert!(router.cost_map.entries.contains_key("gpt-4o"));
+    assert!(
+        router
+            .cost_map_snapshot()
+            .entries
+            .contains_key("deploy-price")
+    );
+    assert!(router.cost_map_snapshot().entries.contains_key("gpt-4o"));
 }
 
 #[test]
@@ -161,8 +167,8 @@ fn mapped_model_keeps_the_bundled_prices() {
     assert!(positive_number(mapped, "input_cost_per_token"));
     assert!(registry.model_cost.contains_key(identifier));
     drop(registry);
-    assert!(router.cost_map.entries.contains_key("gpt-4o"));
-    assert!(router.cost_map.entries.contains_key(identifier));
+    assert!(router.cost_map_snapshot().entries.contains_key("gpt-4o"));
+    assert!(router.cost_map_snapshot().entries.contains_key(identifier));
 }
 
 #[test]
@@ -372,6 +378,35 @@ fn the_skip_log_line() {
             .iter()
             .any(|input| input.model_name == "mystery")
     );
+}
+
+#[test]
+fn cost_map_refresh_answers_a_new_registry_key() {
+    let router = build(vec![plain("mapped-chat", "gpt-4o")]);
+    let before = router.cost_map_snapshot();
+    let mut registry = router.registry.lock().unwrap();
+    let probe = JsonObject::from_iter([(
+        "litellm_provider".to_owned(),
+        Json::Text("openai".to_owned()),
+    )]);
+    registry
+        .model_cost
+        .insert("refresh-probe".to_owned(), Json::Object(probe));
+    assert!(
+        !router
+            .cost_map_snapshot()
+            .entries
+            .contains_key("refresh-probe")
+    );
+    router
+        .refresh_cost_map(&registry)
+        .expect("the registry's map parses");
+    drop(registry);
+    let after = router.cost_map_snapshot();
+    assert!(after.entries.contains_key("refresh-probe"));
+    assert!(after.entries.contains_key("gpt-4o"));
+    assert!(!before.entries.contains_key("refresh-probe"));
+    assert!(before.entries.contains_key("gpt-4o"));
 }
 
 // An unprefixed model on a JSON provider's base takes that provider, so the router keeps the deployment LiteLLM keeps.

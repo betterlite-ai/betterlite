@@ -66,7 +66,7 @@ impl RouterBatchCreate {
         self.fallbacks
             .update(model, &mut request, names.metadata_key)
             .map_err(router_error)?;
-        let run = self.attempt.completion.fallback_run(request);
+        let run = self.attempt.completion.fallback_run(request, None);
         let attempt = Arc::clone(&self.attempt);
         self.fallbacks.run(Box::new(run), attempt).await
     }
