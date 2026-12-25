@@ -22,6 +22,7 @@ use betterlite_openai::batches::records::BatchObject;
 use super::Call;
 use super::failure::{detail_error, raised, route_error, router_error, support_error};
 use super::provider::{RouterCreate, RouterCreateError};
+use crate::api::file_content_route::ports::CatalogSlot as _;
 use crate::api::fine_tuning_routes::ports::TuningError;
 
 const PROVIDER: &str = "custom_llm_provider";
@@ -101,19 +102,20 @@ async fn managed(
 ) -> Result<BatchObject, TuningError> {
     let route = call.route;
     let access = &route.access;
-    authorize_model_for_key(Some(&access.catalog), &access.grants, model, call.principal)
+    let installed = access.catalog.current();
+    authorize_model_for_key(installed.as_deref(), &access.grants, model, call.principal)
         .await
         .map_err(|exception| TuningError::Proxy(Box::new(exception)))?;
     data.insert("model".to_owned(), Json::Text(model.to_owned()));
-    if route.router.is_none() || route.server.executor.deployments.is_empty() {
+    let routed = route.router.is_some() && !route.server.executor.deployments.is_empty();
+    let Some(catalog) = installed.filter(|_catalog| routed) else {
         return Err(detail_error(500, &RouterCreateError::Missing));
-    }
+    };
     let context = route.provider.tables.context();
     let probe = &route.probe;
-    let executed =
-        resolve_executed_provider(&access.catalog, model, team_id(call.key), probe, &context)
-            .await
-            .map_err(|exception| TuningError::Proxy(Box::new(exception)))?;
+    let executed = resolve_executed_provider(&*catalog, model, team_id(call.key), probe, &context)
+        .await
+        .map_err(|exception| TuningError::Proxy(Box::new(exception)))?;
     let input = match executed {
         Some(_provider) => BatchRouteSupportInput::ExecutedBatchRunner,
         None => managed_create(&data, files)?,

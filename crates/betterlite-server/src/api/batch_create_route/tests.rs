@@ -205,7 +205,7 @@ pub(in crate::api) fn error_text<'body>(body: &'body JsonValue, field: &str) -> 
 #[tokio::test]
 async fn native_batch_create_route() {
     let (api_base, seen, _tasks) = upstream(StatusCode::OK, BATCH).await;
-    let server = state_for(&config(&deployment(
+    let server = routed_state(&config(&deployment(
         "batch-model",
         "openai/gpt-4o",
         &api_base,
@@ -249,7 +249,7 @@ async fn managed_batch_create_route() {
 async fn executed_batch_create_route() {
     let (api_base, seen, _tasks) = upstream(StatusCode::NOT_FOUND, NO_FILES_API).await;
     let models = deployment("vllm-model", "hosted_vllm/batch-runner", &api_base);
-    let server = state_for(&config(&models));
+    let server = routed_state(&config(&models));
     let body = with_file(&unified("vllm-model"), None);
     let (status, answer) = send(server, "/v1/batches", &body, Some(MASTER)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
@@ -266,7 +266,7 @@ async fn executed_batch_create_route() {
 async fn unmanaged_input_rejected() {
     let (api_base, seen, _tasks) = upstream(StatusCode::NOT_FOUND, NO_FILES_API).await;
     let models = deployment("vllm-model", "hosted_vllm/batch-runner", &api_base);
-    let server = state_for(&config(&models));
+    let server = routed_state(&config(&models));
     let body = with_file("file-abc", Some("vllm-model"));
     let (status, answer) = send(server, "/v1/batches", &body, Some(MASTER)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
@@ -367,7 +367,7 @@ async fn unwired_provider_answers_400(#[case] provider: &str) {
 #[tokio::test]
 async fn route_aliases(#[case] path: &str) {
     let (api_base, seen, _tasks) = upstream(StatusCode::OK, BATCH).await;
-    let server = state_for(&config(&deployment(
+    let server = routed_state(&config(&deployment(
         "batch-model",
         "openai/gpt-4o",
         &api_base,

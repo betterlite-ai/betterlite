@@ -1,8 +1,9 @@
+use std::sync::Arc;
+
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
 use betterlite_config::sections::batch_route_support::Settings as FallbackSettings;
-use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::api::batch_route_support::fallback::check_fallback_unservable;
 use betterlite_core::api::file_credentials::routing::authorized_credentials;
@@ -15,22 +16,24 @@ use secrecy::{ExposeSecret as _, SecretString};
 use super::failure::{credentials_error, raised};
 use crate::api::batch_list_route::credentials::NoProviders;
 use crate::api::file_content_route::catalog::{ConfigCatalog, ContentGrants};
+use crate::api::file_content_route::ports::CatalogSlot as _;
 use crate::api::fine_tuning_routes::ports::TuningError;
+use crate::routes::file_content::InstalledCatalog;
 use crate::state::ServerState;
 
-// the credential catalog, the caller's grants and the fallback settings every batch route resolves a model or provider through
+// the installed router as the credential catalog, the caller's grants and the fallback settings every batch route resolves a model or provider through
 pub(in crate::api) struct ModelAccess {
-    pub(in crate::api) catalog: ConfigCatalog,
+    pub(in crate::api) catalog: InstalledCatalog,
     pub(in crate::api) grants: ContentGrants<'static, ConfigCatalog>,
     fallback: FallbackSettings,
 }
 
 impl ModelAccess {
     pub(in crate::api) fn new(server: &ServerState) -> Self {
-        let construction =
-            RouterConstruction::read(&server.shared.secrets, &server.shared.environment);
         Self {
-            catalog: ConfigCatalog::from_config(&server.config, construction),
+            catalog: InstalledCatalog {
+                routers: Arc::clone(&server.shared.router),
+            },
             grants: ContentGrants::Configured {
                 max_recurse_depth: server.auth_model_patterns.max_recurse_depth,
             },
@@ -45,8 +48,9 @@ impl ModelAccess {
         model: &str,
         operation_context: &str,
     ) -> Result<JsonObject, TuningError> {
+        let catalog = self.catalog.current();
         let authorized = authorized_credentials(
-            Some(&self.catalog),
+            catalog.as_deref(),
             &self.grants,
             model,
             principal,
@@ -54,7 +58,7 @@ impl ModelAccess {
         );
         let mut credentials = Box::pin(authorized).await.map_err(credentials_error)?;
         // the catalog keeps deployment keys out of its rows; get_deployment_credentials_with_provider answers with the key
-        if let Some(secret) = self.catalog.provider_secret(model, None) {
+        if let Some(secret) = catalog.and_then(|installed| installed.provider_secret(model, None)) {
             let key = Json::Text(secret.expose_secret().to_owned());
             credentials.insert("api_key".to_owned(), key);
         }
@@ -74,7 +78,8 @@ impl ModelAccess {
             credentials: &snapshot,
             deployments: None,
         };
-        apply_team_credentials(data, Some(&self.catalog), principal, provider, &expansion)
+        let catalog = self.catalog.current();
+        apply_team_credentials(data, catalog.as_deref(), principal, provider, &expansion)
             .map_err(|error| raised(&error, None))
     }
 
