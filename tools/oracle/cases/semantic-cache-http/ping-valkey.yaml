@@ -1,0 +1,25 @@
+name: semantic-cache-http-ping-valkey
+# the Valkey clients connect on first command, so neither boot nor /cache/ping opens this port
+config: |
+  litellm_settings:
+    cache: true
+    cache_params:
+      type: valkey-semantic
+      redis_url: redis://127.0.0.1:1
+      similarity_threshold: 0.75
+  model_list:
+    - model_name: semantic-ping-valkey
+      litellm_params: {model: openai/semantic-chat-up, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+upstream: []
+request:
+  method: GET
+  path: /cache/ping
+  headers: {authorization: Bearer oracle-master}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /litellm_cache_params, why: the Python object display of the cache settings is outside compatibility}

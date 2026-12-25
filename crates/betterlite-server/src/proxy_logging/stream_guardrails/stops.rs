@@ -60,7 +60,7 @@ fn http_detail(detail: String) -> HttpErrorDetail {
 }
 
 // LiteLLM's ModifyResponseException carries the request data it was raised with
-fn modify_failure(
+pub(crate) fn modify_failure(
     modified: ModifiedResponseError,
     request_data: &RequestData,
 ) -> Result<ModifyResponseFailure, ProxyHookError> {

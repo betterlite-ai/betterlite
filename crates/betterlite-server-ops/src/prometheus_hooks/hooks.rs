@@ -71,6 +71,12 @@ impl PrometheusHooks {
         }
     }
 
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - B10341's guardrail metrics record through these shared collectors
+    pub fn collectors(&self) -> &PrometheusCollectors {
+        &self.collectors
+    }
+
     pub(crate) fn metrics(&self) -> HookMetrics<'_> {
         HookMetrics::new(
             &self.collectors,

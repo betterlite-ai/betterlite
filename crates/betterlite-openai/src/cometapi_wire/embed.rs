@@ -1,7 +1,6 @@
 use super::error::CometApiError;
 use super::{DEFAULT_API_BASE, EMBEDDING_ENDPOINT};
 use crate::openai_base_config::Headers;
-use betterlite_config::sections::cometapi_embedding_credentials::Settings;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_prompts::arguments::json::{Json, Object};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -27,18 +26,13 @@ pub fn complete_url(api_base: Option<&str>) -> String {
     let base = api_base.map_or(DEFAULT_API_BASE, |base| base.trim_end_matches('/'));
     format!("{base}/{EMBEDDING_ENDPOINT}")
 }
-// an absent caller key falls back to COMETAPI_KEY, and a missing one still writes Bearer None
+// the credential stage already read COMETAPI_KEY, so a key still missing writes Bearer None
 #[must_use]
-pub fn validate_environment(
-    headers: &Headers,
-    api_key: Option<&SecretString>,
-    environment: &Settings,
-) -> Headers {
-    let key = api_key.or(environment.api_key.as_ref());
+pub fn validate_environment(headers: &Headers, api_key: Option<&SecretString>) -> Headers {
     let mut merged = Headers::new();
     merged.insert(
         String::from("Authorization"),
-        key.map_or_else(
+        api_key.map_or_else(
             || String::from("Bearer None"),
             |secret| format!("Bearer {}", secret.expose_secret()),
         ),
