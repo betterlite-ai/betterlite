@@ -89,6 +89,7 @@ async fn errors_each_kind_answers_what_the_handler_answers(#[case] kind: LlmApiF
         redactor: &redactor,
         notices: &direct_notices,
         timing: DetailedTiming::default(),
+        logging: None,
     };
     let direct = handle_llm_api_exception(kind, call, &direct_logging.logging).await;
     assert_eq!(mapped, direct);

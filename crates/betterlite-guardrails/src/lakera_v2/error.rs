@@ -1,5 +1,6 @@
 use std::time::TryFromFloatSecsError;
 
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use thiserror::Error;
 
 use crate::guardrail_base::failure::GuardrailFailure;
@@ -34,6 +35,11 @@ pub enum LakeraV2Error {
         field: String,
         #[source]
         source: serde_json::Error,
+    },
+    #[error("the secret LAKERA_API_BASE could not be read")]
+    Secret {
+        #[source]
+        source: SecretLookupError,
     },
     #[error("the guardrail timeout {seconds} is not a valid duration")]
     Timeout {

@@ -5,6 +5,7 @@ use super::host::GatewayHost;
 use super::policies::{GatewayBridge, GatewayBridgeCapabilities, GatewayMetadata};
 use super::port::GatewayNativePort;
 use super::{GatewayMessagesConfig, GatewayParts, bridge, projection, render};
+use crate::app::inference::sdk_hooks::SdkHooks;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
@@ -34,6 +35,7 @@ use serde::Serialize;
 pub(super) async fn dispatch_with(
     parts: &GatewayParts,
     interceptors: &[Arc<dyn MessagesInterceptor>],
+    hooks: &SdkHooks,
     mcp: &(dyn McpExpansion + Send + Sync),
     data: JsonMap,
 ) -> Result<MessagesOutcome, MessagesCallError> {
@@ -52,8 +54,8 @@ pub(super) async fn dispatch_with(
     let seams = MessagesEntrySeams {
         cache: &parts.cache,
         provider_resolution: &host.anthropic,
-        pre_request_hooks: &[],
-        search_short_circuits: &[],
+        pre_request_hooks: &hooks.pre_request,
+        search_short_circuits: &hooks.search,
         interceptors,
         redactor: Arc::clone(redactor),
     };

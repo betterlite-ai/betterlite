@@ -6,5 +6,6 @@ pub mod iam;
 pub mod model;
 pub mod os_environ;
 pub mod resolve;
+pub mod secret_reads;
 pub mod target;
 pub mod url_parts;
