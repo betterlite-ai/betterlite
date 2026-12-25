@@ -878,15 +878,13 @@ fn catalog_lookup_follows_a_swapped_cost_map() {
     let lookup = CatalogLookup {
         model_cost: store_over(model_catalog("{}")),
     };
-    assert!(
-        lookup
-            .supports(
-                CapabilityKind::SystemMessages,
-                "gemini-2.5-flash",
-                "vertex_ai"
-            )
-            .is_err()
-    );
+    lookup
+        .supports(
+            CapabilityKind::SystemMessages,
+            "gemini-2.5-flash",
+            "vertex_ai",
+        )
+        .expect_err("the empty map has no entry");
     lookup.model_cost.store(snapshot_from(
         r#"{"vertex_ai/gemini-2.5-flash": {"supports_system_messages": true}}"#,
     ));

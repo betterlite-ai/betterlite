@@ -69,6 +69,7 @@ impl AnthropicMessagesHost {
 
     // The resolver's borrowed inputs, rebuilt for every call.
     #[cfg_attr(test, mutants::skip)]
+    #[must_use]
     pub fn resolution<'call>(
         &'call self,
         loaded: &'call LoadedCatalog,
