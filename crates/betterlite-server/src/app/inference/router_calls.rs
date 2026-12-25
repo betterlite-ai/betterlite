@@ -22,6 +22,7 @@ use self::executors::passthrough;
 use self::ports::call_ports;
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::app::inference::google_sdk_call::executors::genai_executors;
+use crate::app::inference::route_ports::rerank_executor;
 // The batch builders also need the settings and counters kept alongside the shared parts.
 use crate::app::inference::router_completion::router_completion as completion_parts;
 use crate::state::ServerState;
@@ -43,6 +44,7 @@ pub fn router_calls(state: &Arc<ServerState>) -> Result<RouterCalls, RouterCalls
         GoogleSdkCall::new(state, &state.shared.environment).map_err(RouterCallsError::Genai)?;
     let mut executors = genai_executors(&Arc::new(genai));
     executors.extend(passthrough(state)?);
+    executors.push(rerank_executor(state)?);
     let completion = completion_parts(state)?;
     assemble(state, completion, executors)
 }

@@ -76,7 +76,8 @@ async fn execute(
         Ok(data) => data,
         Err(error) => return Err(Box::new((RerankFailure::from_hook(&error), hook_input))),
     };
-    let args = rerank_args(&hooked).map_err(|failure| Box::new((failure, hooked.clone())))?;
+    let args = rerank_args(&hooked)
+        .map_err(|error| Box::new((RerankFailure::internal(&error), hooked.clone())))?;
     let outcome = match &state.router {
         Some(router) => router.arerank(args).await,
         None => state.sdk.arerank(args).await,
@@ -149,10 +150,9 @@ struct WireArgs {
 }
 
 // getattr(litellm, "arerank")(**data): named arguments first, the rest preserved as kwargs
-fn rerank_args(data: &RequestData) -> Result<AsyncRerankArgs, RerankFailure> {
-    let encoded = serde_json::to_value(data).map_err(|error| RerankFailure::internal(&error))?;
-    let wire: WireArgs =
-        serde_json::from_value(encoded).map_err(|error| RerankFailure::internal(&error))?;
+pub(crate) fn rerank_args(data: &RequestData) -> Result<AsyncRerankArgs, serde_json::Error> {
+    let encoded = serde_json::to_value(data)?;
+    let wire: WireArgs = serde_json::from_value(encoded)?;
     Ok(AsyncRerankArgs {
         model: wire.model,
         query: wire.query,
