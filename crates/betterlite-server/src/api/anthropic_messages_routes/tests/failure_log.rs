@@ -1,22 +1,11 @@
 use std::sync::Arc;
 
-use axum::http::{Method, StatusCode};
+use axum::http::StatusCode;
 
 use super::support::{
     CALL_ID, DispatchReply, DuringReply, FakeHooks, Harness, config, harness, harness_with, hidden,
-    message_body, messages_body, new_events, request, send, settings, settings_from,
+    message_body, new_events, posted, settings, settings_from,
 };
-use crate::api::anthropic_messages_routes::handler::MESSAGES_PATH;
-
-async fn posted(harness: &Harness) -> StatusCode {
-    let asked = request(
-        Method::POST,
-        MESSAGES_PATH,
-        Some(&messages_body(None)),
-        true,
-    );
-    send(&harness.router(), asked).await.status
-}
 
 fn answered() -> DispatchReply {
     DispatchReply::Message {

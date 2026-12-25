@@ -8,7 +8,7 @@ use betterlite_http_fixture::server::serve;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::support::{
-    CALL_ID, DispatchReply, Harness, config, harness, hidden, messages_body, request, send,
+    CALL_ID, DispatchReply, config, harness, hidden, messages_body, posted, request, send,
 };
 use crate::api::anthropic_messages_routes::handler::MESSAGES_PATH;
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
@@ -16,21 +16,6 @@ use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::routes::tests::{router, state_for};
 
 const MESSAGE: &str = r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-3-haiku-20240307","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":2,"output_tokens":1}}"#;
-
-async fn posted(harness: &Harness) -> StatusCode {
-    let answer = send(
-        &harness.router(),
-        request(
-            Method::POST,
-            MESSAGES_PATH,
-            Some(&messages_body(None)),
-            true,
-        ),
-    )
-    .await;
-    drain_tasks(&harness.server).await;
-    answer.status
-}
 
 #[tokio::test]
 async fn messages_success_log_a_full_reply_reaches_the_logger_once_with_the_call_id() {

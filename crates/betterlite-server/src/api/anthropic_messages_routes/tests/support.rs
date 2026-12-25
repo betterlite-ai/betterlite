@@ -49,6 +49,7 @@ use crate::messages_call::{CallFailure, Context, MessagesCallError, MessagesCall
 use crate::pre_call::failure::PreCallError;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
+use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::routes::tests::state_for;
 use crate::shared_stream::call::SharedSource;
 use crate::shared_stream::generator::SharedStreamGenerator;
@@ -779,6 +780,22 @@ pub(crate) async fn send(router: &Router, request: Request<Body>) -> Answer {
         headers,
         body: body.to_vec(),
     }
+}
+
+// posts the default body and waits for the logging the answer started, so a test reads what was logged
+pub(crate) async fn posted(harness: &Harness) -> StatusCode {
+    let answer = send(
+        &harness.router(),
+        request(
+            Method::POST,
+            handler::MESSAGES_PATH,
+            Some(&messages_body(None)),
+            true,
+        ),
+    )
+    .await;
+    drain_tasks(&harness.server).await;
+    answer.status
 }
 
 pub(crate) fn key() -> MessagesKey {
