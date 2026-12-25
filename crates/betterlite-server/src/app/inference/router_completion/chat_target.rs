@@ -4,19 +4,18 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
-use betterlite_logging::logging_state::updates::update_environment_variables;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
-use betterlite_sdk::call_setup::function_setup::environment::setup_environment;
-use betterlite_sdk::call_wrapper::error::{CallError, field_error, plain_error};
+use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::completion_request::ports::{ModelMetadata as _, ProviderLookup};
 use secrecy::SecretString;
 
+use crate::app::inference::attempt_logging::stamp;
 use crate::app::inference::completion_target::targets::{
     Attempt, CallKind, DeploymentPick, call_target,
 };
@@ -52,7 +51,7 @@ impl ChatTarget {
             (Leg::Blocking, Attempt::Retry) => CallKind::BlockingRetry,
         };
         if let Some(handle) = logging {
-            record_attempt(handle, &request)?;
+            stamp(handle, &request).map_err(CallError::from)?;
         }
         call_target(self, request, logging, kind).await
     }
@@ -133,27 +132,6 @@ fn direct_key(
         .resolve_provider(&lookup)
         .map_err(|error| client.deployment_error(lookup.model, CompletionError::Resolve(error)))?;
     Ok(resolved.model)
-}
-
-// main.py's update_environment_variables on the passed logging object, with the model_info and api_base the router wrote
-fn record_attempt(handle: &LoggingHandle, request: &RequestMap) -> Result<(), CallError> {
-    let Some(Json::Text(model)) = request.get("model") else {
-        return Err(field_error("model", "a string"));
-    };
-    let mut environment = setup_environment(model.clone(), request);
-    for key in ["model_info", "api_base"] {
-        if let Some(value) = request.get(key) {
-            environment
-                .litellm_params
-                .insert(key.to_owned(), value.clone());
-        }
-    }
-    let mut state = handle
-        .state
-        .lock()
-        .map_err(|poisoned| CallError::from(plain_error(&poisoned.to_string())))?;
-    update_environment_variables(&mut state, &environment.litellm_params, environment.update)
-        .map_err(|error| CallError::from(plain_error(&error.to_string())))
 }
 
 // the picked row read back from the attempt's kwargs, which _update_kwargs_with_deployment merged its litellm_params into

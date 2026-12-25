@@ -29,12 +29,15 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router_ports::call_ports::MessagesDispatcher as _;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::ANTHROPIC_MESSAGES;
 use betterlite_sdk::router_generic::ports::MessagesStreamSource as _;
 use betterlite_sdk::router_passthrough::ALLM_PASSTHROUGH_ROUTE;
+use betterlite_sdk::router_single_calls::AsyncCall;
 use betterlite_semantic::{EmbedError, Embedder as _};
 use futures_util::future::BoxFuture;
 use rand::SeedableRng as _;
@@ -48,6 +51,7 @@ use super::ports::deployments_config;
 use super::slot::chat_calls;
 use super::stream_facts::StreamFacts;
 use super::{CallExecutors, RouterCalls, assemble, completion_parts, router_calls};
+use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
@@ -240,6 +244,19 @@ impl ProxyHooks for ScriptedHooks {
     }
 }
 
+// The assembled calls with the stand-in as the one aembedding executor, wrapped like every listed executor.
+fn embedding_calls(state: &Arc<ServerState>, executor: &Arc<FakeEmbeddings>) -> RouterCalls {
+    let shared_executor = Arc::clone(executor);
+    let registered: Arc<dyn GenericCallExecutor> = shared_executor;
+    assemble(
+        state,
+        completion_parts(state).unwrap(),
+        vec![(String::from("aembedding"), registered)],
+        Arc::new(GoogleSdkCall::new(state, &state.shared.environment).unwrap()),
+    )
+    .unwrap()
+}
+
 struct EmbedRun {
     answer: Result<Vec<Vec<f64>>, EmbedError>,
     hooks: Arc<ScriptedHooks>,
@@ -260,15 +277,7 @@ async fn embed_with(script: Script, failure: Option<ErrorClass>) -> EmbedRun {
         failure,
         seen: Mutex::new(Vec::new()),
     });
-    let shared_executor = Arc::clone(&executor);
-    let registered: Arc<dyn GenericCallExecutor> = shared_executor;
-    let calls = assemble(
-        &state,
-        completion_parts(&state).unwrap(),
-        vec![(String::from("aembedding"), registered)],
-        Arc::new(GoogleSdkCall::new(&state, &state.shared.environment).unwrap()),
-    )
-    .unwrap();
+    let calls = embedding_calls(&state, &executor);
     let embedder = RouterEmbedder {
         logging: Arc::clone(&state.shared.proxy_logging),
         calls,
@@ -535,6 +544,58 @@ async fn embedder_sends_what_the_hook_handed_back() {
     );
     assert_eq!(metadata.get("user_api_key"), None);
     assert_eq!(args.get("ignored"), None);
+}
+
+// One embedding attempt through the assembled list on a request that carries its logging handle.
+struct StampedRun {
+    answered: bool,
+    handle: LoggingHandle,
+    executor: Arc<FakeEmbeddings>,
+}
+
+async fn stamped_attempt(failure: Option<ErrorClass>) -> StampedRun {
+    let state = installed(EMBED_CONFIG);
+    let executor = Arc::new(FakeEmbeddings {
+        failure,
+        seen: Mutex::new(Vec::new()),
+    });
+    let calls = embedding_calls(&state, &executor);
+    let handle = logging(0.0);
+    let scope = AttemptScope {
+        logging: Some(handle.clone()),
+        caller: None,
+    };
+    let input = AsyncCall::Embedding(Json::List(vec![Json::Text(String::from("hi"))]));
+    let answer = calls
+        .single
+        .async_call("embed", input, RequestMap::new(), &scope)
+        .await;
+    StampedRun {
+        answered: answer.is_ok(),
+        handle,
+        executor,
+    }
+}
+
+#[rstest]
+#[case::answered(None)]
+#[case::failed(Some(plain_error("upstream broke")))]
+#[tokio::test]
+async fn attempt_executor_logging_stamps_the_picked_deployment(
+    #[case] failure: Option<ErrorClass>,
+) {
+    let answers = failure.is_none();
+    let run = stamped_attempt(failure).await;
+    assert_eq!(run.answered, answers);
+    let seen = run.executor.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    let state = run.handle.state.lock().unwrap();
+    assert_eq!(seen[0].get("model"), Some(&Json::Text(state.model.clone())));
+    let written = &state.litellm_params;
+    assert_eq!(written.get("model_info"), seen[0].get("model_info"));
+    assert_eq!(written.get("metadata"), seen[0].get("metadata"));
+    let info = object(written.get("model_info"));
+    assert_eq!(info.get("id"), Some(&Json::Text(String::from("embed-one"))));
 }
 
 fn proxy_error(code: &str, message: &str) -> ProxyHookError {
