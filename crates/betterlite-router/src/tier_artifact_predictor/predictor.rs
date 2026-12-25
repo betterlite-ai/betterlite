@@ -102,7 +102,7 @@ impl TierSuccessPredictor {
 }
 
 pub struct TierArtifactPredictor {
-    predictor: TierSuccessPredictor,
+    pub(crate) predictor: TierSuccessPredictor,
     classifier: Classifier,
 }
 
