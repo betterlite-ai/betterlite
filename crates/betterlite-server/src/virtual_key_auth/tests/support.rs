@@ -304,7 +304,17 @@ impl ports::AuthScope for ScopeGuard {
         Context::current()
     }
 
-    fn fail(&self, _raised: Option<&ProxyException>, _status: StatusCode) {}
+    fn fail(&self, raised: Option<&ProxyException>, _status: StatusCode) {
+        let stamp = if raised.is_some() {
+            "fail raised"
+        } else {
+            "fail status"
+        };
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(stamp);
+    }
 }
 
 impl ports::AuthScopes for RecordingScopes {

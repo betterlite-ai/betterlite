@@ -13,8 +13,10 @@ use std::mem::discriminant;
 
 use crate::auth::auth_identity::credential_stages::CredentialStage;
 use crate::auth::auth_model_patterns::{ModelAccessRejection, rejection_response};
+use crate::auth::body_buffering::BufferError;
 use crate::error_body::denial_response;
 use crate::error_body::{AuthenticationFailure, authentication_error};
+use crate::virtual_key_auth::Denied;
 
 pub(crate) enum StageFailure {
     ResolvedKey(Box<ValidationFailure>),
@@ -141,4 +143,26 @@ pub(crate) fn body_too_large_response(observed: usize, limit: usize) -> Response
     };
     let status = StatusCode::from_u16(fields.status).unwrap_or(StatusCode::PAYLOAD_TOO_LARGE);
     (status, Json(body)).into_response()
+}
+
+// a body the auth read could not buffer is answered before any stage ran, so no failure rides along
+pub(crate) fn buffer_denied(error: BufferError, limit: usize) -> Denied {
+    let response = match error {
+        BufferError::TooLarge { observed } => {
+            tracing::debug!(
+                observed,
+                limit,
+                "the request body exceeds the auth-time buffering bound"
+            );
+            body_too_large_response(observed, limit)
+        }
+        BufferError::Unreadable(reason) => {
+            tracing::debug!(error = %reason, "the request body could not be buffered");
+            unreadable_body_response()
+        }
+    };
+    Denied {
+        response: Box::new(response),
+        failure: None,
+    }
 }

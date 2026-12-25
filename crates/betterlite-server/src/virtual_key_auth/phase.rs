@@ -5,6 +5,7 @@ use axum::http::Request;
 use axum::http::request::Parts;
 use axum::response::Response;
 use betterlite_auth::auth_errors::request_state::DeferredBody;
+use betterlite_error::proxy_exception::ProxyException;
 use opentelemetry::context::FutureExt as _;
 
 use super::Denied;
@@ -65,8 +66,16 @@ where
 {
     let outcome = stages.with_context(scope.context()).await;
     if let Err(denied) = &outcome {
-        let raised = denied.failure.as_deref().and_then(raised_exception);
+        let raised = denied.failure.as_deref().and_then(phase_exception);
         scope.fail(raised.as_ref(), denied.response.status());
     }
     outcome
+}
+
+// an admission rejection holds the exception its own handler raised, and that one leaves the phase
+fn phase_exception(failure: &StageFailure) -> Option<ProxyException> {
+    if let StageFailure::AuthAdmission(exception) = failure {
+        return Some((**exception).clone());
+    }
+    raised_exception(failure)
 }

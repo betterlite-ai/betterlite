@@ -5,8 +5,6 @@ use super::{Denied, SeededIdentity, intake::Received, lifecycle};
 use crate::auth::auth_context_sources::{PreAuthenticated, rewrite};
 use crate::auth::auth_errors::{FailureContext, ServerPorts};
 use crate::auth::auth_identity::{AuthContext, StageFailure};
-use crate::auth::body_buffering::BufferError;
-use crate::auth::failures::{body_too_large_response, unreadable_body_response};
 use crate::auth::{auth_key_lookup::ConfiguredMasterKey, auth_model_budgets::SharedViews};
 use crate::auth::{auth_stage_loop, budget_admission_handoff, rewritten_body};
 use crate::error_body::denial_response;
@@ -126,13 +124,7 @@ async fn finish_stages(answer: Finish<'_>) -> Result<Request<Body>, Denied> {
         scope,
     } = answer;
     let request = staged_request(&state, parts, bytes.clone(), &token, master.as_ref());
-    let stages = Box::pin(run_stages(
-        request,
-        master.as_ref(),
-        failure_response,
-        &token,
-        &bytes,
-    ));
+    let stages = run_stages(request, master.as_ref(), failure_response, &token, &bytes);
     let (mut staged, authenticated, body) = Box::pin(in_phase(&*scope, stages)).await?;
     let rewritten = rewritten_body(&mut staged, body);
     if let Some(applied) = lifecycle::recovered(&staged) {
@@ -206,11 +198,7 @@ async fn finalize_stages(
         && let Err(failure) = handoff.execute().await
     {
         let context = FailureContext::of(&staged, rewritten.as_ref());
-        let response = context.respond(&failure, failure_response).await;
-        return Err(Denied {
-            response: Box::new(response),
-            failure: Some(Box::new(failure)),
-        });
+        return Err(context.deny(failure, failure_response).await);
     }
     token = lifecycle::final_token(&staged, token);
     if let Some(seeded) = lifecycle::seal_and_route(state, &mut token, &route, &parsed.body) {
@@ -232,17 +220,6 @@ async fn finalize_stages(
     lifecycle::restore(&mut staged, rewritten);
     Ok(staged)
 }
-
-pub(super) fn buffer_denied(error: &BufferError, limit: usize) -> Denied {
-    let response = match error {
-        BufferError::TooLarge { observed } => body_too_large_response(*observed, limit),
-        BufferError::Unreadable(_) => unreadable_body_response(),
-    };
-    Denied {
-        response: Box::new(response),
-        failure: None,
-    }
-}
 async fn run_stages(
     request: Request<Body>,
     master: Option<&SecretString>,
@@ -252,28 +229,13 @@ async fn run_stages(
 ) -> Result<(Request<Body>, Option<AuthContext>, Option<Bytes>), Denied> {
     let placeholder = SecretString::from(String::new());
     let secret = master.unwrap_or(&placeholder);
-    let mut prepared = match rewrite::prepare(request, secret, failure_response).await {
-        Ok(prepared) => prepared,
-        Err(response) => {
-            return Err(Denied {
-                response,
-                failure: None,
-            });
-        }
-    };
+    let mut prepared = rewrite::prepare(request, secret, failure_response).await?;
     // the admission rule goes in after prepare so the Markers it reads exist; the stage loop then runs it
     lifecycle::install_admission(&mut prepared, master, token, bytes, failure_response).await?;
-    match Box::pin(auth_stage_loop::run_stages(
+    Box::pin(auth_stage_loop::run_stages(
         prepared,
         secret,
         failure_response,
     ))
     .await
-    {
-        Ok(output) => Ok(output),
-        Err(response) => Err(Denied {
-            response,
-            failure: None,
-        }),
-    }
 }

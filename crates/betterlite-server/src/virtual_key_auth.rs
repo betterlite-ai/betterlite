@@ -15,11 +15,11 @@ pub mod websocket;
 use self::builder::Builder;
 use self::intake::{Received, Source};
 use self::phase::{Rejected, deny};
-use self::pipeline::{Finish, buffer_denied, finish};
+use self::pipeline::{Finish, finish};
 use crate::auth::auth_headers::lowercased_headers;
 use crate::auth::auth_identity::{AuthContext, StageFailure};
 use crate::auth::body_buffering::{max_body_bytes, read_body};
-use crate::auth::failures::unreadable_body_response;
+use crate::auth::failures::{buffer_denied, unreadable_body_response};
 use crate::auth::request_body_safety::{CoreMetadata, request_model};
 use crate::auth::route_match::{PUBLIC_HEALTH_PATHS, decoded_route_path};
 use crate::state::ServerState;
@@ -134,7 +134,7 @@ async fn receive_request(
     let received = mark_received(&parts, state);
     let bytes = read_body(stream, limit)
         .await
-        .map_err(|error| buffer_denied(&error, limit))?;
+        .map_err(|error| buffer_denied(error, limit))?;
     let parsed = parsed_body(state, &parts, &bytes).await?;
     Ok((parts, bytes, received, parsed))
 }

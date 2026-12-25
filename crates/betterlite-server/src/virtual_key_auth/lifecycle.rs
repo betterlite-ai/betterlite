@@ -20,7 +20,6 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use opentelemetry::Context;
 use secrecy::SecretString;
-use std::mem;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
@@ -180,7 +179,8 @@ pub(super) async fn dispatched_request(call: DispatchedCall) -> Result<Request<B
     request.extensions_mut().insert(context.clone());
     request.extensions_mut().insert(token.clone());
     if let Err(failure) = admit(&mut request, &token, &context, &bytes, master.as_ref()).await {
-        return Err(denied_request(request, &bytes, failure, failure_response).await);
+        let failed = FailureContext::of(&request, Some(&bytes));
+        return Err(failed.deny(failure, failure_response).await);
     }
     if let Some(applied) = recovered(&request) {
         request.extensions_mut().insert(applied);
@@ -254,22 +254,8 @@ pub(super) async fn install_admission(
         cli_model,
     };
     if let Err(failure) = install_rule(request, facts).await {
-        let owned = mem::replace(request, Request::new(Body::empty()));
-        return Err(denied_request(owned, bytes, failure, failure_response).await);
+        let failed = FailureContext::of(request, Some(bytes));
+        return Err(failed.deny(failure, failure_response).await);
     }
     Ok(())
-}
-
-pub(super) async fn denied_request(
-    request: Request<Body>,
-    bytes: &Bytes,
-    failure: StageFailure,
-    failure_response: fn(&StageFailure) -> Response,
-) -> Denied {
-    let context = FailureContext::of(&request, Some(bytes));
-    let response = context.respond(&failure, failure_response).await;
-    Denied {
-        response: Box::new(response),
-        failure: Some(Box::new(failure)),
-    }
 }
