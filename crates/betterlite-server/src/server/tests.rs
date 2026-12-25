@@ -225,24 +225,29 @@ fn shared_for(config: &Config) -> Arc<Shared> {
     shared_from_process(config, &chat, Arc::new(PythonHooks::new(None))).unwrap()
 }
 
-#[tokio::test]
-async fn shared_values_signal_starts_the_shared_shutdown() {
-    let config = empty_config();
-    let shared = shared_for(&config);
-    assert!(!shared.shutdown.is_shutting_down());
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let router = Router::new().route("/", get(|| async { "ok" }));
-    let serving_shared = Arc::clone(&shared);
+// a loopback listener over the shared in-flight count and a background over the shared client, as launch builds them
+async fn loopback(shared: &Shared) -> (Background, Bound<'static>) {
     let background = Background {
         outbound: shared.http.clone(),
         tasks: TaskTracker::new(),
     };
     let bound = Bound {
         host: "127.0.0.1",
-        socket: listener,
+        socket: TcpListener::bind("127.0.0.1:0").await.unwrap(),
         listening: Listening::prepare(&ListenerOptions::default(), Arc::clone(&shared.in_flight))
             .unwrap(),
     };
+    (background, bound)
+}
+
+#[tokio::test]
+async fn shared_values_signal_starts_the_shared_shutdown() {
+    let config = empty_config();
+    let shared = shared_for(&config);
+    assert!(!shared.shutdown.is_shutting_down());
+    let router = Router::new().route("/", get(|| async { "ok" }));
+    let serving_shared = Arc::clone(&shared);
+    let (background, bound) = loopback(&shared).await;
     let (_folder, path, _guard) = log_file();
     let (served, ()) = tokio::join!(
         timeout(
@@ -263,20 +268,10 @@ async fn shared_values_signal_starts_the_shared_shutdown() {
 async fn shared_values_accept_loop_keeps_serving_after_shutdown_starts() {
     let config = empty_config();
     let shared = shared_for(&config);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
     let router = Router::new().route("/", get(|| async { "ok" }));
     let serving_shared = Arc::clone(&shared);
-    let background = Background {
-        outbound: shared.http.clone(),
-        tasks: TaskTracker::new(),
-    };
-    let bound = Bound {
-        host: "127.0.0.1",
-        socket: listener,
-        listening: Listening::prepare(&ListenerOptions::default(), Arc::clone(&shared.in_flight))
-            .unwrap(),
-    };
+    let (background, bound) = loopback(&shared).await;
+    let address = bound.socket.local_addr().unwrap();
     let (_folder, path, _guard) = log_file();
     let (served, ()) = tokio::join!(
         timeout(

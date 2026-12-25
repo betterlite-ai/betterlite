@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, read_to_string};
+use std::iter::repeat_with;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -452,12 +453,12 @@ async fn a_request_limit_of_zero_or_less_stops_at_the_first_tick(#[case] limit: 
 #[test]
 fn the_drawn_limit_stays_within_limit_and_limit_plus_jitter() {
     let options = recycled(10, 3);
-    let drawn: BTreeSet<i64> = (0_i32..200_i32)
-        .map(|_| {
-            let listening = Listening::prepare(&options, in_flight()).unwrap();
-            listening.max_requests.unwrap()
-        })
-        .collect();
+    let drawn: BTreeSet<i64> = repeat_with(|| {
+        let listening = Listening::prepare(&options, in_flight()).unwrap();
+        listening.max_requests.unwrap()
+    })
+    .take(200)
+    .collect();
     assert_eq!(drawn, BTreeSet::from([10, 11, 12, 13]));
 }
 
