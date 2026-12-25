@@ -6,6 +6,7 @@ pub(crate) mod tests;
 
 use self::dashboard::{Database, Session};
 use self::storage::Mappings;
+use crate::cli_login_flow::cache::Stores;
 use crate::cli_login_flow::{self, Login};
 use crate::cli_poll_grants;
 use crate::microsoft_group_sync::teams::SsoTeamService;
@@ -58,6 +59,24 @@ type Callbacks<Redis, User, Effects, Enroller> =
     oauth_callback::Services<Mappings, Arc<Redis>, Arc<User>, Session<Effects, Enroller>>;
 
 pub struct Services(Arc<dyn Fn() -> Result<Exchange, ConfigError> + Send + Sync>);
+
+pub struct Mounted {
+    pub keyed: Router,
+    pub public: Router,
+    pub stores: Stores,
+}
+
+pub fn mount(services: &Services) -> Result<Mounted, ConfigError> {
+    let exchange = (services.0)()?;
+    let stores = exchange.cli.stores;
+    let keyed = routes(services)?;
+    let public = public_routes(services)?;
+    Ok(Mounted {
+        keyed,
+        public,
+        stores,
+    })
+}
 
 pub fn routes(services: &Services) -> Result<Router, ConfigError> {
     live(services, |exchange| {

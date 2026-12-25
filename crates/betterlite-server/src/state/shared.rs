@@ -58,6 +58,7 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_base::route_read_through::ModelReadThrough;
 use betterlite_server_guardrails::guardrail_dispatch::classes::GuardrailClasses;
 use betterlite_server_inference::router_preview_validation::catalog::AutoRouterCatalog;
+use betterlite_server_management::cli_login_flow::cache::Stores;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::model_team_assignment::types::ModelEviction;
 use betterlite_server_management::python_hooks::PythonHooks;
@@ -120,6 +121,7 @@ pub struct SharedSso {
     pub environment: Arc<SharedRuntimeEnvironment>,
     pub keyed: Router,
     pub public: Router,
+    pub stores: Stores,
 }
 
 // the --model quick start's values, which LiteLLM keeps in proxy_server's user_model and user_* globals
