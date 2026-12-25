@@ -1,0 +1,109 @@
+# The attached post_call policy's condition names other models, so neither the queued creation nor the completed
+# retrieval calls the scanner or reports the policy.
+name: policy-inference-http-retrieval-filtered
+config: |
+  model_list:
+    - model_name: responses-b9323-filtered
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-key
+      model_info:
+        id: b9323-filtered-deployment
+  general_settings:
+    master_key: oracle-master
+  router_settings:
+    num_retries: 0
+  guardrails:
+    - guardrail_name: filtered-guard
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
+        default_on: false
+        api_base: "{{upstream}}/filtered-guard"
+        api_key: filtered-guard-key
+  policies:
+    filtered-rewrite:
+      description: Only for GPT-4 model groups
+      condition:
+        model: "gpt-4.*"
+      guardrails:
+        add: [filtered-guard]
+      pipeline:
+        mode: post_call
+        steps:
+          - guardrail: filtered-guard
+  policy_attachments:
+    - policy: filtered-rewrite
+      models: [responses-b9323-filtered]
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: resp_b9323_filtered
+      object: response
+      created_at: 1700000400
+      status: queued
+      background: true
+      model: gpt-4o-mini-2024-07-18
+      output: []
+      parallel_tool_calls: true
+      tool_choice: auto
+      tools: []
+      usage: null
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: resp_b9323_filtered
+      object: response
+      created_at: 1700000400
+      status: completed
+      background: true
+      model: gpt-4o-mini-2024-07-18
+      output:
+        - type: message
+          id: msg_b9323_filtered
+          status: completed
+          role: assistant
+          content:
+            - {type: output_text, text: The condition kept the scanner out., annotations: []}
+      parallel_tool_calls: true
+      tool_choice: auto
+      tools: []
+      usage:
+        input_tokens: 8
+        input_tokens_details: {cached_tokens: 0}
+        output_tokens: 7
+        output_tokens_details: {reasoning_tokens: 0}
+        total_tokens: 15
+steps:
+  - request:
+      method: POST
+      path: /responses
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+        x-litellm-call-id: oracle-b9323-filtered-create
+        x-litellm-trace-id: oracle-b9323-filtered-create-trace
+      body:
+        model: responses-b9323-filtered
+        input: Does the condition hold?
+        background: true
+    captures:
+      - {name: filtered-id, source: {body: {pointer: /id}}}
+    compare: &responses
+      headers: [content-type, x-litellm-applied-policies, x-litellm-policy-sources, x-litellm-applied-guardrails]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /id, why: each gateway encrypts the response id it hands out with a fresh nonce}
+  - request:
+      method: GET
+      path: /responses/{{capture:filtered-id:query}}
+      headers:
+        authorization: Bearer oracle-master
+        x-litellm-call-id: oracle-b9323-filtered-retrieve
+        x-litellm-trace-id: oracle-b9323-filtered-retrieve-trace
+      body: null
+    compare: *responses

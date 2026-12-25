@@ -9,7 +9,9 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::cost::recording::PortFailure;
-use betterlite_core::guardrails::streaming_rewrite::shapes::StreamItem as GuardItem;
+use betterlite_core::guardrails::streaming_rewrite::shapes::{
+    RequestData, StreamItem as GuardItem,
+};
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
@@ -43,7 +45,7 @@ use crate::guardrails::callback_caps::traits::{
 };
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
 use crate::guardrails::proxy_stream_wrapper::env::ItemStream as GuardStream;
-use crate::guardrails::proxy_stream_wrapper::env::{HookStream, IteratorCall};
+use crate::guardrails::proxy_stream_wrapper::env::{HookStream, IteratorCall, SharedRequestData};
 use crate::pass_through_logging::response_costing::{ResponseCostRequest, ResponseCostService};
 use crate::proxy_logging::deferred_stream::RequestParking;
 use crate::proxy_logging::ports::{
@@ -345,6 +347,7 @@ pub(super) fn armed_parking(runs: &Arc<AtomicUsize>) -> Arc<RequestParking> {
         state: Arc::new(Mutex::new(state)),
         parked_job: Mutex::new(None),
         costs: Arc::new(FreeCost),
+        request_data: SharedRequestData(Arc::new(Mutex::new(RequestData::new()))),
         tasks: TaskTracker::new(),
     })
 }

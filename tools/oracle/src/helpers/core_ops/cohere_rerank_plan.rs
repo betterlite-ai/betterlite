@@ -48,16 +48,15 @@ struct Reply {
     body: String,
 }
 
-// the answers COHERE_API_KEY and CO_API_KEY give the leaf, beside the module's litellm.cohere_key
+// the answers COHERE_API_KEY and CO_API_KEY give the leaf, beside the module's litellm.cohere_key; serde's flatten refuses deny_unknown_fields
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct CaseSettings {
     #[serde(default)]
     cohere_api_key: Option<SecretString>,
     #[serde(default)]
     co_api_key: Option<SecretString>,
-    #[serde(default)]
-    cohere_key: Option<SecretString>,
+    #[serde(flatten)]
+    module: Settings,
 }
 
 impl CaseSettings {
@@ -71,10 +70,7 @@ impl CaseSettings {
             .into_iter()
             .flatten()
             .find(|secret| !secret.expose_secret().is_empty());
-        let module = Settings {
-            cohere_key: self.cohere_key.clone(),
-        };
-        request_headers(caller, api_key, environment_key, &module)
+        request_headers(caller, api_key, environment_key, &self.module)
     }
 }
 

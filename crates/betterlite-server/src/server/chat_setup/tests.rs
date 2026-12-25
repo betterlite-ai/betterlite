@@ -15,6 +15,10 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
 use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_config::sections::mock_response::MockResponse;
+use betterlite_http_fixture::error::FixtureError;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request as ProviderRequest;
+use betterlite_http_fixture::server::serve;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, Provider};
@@ -27,7 +31,6 @@ use rstest::rstest;
 use rustls::ServerConfig;
 use rustls::crypto::aws_lc_rs;
 use secrecy::ExposeSecret;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
@@ -688,32 +691,6 @@ async fn bridged_completion_application(address: SocketAddr) -> Router {
     chat_application(&source, &environment).await
 }
 
-// The fake Messages endpoint takes the request and answers with the SSE body the route's adapter reads.
-async fn serve_bridged_events(listener: TcpListener) -> String {
-    let Ok(Ok((mut stream, _))) = timeout(Duration::from_secs(2), listener.accept()).await else {
-        return String::new();
-    };
-    let mut received = Vec::new();
-    while !received.ends_with(b"\r\n\r\n") {
-        let Ok(byte) = stream.read_u8().await else {
-            return String::from_utf8(received).unwrap_or_default();
-        };
-        received.push(byte);
-    }
-    let mut payload = vec![0_u8; 8192];
-    let read = stream.read(&mut payload).await.unwrap_or(0);
-    payload.truncate(read);
-    received.extend(payload);
-    let head = format!(
-        "HTTP/1.1 200 X\r\ncontent-length: {}\r\ncontent-type: application/json\r\n\r\n",
-        BRIDGED_EVENTS.len()
-    );
-    let _written = stream
-        .write_all(format!("{head}{BRIDGED_EVENTS}").as_bytes())
-        .await;
-    String::from_utf8(received).unwrap_or_default()
-}
-
 fn assert_bridged_response(response: &Response) {
     assert_eq!(response.status(), StatusCode::OK);
     let content_type = response
@@ -738,19 +715,25 @@ struct SentStream {
     stream: Option<bool>,
 }
 
-fn assert_bridged_request(sent: &str) {
-    assert!(sent.starts_with("POST /v1/messages"), "{sent}");
-    let body = sent.split_once("\r\n\r\n").expect("the request body").1;
-    let parsed: SentStream = serde_json::from_str(body).expect("the sent Messages request");
+fn assert_bridged_request(sent: &ProviderRequest) {
+    assert!(sent.line.starts_with("POST /v1/messages"), "{}", sent.line);
+    let parsed: SentStream = serde_json::from_str(&sent.body).expect("the sent Messages request");
     assert_eq!(parsed.stream, Some(true));
 }
 
 // Only the bridged path hands the adapter its runtime, so an Anthropic completion stream must take it and end with [DONE].
 #[tokio::test]
 async fn a_bridged_anthropic_stream_ends_after_its_bytes_on_the_completion_route() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let app = bridged_completion_application(address).await;
+    let upstream = serve(
+        reply(
+            "200 X",
+            &[("content-type", "application/json")],
+            BRIDGED_EVENTS,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let app = bridged_completion_application(upstream.address).await;
     let request = Request::post("/v1/completions")
         .header("content-type", "application/json")
         .header("authorization", "Bearer oracle-master")
@@ -759,10 +742,8 @@ async fn a_bridged_anthropic_stream_ends_after_its_bytes_on_the_completion_route
             r#"{"model":"chat-model","prompt":"Once upon a time","stream":true}"#,
         ))
         .unwrap();
-    let (sent, answered) = tokio::join!(serve_bridged_events(listener), app.oneshot(request));
-    let response = answered.unwrap();
+    let response = app.oneshot(request).await.unwrap();
     assert_bridged_response(&response);
-    assert_bridged_request(&sent);
     let raw = String::from_utf8(
         to_bytes(response.into_body(), usize::MAX)
             .await
@@ -771,6 +752,7 @@ async fn a_bridged_anthropic_stream_ends_after_its_bytes_on_the_completion_route
     )
     .unwrap();
     assert_bridged_stream(&raw);
+    assert_bridged_request(&upstream.finish().unwrap());
 }
 
 // The sent OpenAI body's reasoning_effort, which the fake chat endpoint reads back as JSON.
@@ -798,57 +780,24 @@ data: [DONE]
 
 "#;
 
-// The fake chat endpoint captures the request it is sent and answers with the given content type and reply.
-async fn serve_chat_request(listener: TcpListener, content_type: &str, reply: &str) -> String {
-    let Ok(Ok((mut stream, _))) = timeout(Duration::from_secs(2), listener.accept()).await else {
-        return String::new();
-    };
-    let mut received = Vec::new();
-    while !received.ends_with(b"\r\n\r\n") {
-        let Ok(byte) = stream.read_u8().await else {
-            return String::from_utf8(received).unwrap_or_default();
-        };
-        received.push(byte);
-    }
-    let head = String::from_utf8(received.clone()).unwrap_or_default();
-    let length: usize = head
-        .lines()
-        .find_map(|line| line.strip_prefix("content-length: "))
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_default();
-    let mut body = vec![0_u8; length];
-    if stream.read_exact(&mut body).await.is_err() {
-        return head;
-    }
-    received.extend(body);
-    let response = format!(
-        "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
-        reply.len()
-    );
-    let _written = stream.write_all(response.as_bytes()).await;
-    String::from_utf8(received).unwrap_or_default()
-}
-
-fn sent_effort(sent: &str) -> Option<String> {
-    let body = sent.split_once("\r\n\r\n")?.1;
-    let parsed: SentEffort = serde_json::from_str(body).ok()?;
-    parsed.reasoning_effort
-}
-
-// The gateway's answer status and the request the fake upstream received.
-async fn gateway_chat(params: &str, body: &str) -> (StatusCode, String) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let app = params_chat_application(listener.local_addr().unwrap(), params).await;
+// The gateway's answer status and the request the fake upstream received; the fixture waits for the gateway however long it takes.
+async fn gateway_chat(
+    params: &str,
+    body: &str,
+) -> (StatusCode, Result<ProviderRequest, FixtureError>) {
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "application/json")], ANSWER),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let app = params_chat_application(upstream.address, params).await;
     let request = Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
         .header("authorization", "Bearer oracle-master")
         .body(Body::from(body.to_owned()))
         .unwrap();
-    let (sent, answered) = tokio::join!(
-        serve_chat_request(listener, "application/json", ANSWER),
-        app.oneshot(request)
-    );
-    (answered.unwrap().status(), sent)
+    let status = app.oneshot(request).await.unwrap().status();
+    (status, upstream.finish())
 }
 
 // LiteLLM merges the deployment's litellm_params into the call, so a request without an effort takes the deployment's.
@@ -860,9 +809,12 @@ async fn a_deployments_reasoning_effort_reaches_the_upstream_chat_call(
     #[case] requested: Option<&str>,
     #[case] expected: &str,
 ) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let app = params_chat_application(address, ", reasoning_effort: low").await;
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "application/json")], ANSWER),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let app = params_chat_application(upstream.address, ", reasoning_effort: low").await;
     let body = requested.map_or_else(
         || String::from(r#"{"model":"effort-model","messages":[{"role":"user","content":"hi"}]}"#),
         |value| format!(r#"{{"model":"effort-model","messages":[{{"role":"user","content":"hi"}}],"reasoning_effort":"{value}"}}"#),
@@ -873,13 +825,10 @@ async fn a_deployments_reasoning_effort_reaches_the_upstream_chat_call(
         .header("x-litellm-call-id", "caller-id")
         .body(Body::from(body))
         .unwrap();
-    let (sent, answered) = tokio::join!(
-        serve_chat_request(listener, "application/json", ANSWER),
-        app.oneshot(request)
-    );
-    let response = answered.unwrap();
+    let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(sent_effort(&sent).as_deref(), Some(expected));
+    let sent: SentEffort = serde_json::from_str(&upstream.finish().unwrap().body).unwrap();
+    assert_eq!(sent.reasoning_effort.as_deref(), Some(expected));
 }
 
 // LiteLLM merges the deployment's carriers under the request's kwargs and keeps their non-effort keys.
@@ -896,7 +845,7 @@ async fn a_deployments_reasoning_carriers_reach_the_upstream_chat_call(
 ) {
     let (status, sent) = gateway_chat(params, body).await;
     assert_eq!(status, StatusCode::OK);
-    let upstream = ChatRequest::parse(sent.split_once("\r\n\r\n").unwrap().1.as_bytes()).unwrap();
+    let upstream = ChatRequest::parse(sent.unwrap().body.as_bytes()).unwrap();
     assert_eq!(upstream, ChatRequest::parse(expected.as_bytes()).unwrap());
 }
 
@@ -910,7 +859,7 @@ async fn a_deployments_unsupported_param_is_refused_without_drop_params() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(
-        sent.is_empty(),
+        matches!(sent, Err(FixtureError::NoRequest)),
         "the refused request never reaches the provider"
     );
 }
@@ -924,7 +873,7 @@ async fn a_deployments_unsupported_param_is_dropped_with_drop_params() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let upstream = ChatRequest::parse(sent.split_once("\r\n\r\n").unwrap().1.as_bytes()).unwrap();
+    let upstream = ChatRequest::parse(sent.unwrap().body.as_bytes()).unwrap();
     let expected = ChatRequest::parse(
         br#"{"model":"gpt-effort-upstream","messages":[{"role":"user","content":"hi"}],"temperature":0.2}"#,
     )
@@ -939,9 +888,16 @@ async fn a_deployments_unsupported_param_is_dropped_with_drop_params() {
 // A streaming request takes the deployment's effort through the stream preparation too.
 #[tokio::test]
 async fn a_deployments_reasoning_effort_reaches_the_upstream_chat_stream() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let app = params_chat_application(address, ", reasoning_effort: low").await;
+    let upstream = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "text/event-stream")],
+            CHAT_EVENTS,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let app = params_chat_application(upstream.address, ", reasoning_effort: low").await;
     let request = Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
         .header("authorization", "Bearer oracle-master")
@@ -950,13 +906,11 @@ async fn a_deployments_reasoning_effort_reaches_the_upstream_chat_stream() {
             r#"{"model":"effort-model","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
         ))
         .unwrap();
-    let (sent, answered) = tokio::join!(
-        serve_chat_request(listener, "text/event-stream", CHAT_EVENTS),
-        app.oneshot(request)
-    );
-    let response = answered.unwrap();
+    let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(sent_effort(&sent).as_deref(), Some("low"));
+    to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let sent: SentEffort = serde_json::from_str(&upstream.finish().unwrap().body).unwrap();
+    assert_eq!(sent.reasoning_effort.as_deref(), Some("low"));
 }
 
 // the deployments resolve over the store the executor keeps, so an empty store leaves a bare model unplaced

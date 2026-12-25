@@ -31,6 +31,7 @@ impl From<&ModelSync> for SharedModelSync {
 impl Started {
     // the server clones each instance start made, so stop still holds its own after run returns
     #[must_use]
+    #[expect(clippy::too_many_lines, reason = "one line per StartupOutputs field")]
     pub fn outputs(&self) -> StartupOutputs {
         StartupOutputs {
             db: self.database.as_ref().map(|db| Arc::clone(&db.store)),
@@ -47,6 +48,7 @@ impl Started {
             plugins: Arc::clone(&self.plugins),
             jwt_signer: Arc::clone(&self.jwt_signer),
             proxy_logging: Arc::clone(&self.proxy_logging),
+            callbacks: Arc::clone(&self.callbacks),
             guardrail_runtime: Arc::clone(&self.guardrail_runtime),
             router_guardrails: Arc::clone(&self.router_guardrails),
             guardrail_classes: Arc::clone(&self.guardrail_classes),

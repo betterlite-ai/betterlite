@@ -1,14 +1,14 @@
 id: B128
 milestone: M8 platform
 title: Semantic caches
-status: todo
+status: done
 depends_on: [B8650, B8651, B9560]
 file: tasks/B128-semantic-cache-http.yaml
 covers:
   - "litellm/caching/valkey_semantic_cache.py"
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4568
