@@ -41,6 +41,7 @@ use crate::proxy_logging::state::route_hooks::post_call_response_headers_hook as
 use crate::proxy_logging::state::route_hooks::{
     during_call_hook, post_call_success_hook, update_request_status,
 };
+use crate::server::logging_start::SuccessInputsError;
 use crate::state::ServerState;
 
 #[derive(Debug, thiserror::Error)]
@@ -54,6 +55,11 @@ pub(crate) enum HookSetupError {
     Key {
         #[source]
         source: AuthError,
+    },
+    #[error("the failure logging could not be built: {source}")]
+    Failure {
+        #[source]
+        source: SuccessInputsError,
     },
 }
 

@@ -4,6 +4,7 @@ pub mod response;
 mod tests;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use axum::http::Uri;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -26,6 +27,7 @@ use crate::auth::auth_headers::lowercased_headers;
 use crate::custom_headers::custom_headers;
 use crate::custom_headers::input::KeyHeaderView;
 use crate::failure_hook::hook::FailureKey;
+use crate::failure_hook::ports::FailureLogging;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::proxy_logging::state::route_hooks::post_call_failure_hook;
 // ast-grep-ignore: no-long-names - ProxyLogging owns this hook name
@@ -101,6 +103,8 @@ pub struct FailureCall<'call> {
     pub redactor: &'call Redactor,
     pub notices: &'call BugReportNotices,
     pub timing: DetailedTiming,
+    // the request's own logging object, so the failure hook logs a proxy-only error on the request's state; None builds one
+    pub logging: Option<Arc<dyn FailureLogging>>,
 }
 
 // _handle_llm_api_exception with _apply_router_cooldown_retry_after, for every route that runs base_process_llm_request
@@ -188,7 +192,7 @@ async fn replaced(
         error_type: None,
         route: path,
         traceback: None,
-        logging: None,
+        logging: call.logging.as_ref().map(Arc::clone),
     };
     match post_call_failure_hook(proxy_logging, hook).await {
         Some(replacement) => LlmApiFailure::Http {
