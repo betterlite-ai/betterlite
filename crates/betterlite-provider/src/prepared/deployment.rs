@@ -16,6 +16,7 @@ use url::Url;
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::azure_dispatch::call::Composition;
 use crate::bedrock_dispatch::runtime::{BedrockRuntime, identity};
+use crate::legacy_dispatch::settings::LegacyInputs;
 use crate::operation::OperationError;
 use crate::provider::Provider;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
@@ -52,6 +53,8 @@ pub struct Deployment {
     pub model_id: Option<String>,
     // the get_secret answers a Bedrock chat read in its credentials stage (a Nova call keeps an empty one as its mark); None keeps the load-time section values
     pub aws_environment: Option<AwsEnvironment>,
+    // the process settings and configured flags main.py's legacy arms read; None keeps B044's deployment-only values
+    pub legacy: Option<LegacyInputs>,
 }
 
 impl Deployment {
@@ -91,6 +94,7 @@ impl Deployment {
             subscription: None,
             model_id: Some(deployment.model_id.clone()),
             aws_environment: None,
+            legacy: None,
         }
     }
 
@@ -102,11 +106,7 @@ impl Deployment {
             .ok_or(DeploymentError::MissingModel)?;
         let api_base = parse::text(params.shift_remove("api_base"), "api_base")?
             .unwrap_or_else(|| String::from(DEFAULT_OPENAI_BASE));
-        let url = Url::parse(&api_base).map_err(|source| DeploymentError::ApiBase {
-            value: api_base.clone(),
-            source,
-        })?;
-        let endpoint = chat_endpoint(url);
+        let endpoint = chat_endpoint(&api_base)?;
         let api_key =
             parse::text(params.shift_remove("api_key"), "api_key")?.map(SecretString::from);
         let organization = parse::text(params.shift_remove("organization"), "organization")?;
@@ -134,6 +134,7 @@ impl Deployment {
             subscription: None,
             model_id: None,
             aws_environment: None,
+            legacy: None,
         })
     }
 
@@ -169,10 +170,14 @@ fn stripped_model(litellm_model: &str) -> String {
         .map_or_else(|| litellm_model.to_owned(), |(_, model)| model.to_owned())
 }
 
-fn chat_endpoint(mut url: Url) -> Url {
+fn chat_endpoint(api_base: &str) -> Result<Url, DeploymentError> {
+    let mut url = Url::parse(api_base).map_err(|source| DeploymentError::ApiBase {
+        value: String::from(api_base),
+        source,
+    })?;
     let path = format!("{}/chat/completions", url.path().trim_end_matches('/'));
     url.set_path(&path);
-    url
+    Ok(url)
 }
 
 #[derive(Debug, Error)]

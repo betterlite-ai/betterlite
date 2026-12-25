@@ -8,7 +8,7 @@ use betterlite_openai::chat::response::ChatUsage;
 use betterlite_openai::stream::chunk::ChunkError;
 use betterlite_openai::text_completion_stream::chat_chunk;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
-use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
+use betterlite_streaming::provider_chunk_decode::chunk::{ProviderChunk, ProviderKind};
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
 use betterlite_streaming::provider_chunk_decode::wrapper::{
     StreamSetup, StreamWrapper, WrapperError,
@@ -40,7 +40,15 @@ struct Frames<S> {
     wrapper: StreamWrapper,
     model: String,
     include_usage: bool,
-    provider: &'static str,
+    provider: String,
+}
+
+// What one CustomStreamWrapper loop reads beside its chunks; a custom_provider_map handler's chunks take the custom kind.
+pub struct WrapperSource<'call> {
+    pub provider: &'call str,
+    pub kind: ProviderKind,
+    pub request: &'call ChatRequest,
+    pub model: &'call str,
 }
 
 // The CustomStreamWrapper loop every provider whose chunks are not OpenAI frames needs; provider names it in the logs.
@@ -54,37 +62,51 @@ where
     S: Stream<Item = Result<ProviderChunk, E>> + Send + Unpin + 'static,
     E: Display + 'static,
 {
-    let include_usage = request
-        .stream_options
-        .as_ref()
-        .is_some_and(|options| options.include_usage == Some(true));
-    let setup = StreamSetup {
-        model: model.to_owned(),
-        stream_options: request
-            .stream_options
-            .as_ref()
-            .map(|options| StreamOptions {
-                include_usage: options.include_usage == Some(true),
-            }),
-        merge_reasoning_in_choices: false,
-        is_function_call: false,
-        base_hidden_params: ShapingJsonObject::new(),
-        repeated_chunk_limit: REPEATED_CHUNK_LIMIT,
-        now: system_instant,
-        next_id: Uuid::new_v4,
-    };
-    let frames = Frames {
-        source: Source::Reading(chunks),
-        wrapper: StreamWrapper::new(provider, setup),
-        model: model.to_owned(),
-        include_usage,
+    WrapperSource {
         provider,
-    };
-    stream::unfold(frames, |mut state| async move {
-        let item = next_frame(&mut state).await;
-        item.map(|frame| (frame, state))
-    })
-    .boxed()
+        kind: ProviderKind::Builtin,
+        request,
+        model,
+    }
+    .frames(chunks)
+}
+
+impl WrapperSource<'_> {
+    #[must_use]
+    pub fn frames<S, E>(self, chunks: S) -> BoxStream<'static, Result<Vec<u8>, HttpError>>
+    where
+        S: Stream<Item = Result<ProviderChunk, E>> + Send + Unpin + 'static,
+        E: Display + 'static,
+    {
+        let options = self.request.stream_options.as_ref();
+        let include_usage = options.is_some_and(|given| given.include_usage == Some(true));
+        let setup = StreamSetup {
+            model: self.model.to_owned(),
+            stream_options: options.map(|given| StreamOptions {
+                include_usage: given.include_usage == Some(true),
+            }),
+            merge_reasoning_in_choices: false,
+            is_function_call: false,
+            base_hidden_params: ShapingJsonObject::new(),
+            repeated_chunk_limit: REPEATED_CHUNK_LIMIT,
+            now: system_instant,
+            next_id: Uuid::new_v4,
+        };
+        let mut wrapper = StreamWrapper::new(self.provider, setup);
+        wrapper.decode.kind = self.kind;
+        let frames = Frames {
+            source: Source::Reading(chunks),
+            wrapper,
+            model: self.model.to_owned(),
+            include_usage,
+            provider: self.provider.to_owned(),
+        };
+        stream::unfold(frames, |mut state| async move {
+            let item = next_frame(&mut state).await;
+            item.map(|frame| (frame, state))
+        })
+        .boxed()
+    }
 }
 
 async fn next_frame<S, E>(frames: &mut Frames<S>) -> Option<Result<Vec<u8>, HttpError>>
@@ -163,7 +185,7 @@ fn ending<S>(frames: &mut Frames<S>) -> Step {
 }
 
 fn failed<S>(frames: &mut Frames<S>, error: &dyn Display, stage: &'static str) -> Step {
-    let provider = frames.provider;
+    let provider = &frames.provider;
     tracing::warn!(message = %error, stage, "the {provider} provider stream failed");
     frames.source = Source::Done;
     Step::Fail(HttpError::Timeout)
