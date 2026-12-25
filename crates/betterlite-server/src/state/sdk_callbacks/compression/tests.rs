@@ -14,7 +14,6 @@ use betterlite_core::routes::CallType;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use rstest::rstest;
-use serde_json::json;
 use serde_json::value::{RawValue, to_raw_value};
 
 use super::error::BuildError;
@@ -45,24 +44,26 @@ fn installed(source: &str) -> Arc<SdkCallbackList> {
 }
 
 fn long_request() -> RequestMap {
-    serde_json::from_value(json!({
-        "model": MODEL,
+    serde_json::from_str(&format!(
+        r#"{{
+        "model": "{MODEL}",
         "max_tokens": 64,
         "messages": [
-            {"role": "user", "content": GARDEN},
-            {"role": "assistant", "content": "Noted."},
-            {"role": "user", "content": RIVER},
-            {"role": "assistant", "content": "Noted."},
-            {"role": "user", "content": "What is the capital of France?"},
-        ],
-    }))
+            {{"role": "user", "content": "{GARDEN}"}},
+            {{"role": "assistant", "content": "Noted."}},
+            {{"role": "user", "content": "{RIVER}"}},
+            {{"role": "assistant", "content": "Noted."}},
+            {{"role": "user", "content": "What is the capital of France?"}}
+        ]
+    }}"#
+    ))
     .unwrap()
 }
 
 fn retrieval_response() -> Box<RawValue> {
-    to_raw_value(&json!({
-        "content": [{"type": "tool_use", "id": "toolu_retrieve", "name": RETRIEVE, "input": {"key": "message_0"}}],
-    }))
+    RawValue::from_string(format!(
+        r#"{{"content": [{{"type": "tool_use", "id": "toolu_retrieve", "name": "{RETRIEVE}", "input": {{"key": "message_0"}}}}]}}"#
+    ))
     .unwrap()
 }
 
@@ -153,7 +154,7 @@ async fn litellm_settings_params_win_over_the_callback_entry(
     let list = installed(source);
     let response = retrieval_response();
     let tools = [FollowupMessage(
-        to_raw_value(&json!({"type": "custom", "name": RETRIEVE})).unwrap(),
+        RawValue::from_string(format!(r#"{{"type": "custom", "name": "{RETRIEVE}"}}"#)).unwrap(),
     )];
     let gate = list.agentic_callbacks()[0]
         .should_run_agentic_loop(&AgenticCall {
@@ -206,11 +207,9 @@ async fn a_long_history_gets_stubs_and_the_retrieval_tool() {
 #[tokio::test]
 async fn a_short_history_goes_upstream_untouched() {
     let list = installed(LISTED);
-    let original: RequestMap = serde_json::from_value(json!({
-        "model": MODEL,
-        "max_tokens": 64,
-        "messages": [{"role": "user", "content": "What is the capital of France?"}],
-    }))
+    let original: RequestMap = serde_json::from_str(&format!(
+        r#"{{"model": "{MODEL}", "max_tokens": 64, "messages": [{{"role": "user", "content": "What is the capital of France?"}}]}}"#
+    ))
     .unwrap();
     let mut request = original.clone();
     list.deployment_hooks()[0]
@@ -242,10 +241,9 @@ async fn a_retrieval_call_runs_the_loop_and_answers_from_the_cache() {
     let messages = plan.request_patch.unwrap().messages.unwrap();
     let answer: Json =
         serde_json::from_value(serde_json::to_value(messages.last().unwrap()).unwrap()).unwrap();
-    let expected: Json = serde_json::from_value(json!({
-        "role": "user",
-        "content": [{"type": "tool_result", "tool_use_id": "toolu_retrieve", "content": GARDEN}],
-    }))
+    let expected: Json = serde_json::from_str(&format!(
+        r#"{{"role": "user", "content": [{{"type": "tool_result", "tool_use_id": "toolu_retrieve", "content": "{GARDEN}"}}]}}"#
+    ))
     .unwrap();
     assert_eq!(answer, expected);
 }

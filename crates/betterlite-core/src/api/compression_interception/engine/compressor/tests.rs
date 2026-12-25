@@ -12,7 +12,7 @@ use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::runtime::runtime_counter;
-use serde_json::json;
+use indexmap::IndexMap;
 
 use super::{Compressor, CompressorError};
 use crate::api::compression_interception::engine::{
@@ -38,15 +38,21 @@ fn compressor() -> Compressor<Counter> {
     }
 }
 
-fn long_history() -> Vec<Json> {
-    serde_json::from_value(json!([
-        {"role": "user", "content": FIRST_STORY},
-        {"role": "assistant", "content": "Noted."},
-        {"role": "user", "content": SECOND_STORY},
-        {"role": "assistant", "content": "Noted."},
-        {"role": "user", "content": "What is the capital of France?"},
+fn turn(role: &str, content: &str) -> Json {
+    Json::Object(IndexMap::from([
+        (String::from("role"), Json::Text(String::from(role))),
+        (String::from("content"), Json::Text(String::from(content))),
     ]))
-    .expect("messages")
+}
+
+fn long_history() -> Vec<Json> {
+    vec![
+        turn("user", FIRST_STORY),
+        turn("assistant", "Noted."),
+        turn("user", SECOND_STORY),
+        turn("assistant", "Noted."),
+        turn("user", "What is the capital of France?"),
+    ]
 }
 
 async fn compressed(
@@ -77,8 +83,7 @@ async fn an_embedding_model_is_refused_before_counting() {
 
 #[tokio::test]
 async fn a_short_history_stays_below_the_trigger() {
-    let history: Vec<Json> =
-        serde_json::from_value(json!([{"role": "user", "content": "hi"}])).expect("messages");
+    let history = vec![turn("user", "hi")];
     let output = compressed(&history, None).await.expect("compress");
     assert_eq!(
         output.skipped_reason,
