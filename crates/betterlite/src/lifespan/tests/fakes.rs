@@ -19,7 +19,7 @@ use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::cache::CacheRuntime;
-use betterlite_server::spend::runtime::SpendRuntime;
+use betterlite_server::spend::runtime::{SpendRuntime, SpendRuntimeSlot};
 use betterlite_server::spend::startup::SpendProducerHandle;
 use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
@@ -242,6 +242,12 @@ impl StartupSteps for RecordingStartup {
         self.log.push(&format!("apply_verbose_levels {package:?}"));
     }
 
+    fn spend_runtime(&self) -> SpendRuntimeSlot {
+        let slot = SpendRuntimeSlot::default();
+        self.point("spend_runtime", address(&slot));
+        slot
+    }
+
     fn configure_runtime(&self, tasks: TaskTracker, health_cancel: CancellationToken) {
         if !self.track_worker_task {
             return;
@@ -404,12 +410,13 @@ impl StartupSteps for RecordingStartup {
         &'model self,
         model: &'model CliModelConfig,
     ) -> BoxFuture<'model, Result<(), StepError>> {
-        let model_name = &model.model;
-        let alias = &model.params.alias;
-        let timeout = model.params.request_timeout;
-        let max_tokens = model.params.max_tokens;
-        let temperature = model.params.temperature;
-        let headers = &model.params.headers;
+        let model_name = &model.cli.user_model;
+        let alias = &model.alias;
+        let overrides = &model.cli.cli_overrides;
+        let timeout = overrides.request_timeout;
+        let max_tokens = overrides.max_tokens;
+        let temperature = overrides.temperature;
+        let headers = &overrides.headers;
         let drop_params = model.general.drop_params;
         let function_prompt = model.general.add_function_to_prompt;
         let budget = model.general.max_budget;

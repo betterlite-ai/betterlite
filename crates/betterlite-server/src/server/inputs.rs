@@ -9,8 +9,7 @@ pub mod memory;
 pub mod model_sync_offline;
 mod tests;
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::auth_cache::AuthCache;
@@ -19,28 +18,26 @@ use betterlite_cache::dual_cache::DualCache;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_config::types::Config;
 use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailRows;
-use betterlite_guardrails::guardrail_startup::router_list::RouterGuardrail;
-use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
+use betterlite_logging::registry::CallbackRegistry;
 use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_policy::attachment::AttachmentRegistry;
-use betterlite_policy::registry::PolicyRegistry;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use betterlite_server_guardrails::guardrail_dispatch::classes::GuardrailClasses;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
+use betterlite_server_ops::server_registries::mcp::McpRegistry;
+use betterlite_server_ops::server_registries::vectors::VectorStores;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
-use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
+use tokio::sync::RwLock as AsyncRwLock;
 
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::cache_settings_update::manager::CacheSettingsManager;
@@ -49,9 +46,10 @@ use crate::health_readiness::shutdown_state::ShutdownState;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_router::handle::RouterHandle;
 use crate::shared_ports::cache::{ResponseCacheReinit, ResponseCacheSlot};
+use crate::spend::runtime::SpendRuntimeSlot;
 use crate::spend::startup::SpendProducerHandle;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
-use crate::state::shared::{SharedModelSync, SharedRedis};
+use crate::state::shared::{SharedCli, SharedGuardrails, SharedModelSync, SharedRedis};
 
 impl Clone for SharedRedis {
     fn clone(&self) -> Self {
@@ -66,23 +64,24 @@ impl Clone for SharedRedis {
 // the one instance of each value the lifespan's start made; Shared clones these and derives the rest once
 pub struct StartupOutputs {
     pub db: Option<Arc<PostgresStore>>,
+    // the startup database as prisma_client.db routes it; None when the proxy started without one
+    pub routed_db: Option<RoutedStores>,
     pub redis: SharedRedis,
     pub model_sync: SharedModelSync,
+    pub cli: SharedCli,
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     pub response_cache: Arc<ResponseCacheSlot>,
     pub cache_reinit: Arc<ResponseCacheReinit>,
     pub cache_settings: Arc<CacheSettingsManager>,
     pub cache_writes: Arc<CacheWriteTracker>,
     pub secrets: Arc<SecretLookup>,
+    // start's secret lookup and the environment map the overlay writes, which Shared copies once
     pub live_secrets: LiveSecrets,
     pub plugins: Arc<PluginRegistry>,
     pub jwt_signer: Arc<JwtSignerSlot>,
     pub proxy_logging: Arc<ProxyLogging>,
-    pub guardrail_runtime: Arc<GuardrailRuntime<DatabaseGuardrailRows>>,
-    pub router_guardrails: Arc<Vec<RouterGuardrail>>,
-    pub guardrail_classes: Arc<GuardrailClasses<DatabaseGuardrailRows>>,
-    pub policy_registry: Arc<Mutex<PolicyRegistry>>,
-    pub attachment_registry: Arc<Mutex<AttachmentRegistry>>,
+    pub callbacks: Arc<RwLock<CallbackRegistry>>,
+    pub guardrails: SharedGuardrails,
     pub policies: Arc<PolicyRuntime>,
     pub router: Arc<RouterHandle>,
     pub credentials: Arc<CredentialRegistry>,
@@ -91,17 +90,21 @@ pub struct StartupOutputs {
     pub gateway_requests: Arc<GatewayRequestAccumulator>,
     pub vantage_loggers: Arc<VantageLoggers>,
     pub spend_producer: Arc<OnceLock<SpendProducerHandle>>,
+    pub spend_runtime: SpendRuntimeSlot,
     pub failure_alerts: Arc<DbFailureAlerts>,
     pub spend_counter_cache: Arc<DualCache<LocalMemoryOps>>,
     pub proxy_config: Arc<ProxyConfigState>,
     pub prompts: Arc<AsyncRwLock<InMemoryPromptRegistry>>,
     pub agents: Arc<AgentRegistry>,
+    pub mcp_registry: Arc<McpRegistry>,
+    pub vector_stores: Arc<VectorStores>,
     pub python_hooks: Arc<PythonHooks>,
     pub prometheus_registry: Arc<CollectorRegistry>,
     pub in_flight: Arc<InFlightRequests>,
     pub shutdown: Arc<ShutdownState>,
-    pub environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     pub tool_calls: Arc<ToolCallStore>,
+    // ui_sso.py reads proxy_state's spend_logs_row_count on each request, so this reads the lifespan's live count
+    pub spend_logs_row_count: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
 pub struct ServerInputs {

@@ -28,14 +28,11 @@ pub enum ConnectionError {
     WorkspaceId { endpoint: String },
     #[error("ZEROBUS_TABLE_NAME {table_name:?} must be fully qualified as catalog.schema.table")]
     TableName { table_name: String },
-    #[error(
-        "zerobus reads its connection settings when it starts, which needs a multi-thread tokio runtime"
-    )]
-    Runtime,
     #[error(transparent)]
     Secret(#[from] SecretLookupError),
 }
 
+// every read goes through the live secrets, so a manager rotation or a UI write reaches the next flush
 pub async fn connection_for(
     params: &ZerobusInitParams,
     secrets: &LiveSecrets,
@@ -65,7 +62,7 @@ pub async fn connection_for(
     })
 }
 
-// the ZEROBUS_ name is read only when the configured value is unset, empty or a reference to nothing
+// the ZEROBUS_ name is read only when the configured value is unset, empty, or a reference that resolves to nothing
 pub(super) async fn setting(
     configured: Option<&str>,
     variable: &str,
@@ -85,7 +82,7 @@ pub(super) async fn setting(
     })
 }
 
-// only an os.environ/ reference reaches the reader, so a literal secret never becomes a manager read or a logged name
+// only an os.environ/ reference reaches the reader, so a literal secret never becomes a manager read named after it
 pub(super) async fn resolved_secret(
     value: &str,
     secrets: &LiveSecrets,

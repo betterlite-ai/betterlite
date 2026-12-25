@@ -8,6 +8,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{
     HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, header, request::Parts,
 };
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::mock_testing_params::Settings as MockTestingParams;
 use betterlite_config::sections::settings::JsonValue;
@@ -26,6 +27,7 @@ use betterlite_redact::secret::Redactor;
 use chrono::DateTime;
 use futures_util::StreamExt as _;
 use futures_util::stream;
+use futures_util::stream::BoxStream;
 use indexmap::IndexMap;
 use tokio::time::sleep;
 use tower::ServiceExt as _;
@@ -37,21 +39,20 @@ use crate::api::anthropic_messages_routes::hooks::{
 };
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{
-    MessagesRouteParts, MessagesRouteServices, MessagesSettings,
+    MessagesRouteParts, MessagesRouteServices, MessagesSettings, MessagesStreams,
 };
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::keepalive_interval::DeploymentLookup;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
-use crate::messages_call::{
-    CallFailure, Context, MessagesCallError, MessagesCallParts, MessagesCallSteps,
-};
+use crate::messages_call::{CallFailure, Context, MessagesCallError, MessagesCallParts};
 use crate::pre_call::failure::PreCallError;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput};
-use crate::shared_stream::call::SharedSource;
+use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
+use crate::shared_stream::call::{SharedCall, SharedSource, StreamAbort};
 use crate::shared_stream::generator::SharedStreamGenerator;
 use crate::shared_stream::passthrough::PassThroughHooks as StreamPassThroughHooks;
+use crate::shared_stream::sse::Emitted;
 use crate::sse_data_generator::types::{ItemStream, StreamFailure};
 use crate::stream_chunks::StreamItem;
 
@@ -308,6 +309,7 @@ impl DispatchReply {
                 headers: BTreeMap::new(),
                 timeout: *timeout,
                 cooldown: None,
+                provider_headers: None,
             }))),
         }
     }
@@ -577,7 +579,7 @@ impl MessagesHooks for FakeHooks {
     async fn post_call_response_headers_hook(
         &self,
         _key: &MessagesKey,
-        _route_type: &str,
+        _data: &JsonMap,
         body: Option<&JsonMap>,
         _request_headers: &HeaderMap,
     ) -> Result<Option<HeaderMap>, HookError> {
@@ -620,6 +622,18 @@ pub(crate) struct Harness {
     pub(crate) events: Events,
 }
 
+// the route's tests serve their streams on the standalone generator, which runs no proxy hooks
+#[async_trait]
+impl MessagesStreams for SharedStreamGenerator<UserAPIKeyAuth, StreamPassThroughHooks> {
+    async fn serve(
+        &self,
+        call: SharedCall<UserAPIKeyAuth>,
+        client_model: Option<&str>,
+    ) -> BoxStream<'static, Result<Emitted, StreamAbort>> {
+        self.messages_stream(call, client_model)
+    }
+}
+
 pub(crate) fn harness_with(
     reply: DispatchReply,
     hooks: Arc<FakeHooks>,
@@ -633,21 +647,21 @@ pub(crate) fn harness_with(
     let dispatch_port = Arc::clone(&dispatch);
     let pre_call_port = Arc::clone(&pre_call);
     let hooks_port = Arc::clone(&hooks);
-    let calls = MessagesCallSteps::new(
-        ROUTE_TYPE,
-        MessagesCallParts {
-            dispatch: dispatch_port,
-            routing: routing.clone(),
-            read_through: None,
-            mock: MockTestingParams::default(),
-            user_model,
-        },
-    );
+    let calls = MessagesCallParts {
+        dispatch: dispatch_port,
+        routing,
+        read_through: None,
+        mock: MockTestingParams::default(),
+        user_model,
+    };
     let parts = MessagesRouteParts {
         pre_call: pre_call_port,
-        generator: SharedStreamGenerator::<MessagesKey, StreamPassThroughHooks>::standalone(None),
+        streams: Arc::new(SharedStreamGenerator::<
+            UserAPIKeyAuth,
+            StreamPassThroughHooks,
+        >::standalone(None)),
         calls,
-        routing,
+        router_slot: None,
         hooks: hooks_port,
     };
     let services = Arc::new(MessagesRouteServices::new(parts, route_settings));

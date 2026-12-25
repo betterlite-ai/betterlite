@@ -273,7 +273,7 @@ fn warn_on_during_call_mask(base: &GuardrailBase, patterns: &[CompiledPattern]) 
     );
 }
 
-fn blocked_word_map(
+pub fn blocked_word_map(
     words: &[BlockedWord],
     file: Option<&str>,
 ) -> Result<IndexMap<String, (ContentFilterAction, Option<String>)>, ContentFilterBuildError> {

@@ -1,3 +1,4 @@
+pub(crate) mod affinity_parts;
 pub mod api_base;
 mod chains;
 pub mod clients;
@@ -10,6 +11,7 @@ pub mod fallbacks;
 pub mod metrics;
 pub mod prompts;
 pub mod reasoning;
+pub(crate) mod retry_after;
 pub mod routing;
 mod routing_helpers;
 pub mod scheduler;

@@ -31,7 +31,7 @@ pub(crate) async fn run_attempt(
     request: RequestMap,
 ) -> Result<GenericOutcome, GenericError> {
     let mut bound = bind(call, request).map_err(|error| generic_from_router(error, None))?;
-    let deployment = choose(calls, call, &bound).await?;
+    let deployment = choose(calls, call, &mut bound).await?;
     let started = start(calls, call, &deployment, &mut bound)?;
     let caching = calls.completion.settings.cache_responses;
     let arguments = attempt_arguments(&started.params, call, &bound, started.client, caching);
@@ -77,7 +77,7 @@ fn start(
     bump(calls, call, bound, data_model.as_deref(), CountKind::Total);
     let checks = calls.checks.as_ref();
     if matches!(call.selection, SelectionMode::Sync)
-        && let Err(error) = PreCallChecks::check(checks, deployment)
+        && let Err(error) = PreCallChecks::check(checks, deployment, &bound.request)
     {
         let report = generic_from_router(error, None);
         return Err(failed(calls, call, bound, data_model.as_deref(), report));
@@ -115,11 +115,11 @@ fn settle(
     }
 }
 
-// async_get_available_deployment or get_available_deployment, each failing into the fail bucket.
+// async_get_available_deployment or get_available_deployment, each failing into the fail bucket; the async filters edit request_kwargs in place.
 async fn choose(
     calls: &RouterSingleCalls,
     call: CallType,
-    bound: &Bound,
+    bound: &mut Bound,
 ) -> Result<Deployment, GenericError> {
     let selection = Selection(
         &bound.group,
@@ -127,12 +127,15 @@ async fn choose(
         bound.specific.as_deref(),
         &bound.request,
         None,
+        None,
     );
     let routing = calls.completion.parts.routing.as_ref();
     let picked = if matches!(call.selection, SelectionMode::Sync) {
         Routing::select_sync(routing, &selection).await
     } else {
-        Routing::select(routing, &selection).await
+        Routing::select_editing(routing, &selection)
+            .await
+            .map(|picked| picked.apply(&mut bound.request, &mut bound.messages))
     };
     match picked {
         Ok(deployment) => Ok(deployment),
@@ -238,7 +241,7 @@ pub(crate) async fn run_async_call(
         call,
         executor,
     });
-    let run = calls.completion.fallback_run(request);
+    let run = calls.completion.fallback_run(request, None);
     let chains = calls.completion.parts.fallbacks.as_ref();
     let answered = FallbackRuns::run(chains, Box::new(run), attempt).await;
     answered.map_err(|error| generic_from_router(error, retry_skip))

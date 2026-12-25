@@ -1,10 +1,10 @@
 use self::enrollment::RequestEnrollment;
 use self::error::{RouteError, exception, status_code};
 use super::team_member_writes::NativeEnrollment;
-use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{denial_response, unauthenticated};
 use crate::routes::customer_validation::{contract_message, decode_json, validation_error};
+use crate::state::shared::routed_stores;
 use crate::state::{ServerState, auth_key_validation::Installed};
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -16,9 +16,7 @@ use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::budget_reset::ResetClocks;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_logging::logging_metadata::exception::failure_facts;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::audit_events::sink::AuditEventSink;
@@ -44,7 +42,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tokio_util::task::TaskTracker;
 
 mod enrollment;
-mod error;
+pub(crate) mod error;
 mod generation;
 mod hook;
 mod input;
@@ -54,7 +52,7 @@ mod tests;
 
 pub(crate) struct Engine {
     pub(crate) server: Arc<ServerState>,
-    pub(crate) store: Option<Arc<PostgresStore>>,
+    pub(crate) stores: Option<RoutedStores>,
     pub(crate) teams: Arc<NativeEnrollment>,
     pub(crate) audit: Option<Arc<AuditEventSink>>,
 }
@@ -64,7 +62,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     install_defaults(state, Arc::<NativeEnrollment>::clone(&teams));
     let engine = Engine {
         server: Arc::clone(state),
-        store: cli_writer_store(state),
+        stores: routed_stores(state),
         teams,
         audit,
     };
@@ -174,7 +172,7 @@ impl Engine {
     ) -> Result<Fields, CreateError<RouteError>> {
         let effects = Effects {
             engine: self,
-            store: self.store.as_deref().ok_or(CreateError::NoDatabase)?,
+            stores: self.stores.as_ref().ok_or(CreateError::NoDatabase)?,
             tasks,
         };
         effects.run(request, auth).await
@@ -183,7 +181,7 @@ impl Engine {
 
 pub(crate) struct Effects<'call> {
     pub(crate) engine: &'call Arc<Engine>,
-    pub(crate) store: &'call PostgresStore,
+    pub(crate) stores: &'call RoutedStores,
     pub(crate) tasks: &'call TaskTracker,
 }
 impl Effects<'_> {
@@ -197,14 +195,15 @@ impl Effects<'_> {
         let config = &self.engine.server.config.sections;
         let zones = TimeZoneDatabase::from_env();
         let now = Utc::now();
+        let store = self.stores.writer.as_ref();
         let enrollment = RequestEnrollment {
             inner: &self.engine.teams,
             proxy: Mutex::new(None),
         };
         let run = CreateRun {
             effects: self,
-            duplicates: Some(&PostgresDuplicateLookup { store: self.store }),
-            team_rows: &PostgresUserTeams { store: self.store },
+            duplicates: Some(&PostgresDuplicateLookup { store }),
+            team_rows: &PostgresUserTeams { store },
             team_adder: &enrollment,
             org_adder: self,
             auth,
@@ -234,21 +233,11 @@ impl Effects<'_> {
 impl CreateEffects for Effects<'_> {
     type Error = RouteError;
     async fn object_permission(&self, fields: &mut Fields) -> Result<(), RouteError> {
-        let availability = Availability::default();
-        set_object_permission(
-            fields,
-            Some(PrismaClient {
-                writer: self.store,
-                reader: self.store,
-                availability: &availability,
-            }),
-            &[],
-        )
-        .await?;
+        set_object_permission(fields, Some(self.stores.client()), &[]).await?;
         Ok(())
     }
     async fn generate_user(&self, fields: &Fields) -> Result<Fields, RouteError> {
-        generation::generate(&self.engine.server, self.store, fields).await
+        generation::generate(&self.engine.server, self.stores, fields).await
     }
     fn schedule_hook(&self, request: &NewUserRequest, response: &Fields, auth: &UserAPIKeyAuth) {
         hook::schedule(self.engine, request, response, auth, self.tasks);

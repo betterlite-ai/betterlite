@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, StreamItem};
 use betterlite_core::guardrails::streaming_rewrite::traits::UserApiKey;
 use betterlite_core::routes::catalog::RouteCatalog;
@@ -114,6 +115,7 @@ async fn served(stream_guards: &StreamGuardrails) -> Vec<String> {
         routes: Vec::new(),
     };
     let principal = caller();
+    let tool_calls = Arc::new(DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap());
     let wrapper = ProxyStreamWrapper {
         callbacks: stream_guards,
         pipelines: stream_guards,
@@ -121,8 +123,10 @@ async fn served(stream_guards: &StreamGuardrails) -> Vec<String> {
         registry: &registry,
         routes: &catalog,
         principal: &principal,
+        tool_calls: &tool_calls,
         request_route: Some(ROUTE),
         logging: None,
+        live_data: None,
     };
     let key = api_key();
     let mut data = RequestData::new();
@@ -476,12 +480,14 @@ async fn run_steps(
     steps: &[PipelineStep],
 ) -> PipelineExecutionResult {
     let principal = caller();
+    let tool_calls = Arc::new(DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap());
     let mut data = RequestData::new();
     let request = ExecuteSteps {
         steps,
         mode: PipelineMode::PostCall,
         data: &mut data,
         user_api_key_dict: &principal,
+        tool_calls: &tool_calls,
         call_type: "acompletion",
         policy_name: "policy",
         raw_request_snapshot: None,

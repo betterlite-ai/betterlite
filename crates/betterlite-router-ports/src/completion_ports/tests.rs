@@ -1,10 +1,16 @@
 #![cfg(test)]
 
+pub(crate) mod applied;
 mod cache;
+mod callers;
+mod compaction_calls;
+mod compaction_messages;
+mod encrypted_affinity;
 mod errors;
 mod flows;
 mod no_deployment_mapping;
 mod observations;
+mod retry_after_reads;
 mod router_compaction_behaviors;
 mod routes;
 pub(crate) mod support;
@@ -14,6 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use betterlite_config::sections::deployment_catalog::GroupAlias;
+use betterlite_config::sections::router_weights::Group;
 use betterlite_error::envelope::WireField;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
@@ -50,7 +58,7 @@ use self::support::{
 };
 use super::errors::{RETRY_SKIPPED, sdk_deployment};
 use super::routing::RoutingAdapter;
-use super::routing_helpers::{RoutingView, facts_for};
+use super::routing_helpers::{RoutingView, facts_for, scoped_weights};
 use super::stamps::StampsAdapter;
 use crate::proxy_router::router::ProxyRouter;
 
@@ -99,16 +107,20 @@ fn prepare_pick(router: &ProxyRouter, context: &RouteContext<'_>) -> (StrategyDi
 // B016's pipeline run straight over the catalog: the pick each selection adapter has to agree with.
 async fn router_pick(router: &ProxyRouter, request: &RequestMap, skipped: &[String]) -> String {
     let messages = request.get("messages").cloned().unwrap();
-    let facts = facts_for(&Selection("chat", &messages, None, request, None), request);
+    let facts = facts_for(
+        &Selection("chat", &messages, None, request, None, None),
+        request,
+    );
     let route_request = RouteRequest {
         model: "chat",
         facts: &facts,
         authority: Authority::default(),
         environment: None,
         specific_deployment: false,
-        affinity_pinned: false,
+        affinity: None,
         excluded_deployment_ids: &[],
         retry_skipped_deployment_ids: skipped,
+        scoped_weights: None,
     };
     let context = RouteContext {
         request: &route_request,
@@ -121,6 +133,7 @@ async fn router_pick(router: &ProxyRouter, request: &RequestMap, skipped: &[Stri
             prompt: PromptInputs::default(),
         },
         clients: None,
+        catalog: None,
     };
     let (mut dispatch, resolved) = prepare_pick(router, &context);
     let mut random = StdRng::seed_from_u64(7);
@@ -146,7 +159,7 @@ async fn selection_matches_the_router(
     assert_eq!(own, expected);
     let routing = adapter(router);
     let messages = request.get("messages").cloned().unwrap();
-    let selection = Selection("chat", &messages, None, &request, None);
+    let selection = Selection("chat", &messages, None, &request, None, None);
     let picked = if blocking {
         routing.select_sync(&selection).await
     } else {
@@ -167,7 +180,7 @@ async fn selection_without_router() {
     };
     let request = chat_request("chat");
     let messages = request.get("messages").cloned().unwrap();
-    let selection = Selection("chat", &messages, None, &request, None);
+    let selection = Selection("chat", &messages, None, &request, None, None);
     let error = routing.select(&selection).await.unwrap_err();
     assert_eq!(error.to_string(), NO_ROUTER);
     let blocking = routing.select_sync(&selection).await.unwrap_err();
@@ -179,7 +192,10 @@ async fn selection_without_router() {
 
 fn facts_of(request: &RequestMap) -> RequestFacts {
     let messages = request.get("messages").cloned().unwrap();
-    facts_for(&Selection("chat", &messages, None, request, None), request)
+    facts_for(
+        &Selection("chat", &messages, None, request, None, None),
+        request,
+    )
 }
 
 #[rstest]
@@ -218,7 +234,7 @@ async fn allowed_model_region_without_a_match_answers_no_deployment() {
     let mut request = chat_request("chat");
     request.insert(String::from("allowed_model_region"), text("apac"));
     let messages = request.get("messages").cloned().unwrap();
-    let selection = Selection("chat", &messages, None, &request, None);
+    let selection = Selection("chat", &messages, None, &request, None, None);
     let error = routing.select(&selection).await.unwrap_err();
     assert_eq!(
         error.to_string(),
@@ -301,7 +317,7 @@ struct FirstPickFails {
 impl AsyncAttempt for FirstPickFails {
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
         let messages = request.get("messages").cloned().unwrap();
-        let selection = Selection("chat", &messages, None, &request, None);
+        let selection = Selection("chat", &messages, None, &request, None, None);
         let picked = self.routing.select(&selection).await?;
         let Some(Json::Text(id)) = picked.model_info.get("id") else {
             panic!("every catalog deployment has an id");
@@ -341,6 +357,7 @@ async fn fallback_takes_second_pick() {
         context_window_fallbacks: Json::Null,
         content_policy_fallbacks: Json::Null,
         include_fallback_errors: false,
+        caller: None,
     };
     let handed: Arc<dyn AsyncAttempt> = Arc::<FirstPickFails>::clone(&attempt);
     let answer = fallbacks.run(Box::new(run), handed).await.unwrap();
@@ -394,4 +411,102 @@ async fn pre_call_limit_cools_once(
     assert_eq!(*lock(&cooldowns.0), expected);
     let passing = adapter(two_deployments());
     passing.check(&deployment, &request).await.unwrap();
+}
+
+// The chat group behind a smart alias, so a request may name either
+fn aliased_router() -> Arc<ProxyRouter> {
+    let mut router_parts = parts(vec![
+        entry("chat", "dep-a", "openai/gpt-4o"),
+        entry("chat", "dep-b", "openai/gpt-4o-mini"),
+    ]);
+    router_parts.model_group_alias.insert(
+        String::from("smart"),
+        GroupAlias {
+            model: String::from("chat"),
+            hidden: false,
+        },
+    );
+    Arc::new(ProxyRouter::build(router_parts).unwrap())
+}
+
+// _router_weights as the pre-call step writes it: each group gives its one deployment a weight of 1
+fn weights_json(groups: &[(&str, &str)]) -> Json {
+    let mut stored = JsonObject::new();
+    for (group, id) in groups {
+        let members = JsonObject::from([((*id).to_owned(), Json::Number(Number::from(1_u8)))]);
+        stored.insert((*group).to_owned(), Json::Object(members));
+    }
+    Json::Object(stored)
+}
+
+fn weighted_request(model: &str, stored: Option<Json>) -> RequestMap {
+    let mut request = chat_request(model);
+    if let Some(weights) = stored {
+        request.insert(String::from("_router_weights"), weights);
+    }
+    request
+}
+
+fn scoped_for(model: &str, stored: Option<Json>) -> Option<Group> {
+    let request = weighted_request(model, stored);
+    let messages = request.get("messages")?;
+    let selection = Selection(model, messages, None, &request, None, None);
+    scoped_weights(&aliased_router(), &selection)
+}
+
+#[rstest]
+#[case::group_name("chat")]
+#[case::alias_name("smart")]
+fn router_weights_read_the_group_the_alias_resolves_to(#[case] model: &str) {
+    let stored = weights_json(&[("chat", "dep-b"), ("smart", "dep-a")]);
+    let expected = Group::from([(String::from("dep-b"), 1.0_f64)]);
+    assert_eq!(scoped_for(model, Some(stored)), Some(expected));
+}
+
+#[rstest]
+#[case::text(text("weights"))]
+#[case::list(Json::List(vec![weights_json(&[("chat", "dep-b")])]))]
+#[case::text_weight(Json::Object(JsonObject::from([(
+    String::from("chat"),
+    Json::Object(JsonObject::from([(String::from("dep-b"), text("1"))])),
+)])))]
+fn router_weights_that_do_not_decode_are_ignored(#[case] stored: Json) {
+    assert_eq!(scoped_for("chat", Some(stored)), None);
+}
+
+#[rstest]
+#[case::absent(None)]
+#[case::null(Some(Json::Null))]
+#[case::another_group(Some(weights_json(&[("backup", "dep-b")])))]
+fn router_weights_without_an_entry_for_the_group_give_none(#[case] stored: Option<Json>) {
+    assert_eq!(scoped_for("smart", stored), None);
+}
+
+async fn picked_ids(routing: &RoutingAdapter, request: &RequestMap) -> BTreeSet<String> {
+    let messages = request.get("messages").cloned().unwrap();
+    let selection = Selection("smart", &messages, None, request, None, None);
+    let mut ids = BTreeSet::new();
+    for _pick in 0_u8..40 {
+        let picked = routing.select(&selection).await.unwrap();
+        let Some(Json::Text(id)) = picked.model_info.get("id") else {
+            panic!("every catalog deployment has an id");
+        };
+        ids.insert(id.clone());
+    }
+    ids
+}
+
+#[tokio::test]
+async fn router_weights_send_every_selection_to_the_weighted_deployment() {
+    let routing = adapter(aliased_router());
+    let weighted = weighted_request("smart", Some(weights_json(&[("chat", "dep-b")])));
+    assert_eq!(
+        picked_ids(&routing, &weighted).await,
+        BTreeSet::from([String::from("dep-b")])
+    );
+    let ignored = weighted_request("smart", Some(text("weights")));
+    assert_eq!(
+        picked_ids(&routing, &ignored).await,
+        BTreeSet::from([String::from("dep-a"), String::from("dep-b")])
+    );
 }

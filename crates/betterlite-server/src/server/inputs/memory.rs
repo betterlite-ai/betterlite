@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
+use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::auth_cache::Settings as AuthCacheSettings;
 use betterlite_config::sections::health_readiness::Settings as HealthReadinessSettings;
@@ -17,6 +18,7 @@ use betterlite_env::EnvError;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::registry::CallbackRegistry;
 use betterlite_models::source::CatalogProvenance;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_redact::error::RedactionError;
@@ -31,6 +33,8 @@ use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
 use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
+use betterlite_server_ops::server_registries::mcp::error::McpRegistryError;
+use betterlite_server_ops::server_registries::mcp::{McpRegistry, McpRegistryInputs};
 use chrono::Utc;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
@@ -48,7 +52,12 @@ use crate::routing::routing_value_store::wall_clock;
 use crate::shared_ports::cache::{CacheAttachTargets, CacheRuntime, CacheRuntimeEnv};
 use crate::state::end_user_identity::production_cache;
 use crate::state::shared::offline::{self, OfflineError};
-use crate::state::shared::{CacheEvents, SharedGuardrails, SharedModelSync, SharedRedis};
+use crate::state::shared::{
+    CacheEvents, SharedCli, SharedGuardrails, SharedModelSync, SharedRedis,
+};
+
+// LiteLLM's MAX_CALLBACKS default, the capacity of every callback list
+const MAX_CALLBACKS: usize = 100;
 
 type MemoryAuthCache = Arc<AuthCache<DualCache<LocalMemoryOps>>>;
 
@@ -70,6 +79,10 @@ pub enum InMemoryError {
     ModelSync(#[from] ModelSyncOfflineError),
     #[error("the in-memory tool call store could not be built")]
     ToolCalls(#[from] RedactionError),
+    #[error("the in-memory config could not be loaded")]
+    Config(#[source] Box<ConfigError>),
+    #[error("the in-memory MCP registry could not be built")]
+    McpRegistry(#[source] Box<McpRegistryError>),
 }
 
 // what in_memory takes from the cache and logging values start makes
@@ -96,16 +109,18 @@ struct ClientServices {
     policies: Arc<PolicyRuntime>,
     proxy_logging: Arc<ProxyLogging>,
     tool_calls: Arc<ToolCallStore>,
+    mcp_registry: Arc<McpRegistry>,
 }
 
 impl StartupOutputs {
     // what start makes, built without a database, Redis or config, so a test builds a ServerState without the lifespan
     pub fn in_memory() -> Result<Self, InMemoryError> {
-        let values = memory_values()?;
-        Ok(Self {
+        memory_values().map(|values| Self {
             db: None,
+            routed_db: None,
             redis: values.redis,
             model_sync: values.services.model_sync,
+            cli: SharedCli::default(),
             auth_cache: values.auth_cache,
             response_cache: values.cache.slot,
             cache_reinit: values.cache.reinit,
@@ -114,13 +129,10 @@ impl StartupOutputs {
             secrets: Arc::clone(&values.services.live_secrets.lookup),
             plugins: Arc::default(),
             jwt_signer: values.services.jwt_signer,
-            guardrail_runtime: values.services.guards.runtime,
-            guardrail_classes: values.services.guards.classes,
-            router_guardrails: values.services.guards.router_list,
-            policy_registry: Arc::clone(&values.services.policies.policies),
-            attachment_registry: Arc::clone(&values.services.policies.attachments),
+            guardrails: values.services.guards,
             policies: values.services.policies,
             proxy_logging: values.services.proxy_logging,
+            callbacks: Arc::new(RwLock::new(CallbackRegistry::new(MAX_CALLBACKS))),
             router: values.router,
             credentials: Arc::default(),
             periodic_reloads: values.periodic_reloads,
@@ -128,18 +140,21 @@ impl StartupOutputs {
             gateway_requests: Arc::default(),
             vantage_loggers: Arc::default(),
             spend_producer: Arc::default(),
+            spend_runtime: Arc::default(),
             failure_alerts: Arc::default(),
             spend_counter_cache: values.spend_counter_cache,
             proxy_config: Arc::new(ProxyConfigState::new(PathBuf::new(), false)),
             prompts: Arc::default(),
             agents: Arc::default(),
+            mcp_registry: values.services.mcp_registry,
+            vector_stores: Arc::default(),
             python_hooks: Arc::new(PythonHooks::new(None)),
             prometheus_registry: values.prometheus_registry,
             in_flight: values.in_flight,
             shutdown: values.shutdown,
-            environment: Arc::clone(&values.services.live_secrets.environment),
             live_secrets: values.services.live_secrets,
             tool_calls: values.services.tool_calls,
+            spend_logs_row_count: Arc::new(|| 0_i64),
         })
     }
 }
@@ -155,6 +170,7 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
     let in_flight = Arc::new(InFlightRequests::new(Arc::clone(&prometheus_registry)));
     let counter: Arc<dyn InFlightCounter> = Arc::<InFlightRequests>::clone(&in_flight);
     let drain = HealthReadinessSettings::default().graceful_shutdown_timeout;
+    let reloads = PeriodicReloads::new(&CatalogProvenance::default(), Utc::now());
     Ok(MemoryValues {
         redis: SharedRedis {
             factory,
@@ -173,10 +189,7 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
             tasks: TaskTracker::new(),
             cancellation: CancellationToken::new(),
         }),
-        periodic_reloads: Arc::new(PeriodicReloads::new(
-            &CatalogProvenance::default(),
-            Utc::now(),
-        )),
+        periodic_reloads: Arc::new(reloads),
     })
 }
 
@@ -190,6 +203,7 @@ fn client_services(auth_cache: &MemoryAuthCache) -> Result<ClientServices, InMem
         memory_guardrails(client.clone(), &proxy_logging, &secrets, &jwt_signer)?;
     Ok(ClientServices {
         model_sync: SharedModelSync::offline(&client)?,
+        mcp_registry: memory_mcp(&client)?,
         policies: Arc::new(PolicyRuntime::new(Arc::clone(&guards.runtime), None)),
         live_secrets: LiveSecrets {
             lookup: secrets,
@@ -261,4 +275,23 @@ fn memory_logging(
     );
     // premium_user is false in open-source LiteLLM
     Ok(ProxyLogging::new(Arc::clone(auth_cache), false, parts)?)
+}
+
+// the one MCP registry start makes, here over an empty config with no database
+fn memory_mcp(client: &ProxiedClient) -> Result<Arc<McpRegistry>, InMemoryError> {
+    let lookup = BTreeMap::<String, String>::new();
+    let config = ConfigLoader {
+        lookup: lookup.clone(),
+    }
+    .load("{}")
+    .map_err(|source| InMemoryError::Config(Box::new(source)))?;
+    let registry = McpRegistry::new(McpRegistryInputs {
+        config: &config,
+        db: None,
+        http: Arc::new(client.clone()),
+        environment: &lookup,
+        tasks: TaskTracker::new(),
+    })
+    .map_err(|source| InMemoryError::McpRegistry(Box::new(source)))?;
+    Ok(Arc::new(registry))
 }

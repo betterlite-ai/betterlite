@@ -9,6 +9,7 @@ use betterlite_error::error::details::{
 };
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_error::rate_limit::RateLimitCategory;
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::correlation::{CallOutcome, ChatStream};
 use betterlite_sdk::call_wrapper::error::{CallError, CallErrorKind, plain_error};
@@ -262,6 +263,7 @@ fn error_rate_limit_carries_the_status_the_headers_and_the_retry_counters() {
         kind: CallErrorKind::Normal,
         num_retries: Some(3_i64),
         timeout: None,
+        response_headers: None,
     };
     let payload = NativeErrorPayload::from_call_error(&error);
     assert_eq!(payload.kind, "RateLimitError");
@@ -324,6 +326,7 @@ fn stream_outcome_yields_one_text_per_buffered_chunk() {
         ]),
         json_mode: false,
         converted_from_mock: false,
+        additional_headers: AdditionalHeaders::new(),
     };
     let parts = outcome_parts(CallOutcome::ChatStream(stream)).unwrap();
     assert_eq!(

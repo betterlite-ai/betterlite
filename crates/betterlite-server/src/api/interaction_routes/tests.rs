@@ -28,11 +28,12 @@ use tower::ServiceExt as _;
 
 use super::{VERSION, routes};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
-use crate::api::responses_routes::processing::Admission;
 use crate::api::vector_file_routes::tests::support::context;
+use crate::app::inference::route_pre_call::tests::standalone::Admission;
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
-use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput, PreCallSettings, PreCallStep};
+use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
+use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::routes::tests::state_for;
 
 const CREATE: &str = r#"{"model":"gemini-2.5-flash","input":"hello","previous_interaction_id":"last","store":false,"generation_config":{"temperature":0}}"#;

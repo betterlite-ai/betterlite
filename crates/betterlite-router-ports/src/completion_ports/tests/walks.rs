@@ -100,6 +100,7 @@ fn run_of(request: RequestMap, chains: [&str; 3]) -> FallbackRun {
         context_window_fallbacks: json(window),
         content_policy_fallbacks: json(policy),
         include_fallback_errors: false,
+        caller: None,
     }
 }
 
@@ -185,7 +186,7 @@ fn hop_counts_keep_the_snapshot() {
         })),
         snapshot: router.catalog_snapshot(),
         stash: Mutex::new(None),
-        no_deployments: Mutex::new(Vec::new()),
+        held: Mutex::new(Vec::new()),
         router,
         services: Arc::new(Services),
         chains: Arc::new(ParsedChains::new(&run).unwrap()),

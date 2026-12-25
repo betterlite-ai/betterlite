@@ -261,11 +261,11 @@ async fn from_outputs(outputs: StartupOutputs) -> Arc<Shared> {
 #[tokio::test]
 async fn shared_classes_keep_outputs() {
     let outputs = StartupOutputs::in_memory().unwrap();
-    let runtime = Arc::clone(&outputs.guardrail_runtime);
-    let list = Arc::clone(&outputs.router_guardrails);
-    let classes = Arc::clone(&outputs.guardrail_classes);
-    let policies = Arc::clone(&outputs.policy_registry);
-    let attachments = Arc::clone(&outputs.attachment_registry);
+    let runtime = Arc::clone(&outputs.guardrails.runtime);
+    let list = Arc::clone(&outputs.guardrails.router_list);
+    let classes = Arc::clone(&outputs.guardrails.classes);
+    let policies = Arc::clone(&outputs.policies.policies);
+    let attachments = Arc::clone(&outputs.policies.attachments);
     let shared = from_outputs(outputs).await;
     assert!(Arc::ptr_eq(&runtime, &shared.guardrails.runtime));
     assert!(Arc::ptr_eq(&list, &shared.guardrails.router_list));
@@ -288,11 +288,29 @@ async fn shared_classes_keep_outputs() {
 }
 
 #[tokio::test]
+async fn shared_mcp_registry_is_the_startup_registry() {
+    let outputs = StartupOutputs::in_memory().unwrap();
+    let registry = Arc::clone(&outputs.mcp_registry);
+    let shared = from_outputs(outputs).await;
+    assert!(Arc::ptr_eq(&registry, &shared.mcp_registry));
+}
+
+#[tokio::test]
 async fn shared_tool_calls_keep_the_startup_store() {
     let outputs = StartupOutputs::in_memory().unwrap();
     let store = Arc::clone(&outputs.tool_calls);
     let shared = from_outputs(outputs).await;
     assert!(Arc::ptr_eq(&store, &shared.tool_calls));
+}
+
+#[tokio::test]
+async fn shared_vector_stores_keep_the_startup_registries() {
+    let outputs = StartupOutputs::in_memory().unwrap();
+    let vector_stores = Arc::clone(&outputs.vector_stores);
+    let shared = from_outputs(outputs).await;
+    assert!(Arc::ptr_eq(&vector_stores, &shared.vector_stores));
+    assert!(shared.vector_stores.stores.read().unwrap().is_none());
+    assert!(shared.vector_stores.indexes.read().unwrap().is_none());
 }
 
 #[tokio::test]
@@ -346,7 +364,7 @@ async fn shared_policies_live_updates() {
 #[tokio::test]
 async fn shared_classes_offline_ports() {
     let outputs = StartupOutputs::in_memory().unwrap();
-    assert!(outputs.environment.lock().await.is_empty());
+    assert!(outputs.live_secrets.environment.lock().await.is_empty());
     let config = config_for("{}");
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(3)).unwrap();
     let logging = &outputs.proxy_logging;
@@ -357,7 +375,7 @@ async fn shared_classes_offline_ports() {
         &logging.internal_usage_cache()
     ));
     assert!(Arc::ptr_eq(&ports.aws.secrets, &outputs.secrets));
-    assert!(ports.secrets.get_secret_str("UNSET").is_none());
+    assert!(ports.secrets.secret_str("UNSET").await.unwrap().is_none());
     assert!(ports.environment.lookup("UNSET").is_none());
     assert!(ports.strict_modes);
     assert!(!ports.add_function_to_prompt);

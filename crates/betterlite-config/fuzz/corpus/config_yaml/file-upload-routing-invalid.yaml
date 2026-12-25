@@ -1,0 +1,3 @@
+files_settings: openai
+litellm_settings:
+  enable_loadbalancing_on_batch_endpoints: "true"

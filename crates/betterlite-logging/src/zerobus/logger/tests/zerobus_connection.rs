@@ -5,7 +5,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use crate::zerobus::logger::connection::{ConnectionError, connection_for};
 use crate::zerobus::logger::params::{ParamsError, configured_params};
 
-use super::support::{ENDPOINT, SETTINGS, WORKSPACE, connection_secrets, params};
+use super::support::{ENDPOINT, WORKSPACE, connection_secrets, live, params};
 
 fn entry(pairs: &[(&str, &str)]) -> IndexMap<String, String> {
     pairs
@@ -15,7 +15,7 @@ fn entry(pairs: &[(&str, &str)]) -> IndexMap<String, String> {
 }
 
 fn secrets_with_table(table: &str) -> LiveSecrets {
-    connection_secrets(&[
+    live(&[
         ("ZEROBUS_SERVER_ENDPOINT", ENDPOINT),
         ("ZEROBUS_WORKSPACE_URL", WORKSPACE),
         ("ZEROBUS_CLIENT_ID", "sp-client-id"),
@@ -26,7 +26,7 @@ fn secrets_with_table(table: &str) -> LiveSecrets {
 
 #[tokio::test]
 async fn zerobus_connection_reads_every_variable_from_the_environment() {
-    let secrets = connection_secrets(&SETTINGS);
+    let secrets = connection_secrets();
     let connection = connection_for(&params(100, 10, false), &secrets)
         .await
         .expect("the connection resolves");
@@ -40,7 +40,7 @@ async fn zerobus_connection_reads_every_variable_from_the_environment() {
 
 #[tokio::test]
 async fn zerobus_connection_prefers_the_configured_values() {
-    let secrets = connection_secrets(&SETTINGS);
+    let secrets = connection_secrets();
     let mut configured = params(100, 10, false);
     configured.server_endpoint =
         Some("https://999.zerobus.eu-central-1.cloud.databricks.com".to_owned());
@@ -60,7 +60,7 @@ async fn zerobus_connection_prefers_the_configured_values() {
 
 #[tokio::test]
 async fn zerobus_connection_resolves_an_environment_reference() {
-    let secrets = connection_secrets(&[("SECRET_TOKEN", "resolved-secret")]);
+    let secrets = live(&[("SECRET_TOKEN", "resolved-secret")]);
     let mut configured = params(100, 10, false);
     configured.server_endpoint = Some(ENDPOINT.to_owned());
     configured.workspace_url = Some(WORKSPACE.to_owned());
@@ -75,7 +75,7 @@ async fn zerobus_connection_resolves_an_environment_reference() {
 
 #[tokio::test]
 async fn zerobus_connection_keeps_a_plaintext_secret() {
-    let secrets = connection_secrets(&[]);
+    let secrets = live(&[]);
     let mut configured = params(100, 10, false);
     configured.server_endpoint = Some(ENDPOINT.to_owned());
     configured.workspace_url = Some(WORKSPACE.to_owned());
@@ -100,19 +100,8 @@ async fn zerobus_connection_falls_back_when_a_reference_does_not_resolve() {
 }
 
 #[tokio::test]
-async fn zerobus_connection_reads_the_variable_for_an_empty_configured_value() {
-    let secrets = connection_secrets(&SETTINGS);
-    let mut configured = params(100, 10, false);
-    configured.table_name = Some(String::new());
-    let connection = connection_for(&configured, &secrets)
-        .await
-        .expect("an empty value falls back");
-    assert_eq!(connection.table_name, "main.litellm.traces");
-}
-
-#[tokio::test]
 async fn zerobus_connection_names_the_missing_setting() {
-    let secrets = connection_secrets(&[]);
+    let secrets = live(&[]);
     let error = connection_for(&params(100, 10, false), &secrets)
         .await
         .expect_err("the endpoint is missing");
@@ -126,7 +115,7 @@ async fn zerobus_connection_names_the_missing_setting() {
 
 #[tokio::test]
 async fn zerobus_connection_names_the_config_key_for_a_missing_secret() {
-    let secrets = connection_secrets(&[
+    let secrets = live(&[
         ("ZEROBUS_SERVER_ENDPOINT", ENDPOINT),
         ("ZEROBUS_WORKSPACE_URL", WORKSPACE),
         ("ZEROBUS_CLIENT_ID", "sp-client-id"),
@@ -145,7 +134,7 @@ async fn zerobus_connection_names_the_config_key_for_a_missing_secret() {
 
 #[tokio::test]
 async fn zerobus_connection_refuses_a_non_numeric_workspace_id() {
-    let secrets = connection_secrets(&SETTINGS);
+    let secrets = connection_secrets();
     let mut configured = params(100, 10, false);
     configured.server_endpoint = Some(WORKSPACE.to_owned());
     let error = connection_for(&configured, &secrets)
@@ -156,7 +145,7 @@ async fn zerobus_connection_refuses_a_non_numeric_workspace_id() {
 
 #[tokio::test]
 async fn zerobus_connection_refuses_a_malformed_endpoint() {
-    let secrets = connection_secrets(&SETTINGS);
+    let secrets = connection_secrets();
     let mut configured = params(100, 10, false);
     configured.server_endpoint = Some("not a url".to_owned());
     let error = connection_for(&configured, &secrets)

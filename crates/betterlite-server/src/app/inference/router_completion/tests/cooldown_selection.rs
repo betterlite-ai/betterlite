@@ -10,10 +10,11 @@ use betterlite_router::cooldown_decisions::failure::{
 };
 use betterlite_router::cooldown_policy::service::{CooldownCall, CooldownSource};
 use betterlite_router::router_core::services::DEFAULT_MIN_COOLDOWN;
+use betterlite_router_ports::router_caches::RouterCaches;
 use betterlite_sdk::router_completion::ports::Routing as _;
 use betterlite_sdk::router_completion::types::{NoDeploymentFacts, Selection};
 
-use super::{chat_request, environment, install_router, routing_adapter, server_state, state_from};
+use super::{chat_request, environment, install_router, routing_adapter, server_state};
 use crate::app::inference::router_completion::inputs::Inputs;
 use crate::app::inference::router_completion::router_completion;
 use crate::state::ServerState;
@@ -40,14 +41,23 @@ fn two_groups(
     )
 }
 
-fn unreachable_groups(id_suffix: &str, second_weight: &str) -> Arc<ServerState> {
-    let base = "http://127.0.0.1:1/v1";
-    let state = state_from(
-        &two_groups(id_suffix, base, base, base, second_weight),
-        &environment(),
-    );
+fn cooldown_state(source: &str) -> Arc<ServerState> {
+    let mut raw = server_state(source, &environment());
+    // Router assembly can outlast the shortest cooldown on a busy runner.
+    let caches = RouterCaches::new(&raw.config, None, Arc::new(|| 0.0_f64)).unwrap();
+    let runtime = raw.token_limits.as_mut().unwrap();
+    runtime.local = caches.local;
+    runtime.counters = caches.counters;
+    runtime.cooldowns = caches.cooldowns;
+    let state = Arc::new(raw);
     assert!(install_router(&state, false));
     state
+}
+
+fn unreachable_groups(id_suffix: &str, second_weight: &str) -> Arc<ServerState> {
+    let base = "http://127.0.0.1:1/v1";
+    let source = two_groups(id_suffix, base, base, base, second_weight);
+    cooldown_state(&source)
 }
 
 async fn cool(state: &Arc<ServerState>, deployment_id: &str, seconds: f64) {
@@ -84,7 +94,7 @@ async fn picked_ids(state: &Arc<ServerState>, picks: usize) -> Vec<String> {
     let messages = request.get("messages").cloned().unwrap();
     let mut ids = Vec::new();
     for _pick in 0..picks {
-        let selection = Selection("chat", &messages, None, &request, None);
+        let selection = Selection("chat", &messages, None, &request, None, None);
         let deployment = adapter.select(&selection).await.unwrap();
         let Some(Json::Text(id)) = deployment.model_info.get("id") else {
             panic!("the picked deployment has no id");
@@ -122,18 +132,18 @@ async fn cooldown_of_the_whole_group_answers_the_no_deployment_error_without_a_r
         "http://127.0.0.1:1/v1",
         "",
     );
-    let state = state_from(&source, &environment());
-    assert!(install_router(&state, false));
+    let state = cooldown_state(&source);
     cool(&state, "dep-one-all-cooled", 3.0_f64).await;
     cool(&state, "dep-two-all-cooled", 9.0_f64).await;
-    let completion = router_completion(&state).unwrap();
-    let Err(error) = completion.acompletion(chat_request()).await else {
+    let completion = router_completion(&state).unwrap().completion;
+    let Err(error) = completion.acompletion(chat_request(), None, None).await else {
         panic!("a group with every deployment cooling answered");
     };
     assert!(
         error
             .to_string()
-            .contains("All deployments for selected model are in cooldown.")
+            .contains("All deployments for selected model are in cooldown."),
+        "{error}"
     );
     assert_eq!(
         error.no_deployment,

@@ -1,4 +1,4 @@
-use crate::router_completion::tests::TestLookup;
+use crate::router_completion::tests::{NoMetadata, TestLookup};
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
@@ -42,8 +42,9 @@ use crate::call_wrapper::target::CallTarget;
 use crate::router_call_contract::error::{FailureCause, GenericError};
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use crate::router_completion::ports::{
-    Compaction, DeploymentClients, ErrorStamps, FallbackRuns, FallbackStreamHelpers,
-    PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers, StreamWrappers,
+    CallCompaction, Compaction, DeploymentClients, ErrorStamps, FallbackRuns,
+    FallbackStreamHelpers, PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers,
+    StreamWrappers,
 };
 use crate::router_completion::types::{
     AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, FallbackRun, PreparedHidden,
@@ -464,6 +465,7 @@ fn completion_parts() -> RouterCompletionParts {
             runtime: Handle::current(),
         },
         clock: Arc::new(Unused),
+        metadata: Arc::new(NoMetadata),
         bridge: Arc::new(Unused),
         async_target: Arc::new(Unused),
         sync_target: Arc::new(Unused),
@@ -627,14 +629,8 @@ impl ReasoningSteps for Unused {
     }
 }
 
-#[async_trait]
 impl Compaction for Unused {
-    async fn compact(
-        &self,
-        _deployment: &Deployment,
-        _request: RequestMap,
-        _surface: &str,
-    ) -> Result<RequestMap, RouterError> {
+    fn begin(&self, _surface: &str) -> Arc<dyn CallCompaction> {
         panic!("the passthrough route selects no deployment")
     }
 }

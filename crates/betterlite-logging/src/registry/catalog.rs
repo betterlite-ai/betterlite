@@ -10,7 +10,7 @@ pub mod bitbucket;
 pub mod braintrust;
 pub mod clickhouse;
 pub mod cloudzero;
-mod connected;
+pub mod connected;
 pub mod datadog_cost_management;
 pub mod datadog_llm_observability;
 pub mod datadog_metrics;
@@ -302,7 +302,7 @@ macro_rules! dispatch_logger {
     };
 }
 
-// the OTel arms take the runtime and the in-memory list, the connected arms also take the value their with_ builder hands over
+// the OTel arms take the runtime and the in-memory list, the connected arms also take their startup value
 dispatch_logger! {
     arms {
         Arize => arize, ArizePhoenix => arize_phoenix, LangfuseOtel => langfuse_otel,

@@ -1,0 +1,111 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+
+use betterlite_env::EnvError;
+use rstest::rstest;
+
+use super::{
+    INCLUDE_CLIENT_ID_VARIABLE, SERVER_DESCRIPTION_VARIABLE, SERVER_NAME_VARIABLE,
+    SHORT_PREFIX_VARIABLE, Settings,
+};
+use crate::loader::{ConfigError, ConfigLoader};
+
+fn load(environment: &[(&str, &str)]) -> Result<Settings, ConfigError> {
+    let lookup = environment
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect::<BTreeMap<_, _>>();
+    Ok(ConfigLoader { lookup }.load("{}")?.sections.mcp_gateway_env)
+}
+
+#[test]
+fn unset_values_take_litellm_defaults() {
+    let settings = load(&[]).unwrap();
+    assert_eq!(settings.server_name, "litellm-mcp-server");
+    assert_eq!(settings.server_description, "MCP Server for LiteLLM");
+    assert!(!settings.short_tool_prefix);
+    assert!(!settings.include_client_id);
+    assert_eq!(settings, Settings::default());
+}
+
+#[test]
+fn set_values_are_read_as_given() {
+    let settings = load(&[
+        (SERVER_NAME_VARIABLE, "corp-mcp"),
+        (SERVER_DESCRIPTION_VARIABLE, "Corp tools"),
+        (SHORT_PREFIX_VARIABLE, "true"),
+        (INCLUDE_CLIENT_ID_VARIABLE, "true"),
+    ])
+    .unwrap();
+    assert_eq!(settings.server_name, "corp-mcp");
+    assert_eq!(settings.server_description, "Corp tools");
+    assert!(settings.short_tool_prefix);
+    assert!(settings.include_client_id);
+}
+
+#[test]
+fn empty_values_count_as_unset() {
+    let settings = load(&[
+        (SERVER_NAME_VARIABLE, ""),
+        (SERVER_DESCRIPTION_VARIABLE, ""),
+        (SHORT_PREFIX_VARIABLE, ""),
+        (INCLUDE_CLIENT_ID_VARIABLE, ""),
+    ])
+    .unwrap();
+    assert_eq!(settings, Settings::default());
+}
+
+#[rstest]
+#[case::short_one(SHORT_PREFIX_VARIABLE, "1")]
+#[case::short_upper(SHORT_PREFIX_VARIABLE, "TRUE")]
+#[case::short_padded(SHORT_PREFIX_VARIABLE, " yes ")]
+#[case::short_on(SHORT_PREFIX_VARIABLE, "On")]
+#[case::include_lower(INCLUDE_CLIENT_ID_VARIABLE, "true")]
+#[case::include_mixed(INCLUDE_CLIENT_ID_VARIABLE, "True")]
+fn flags_read_true_spellings(#[case] name: &str, #[case] value: &str) {
+    let settings = load(&[(name, value)]).unwrap();
+    assert_eq!(settings.short_tool_prefix, name == SHORT_PREFIX_VARIABLE);
+    assert_eq!(
+        settings.include_client_id,
+        name == INCLUDE_CLIENT_ID_VARIABLE
+    );
+}
+
+#[rstest]
+#[case::short_zero(SHORT_PREFIX_VARIABLE, "0")]
+#[case::short_off(SHORT_PREFIX_VARIABLE, "off")]
+#[case::include_false(INCLUDE_CLIENT_ID_VARIABLE, "false")]
+#[case::include_no(INCLUDE_CLIENT_ID_VARIABLE, "no")]
+fn flags_read_false_spellings(#[case] name: &str, #[case] value: &str) {
+    let settings = load(&[(name, value)]).unwrap();
+    assert_eq!(settings, Settings::default());
+}
+
+#[rstest]
+#[case::short_word(SHORT_PREFIX_VARIABLE, "enabled")]
+#[case::include_word(INCLUDE_CLIENT_ID_VARIABLE, "maybe")]
+fn a_flag_outside_the_bool_spellings_names_its_variable(#[case] name: &str, #[case] value: &str) {
+    let error = load(&[(name, value)]).unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            ConfigError::Environment { source: EnvError::Bool { name: failed } } if failed == name
+        ),
+        "{error}"
+    );
+}
+
+#[rstest]
+fn replays_the_config_yaml_corpus(
+    #[files("fuzz/corpus/config_yaml/mcp_gateway_env*")] path: PathBuf,
+) {
+    let source = fs::read_to_string(path).expect("every corpus seed is readable");
+    let lookup = BTreeMap::from([(SERVER_NAME_VARIABLE.to_owned(), "corp-mcp".to_owned())]);
+    let config = ConfigLoader { lookup }
+        .load(&source)
+        .expect("every corpus seed loads");
+    assert_eq!(config.sections.mcp_gateway_env.server_name, "corp-mcp");
+}

@@ -6,7 +6,7 @@
 pub mod model_sync;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use betterlite_auth::{agent_registry::AgentRegistry, jwt_claims::handler::JwtHandler};
 use betterlite_billing::active_recorder::ActiveRecorderRegistry;
@@ -37,7 +37,7 @@ use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server::spend::{runtime::SpendRuntime, startup::SpendProducerHandle};
 use betterlite_server::state::auth_key_lookup::failure_hook::DbFailureAlerts;
-use betterlite_server::state::shared::SharedRedis;
+use betterlite_server::state::shared::{SharedCli, SharedRedis};
 use betterlite_server_guardrails::guardrail_dispatch::classes::GuardrailClasses;
 use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
@@ -48,6 +48,8 @@ use betterlite_server_ops::database_startup::native::Running;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
+use betterlite_server_ops::server_registries::mcp::McpRegistry;
+use betterlite_server_ops::server_registries::vectors::VectorStores;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -69,9 +71,13 @@ pub mod config_sync;
 pub struct Started {
     pub tasks: TaskTracker,
     pub store_slot: Arc<OnceLock<Arc<PostgresStore>>>,
+    // the read replica's store, filled right after the store slot; the guardrail rows read it
+    pub reader_slot: Arc<OnceLock<Arc<PostgresStore>>>,
     pub availability: Arc<Availability>,
     pub failure_alerts: Arc<DbFailureAlerts>,
     pub proxy_state: Arc<ProxyState>,
+    // reads proxy_state on each call, the reader the UI settings route gets through StartupOutputs
+    pub spend_logs_row_count: Arc<dyn Fn() -> i64 + Send + Sync>,
     pub database: Option<DatabaseHandle>,
     pub redis: Arc<SharedRedis>,
     pub redis_factory: Arc<LiveClientFactory>,
@@ -85,7 +91,7 @@ pub struct Started {
     pub secrets: Arc<SecretLookup>,
     pub environment: Arc<AsyncMutex<Env>>,
     pub router: Arc<RouterHandle>,
-    pub callbacks: Arc<AsyncRwLock<CallbackRegistry>>,
+    pub callbacks: Arc<RwLock<CallbackRegistry>>,
     pub proxy_logging: Arc<ProxyLogging>,
     pub guardrail_runtime: Arc<GuardrailRuntime<DatabaseGuardrailRows>>,
     pub router_guardrails: Arc<Vec<RouterGuardrail>>,
@@ -96,6 +102,8 @@ pub struct Started {
     pub tool_policies: Arc<Mutex<ToolPolicyRegistry>>,
     pub prompts: Arc<AsyncRwLock<InMemoryPromptRegistry>>,
     pub agents: Arc<AgentRegistry>,
+    pub mcp_registry: Arc<McpRegistry>,
+    pub vector_stores: Arc<VectorStores>,
     pub plugins: Arc<PluginRegistry>,
     pub credentials: Arc<CredentialRegistry>,
     pub jwt_signer: Arc<JwtSignerSlot>,
@@ -105,6 +113,7 @@ pub struct Started {
     pub config_sync: ConfigSync,
     pub periodic_reloads: Arc<PeriodicReloads>,
     pub model_sync: ModelSync,
+    pub cli: SharedCli,
     pub model_reconcile_lock: ModelReconcileLock,
     pub vantage_loggers: Arc<VantageLoggers>,
     pub prometheus_registry: Arc<CollectorRegistry>,

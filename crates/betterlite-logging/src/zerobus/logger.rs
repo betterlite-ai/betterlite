@@ -25,12 +25,11 @@ use crate::callback_logger::error::LoggerError;
 use crate::callback_logger::event::LoggerEvent;
 use crate::zerobus::client::Clock;
 use crate::zerobus::client::init_params::ZerobusInitParams;
-use crate::zerobus::client::types::ZerobusConnection;
 use crate::zerobus::row::{TraceRow, trace_row};
 
 use connection::{ConnectionError, connection_for};
 use delivery::{ClientDelivery, ClientFactory, RowIngest, same_connection};
-use error::EnqueueError;
+use error::{EnqueueError, InitError};
 use payload::{PayloadPolicy, RedactionSettings, event_details, payload_for};
 use queue::{FlushFlag, Inflight};
 
@@ -70,7 +69,7 @@ pub(super) struct Inner {
 }
 
 impl ZerobusLogger {
-    pub fn new(deps: ZerobusDeps) -> Result<Self, ConnectionError> {
+    pub fn new(deps: ZerobusDeps) -> Result<Self, InitError> {
         if deps.client.is_none() {
             init_read(&deps.params, &deps.secrets)?;
         }
@@ -173,16 +172,14 @@ fn batch_settings(params: &ZerobusInitParams, max_queue_size: Option<usize>) -> 
     }
 }
 
-// LiteLLM's __init__ reads the connection once; the catalog builds synchronously, and block_in_place panics on a current-thread runtime
-fn init_read(
-    params: &ZerobusInitParams,
-    secrets: &LiveSecrets,
-) -> Result<ZerobusConnection, ConnectionError> {
+// LiteLLM's __init__ reads the connection once; the catalog builds synchronously and block_in_place panics on a current-thread runtime
+fn init_read(params: &ZerobusInitParams, secrets: &LiveSecrets) -> Result<(), InitError> {
     let handle = Handle::try_current()
         .ok()
         .filter(|current| current.runtime_flavor() == RuntimeFlavor::MultiThread)
-        .ok_or(ConnectionError::Runtime)?;
-    block_in_place(|| handle.block_on(connection_for(params, secrets)))
+        .ok_or(InitError::Runtime)?;
+    block_in_place(|| handle.block_on(connection_for(params, secrets)))?;
+    Ok(())
 }
 
 impl Inner {
@@ -204,7 +201,7 @@ impl Inner {
         held >= self.queue.settings.max_queue_size
     }
 
-    // the guard is taken only after the read, so the flush future holds no lock across an await
+    // the connection is awaited before the cache lock is taken, so no guard crosses an await
     pub(super) async fn client(&self) -> Result<Arc<dyn RowIngest>, ConnectionError> {
         if let Some(given) = &self.given_client {
             return Ok(Arc::clone(given));

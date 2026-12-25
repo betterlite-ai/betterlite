@@ -3,7 +3,6 @@ use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_model_grants::fallback::RouterFallbackAccessCheck;
-use betterlite_auth::auth_model_grants::source_adapter::user_api_key_auth_from_request;
 use betterlite_auth::auth_model_patterns::decision::ModelAccessContext;
 use betterlite_auth::auth_model_patterns::pattern::CatalogProviderInference;
 use betterlite_auth::auth_model_patterns::view::{DeploymentView, ModelAccessView};
@@ -13,18 +12,17 @@ use betterlite_auth::fallback_budget::{
 };
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::{JsonValue, Section, SettingsStore};
-use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_models::decisions::Json;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
-use betterlite_router::fallback_attempts::hops::{FallbackAccessCheck, FallbackBudgetCheck};
-use betterlite_router::router_predicates::JsonMap;
+use betterlite_router::fallback_attempts::hops::{
+    FallbackAccessCheck, FallbackBudgetCheck, HopCheck,
+};
 
 use crate::api::file_content_route::catalog::ConfigCatalog;
-use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 use crate::state::central_auth_checks::CentralPorts;
 use crate::state::central_auth_checks::fetches::now;
 use crate::state::entity_model_access::content::view::access_view;
+use crate::state::shared::routed_stores;
 
 mod tests;
 
@@ -35,21 +33,20 @@ pub struct FallbackAccess {
 
 #[async_trait]
 impl FallbackAccessCheck for FallbackAccess {
-    async fn authorized(&self, model_group: &str, request: &JsonMap) -> bool {
+    async fn authorized(&self, model_group: &str, hop: &HopCheck<'_>) -> bool {
         let Some(state) = self.state.upgrade() else {
             return false;
         };
         if !state.auth_model_grants.enforce_fallback_model_access {
             return true;
         }
-        let data = request_data(request);
-        let Some(token) = user_api_key_auth_from_request(&data) else {
+        let Some(token) = hop.caller else {
             return true;
         };
         let Some(ports) = install_ports(&state) else {
             return false;
         };
-        authorized_with_state(&state, ports.as_ref(), &token, model_group).await
+        authorized_with_state(&state, ports.as_ref(), token, model_group).await
     }
 }
 
@@ -110,7 +107,7 @@ pub struct FallbackBudget {
 
 #[async_trait]
 impl FallbackBudgetCheck for FallbackBudget {
-    async fn within_budget(&self, model_group: &str, request: &JsonMap) -> bool {
+    async fn within_budget(&self, model_group: &str, hop: &HopCheck<'_>) -> bool {
         let Some(state) = self.state.upgrade() else {
             return false;
         };
@@ -120,10 +117,9 @@ impl FallbackBudgetCheck for FallbackBudget {
         if !enforced_by_general_settings(budget_settings) {
             return true;
         }
-        let data = request_data(request);
-        if user_api_key_auth_from_request(&data).is_none() {
+        let Some(token) = hop.caller else {
             return true;
-        }
+        };
         let Some(ports) = install_ports(&state) else {
             return false;
         };
@@ -133,7 +129,7 @@ impl FallbackBudgetCheck for FallbackBudget {
             spend: ports.collaborators.spend.as_ref(),
             catalog: Some(ports.collaborators.pricing.as_ref()),
         }
-        .call(model_group, &data)
+        .caller_within_budget(model_group, token)
         .await
     }
 }
@@ -141,7 +137,7 @@ impl FallbackBudgetCheck for FallbackBudget {
 fn install_ports(state: &Arc<ServerState>) -> Option<Arc<CentralPorts>> {
     state.virtual_key_auth.central_ports.install(
         state,
-        || cli_writer_store(state),
+        || routed_stores(state),
         &state.auth_key_lookup.tasks,
     )
 }
@@ -164,31 +160,6 @@ fn setting_value(value: &ConfigValue) -> JsonValue {
             fields
                 .iter()
                 .map(|(key, field)| (key.clone(), setting_value(field)))
-                .collect(),
-        ),
-    }
-}
-
-// the auth services' request map keys objects lexicographically, and the hop's own map keeps insertion order
-fn request_data(request: &JsonMap) -> BTreeMap<String, JsonData> {
-    request
-        .iter()
-        .map(|(key, value)| (key.clone(), data(value)))
-        .collect()
-}
-
-// JsonData mirrors the passthrough JSON exactly, so the walk never rewrites a field on the way in
-fn data(value: &Json) -> JsonData {
-    match value {
-        Json::Null => JsonData::Null,
-        Json::Bool(flag) => JsonData::Bool(*flag),
-        Json::Number(number) => JsonData::Number(number.clone()),
-        Json::Text(text) => JsonData::String(text.clone()),
-        Json::List(items) => JsonData::Array(items.iter().map(data).collect()),
-        Json::Object(fields) => JsonData::Object(
-            fields
-                .iter()
-                .map(|(key, entry)| (key.clone(), data(entry)))
                 .collect(),
         ),
     }

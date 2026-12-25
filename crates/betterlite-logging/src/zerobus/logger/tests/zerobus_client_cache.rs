@@ -6,13 +6,14 @@ use secrecy::SecretString;
 use crate::zerobus::logger::ZerobusLogger;
 use crate::zerobus::logger::connection::ConnectionError;
 use crate::zerobus::logger::delivery::{RowIngest, same_connection};
+use crate::zerobus::logger::error::InitError;
 
 use super::support::{
-    FakeIngest, SETTINGS, as_row_ingest, connection, connection_secrets, deps, logger, params, set,
+    FakeIngest, as_row_ingest, connection, connection_secrets, deps, logger, params, set,
 };
 
 fn cached_logger() -> (ZerobusLogger, LiveSecrets) {
-    let secrets = connection_secrets(&SETTINGS);
+    let secrets = connection_secrets();
     let mut configured = deps(params(100, 3600, false), None);
     configured.secrets = secrets.clone();
     let logger = ZerobusLogger::new(configured).expect("the connection resolves");
@@ -85,29 +86,30 @@ async fn zerobus_client_cache_reports_a_missing_setting_at_init() {
         .expect("the connection is incomplete");
     assert!(matches!(
         error,
-        ConnectionError::Missing { variable, .. } if variable == "ZEROBUS_SERVER_ENDPOINT"
+        InitError::Connection(ConnectionError::Missing { variable, .. })
+            if variable == "ZEROBUS_SERVER_ENDPOINT"
     ));
 }
 
 #[tokio::test]
 async fn zerobus_client_cache_refuses_the_init_read_on_a_current_thread_runtime() {
     let mut configured = deps(params(100, 3600, false), None);
-    configured.secrets = connection_secrets(&SETTINGS);
+    configured.secrets = connection_secrets();
     let error = ZerobusLogger::new(configured)
         .err()
-        .expect("block_in_place needs a multi-thread runtime");
+        .expect("block_in_place cannot run on a current-thread runtime");
+    assert!(matches!(error, InitError::Runtime));
     assert!(error.to_string().contains("multi-thread"), "{error}");
-    assert!(matches!(error, ConnectionError::Runtime));
 }
 
 #[test]
 fn zerobus_client_cache_refuses_the_init_read_without_a_runtime() {
     let mut configured = deps(params(100, 3600, false), None);
-    configured.secrets = connection_secrets(&SETTINGS);
+    configured.secrets = connection_secrets();
     let error = ZerobusLogger::new(configured)
         .err()
-        .expect("the init read needs a runtime");
-    assert!(matches!(error, ConnectionError::Runtime));
+        .expect("no runtime runs the init read");
+    assert!(matches!(error, InitError::Runtime));
 }
 
 #[tokio::test(flavor = "multi_thread")]

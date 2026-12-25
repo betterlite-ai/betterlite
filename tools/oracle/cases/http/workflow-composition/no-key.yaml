@@ -1,0 +1,19 @@
+# user_api_key_auth is a dependency of every workflow route, so the run list without a key is its 401.
+name: workflow-composition-no-key
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: workflow-composition-no-key}
+request:
+  method: GET
+  path: /v1/workflows/runs
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite supplies its own wording

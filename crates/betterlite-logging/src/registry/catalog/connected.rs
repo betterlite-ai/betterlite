@@ -3,16 +3,16 @@ use std::sync::Arc;
 use betterlite_config::sections::callback_settings::names::CallbackName;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
-use super::otel::maybe;
+use super::otel::maybe::push_once;
 use super::otel::shared::SharedOtel;
 use super::pointfive::PointFiveStartup;
-use super::{ArmBuild, CatalogError, CatalogInputs, LoggerCatalog, agentops, pointfive, zerobus};
+use super::{CatalogError, CatalogInputs, LoggerCatalog, agentops, pointfive, zerobus};
 use crate::callback_logger::CallbackLogger;
 use crate::otel::callbacks::agentops::AgentOpsCallback;
 use crate::otel::logger_runtime::LoggerRuntime;
 
-// a connected arm's build: the catalog's own inputs and the startup value its with_ builder handed over
-pub(super) type ConnectedArm<S> = fn(
+// the build every connected arm shares: the dispatch inputs and the value its startup step resolved
+type ConnectedArm<S> = fn(
     &CatalogInputs,
     Option<&LoggerRuntime>,
     &SharedOtel,
@@ -20,15 +20,45 @@ pub(super) type ConnectedArm<S> = fn(
     Option<&S>,
 ) -> Result<Arc<dyn CallbackLogger>, CatalogError>;
 
-// a with_ builder hands its startup value to the arm through the catalog's own build closure
-#[must_use]
-pub(super) fn wrap<S: Send + Sync + 'static>(
-    dispatch: ArmBuild,
+// the workspace denies clippy::multiple_inherent_impl and catalog.rs holds LoggerCatalog's one inherent impl, so the builders live on a trait
+pub trait ConnectedArms {
+    #[must_use]
+    fn with_agentops(self, callback: AgentOpsCallback) -> Self;
+
+    #[must_use]
+    fn with_pointfive(self, startup: PointFiveStartup) -> Self;
+
+    // the server's one LiveSecrets, so every zerobus flush reads the manager and the live map
+    #[must_use]
+    fn with_zerobus(self, secrets: LiveSecrets) -> Self;
+}
+
+impl ConnectedArms for LoggerCatalog {
+    fn with_agentops(self, callback: AgentOpsCallback) -> Self {
+        connect(self, CallbackName::Agentops, callback, agentops::build)
+    }
+
+    fn with_pointfive(self, startup: PointFiveStartup) -> Self {
+        connect(self, CallbackName::Pointfive, startup, pointfive::build)
+    }
+
+    fn with_zerobus(self, secrets: LiveSecrets) -> Self {
+        connect(self, CallbackName::Zerobus, secrets, zerobus::build)
+    }
+}
+
+// a with_* builder hands its startup value to the arm through the catalog's own build closure
+fn connect<S>(
+    mut catalog: LoggerCatalog,
     callback: CallbackName,
     startup: S,
     arm: ConnectedArm<S>,
-) -> ArmBuild {
-    Arc::new(
+) -> LoggerCatalog
+where
+    S: Send + Sync + 'static,
+{
+    let dispatch = Arc::clone(&catalog.build);
+    catalog.build = Arc::new(
         move |name: CallbackName,
               inputs: &CatalogInputs,
               runtime: Option<&LoggerRuntime>,
@@ -37,34 +67,11 @@ pub(super) fn wrap<S: Send + Sync + 'static>(
               -> Result<Arc<dyn CallbackLogger>, CatalogError> {
             if name == callback {
                 let logger = arm(inputs, runtime, shared, in_memory, Some(&startup))?;
-                maybe::push_once(in_memory, &logger);
+                push_once(in_memory, &logger);
                 return Ok(logger);
             }
             dispatch(name, inputs, runtime, shared, in_memory)
         },
-    )
-}
-
-impl LoggerCatalog {
-    #[must_use]
-    pub fn with_agentops(mut self, callback: AgentOpsCallback) -> Self {
-        let dispatch = Arc::clone(&self.build);
-        self.build = wrap(dispatch, CallbackName::Agentops, callback, agentops::build);
-        self
-    }
-
-    #[must_use]
-    pub fn with_pointfive(mut self, startup: PointFiveStartup) -> Self {
-        let dispatch = Arc::clone(&self.build);
-        self.build = wrap(dispatch, CallbackName::Pointfive, startup, pointfive::build);
-        self
-    }
-
-    // zerobus reads its connection through the server's one live reader, so a manager or a UI write reaches the next flush
-    #[must_use]
-    pub fn with_zerobus(mut self, secrets: LiveSecrets) -> Self {
-        let dispatch = Arc::clone(&self.build);
-        self.build = wrap(dispatch, CallbackName::Zerobus, secrets, zerobus::build);
-        self
-    }
+    );
+    catalog
 }

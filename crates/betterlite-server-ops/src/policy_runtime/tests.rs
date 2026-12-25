@@ -12,6 +12,7 @@ use betterlite_config::sections::policy_engine::{Settings, decode_policy_setting
 use betterlite_db::policy_persistence::attachment_row::{AttachmentRow, AttachmentTableSource};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_guardrails::guardrail_registry::build::GuardrailFactories;
+use betterlite_guardrails::guardrail_registry::handler::locked::initialize_guardrail;
 use betterlite_guardrails::guardrail_registry::handler::{
     HandlerSettings, InMemoryGuardrailHandler,
 };
@@ -165,6 +166,7 @@ fn guardrail_runtime() -> Arc<GuardrailRuntime<DatabaseGuardrailRows>> {
     let rows = DatabaseGuardrailRows::new(
         Arc::default(),
         Arc::default(),
+        Arc::default(),
         redis_config_change_publisher(None),
     );
     Arc::new(GuardrailRuntime::new(handler, GuardrailRegistry::new(rows)))
@@ -181,12 +183,13 @@ async fn register(guardrails: &GuardrailRuntime<DatabaseGuardrailRows>, name: &s
         updated_at: None,
         team_id: None,
     };
-    guardrails
-        .handler()
-        .write()
-        .await
-        .initialize_guardrail(guardrail, GuardrailDefinitionLocation::Config)
-        .unwrap();
+    initialize_guardrail(
+        guardrails.handler(),
+        guardrail,
+        GuardrailDefinitionLocation::Config,
+    )
+    .await
+    .unwrap();
 }
 
 async fn runtime_with(guardrail: &str, persistence: Option<Arc<RecordingTables>>) -> Runtime {

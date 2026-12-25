@@ -1,3 +1,4 @@
+pub(crate) mod deferred;
 pub(crate) mod dispatch;
 pub(crate) mod tests;
 pub(crate) mod write_back;
@@ -13,7 +14,7 @@ use betterlite_models::decisions::Json;
 use chrono::{DateTime, FixedOffset};
 use tokio_util::task::TaskTracker;
 
-use self::dispatch::spawn_success_dispatch;
+use self::dispatch::{SuccessEntry, spawn_success_dispatch};
 use crate::proxy_logging::deferred_stream::post_call_guardrails_active;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::server::ServerError;
@@ -84,7 +85,13 @@ impl SuccessExit {
             standard_logging_object: None,
             guardrail_snapshot: None,
         };
-        match spawn_success_dispatch(&self.handler, &self.tracker, Arc::clone(state), request) {
+        match spawn_success_dispatch(
+            &self.handler,
+            &self.tracker,
+            Arc::clone(state),
+            request,
+            SuccessEntry::Dispatch,
+        ) {
             Ok(task) => drop(task),
             Err(error) => tracing::error!(%error, "the success log was not queued"),
         }

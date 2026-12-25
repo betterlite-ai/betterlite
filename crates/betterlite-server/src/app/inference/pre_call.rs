@@ -25,14 +25,14 @@ use self::router_view::ProxyRouterView;
 use crate::api::vector_search_routes::registry::Stores;
 use crate::app::inference::pre_call_hooks::compression::RequestGuardrails;
 use crate::app::inference::pre_call_hooks::pre_call_hook_ports;
-use crate::app::spend::cli_writer_store;
 use crate::pre_call::failure::PreCallError;
 use crate::pre_call::ports::{PreCallPorts, RequestPreparer, VectorStoreAccess};
-use crate::pre_call::rewrites::CliOverrides;
-use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput, PreCallSettings, PreCallStep};
+use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
+use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::proxy_router::router::ProxyRouter;
 use crate::proxy_router::standby::ServingRouter;
 use crate::state::ServerState;
+use crate::state::shared::{SharedCli, routed_stores};
 
 // the request-independent ports and settings; the hook ports share one request's arming state, so each call binds its own
 struct ProductionStep {
@@ -48,6 +48,22 @@ struct ProductionStep {
 // B8801's step over the production ports; callers build it once with their routes and keep the Arc
 #[must_use]
 pub fn pre_call_step(state: &Arc<ServerState>) -> Arc<dyn PreCall<UserAPIKeyAuth>> {
+    step_over(
+        state,
+        step_settings(
+            &state.config,
+            ModelDefaults::from(&state.config.sections.moderation_model),
+            state.shared.cli.clone(),
+        ),
+    )
+}
+
+// the same production ports under a route's own settings: image generation's empty defaults, vector search's CLI flags
+#[must_use]
+pub fn step_over(
+    state: &Arc<ServerState>,
+    settings: PreCallSettings,
+) -> Arc<dyn PreCall<UserAPIKeyAuth>> {
     Arc::new(ProductionStep {
         tables: Arc::new(CatalogTables::new(Arc::clone(
             &state.shared.bundled_catalog,
@@ -56,35 +72,30 @@ pub fn pre_call_step(state: &Arc<ServerState>) -> Arc<dyn PreCall<UserAPIKeyAuth
             state: Arc::clone(state),
         }),
         vector_stores: Arc::new(ManagedStores {
-            stores: Stores::new(state, cli_writer_store(state)),
+            stores: Stores::new(state, routed_stores(state)),
         }),
         router: ServingRouter::configured(state, |error| {
             tracing::warn!(%error, "the config router did not build");
         }),
-        settings: step_settings(&state.config),
+        settings,
         loggers: state.callback_loggers.resolver(),
         state: Arc::clone(state),
     })
 }
 
-// the binary has no CLI model or parameter flags, so every override stays unset
-fn step_settings(config: &Config) -> PreCallSettings {
-    let moderation = &config.sections.moderation_model;
+// base_process_llm_request reads the CLI model and the user_* overrides initialize stored; image generation passes none
+#[must_use]
+pub fn step_settings(
+    config: &Config,
+    model_defaults: ModelDefaults,
+    cli: SharedCli,
+) -> PreCallSettings {
     PreCallSettings {
         fallback_errors: config.sections.fallback_errors.clone(),
         pre_call: config.sections.pre_call.clone(),
-        overrides: CliOverrides {
-            temperature: None,
-            request_timeout: None,
-            max_tokens: None,
-            api_base: None,
-        },
-        user_model: None,
-        model_defaults: ModelDefaults {
-            completion_model: moderation.completion_model.clone(),
-            image_generation_model: moderation.image_generation_model.clone(),
-            moderation_model: moderation.moderation_model.clone(),
-        },
+        overrides: cli.cli_overrides,
+        user_model: cli.user_model,
+        model_defaults,
     }
 }
 

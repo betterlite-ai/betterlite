@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+mod batch;
+mod compaction;
+
 use std::collections::BTreeMap;
 use std::future::ready;
 use std::net::SocketAddr;
@@ -44,6 +47,7 @@ use super::error::RouterCallsError;
 use super::ports::deployments_config;
 use super::stream_facts::StreamFacts;
 use super::{CallExecutors, RouterCalls, assemble, completion_parts, router_calls};
+use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
@@ -261,6 +265,7 @@ async fn embed_with(script: Script, failure: Option<ErrorClass>) -> EmbedRun {
         &state,
         completion_parts(&state).unwrap(),
         vec![(String::from("aembedding"), registered)],
+        Arc::new(GoogleSdkCall::new(&state, &state.shared.environment).unwrap()),
     )
     .unwrap();
     let embedder = RouterEmbedder {
@@ -321,8 +326,8 @@ async fn router_calls_builds_from_the_startup_router() {
         .router_completion
         .get()
         .expect("the chat calls are kept");
-    assert!(Arc::ptr_eq(&calls.completion.parts, &held.parts));
-    let shared = completion_parts(&state).unwrap();
+    assert!(Arc::ptr_eq(&calls.completion.parts, &held.completion.parts));
+    let shared = completion_parts(&state).unwrap().completion;
     assert!(Arc::ptr_eq(&calls.completion.counters, &shared.counters));
     assert!(Arc::ptr_eq(&calls.completion.settings, &shared.settings));
 }
@@ -363,9 +368,12 @@ async fn duplicate_call_type_fails_the_assembly(#[case] names: &[&str], #[case] 
         .iter()
         .map(|name| (String::from(*name), Arc::clone(&executor)))
         .collect();
-    let Err(RouterCallsError::Executors(DuplicateCallType(name))) =
-        assemble(&state, completion_parts(&state).unwrap(), executors)
-    else {
+    let Err(RouterCallsError::Executors(DuplicateCallType(name))) = assemble(
+        &state,
+        completion_parts(&state).unwrap(),
+        executors,
+        Arc::new(GoogleSdkCall::new(&state, &state.shared.environment).unwrap()),
+    ) else {
         panic!("the duplicate {duplicate} executor was registered");
     };
     assert_eq!(name, duplicate);
@@ -671,6 +679,7 @@ fn call_failure(status: Option<u16>, error_type: Option<&str>) -> MessagesCallEr
         headers: BTreeMap::new(),
         timeout: None,
         cooldown: None,
+        provider_headers: None,
     }))
 }
 

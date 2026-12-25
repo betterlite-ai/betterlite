@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::ui_settings::HEALTH_DETAILS_SETTING;
@@ -30,7 +30,6 @@ use chrono::Utc;
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 use tokio::sync::Mutex as AsyncMutex;
-use tokio::sync::RwLock as AsyncRwLock;
 
 use super::first::First;
 use super::{Runner, prometheus_registry};
@@ -48,7 +47,7 @@ pub(super) struct Shared {
     pub(super) auth_cache: Arc<GatewayAuthCache>,
     pub(super) proxy_logging: Arc<ProxyLogging>,
     pub(super) router: Arc<RouterHandle>,
-    pub(super) callbacks: Arc<AsyncRwLock<CallbackRegistry>>,
+    pub(super) callbacks: Arc<RwLock<CallbackRegistry>>,
     pub(super) plugins: Arc<PluginRegistry>,
     pub(super) credentials: Arc<CredentialRegistry>,
     pub(super) jwt_signer: Arc<JwtSignerSlot>,
@@ -65,6 +64,8 @@ pub(super) struct Shared {
 pub(super) struct Resolved {
     pub(super) secrets: Arc<SecretLookup>,
     pub(super) environment: Arc<AsyncMutex<Env>>,
+    // get_config resolves the file's os.environ/ references before environment_variables applies
+    pub(super) references: Env,
     pub(super) chat: ChatExecutor,
     pub(super) redis_factory: Arc<LiveClientFactory>,
     pub(super) aws: AwsCredentialChain,
@@ -86,6 +87,7 @@ pub(super) async fn resolve(
     )?;
     let environment =
         resolve_environment(&inputs.config, &inputs.environment, secrets.as_ref()).await?;
+    let references = inputs.environment.clone();
     inputs.environment = environment.lock().await.clone();
     let random = StdRng::try_from_rng(&mut SysRng).map_err(|_error| ServeError::Random)?;
     let chat = chat_executor(&inputs.config, &inputs.environment, random)
@@ -102,6 +104,7 @@ pub(super) async fn resolve(
     Ok(Resolved {
         secrets,
         environment,
+        references,
         chat,
         redis_factory: Arc::new(LiveClientFactory::new(redis_auth)),
         aws,
@@ -153,7 +156,7 @@ pub(super) fn shared(
         auth_cache,
         proxy_logging: Arc::new(proxy_logging),
         router: Arc::new(RouterHandle::new(None)),
-        callbacks: Arc::new(AsyncRwLock::new(CallbackRegistry::new(max_callbacks))),
+        callbacks: Arc::new(RwLock::new(CallbackRegistry::new(max_callbacks))),
         plugins: Arc::new(PluginRegistry::default()),
         credentials: Arc::new(CredentialRegistry::default()),
         jwt_signer: Arc::new(JwtSignerSlot::new()),

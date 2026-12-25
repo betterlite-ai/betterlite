@@ -60,6 +60,8 @@ url = "2.5.8"
 uuid.workspace = true
 
 [dev-dependencies]
+aws-smithy-eventstream = "=0.61.6"
+aws-smithy-types = "=1.9.1"
 axum = { workspace = true, features = ["query", "ws"] }
 betterlite-auth = { path = "../betterlite-auth", features = ["mcp-test-fixtures"] }
 betterlite-bedrock = { path = "../betterlite-bedrock" }
@@ -67,6 +69,7 @@ betterlite-config = { path = "../betterlite-config" }
 betterlite-db = { path = "../betterlite-db", features = ["fixtures"] }
 betterlite-provider = { path = "../betterlite-provider" }
 betterlite-router = { path = "../betterlite-router", features = ["testing"] }
+betterlite-server-base = { path = "../betterlite-server-base", features = ["testing"] }
 rstest = "=0.27.0"
 serde_json = { version = "1.0.154", features = ["arbitrary_precision", "raw_value"] }
 tempfile = "3.27.0"

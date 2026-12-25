@@ -4,6 +4,7 @@ mod stream;
 
 use std::sync::Arc;
 
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
@@ -15,7 +16,6 @@ use crate::invitation_routes::state::{
 };
 use crate::invitation_routes::store::PostgresInvitations;
 use crate::management_admins::adapters::{LookupUserReads, PostgresTeamReads};
-use crate::pre_call::rewrites::CliOverrides;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::{request_scheduler, routing_timeouts};
 use crate::state::ServerState;
@@ -26,7 +26,7 @@ pub(super) fn database(state: &ServerState) -> Option<InvitationDatabase> {
     let store = shared.db.as_ref()?;
     let settings = &state.end_user_identity.validation.settings;
     let lookup = user_lookup(
-        Some(store),
+        Some(&RoutedStores::writer_only(Arc::clone(store))),
         &shared.auth_cache,
         settings,
         &shared.cache_writes.tasks,
@@ -83,9 +83,8 @@ pub(super) fn queue(state: &Arc<ServerState>) -> QueueRouteState {
             router: Arc::clone(&state.shared.router),
         })),
         completion_model: sections.moderation_model.completion_model.clone(),
-        // The gateway currently rejects --model at startup and supplies no CLI overrides.
-        cli_model: None,
-        overrides: CliOverrides::default(),
+        cli_model: state.shared.cli.user_model.clone(),
+        overrides: state.shared.cli.cli_overrides.clone(),
         timeouts,
     }
 }

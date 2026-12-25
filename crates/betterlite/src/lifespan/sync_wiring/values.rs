@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::disk::Clock;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
+use betterlite_config::collector::TracebackPolicy;
 use betterlite_config::sections::config_param_cache::Settings as ParamCacheSettings;
 use betterlite_config::types::GeneralSettings;
 use betterlite_db::database_replica::availability::Availability;
@@ -11,7 +12,7 @@ use betterlite_db::stored_cipher::DbCipher;
 use betterlite_secrets::secret_codec::OsNonces;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_server_management::db_row_decrypt::warnings::Warnings;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 
 use super::error::SyncWiringError;
 use crate::db_config_overlay::environ::{WORKER_LIMIT, Workers};
@@ -28,6 +29,8 @@ pub struct SyncValues {
     pub cipher: Arc<DbCipher>,
     pub warnings: Arc<Warnings>,
     pub workers: Arc<Workers>,
+    // the one LITELLM_SUPPRESS_SPEND_LOG_TRACEBACKS channel: both environment writers send to it and the spend runtime subscribes
+    pub tracebacks: watch::Sender<TracebackPolicy>,
 }
 
 // litellm_config_cache is one DualCache whose memory and Redis tiers both default to the param TTL
@@ -65,6 +68,7 @@ pub fn sync_values(
         cipher: Arc::new(cipher),
         warnings: Arc::new(Warnings::default()),
         workers: Arc::new(workers),
+        tracebacks: watch::Sender::new(TracebackPolicy::default()),
     })
 }
 
@@ -76,12 +80,13 @@ pub fn config_params(
 ) -> Arc<CachedConfigParams> {
     let handle = database.cloned().unwrap_or_else(|| DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
         reconnect: None,
     });
     Arc::new(CachedConfigParams::new(
         Arc::clone(&values.config_cache),
         values.config_ttl_seconds,
-        DatabaseConfigParamStore::new(handle),
+        DatabaseConfigParamStore::new(&handle),
     ))
 }

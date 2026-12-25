@@ -22,8 +22,6 @@ fn embedding_context(fixture: &Fixture) -> EmbeddingContext<'_> {
     EmbeddingContext {
         settings: DispatchSettings::from(&fixture.settings),
         environment: &fixture.environment,
-        compatible: &fixture.compatible,
-        globals: &fixture.globals,
     }
 }
 
@@ -493,7 +491,8 @@ fn shared_call(
 #[test]
 fn llamafile_embedding_prepares_the_shared_openai_like_call() {
     let mut fixture = Fixture::new();
-    fixture.openai_like(Some("http://like"), Some("sk-like"));
+    fixture.api_base = Some(String::from("http://like"));
+    fixture.api_key = Some(secret("sk-like"));
     fixture.input = EmbeddingInput::Text(String::from("hello"));
     fixture.optional_params.insert(
         String::from("encoding_format"),
@@ -522,16 +521,16 @@ fn llamafile_embedding_prepares_the_shared_openai_like_call() {
 fn lm_studio_embedding_takes_the_async_mode_from_the_call() {
     let mut fixture = Fixture::new();
     fixture.aembedding = true;
-    fixture.globals.api_base = Some(String::from("http://global"));
-    fixture.globals.openai_like_key = Some(secret("sk-global"));
+    fixture.api_base = Some(String::from("http://staged"));
+    fixture.api_key = Some(secret("sk-staged"));
     fixture.input = EmbeddingInput::Texts(vec![String::from("a")]);
     let (provider, call) = shared_call(ProviderId::LmStudio, &fixture);
     assert_eq!(provider, EmbeddingProvider::LmStudio);
     assert_eq!(call.mode, Mode::Async);
-    assert_eq!(call.api_base, Some(String::from("http://global")));
+    assert_eq!(call.api_base, Some(String::from("http://staged")));
     assert_eq!(
         secret_text(call.api_key.as_ref()),
-        Some(String::from("sk-global"))
+        Some(String::from("sk-staged"))
     );
     assert_eq!(
         call.input,
@@ -542,7 +541,6 @@ fn lm_studio_embedding_takes_the_async_mode_from_the_call() {
 #[test]
 fn shared_embedding_moves_the_headers_into_the_optional_params() {
     let mut fixture = Fixture::new();
-    fixture.openai_like(Some("http://like"), Some("sk-like"));
     fixture.headers = Some(BTreeMap::from([(
         String::from("X-Extra"),
         String::from("one"),

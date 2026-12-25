@@ -3,12 +3,13 @@
 mod database_ui;
 mod live_settings;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::future::{Future, ready};
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_auth::agent_registry::AgentRegistry;
@@ -43,7 +44,12 @@ use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailR
 use betterlite_guardrails::guardrail_registry::registry::GuardrailRegistry;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::tool_policy::{RequestToolNames, ToolPolicyLookup};
+use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_mcp::credential_contracts::byok_cache::{
+    BYOK_CREDENTIAL_CACHE_MAX_SIZE, BYOK_CREDENTIAL_CACHE_TTL_SECS, ByokCredentialCache,
+    SystemClock as ByokClock,
+};
 use betterlite_models::capture_rate::settings::SpendCaptureRateCheckSettings;
 use betterlite_models::decisions::Json;
 use betterlite_models::fetch_policy::outcome::Unavailable;
@@ -52,6 +58,7 @@ use betterlite_models::reload::ReloadOutcome;
 use betterlite_models::source::CatalogProvenance;
 use betterlite_prompts::registry::mutation::prompt_registry_mutation::callbacks::PromptCallbackManager;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
+use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings};
@@ -86,7 +93,7 @@ use jiff::tz::TimeZoneDatabase;
 use rstest::rstest;
 use secrecy::SecretString;
 use tempfile::TempDir;
-use tokio::sync::{Mutex as AsyncMutex, RwLock};
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::task::TaskTracker;
 
 use super::deployment::{
@@ -129,6 +136,7 @@ use crate::deployment_sync::ports::{ConfigParams, DatabaseHandle};
 use crate::job_scheduler::env::JobDefaults;
 use crate::job_scheduler::{BoxFuture, JobFn, SystemClock as JobSystemClock};
 use crate::lifespan::auth_cache::GatewayAuthCache;
+use crate::lifespan::router_boot::tests::support::test_client;
 
 const CONFIG_FILE: &str = "config.yaml";
 const RELOADED_CONFIG: &str = "general_settings:\n  disable_spend_logs: true\n";
@@ -301,6 +309,7 @@ struct Base {
     python_hooks: Arc<PythonHooks>,
     logging: Arc<ProxyLogging>,
     pass_through: Arc<PassThroughState>,
+    lookups: SelfHostedLookups,
 }
 
 struct Registries {
@@ -333,6 +342,7 @@ impl World {
             config_params: &self.config_params,
             object_sync: &self.object_sync,
             router: &self.registries.router,
+            lookups: &self.base.lookups,
             callbacks: &self.registries.callbacks,
             credentials: &self.registries.credentials,
             auth_cache: &self.registries.auth_cache,
@@ -415,6 +425,10 @@ fn base() -> Base {
         python_hooks: Arc::new(PythonHooks::new(None)),
         logging: test_proxy_logging().unwrap().logging,
         pass_through: pass_through_state(),
+        lookups: SelfHostedLookups {
+            client: test_client(),
+            credentials: SelfHostedCredentials::default(),
+        },
     }
 }
 
@@ -473,6 +487,7 @@ fn world() -> World {
         overlay: &overlay.state,
         environment: &base.environment,
         agents: &Arc::new(AgentRegistry::default()),
+        vector_stores: &Arc::default(),
         prompts: Prompts {
             registry: Arc::default(),
             callbacks,
@@ -483,6 +498,7 @@ fn world() -> World {
     });
     let database = DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::new(PostgresStore { pool: None }),
         availability: Arc::default(),
         reconnect: None,
     };
@@ -541,6 +557,7 @@ fn object_rows(database: &DatabaseHandle) -> DatabaseObjectRows {
     );
     let guardrail_rows = DatabaseGuardrailRows::new(
         Arc::default(),
+        Arc::default(),
         Arc::clone(&database.availability),
         redis_config_change_publisher::<TableError>(None),
     );
@@ -583,6 +600,12 @@ fn job_parts(base: &Base, slack_alerting: Option<SlackAlertingArgs>) -> JobParts
     );
     JobParts {
         additional_caches: Vec::new(),
+        byok_credentials: Arc::new(ByokCredentialCache {
+            max_size: BYOK_CREDENTIAL_CACHE_MAX_SIZE,
+            ttl: Duration::from_secs(BYOK_CREDENTIAL_CACHE_TTL_SECS),
+            clock: Box::new(ByokClock),
+            entries: Mutex::new(HashMap::new()),
+        }),
         logging: Arc::clone(&base.logging),
         slack_alerting,
         tasks: TaskTracker::new(),

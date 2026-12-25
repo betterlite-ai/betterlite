@@ -1,0 +1,57 @@
+# Under the legacy limiter a key with max_parallel_requests 0 is refused on its first call, before any provider request.
+name: legacy-dynamic-limits-legacy-zero-cap
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: limited-chat
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+env:
+  LEGACY_MULTI_INSTANCE_RATE_LIMITING: "true"
+database:
+  seed:
+    users: [{user_id: limits-owner}]
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {user_id: limits-owner, max_parallel_requests: 0}
+    captures:
+      - {name: zero-cap-key, source: {body: {pointer: /key}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer {{capture:zero-cap-key:raw}}
+      body:
+        model: limited-chat
+        messages:
+          - {role: user, content: Say hello.}
+        stream: false
+    compare:
+      headers: [content-type]
+      # retry-after counts the seconds to the next local minute, so only its presence compares here
+      headers_present: [retry-after]
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message

@@ -9,13 +9,14 @@ publish.workspace = true
 autotests = false
 
 [features]
-saml = ["betterlite-auth/saml"]
+saml = ["betterlite-auth/saml", "betterlite-server-management/saml"]
 testing = ["betterlite-server-base/testing", "betterlite-server-management/testing", "betterlite-server-mcp/testing", "betterlite-server-ops/testing", "betterlite-server-passthrough/testing", "betterlite-server-spend/testing"]
 
 [dependencies]
 arc-swap = "1.9.2"
 async-stream = "0.3.6"
 async-trait = "0.1.92"
+aws-lc-rs = "1.19.0"
 axum = { workspace = true, features = ["query", "ws"] }
 base64 = "0.23.1"
 betterlite-a2a = { path = "../betterlite-a2a" }
@@ -120,13 +121,13 @@ url = "2.5.8"
 uuid.workspace = true
 
 [dev-dependencies]
-aws-lc-rs = "1.19.0"
 betterlite-auth = { path = "../betterlite-auth", features = ["mcp-test-fixtures"] }
 betterlite-db = { path = "../betterlite-db", features = ["fixtures"] }
 betterlite-http-fixture = { path = "../../tools/http-fixture" }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 betterlite-redis-fixture = { path = "../../tools/redis-fixture" }
 betterlite-router = { path = "../betterlite-router", features = ["testing"] }
+betterlite-secret-managers = { path = "../betterlite-secret-managers", features = ["testing"] }
 betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-server-base = { path = "../betterlite-server-base", features = ["testing"] }
 betterlite-server-inference = { path = "../betterlite-server-inference", features = ["testing"] }
@@ -136,6 +137,7 @@ betterlite-server-ops = { path = "../betterlite-server-ops", features = ["testin
 betterlite-server-passthrough = { path = "../betterlite-server-passthrough", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
+betterlite-tracing = { path = "../betterlite-tracing" }
 clap = { version = "4.6.7", features = ["derive", "env"] }
 mutants = "0.0.4"
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }

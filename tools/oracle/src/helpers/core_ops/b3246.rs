@@ -1,11 +1,13 @@
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, StreamItem};
 use betterlite_core::guardrails::streaming_rewrite::traits::UserApiKey;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
 use betterlite_guardrails::guardrail_message_scope::stream_chunk_events::stream_item_value;
 use betterlite_guardrails::streaming_rewrite::step::{StreamingStep, run_streaming_step};
+use betterlite_redact::error::RedactionError;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -18,6 +20,7 @@ use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use fakes::{Scripted, Translation};
 use input::Input;
 use std::io;
+use std::sync::Arc;
 use tokio::runtime::Builder;
 
 fn record_applied(request_data: &mut RequestData, guardrail_name: &str) {
@@ -37,6 +40,8 @@ enum RunError {
     Runtime(#[from] io::Error),
     #[error(transparent)]
     Encode(#[from] serde_json::Error),
+    #[error(transparent)]
+    Cache(#[from] RedactionError),
 }
 
 // LiteLLM's executor turns a step exception into outcome "error", so only a passing step reaches the output
@@ -51,6 +56,7 @@ struct Output {
 async fn drive<const DELIVERS: bool>(
     input: &Input,
     caller: &Principal,
+    tool_calls: &Arc<DualLocalCache>,
 ) -> Result<Output, GuardrailFailure> {
     let guardrail = Scripted {
         script: &input.guardrail,
@@ -72,6 +78,7 @@ async fn drive<const DELIVERS: bool>(
         hook_input: &mut hook_input,
         user_api_key_dict: &user_api_key_dict,
         principal: caller,
+        tool_calls,
         logging_obj: None::<&mut GuardrailLogTarget>,
     };
     Box::pin(run_streaming_step(
@@ -95,11 +102,12 @@ fn execute(input: &Input) -> Result<serde_json::Value, RunError> {
     let caller: Principal = serde_json::from_str(
         r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
     )?;
+    let tool_calls = Arc::new(DualLocalCache::with_clock(Arc::new(|| 0.0_f64))?);
     let runtime = Builder::new_current_thread().build()?;
     let output = if input.translation.delivers {
-        runtime.block_on(drive::<true>(input, &caller))?
+        runtime.block_on(drive::<true>(input, &caller, &tool_calls))?
     } else {
-        runtime.block_on(drive::<false>(input, &caller))?
+        runtime.block_on(drive::<false>(input, &caller, &tool_calls))?
     };
     Ok(serde_json::to_value(output)?)
 }

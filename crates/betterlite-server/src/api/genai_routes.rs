@@ -8,19 +8,29 @@ mod tests;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Extension, Path, State};
-use axum::http::HeaderMap;
+use axum::http::request::Parts;
 use axum::response::Response;
 use axum::routing::{any, post};
 use betterlite_prompts::arguments::json::Object;
+use serde::Deserialize;
 
-use crate::auth::auth_identity::AuthContext;
+use crate::api::llm_api_exception::response::failure_response;
+use crate::model_list::MODEL_INFO_PATH;
 
 use self::operation::Operation;
 use self::ports::{GenaiRoutesState, GenerateContentCall, TokenCountRequest};
 
 // FastAPI's {model_name:path} runs to the literal suffix and a model name may carry slashes, so the catch-all takes the rest
 const V1BETA_MODELS: &str = "/v1beta/models/{*rest}";
-const MODELS: &str = "/models/{*rest}";
+// matchit refuses a catch-all beside the model info route's template, so the unversioned prefix shares it and adds a tail
+const MODELS_NESTED: &str = "/models/{model_id}/{*rest}";
+
+// the templates' captures: the v1beta catch-all fills rest, the model info template model_id alone, and its nested form both
+#[derive(Deserialize)]
+struct ModelPath {
+    model_id: Option<String>,
+    rest: Option<String>,
+}
 
 // which of the two dispatch methods a path selects
 #[derive(Clone, Copy)]
@@ -30,26 +40,35 @@ enum Pipeline {
 }
 
 // the six POST routes: both prefixes reach one handler, and a wrong method on a known suffix is Starlette's 405
-pub fn routes(state: GenaiRoutesState) -> Router {
+pub fn routes<K>(state: GenaiRoutesState<K>) -> Router
+where
+    K: Clone + Send + Sync + 'static,
+{
     // any() adds the fallback for every other method and skips axum's own Allow header, so the 404 stays bare
-    let models = post(handle).merge(any(method_not_allowed));
+    let models = post(handle::<K>).merge(any(method_not_allowed));
     Router::new()
         .route(V1BETA_MODELS, models.clone())
-        .route(MODELS, models)
+        .route(MODEL_INFO_PATH, models.clone())
+        .route(MODELS_NESTED, models)
         // axum's extractor default of 2 MB would answer before B1100, which owns the JSON limit and its facts
         .layer(DefaultBodyLimit::disable())
         .with_state(state)
 }
 
-async fn handle(
-    State(state): State<GenaiRoutesState>,
-    Extension(context): Extension<AuthContext>,
-    Path(rest): Path<String>,
-    headers: HeaderMap,
+// B003's key auth inserts the caller's key; a request without one never reaches the pipeline
+async fn handle<K>(
+    State(state): State<GenaiRoutesState<K>>,
+    Extension(key): Extension<K>,
+    Path(path): Path<ModelPath>,
+    request: Parts,
     body: Bytes,
-) -> Response {
-    let Some((model, operation)) = operation::split(&rest) else {
-        return response::not_found();
+) -> Response
+where
+    K: Clone + Send + Sync + 'static,
+{
+    let name = model_name(&path);
+    let Some((model, operation)) = operation::split(&name) else {
+        return unmatched(&path);
     };
     let mut data = match request::decode(&body) {
         Ok(data) => data,
@@ -61,8 +80,8 @@ async fn handle(
             let call = GenerateContentCall {
                 model,
                 data: &data,
-                context: &context,
-                headers: &headers,
+                key: &key,
+                request: &request,
             };
             dispatch(&state, call, Pipeline::Generate).await
         }
@@ -72,8 +91,8 @@ async fn handle(
             let call = GenerateContentCall {
                 model,
                 data: &data,
-                context: &context,
-                headers: &headers,
+                key: &key,
+                request: &request,
             };
             dispatch(&state, call, Pipeline::Stream).await
         }
@@ -81,41 +100,61 @@ async fn handle(
     }
 }
 
-async fn method_not_allowed(Path(rest): Path<String>) -> Response {
-    if operation::split(&rest).is_some() {
-        response::method_not_allowed()
+// a lone segment always meets the model info route first, so only the other templates check the suffix
+async fn method_not_allowed(Path(path): Path<ModelPath>) -> Response {
+    if path.rest.is_some() && operation::split(&model_name(&path)).is_some() {
+        response::method_not_allowed("POST")
+    } else {
+        unmatched(&path)
+    }
+}
+
+// FastAPI's {model_name:path} as one string: the nested template splits the name at its first slash
+fn model_name(path: &ModelPath) -> String {
+    match (&path.model_id, &path.rest) {
+        (Some(head), Some(tail)) => format!("{head}/{tail}"),
+        (Some(name), None) | (None, Some(name)) => name.clone(),
+        (None, None) => String::new(),
+    }
+}
+
+// LiteLLM includes GET /models/{model_id} before the Google router, so Starlette's first partial match on a lone segment is that route and its 405
+fn unmatched(path: &ModelPath) -> Response {
+    if path.rest.is_none() {
+        response::method_not_allowed("GET")
     } else {
         response::not_found()
     }
 }
 
-async fn dispatch(
-    state: &GenaiRoutesState,
-    call: GenerateContentCall<'_>,
+async fn dispatch<K>(
+    state: &GenaiRoutesState<K>,
+    call: GenerateContentCall<'_, K>,
     pipeline: Pipeline,
-) -> Response {
+) -> Response
+where
+    K: Sync,
+{
     let outcome = match pipeline {
         Pipeline::Generate => state.generation.generate(call).await,
         Pipeline::Stream => state.generation.stream(call).await,
     };
     match outcome {
         Ok(answer) => response::generation(answer),
-        Err(exception) => error::failure_response(&exception, state.include_call_id_in_error_body),
+        Err(answer) => answer.response(state.include_call_id_in_error_body),
     }
 }
 
-async fn count_tokens(state: &GenaiRoutesState, model: &str, data: &Object) -> Response {
+async fn count_tokens<K>(state: &GenaiRoutesState<K>, model: &str, data: &Object) -> Response {
     let contents = match request::contents(data) {
         Ok(contents) => contents,
         Err(exception) => {
-            return error::failure_response(&exception, state.include_call_id_in_error_body);
+            return failure_response(&exception, state.include_call_id_in_error_body);
         }
     };
     let messages = match state.translator.messages(model, &contents) {
         Ok(messages) => messages,
-        Err(exception) => {
-            return error::failure_response(&exception, state.include_call_id_in_error_body);
-        }
+        Err(failure) => return error::translation_failure(&failure),
     };
     let request = TokenCountRequest {
         model: model.to_owned(),
@@ -124,6 +163,6 @@ async fn count_tokens(state: &GenaiRoutesState, model: &str, data: &Object) -> R
     };
     match state.token_counter.count_tokens(&request, true).await {
         Ok(counted) => response::token_count(counted),
-        Err(exception) => error::failure_response(&exception, state.include_call_id_in_error_body),
+        Err(failure) => error::count_failure(failure, state.include_call_id_in_error_body),
     }
 }

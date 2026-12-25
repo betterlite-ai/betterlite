@@ -272,7 +272,7 @@ fn resolved_secret_deployment() -> Deployment {
     ]);
     let resolver = Resolver {
         secrets: &secrets,
-        environment: &vars,
+        references: &vars,
         masker: SensitiveDataMasker::default(),
     };
     let entry = resolver
@@ -296,7 +296,7 @@ fn deployment_debug_redacts_model_secrets_until_router_handoff() {
     assert!(!shown.contains("literal-token"), "{shown}");
     assert!(!shown.contains("listed-secret"), "{shown}");
     assert!(!shown.contains("nested-secret"), "{shown}");
-    let handed_off = deployment.into_entry();
+    let (handed_off, _generated) = deployment.into_entry();
     assert_eq!(
         handed_off.litellm_params.get("api_key"),
         Some(&Json::Text("env-secret-key".to_owned()))

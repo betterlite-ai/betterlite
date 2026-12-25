@@ -8,6 +8,7 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest, EmbeddingResponse};
 use betterlite_provider::azure_dispatch::call::Composition;
+use betterlite_provider::azure_dispatch::call_environment::PrepareWithSecrets as _;
 use betterlite_provider::operation::{
     EmbeddingOperation, OperationError, OperationRequest, OperationResult,
 };
@@ -89,7 +90,8 @@ pub(crate) async fn provider_embedding_with(
         request: request.clone(),
     }));
     let prepared = provider
-        .prepare(&operation, &inputs, &executor.catalog)
+        .prepare_with_secrets(&operation, &mut inputs, &executor.catalog)
+        .await
         .map_err(embedding_error)?;
     let started = Instant::now();
     let client = executor

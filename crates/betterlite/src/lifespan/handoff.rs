@@ -2,9 +2,10 @@ mod tests;
 
 use std::sync::Arc;
 
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::server::inputs::{ServerInputs, StartupOutputs};
-use betterlite_server::state::shared::SharedModelSync;
+use betterlite_server::state::shared::{SharedGuardrails, SharedModelSync};
 
 use crate::deployment_sync::DeploymentSync;
 use crate::lifespan::ports::{ServeAddress, ServeApp};
@@ -27,14 +28,27 @@ impl From<&ModelSync> for SharedModelSync {
     }
 }
 
+// the server reads the guardrail values start loaded, each a clone of start's Arc
+impl From<&Started> for SharedGuardrails {
+    fn from(started: &Started) -> Self {
+        Self {
+            runtime: Arc::clone(&started.guardrail_runtime),
+            router_list: Arc::clone(&started.router_guardrails),
+            classes: Arc::clone(&started.guardrail_classes),
+        }
+    }
+}
+
 impl Started {
     // the server clones each instance start made, so stop still holds its own after run returns
     #[must_use]
     pub fn outputs(&self) -> StartupOutputs {
         StartupOutputs {
             db: self.database.as_ref().map(|db| Arc::clone(&db.store)),
+            routed_db: self.database.as_ref().map(RoutedStores::from),
             redis: self.redis.as_ref().clone(),
             model_sync: SharedModelSync::from(&self.model_sync),
+            cli: self.cli.clone(),
             auth_cache: Arc::clone(&self.auth_cache.cache),
             response_cache: Arc::clone(&self.cache.slot),
             cache_reinit: Arc::clone(&self.cache.reinit),
@@ -45,12 +59,9 @@ impl Started {
             plugins: Arc::clone(&self.plugins),
             jwt_signer: Arc::clone(&self.jwt_signer),
             proxy_logging: Arc::clone(&self.proxy_logging),
-            guardrail_runtime: Arc::clone(&self.guardrail_runtime),
-            router_guardrails: Arc::clone(&self.router_guardrails),
-            guardrail_classes: Arc::clone(&self.guardrail_classes),
+            callbacks: Arc::clone(&self.callbacks),
+            guardrails: SharedGuardrails::from(self),
             policies: Arc::clone(&self.policies),
-            policy_registry: Arc::clone(&self.policy_registry),
-            attachment_registry: Arc::clone(&self.attachment_registry),
             router: Arc::clone(&self.router),
             credentials: Arc::clone(&self.credentials),
             periodic_reloads: Arc::clone(&self.periodic_reloads),
@@ -58,17 +69,20 @@ impl Started {
             gateway_requests: Arc::clone(&self.gateway_requests),
             vantage_loggers: Arc::clone(&self.vantage_loggers),
             spend_producer: Arc::clone(&self.spend_producer),
+            spend_runtime: Arc::clone(&self.spend_runtime),
             failure_alerts: Arc::clone(&self.failure_alerts),
             spend_counter_cache: Arc::clone(&self.spend_counter_cache),
             proxy_config: Arc::clone(&self.proxy_config),
             prompts: Arc::clone(&self.prompts),
             agents: Arc::clone(&self.agents),
+            mcp_registry: Arc::clone(&self.mcp_registry),
+            vector_stores: Arc::clone(&self.vector_stores),
             python_hooks: Arc::clone(&self.python_hooks),
             prometheus_registry: Arc::clone(&self.prometheus_registry),
             in_flight: Arc::clone(&self.in_flight),
             shutdown: Arc::clone(&self.shutdown),
-            environment: Arc::clone(&self.environment),
             tool_calls: Arc::clone(&self.tool_calls),
+            spend_logs_row_count: Arc::clone(&self.spend_logs_row_count),
         }
     }
 }

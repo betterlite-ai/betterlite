@@ -1,34 +1,47 @@
+mod batch_calls;
 pub mod batch_create;
 pub mod batch_retrieve;
+pub mod decisions;
 pub mod embedder;
 pub mod error;
-mod executors;
+pub(crate) mod executors;
 mod ports;
 pub(crate) mod stream_facts;
 mod tests;
 
 use std::sync::Arc;
 
+use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
 
+use self::batch_calls::batch_calls;
+use self::decisions::executors::decisions_executors;
+use self::decisions::{ServerDecisions, server_decisions};
 use self::error::RouterCallsError;
 use self::executors::passthrough;
 use self::ports::call_ports;
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::app::inference::google_sdk_call::executors::genai_executors;
 // The batch builders also need the settings and counters kept alongside the shared parts.
-use crate::app::inference::router_completion::router_completion as completion_parts;
+use crate::app::inference::router_completion::{
+    AssembledCompletion, router_completion as completion_parts,
+};
 use crate::state::ServerState;
 
 // The call types a generic or single call can name, in lookup order; the container and video executors go in front when they land.
 type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
 
-// The router's calls every route reaches: chat and completion, the generic call types with their fallbacks, and the single calls beside chat.
+// The router's calls every route reaches: chat and completion, the generic call types with their fallbacks, the single calls beside chat, and the batch calls.
 pub struct RouterCalls {
+    pub batch: Arc<RouterBatchCalls>,
     pub completion: Arc<RouterCompletion>,
+    // the call without a router; the adecisions and asystemone executors hold this same instance
+    pub decisions: Arc<ServerDecisions>,
+    // the generate content session its executors hold, which the Google routes reuse
+    pub genai: Arc<GoogleSdkCall>,
     pub generic: Arc<RouterGeneric>,
     pub single: Arc<RouterSingleCalls>,
 }
@@ -36,26 +49,42 @@ pub struct RouterCalls {
 pub fn router_calls(state: &Arc<ServerState>) -> Result<RouterCalls, RouterCallsError> {
     let genai =
         GoogleSdkCall::new(state, &state.shared.environment).map_err(RouterCallsError::Genai)?;
-    let mut executors = genai_executors(&Arc::new(genai));
+    let sdk_call = Arc::new(genai);
+    let mut executors = genai_executors(&sdk_call);
     executors.extend(passthrough(state)?);
-    let completion = completion_parts(state)?;
-    assemble(state, completion, executors)
+    let assembled = completion_parts(state)?;
+    assemble(state, assembled, executors, sdk_call)
 }
 
 fn assemble(
     state: &Arc<ServerState>,
-    completion: RouterCompletion,
+    assembled: AssembledCompletion,
     executors: CallExecutors,
+    genai: Arc<GoogleSdkCall>,
 ) -> Result<RouterCalls, RouterCallsError> {
+    let AssembledCompletion {
+        completion,
+        summary,
+    } = assembled;
     let ports = call_ports(state, &completion)?;
-    let generic = RouterGeneric::new(ports.generic, executors.clone())
+    // built once: RouterCalls hands the client out, and its two executors lead the call type list
+    let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
+    let mut listed = decisions_executors(&decisions);
+    listed.extend(executors);
+    let batch = batch_calls(state, ports.generic.clone(), listed.clone())?;
+    let generic = Arc::new(
+        RouterGeneric::new(ports.generic, listed.clone()).map_err(RouterCallsError::Executors)?,
+    );
+    // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
+    summary.bind_generic(&generic);
+    let single = RouterSingleCalls::new(completion.clone(), ports.blocking, ports.checks, listed)
         .map_err(RouterCallsError::Executors)?;
-    let single =
-        RouterSingleCalls::new(completion.clone(), ports.blocking, ports.checks, executors)
-            .map_err(RouterCallsError::Executors)?;
     Ok(RouterCalls {
+        batch: Arc::new(batch),
         completion: Arc::new(completion),
-        generic: Arc::new(generic),
+        decisions,
+        genai,
+        generic,
         single: Arc::new(single),
     })
 }

@@ -3,7 +3,7 @@ mod tests;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use betterlite_config::sections::callback_settings::CallbackEntry;
+use betterlite_config::sections::callback_settings::{CallbackEntry, names::CallbackName};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
 use super::otel::shared::SharedOtel;
@@ -14,6 +14,7 @@ use crate::zerobus::logger::params::configured_params;
 use crate::zerobus::logger::payload::RedactionSettings;
 use crate::zerobus::logger::{CALLBACK_NAME, ZerobusDeps, ZerobusLogger};
 
+// a catalog built without with_zerobus has no reader for the connection settings, so the name is unavailable
 pub fn build(
     inputs: &CatalogInputs,
     _runtime: Option<&LoggerRuntime>,
@@ -21,13 +22,14 @@ pub fn build(
     _in_memory: &mut Vec<Arc<dyn CallbackLogger>>,
     secrets: Option<&LiveSecrets>,
 ) -> Result<Arc<dyn CallbackLogger>, CatalogError> {
-    // only with_zerobus hands over the server's live reader, and a catalog without it has nothing to read the connection from
-    let live = secrets.ok_or_else(|| CatalogError::Unavailable {
-        name: CALLBACK_NAME.to_owned(),
-    })?;
+    let Some(live) = secrets else {
+        return Err(CatalogError::Unavailable {
+            name: CALLBACK_NAME.to_owned(),
+        });
+    };
     let variables = inputs
         .callback_settings
-        .get(CALLBACK_NAME)
+        .get(CallbackName::Zerobus.as_str())
         .map(CallbackEntry::exposed_variables);
     let params = configured_params(variables.as_ref()).map_err(|error| CatalogError::Init {
         message: error.to_string(),

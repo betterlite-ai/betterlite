@@ -2,6 +2,8 @@ use std::future::{Future, ready};
 use std::pin::Pin;
 use std::sync::Arc;
 
+use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
+
 use crate::cooldown_state::filter::HealthInputs;
 use crate::deployment_affinity::DeploymentAffinity;
 use crate::deployment_identity::spec::DeploymentSpec;
@@ -10,6 +12,8 @@ use crate::least_busy::LeastBusy;
 use crate::model_rate_limits::service::ModelRateLimits;
 use crate::prompt_affinity::service::PromptAffinity;
 use crate::request_scheduler::service::RequestScheduler;
+use crate::responses_affinity::config::AffinitySettings;
+use crate::routing_budgets::BudgetStage;
 use crate::routing_groups::group::RoutingGroup;
 use crate::routing_plugins::RoutingPlugin;
 use crate::static_eligibility::rpm::{RpmCounts, RpmUsage};
@@ -24,6 +28,8 @@ pub const DEFAULT_MIN_COOLDOWN: f64 = 5.0;
 
 pub type CoolingDeploymentsFuture<'read> =
     Pin<Box<dyn Future<Output = Vec<String>> + Send + 'read>>;
+
+pub type HealthInputsFuture<'read> = Pin<Box<dyn Future<Output = HealthInputs> + Send + 'read>>;
 
 // The dynamic state a route reads: every method is an insertion point, and a router with none answers the default.
 pub trait RouteServices: Send + Sync {
@@ -50,8 +56,8 @@ pub trait RouteServices: Send + Sync {
 
     // _async_filter_health_check_unhealthy_deployments: whether health routing is on, its group allowlist, and the deployments the snapshot marks unhealthy
     #[must_use]
-    fn health_inputs(&self) -> HealthInputs {
-        HealthInputs::NONE
+    fn health_inputs(&self) -> HealthInputsFuture<'_> {
+        Box::pin(ready(HealthInputs::NONE))
     }
 
     // async_callback_filter_deployments: each callback replaces the pool, and its failure stops the route
@@ -68,9 +74,27 @@ pub trait RouteServices: Send + Sync {
         None
     }
 
+    // _add_encrypted_content_affinity_check builds EncryptedContentAffinityCheck only when optional_pre_call_checks enables it
+    #[must_use]
+    fn responses_affinity(&self) -> Option<&AffinitySettings> {
+        None
+    }
+
+    // litellm.credential_list, which the encrypted content affinity check resolves a litellm_credential_name against
+    #[must_use]
+    fn credential_list(&self) -> CredentialSnapshot {
+        CredentialSnapshot::default()
+    }
+
     // Router.add_optional_pre_call_checks leaves PromptCachingDeploymentCheck out unless the config names it
     #[must_use]
     fn prompt_affinity(&self) -> Option<&PromptAffinity> {
+        None
+    }
+
+    // RouterBudgetLimiting.async_filter_deployments, absent unless the router installed a budget runtime, with its place in litellm.callbacks
+    #[must_use]
+    fn routing_budgets(&self) -> Option<BudgetStage<'_>> {
         None
     }
 

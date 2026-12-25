@@ -19,6 +19,7 @@ use crate::call_setup::RequestMap;
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use crate::router_completion::CountKind;
+use crate::router_completion::ports::CallCompaction;
 use crate::router_completion::types::{Deployment, DeploymentSlot, Selection};
 
 // One selected deployment's attempt: the group its failures count against, the deployment a stamp names, and the executor it runs.
@@ -28,6 +29,7 @@ struct DeploymentCall<'call> {
     executor: &'call Arc<dyn GenericCallExecutor>,
     group: String,
     deployment: Deployment,
+    compaction: &'call dyn CallCompaction,
 }
 
 // _ageneric_api_call_with_fallbacks_helper: the passthrough rule, the deployment pick and one provider call.
@@ -35,13 +37,14 @@ pub(super) async fn generic_attempt(
     parts: &RouterGenericParts,
     call_type: &str,
     executor: &Arc<dyn GenericCallExecutor>,
+    compaction: &dyn CallCompaction,
     mut request: RequestMap,
 ) -> Result<GenericOutcome, GenericError> {
     let passthrough = take_argument::<bool>(&mut request, PASSTHROUGH_ON_NO_DEPLOYMENT)?;
     let group = text_argument(&request, MODEL)?;
     // the helper's signature binds original_generic_function, so it never joins the provider's arguments
     request.shift_remove(ORIGINAL_GENERIC_FUNCTION);
-    let messages = request.get(MESSAGES).cloned().unwrap_or(Json::Null);
+    let mut messages = request.get(MESSAGES).cloned().unwrap_or(Json::Null);
     let specific = take_argument::<Option<bool>>(&mut request, SPECIFIC_DEPLOYMENT)?;
     let selection = Selection(
         &group,
@@ -49,9 +52,12 @@ pub(super) async fn generic_attempt(
         specific_deployment_name(specific, &group),
         &request,
         None,
+        Some(compaction),
     );
-    let deployment = match parts.completion.parts.routing.select(&selection).await {
-        Ok(deployment) => deployment,
+    let routing = &parts.completion.parts.routing;
+    let selected = routing.select_editing(&selection).await;
+    let deployment = match selected {
+        Ok(picked) => picked.apply(&mut request, &mut messages),
         Err(error) => {
             if !passthrough {
                 return Err(fail_selection(
@@ -69,6 +75,7 @@ pub(super) async fn generic_attempt(
         executor,
         group,
         deployment,
+        compaction,
     };
     attempt_selected(&call, request).await
 }
@@ -172,11 +179,8 @@ async fn build_arguments(
         args.insert(String::from(CUSTOM_LLM_PROVIDER), Json::Text(provider_name));
     }
     let compacted = call
-        .parts
-        .completion
-        .parts
         .compaction
-        .compact(&call.deployment, args, call.call_type)
+        .compact(&call.deployment, args)
         .await
         .map_err(|error| GenericError::from(error.class))?;
     Ok((model_name, compacted))

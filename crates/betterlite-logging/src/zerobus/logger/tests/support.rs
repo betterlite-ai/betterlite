@@ -29,6 +29,7 @@ use crate::fields::payload::StandardLoggingPayload;
 use crate::logging_failure::events::payload_to_map;
 use crate::zerobus::client::init_params::ZerobusInitParams;
 use crate::zerobus::client::types::{ZerobusConnection, ZerobusIngestFailure};
+use crate::zerobus::logger::connection::workspace_id;
 use crate::zerobus::logger::delivery::RowIngest;
 use crate::zerobus::logger::payload::RedactionSettings;
 use crate::zerobus::logger::{ZerobusDeps, ZerobusLogger};
@@ -110,24 +111,28 @@ pub(super) fn params(
 
 pub(super) const ENDPOINT: &str = "https://1234567890123456.zerobus.us-west-2.cloud.databricks.com";
 pub(super) const WORKSPACE: &str = "https://dbc-1a2b3c4d.cloud.databricks.com";
+pub(super) const CLIENT_ID: &str = "sp-client-id";
+pub(super) const CLIENT_SECRET: &str = "sp-client-secret";
+pub(super) const TABLE: &str = "main.litellm.traces";
 
-pub(super) const SETTINGS: [(&str, &str); 5] = [
-    ("ZEROBUS_SERVER_ENDPOINT", ENDPOINT),
-    ("ZEROBUS_WORKSPACE_URL", WORKSPACE),
-    ("ZEROBUS_TABLE_NAME", "main.litellm.traces"),
-    ("ZEROBUS_CLIENT_ID", "sp-client-id"),
-    ("ZEROBUS_CLIENT_SECRET", "sp-client-secret"),
-];
-
+// the connection connection_for reads from connection_secrets, with the workspace id taken from the endpoint the same way
 pub(super) fn connection(table_name: &str) -> ZerobusConnection {
-    let [endpoint, workspace, _, client_id, client_secret] = SETTINGS.map(|(_, value)| value);
+    let workspace_id = workspace_id(ENDPOINT).expect("the endpoint names a numeric workspace");
     ZerobusConnection {
-        workspace_url: workspace.to_owned(),
-        workspace_id: "1234567890123456".to_owned(),
-        server_endpoint: endpoint.to_owned(),
-        client_id: client_id.to_owned(),
-        client_secret: SecretString::from(client_secret),
+        workspace_url: WORKSPACE.to_owned(),
+        workspace_id,
+        server_endpoint: ENDPOINT.to_owned(),
+        client_id: CLIENT_ID.to_owned(),
+        client_secret: SecretString::from(CLIENT_SECRET),
         table_name: table_name.to_owned(),
+    }
+}
+
+// the live map as the database overlay writes it, read with no secret manager in the cell
+pub(super) fn live(pairs: &[(&str, &str)]) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: live_map(pairs),
     }
 }
 
@@ -139,14 +144,17 @@ pub(super) fn live_map(pairs: &[(&str, &str)]) -> Arc<AsyncMutex<BTreeMap<String
     Arc::new(AsyncMutex::new(entries))
 }
 
-// no manager in the cell, so every read answers from the live map
-pub(super) fn connection_secrets(pairs: &[(&str, &str)]) -> LiveSecrets {
-    LiveSecrets {
-        lookup: Arc::new(SecretLookup::environment_only()),
-        environment: live_map(pairs),
-    }
+pub(super) fn connection_secrets() -> LiveSecrets {
+    live(&[
+        ("ZEROBUS_SERVER_ENDPOINT", ENDPOINT),
+        ("ZEROBUS_WORKSPACE_URL", WORKSPACE),
+        ("ZEROBUS_TABLE_NAME", TABLE),
+        ("ZEROBUS_CLIENT_ID", CLIENT_ID),
+        ("ZEROBUS_CLIENT_SECRET", CLIENT_SECRET),
+    ])
 }
 
+// a write into the live map, as the UI's environment update makes it
 pub(super) async fn set(secrets: &LiveSecrets, name: &str, value: &str) {
     secrets
         .environment
@@ -154,7 +162,6 @@ pub(super) async fn set(secrets: &LiveSecrets, name: &str, value: &str) {
         .await
         .insert(name.to_owned(), value.to_owned());
 }
-
 pub(super) fn proxied_client() -> ProxiedClient {
     let policy = Arc::new(
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())
@@ -167,7 +174,7 @@ pub(super) fn deps(params: ZerobusInitParams, client: Option<Arc<dyn RowIngest>>
     ZerobusDeps {
         params,
         client,
-        secrets: connection_secrets(&[]),
+        secrets: live(&[]),
         http: proxied_client(),
         clock: Arc::new(|| 0.0_f64),
         redaction: RedactionSettings {

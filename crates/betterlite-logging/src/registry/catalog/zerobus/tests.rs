@@ -17,6 +17,8 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::aws_credentials::tests::NoAwsCredentials;
+use crate::callback_logger::CallbackLogger;
+use crate::registry::catalog::connected::ConnectedArms as _;
 use crate::registry::catalog::otel::shared::SharedOtel;
 use crate::registry::catalog::{CatalogError, CatalogInputs, LoggerCatalog};
 use crate::registry::error::RegistryError;
@@ -47,8 +49,8 @@ fn inputs(source: &str) -> CatalogInputs {
     }
 }
 
-fn live(pairs: &[(&str, &str)]) -> LiveSecrets {
-    let environment: BTreeMap<String, String> = pairs
+fn live(variables: &[(&str, &str)]) -> LiveSecrets {
+    let environment: BTreeMap<String, String> = variables
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect();
@@ -58,18 +60,24 @@ fn live(pairs: &[(&str, &str)]) -> LiveSecrets {
     }
 }
 
-fn refusal(inputs: &CatalogInputs, secrets: &LiveSecrets) -> String {
-    let built = build(
+fn built(
+    inputs: &CatalogInputs,
+    secrets: &LiveSecrets,
+) -> Result<Arc<dyn CallbackLogger>, CatalogError> {
+    build(
         inputs,
         None,
         &SharedOtel::new(inputs),
         &mut Vec::new(),
         Some(secrets),
-    );
-    match built.err().expect("the build refuses") {
-        CatalogError::Init { message } => message,
-        CatalogError::Unavailable { name } => panic!("{name} was unavailable, not refused"),
-    }
+    )
+}
+
+fn resolved(catalog: &LoggerCatalog) -> Arc<dyn CallbackLogger> {
+    catalog
+        .resolve_logger("zerobus")
+        .expect("zerobus is available")
+        .expect("the logger builds")
 }
 
 async fn shutdown(inputs: &CatalogInputs) {
@@ -83,12 +91,10 @@ async fn shutdown(inputs: &CatalogInputs) {
 #[tokio::test(flavor = "multi_thread")]
 async fn callback_logger_builds_the_zerobus_logger() {
     let catalog = LoggerCatalog::new(inputs(CONFIGURED)).with_zerobus(live(&[]));
-    let logger = catalog
-        .resolve_logger("zerobus")
-        .expect("zerobus is available")
-        .expect("the logger builds");
+    let logger = resolved(&catalog);
     assert_eq!(logger.callback_name(), "zerobus");
     assert_eq!(catalog.inputs.tracker.len(), 1);
+    assert_eq!(catalog.in_memory_loggers().len(), 1);
     shutdown(&catalog.inputs).await;
 }
 
@@ -106,12 +112,11 @@ async fn callback_logger_reads_the_environment_settings() {
         ("ZEROBUS_CLIENT_ID", "sp-client-id"),
         ("ZEROBUS_CLIENT_SECRET", "sp-client-secret"),
     ]);
-    let source = "callback_settings:\n  zerobus:\n    table_name: main.litellm.traces\n";
-    let catalog = LoggerCatalog::new(inputs(source)).with_zerobus(secrets);
-    let logger = catalog
-        .resolve_logger("zerobus")
-        .expect("zerobus is available")
-        .expect("the live map completes the connection");
+    let catalog = LoggerCatalog::new(inputs(
+        "callback_settings:\n  zerobus:\n    table_name: main.litellm.traces\n",
+    ))
+    .with_zerobus(secrets);
+    let logger = resolved(&catalog);
     assert_eq!(logger.callback_name(), "zerobus");
     shutdown(&catalog.inputs).await;
 }
@@ -120,32 +125,46 @@ async fn callback_logger_reads_the_environment_settings() {
 async fn callback_logger_reports_the_message_logging_setting() {
     let configured = format!("{CONFIGURED}    turn_off_message_logging: true\n");
     let catalog = LoggerCatalog::new(inputs(&configured)).with_zerobus(live(&[]));
-    let logger = catalog
-        .resolve_logger("zerobus")
-        .expect("zerobus is available")
-        .expect("the logger builds");
+    let logger = resolved(&catalog);
     assert!(logger.turn_off_message_logging());
     shutdown(&catalog.inputs).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn callback_logger_requires_the_connection_settings() {
-    let message = refusal(&inputs(""), &live(&[]));
-    assert!(message.contains("ZEROBUS_SERVER_ENDPOINT"), "{message}");
+    let error = built(&inputs(""), &live(&[]))
+        .err()
+        .expect("the connection is missing");
+    assert!(matches!(
+        error,
+        CatalogError::Init { message } if message.contains("ZEROBUS_SERVER_ENDPOINT")
+    ));
 }
 
 #[tokio::test]
 async fn callback_logger_refuses_an_unknown_setting() {
-    let source = "callback_settings:\n  zerobus:\n    bogus_setting: 1\n";
-    let message = refusal(&inputs(source), &live(&[]));
-    assert!(message.contains("bogus_setting"), "{message}");
+    let error = built(
+        &inputs("callback_settings:\n  zerobus:\n    bogus_setting: 1\n"),
+        &live(&[]),
+    )
+    .err()
+    .expect("the setting is unknown");
+    assert!(matches!(
+        error,
+        CatalogError::Init { message } if message.contains("bogus_setting")
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn callback_logger_refuses_a_table_that_is_not_fully_qualified() {
     let configured = CONFIGURED.replace("main.litellm.traces", "main.traces");
-    let message = refusal(&inputs(&configured), &live(&[]));
-    assert!(message.contains("main.traces"), "{message}");
+    let error = built(&inputs(&configured), &live(&[]))
+        .err()
+        .expect("the table is not qualified");
+    assert!(matches!(
+        error,
+        CatalogError::Init { message } if message.contains("main.traces")
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -154,36 +173,45 @@ async fn callback_logger_refuses_a_non_numeric_workspace_id() {
         "https://1234567890123456.zerobus.us-west-2.cloud.databricks.com",
         "https://dbc-1a2b3c4d.zerobus.us-west-2.cloud.databricks.com",
     );
-    let message = refusal(&inputs(&configured), &live(&[]));
-    assert!(message.contains("dbc-1a2b3c4d"), "{message}");
+    let error = built(&inputs(&configured), &live(&[]))
+        .err()
+        .expect("the workspace id is not numeric");
+    assert!(matches!(
+        error,
+        CatalogError::Init { message } if message.contains("dbc-1a2b3c4d")
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn zerobus_init_refuses_missing_connection_settings() {
     let catalog = LoggerCatalog::new(inputs("")).with_zerobus(live(&[]));
-    let shared = SharedOtel::new(&catalog.inputs);
-    let built = (catalog.build)(
+    let shared = catalog.shared();
+    let error = (catalog.build)(
         CallbackName::Zerobus,
         &catalog.inputs,
         None,
         &shared,
         &mut Vec::new(),
-    );
+    )
+    .err()
+    .expect("the init read finds no endpoint");
     assert!(matches!(
-        built.err(),
-        Some(CatalogError::Init { message }) if message.contains("ZEROBUS_SERVER_ENDPOINT")
+        error,
+        CatalogError::Init { message } if message.contains("ZEROBUS_SERVER_ENDPOINT")
     ));
-    let resolved = catalog
-        .resolve_logger("zerobus")
-        .expect("an init error is not a resolve error");
-    assert!(resolved.is_none());
+    assert!(catalog.resolve_logger("zerobus").unwrap().is_none());
     assert!(catalog.existing("zerobus").is_none());
 }
 
 #[tokio::test]
 async fn zerobus_init_on_a_current_thread_runtime_names_the_runtime() {
-    let message = refusal(&inputs(CONFIGURED), &live(&[]));
-    assert!(message.contains("multi-thread tokio runtime"), "{message}");
+    let error = built(&inputs(CONFIGURED), &live(&[]))
+        .err()
+        .expect("block_in_place cannot run here");
+    assert!(matches!(
+        error,
+        CatalogError::Init { message } if message.contains("multi-thread tokio runtime")
+    ));
 }
 
 #[test]
@@ -193,4 +221,5 @@ fn zerobus_without_live_secrets_is_unavailable() {
         catalog.resolve_logger("zerobus"),
         Err(RegistryError::UnavailableAdapter { name }) if name == "zerobus"
     ));
+    assert!(catalog.in_memory_loggers().is_empty());
 }

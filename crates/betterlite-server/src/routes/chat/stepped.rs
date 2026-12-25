@@ -1,3 +1,4 @@
+use std::fmt::Display;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -17,9 +18,10 @@ use crate::api::request_intake::{IntakeCaller, apply_edge_overrides, replay};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::PreCallInput;
+use crate::pre_call::step_port::PreCallInput;
 use crate::state::ServerState;
 
+use super::cached::{Cached, cached_chat};
 use super::call_hooks::failure::{exception, exception_response, pre_call_response};
 use super::call_hooks::{Hooked, RouteHooks};
 use super::failure::{internal_failure, not_found_failure};
@@ -93,17 +95,17 @@ fn stepped_prepared(
         data: client,
         ..
     } = request;
-    let internal = |error: &serde_json::Error, failed: &CallContext<'_>| {
+    let internal = |error: &dyn Display, failed: &CallContext<'_>| {
         Box::new(internal_failure(&error.to_string(), failed, None))
     };
     let client_model = client
         .get("model")
         .and_then(JsonValue::as_str)
         .map(str::to_owned);
-    // Let ChatRequest reject unsupported client controls. Replay applies the intake version after parsing.
+    // Let ChatRequest reject unsupported client controls; caching belongs to the response cache step, so it is dropped as an owned kwarg
     let controls = REFUSED_KEYS
         .into_iter()
-        .filter(|key| client.contains_key(*key));
+        .filter(|key| *key != "caching" && client.contains_key(*key));
     let mut fields = provider_body(&client, &hooked.data, controls);
     fields.remove("api_version");
     let encoded = serde_json::to_vec(&fields).map_err(|error| internal(&error, call))?;
@@ -113,14 +115,14 @@ fn stepped_prepared(
         replay(&view, &parsed).map_err(|failure| Box::new(intake_failure(&failure, call)))?;
     // _override_openai_response_model stamps the model the client asked for, not the alias the step routed on
     replayed.model.clone_from(&client_model);
-    let exit = SuccessExit::for_server(&server)
-        .map_err(|error| Box::new(internal_failure(&error.to_string(), call, None)))?;
+    let exit = SuccessExit::for_server(&server).map_err(|error| internal(&error, call))?;
     let stepped = Stepped {
         hooked,
         exit,
         server,
         parts,
         client_model,
+        cache: None,
     };
     let prepared = PreparedChat {
         request: replayed,
@@ -179,5 +181,9 @@ async fn routed_chat(
         Ok(deployment) => apply_edge_overrides(deployment, view),
         Err(error) => return not_found_failure(call, &error),
     };
-    Box::pin(execute_chat(state, prepared, &deployment, call)).await
+    // the client decorator reads the cache before the routed call and answers a hit without it
+    match Box::pin(cached_chat(state, prepared, &deployment, call)).await {
+        Cached::Answered(response) => response,
+        Cached::Call(pending) => Box::pin(execute_chat(state, *pending, &deployment, call)).await,
+    }
 }

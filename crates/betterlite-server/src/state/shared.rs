@@ -1,6 +1,6 @@
 #![allow(
     clippy::disallowed_types,
-    reason = "the spend producer, pass-through logging, MCP area and router completion slots start empty and their owners fill each once"
+    reason = "the spend producer, pass-through logging, MCP area, router completion and SSO slots start empty and their owners fill each once"
 )]
 
 pub mod general_settings;
@@ -9,6 +9,7 @@ pub mod offline;
 mod tests;
 
 use super::ServerState;
+use axum::Router;
 use betterlite_logging::logging_success::ports::StreamAssembler;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_redis::redis_cache::RedisCache;
@@ -18,14 +19,14 @@ use betterlite_redis::redis_client_reuse::store::RedisClientStore;
 use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::redis_failure_policy::Settings as FailureSettings;
-use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
 use betterlite_server_ops::redis_cache_wiring::build::{
     RedisCacheRequest, RedisCacheWiring, RedisCacheWiringError,
 };
+use betterlite_server_ops::tracing_routes::receiver::TraceRuntime;
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Instant;
 
 use betterlite_auth::auth_cache::AuthCache;
@@ -35,6 +36,7 @@ use betterlite_cache::dual_cache::DualCache;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_core::api::anthropic_beta_config::BetaConfigLoader;
 use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::queues::pod_lock::PodLockManager;
@@ -45,6 +47,7 @@ use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_service_events::pipeline::ServicePipeline;
+use betterlite_logging::registry::CallbackRegistry;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::reload::CatalogService;
 use betterlite_policy::attachment::AttachmentRegistry;
@@ -58,26 +61,35 @@ use betterlite_server_inference::router_preview_validation::catalog::AutoRouterC
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::model_team_assignment::types::ModelEviction;
 use betterlite_server_management::python_hooks::PythonHooks;
+use betterlite_server_management::sso::settings::Generation;
+use betterlite_server_management::sso_settings_routes::state::SharedRuntimeEnvironment;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
+use betterlite_server_ops::server_registries::mcp::McpRegistry;
+use betterlite_server_ops::server_registries::vectors::VectorStores;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use tokio::sync::RwLock as AsyncRwLock;
+use tokio::sync::watch;
 
 use crate::admission_control::in_flight::InFlightRequests;
+use crate::app::inference::router_completion::AssembledCompletion;
 use crate::app::mcp::state::McpState;
+use crate::app::spend::cli_writer_store;
 use crate::budget_services::BudgetServices;
 use crate::cache_settings_update::manager::CacheSettingsManager;
 use crate::credentials::registry::CredentialRegistry;
 use crate::health_readiness::shutdown_state::ShutdownState;
 use crate::passthrough_runtime::PassThroughRuntime;
+use crate::pre_call::rewrites::CliOverrides;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_router::handle::RouterHandle;
 use crate::router_views::RouterViews;
 use crate::shared_ports::agents::SharedAgents;
 use crate::shared_ports::cache::{ResponseCacheReinit, ResponseCacheSlot};
+use crate::spend::runtime::SpendRuntimeSlot;
 use crate::spend::startup::SpendProducerHandle;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
 
@@ -102,6 +114,21 @@ pub struct SharedModelSync {
     pub lock_events: Arc<OnceLock<Arc<ServicePipeline>>>,
 }
 
+// B063's SSO settings generation and its keyed and public routers, built once before the routes mount; the settings routes publish a new generation and edit the environment
+pub struct SharedSso {
+    pub settings: watch::Sender<Arc<Generation>>,
+    pub environment: Arc<SharedRuntimeEnvironment>,
+    pub keyed: Router,
+    pub public: Router,
+}
+
+// the --model quick start's values, which LiteLLM keeps in proxy_server's user_model and user_* globals
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SharedCli {
+    pub user_model: Option<String>,
+    pub cli_overrides: CliOverrides,
+}
+
 pub struct SharedGuardrails {
     pub runtime: Arc<GuardrailRuntime<DatabaseGuardrailRows>>,
     pub router_list: Arc<Vec<RouterGuardrail>>,
@@ -120,8 +147,11 @@ pub struct Shared {
     pub in_flight: Arc<InFlightRequests>,
     pub shutdown: Arc<ShutdownState>,
     pub db: Option<Arc<PostgresStore>>,
+    // the startup database's writer, reader and shared flags; routed_stores reads it
+    pub routed_db: Option<RoutedStores>,
     pub redis: SharedRedis,
     pub model_sync: SharedModelSync,
+    pub cli: SharedCli,
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     pub cache: Arc<DualCache<LocalMemoryOps>>,
     pub tool_calls: Arc<ToolCallStore>,
@@ -134,6 +164,7 @@ pub struct Shared {
     pub plugins: Arc<PluginRegistry>,
     pub jwt_signer: Arc<JwtSignerSlot>,
     pub proxy_logging: Arc<ProxyLogging>,
+    pub callbacks: Arc<RwLock<CallbackRegistry>>,
     // the one holder of the semantic tool filter hook, listed by proxy_logging as litellm.callbacks lists it
     pub semantic_filter: Arc<SemanticFilterSlot>,
     pub guardrails: SharedGuardrails,
@@ -148,15 +179,25 @@ pub struct Shared {
     pub gateway_requests: Arc<GatewayRequestAccumulator>,
     pub vantage_loggers: Arc<VantageLoggers>,
     pub spend_producer: Arc<OnceLock<SpendProducerHandle>>,
+    // the lifespan start's one spend runtime slot, which stop drains
+    pub spend_runtime: SpendRuntimeSlot,
     pub failure_alerts: Arc<DbFailureAlerts>,
     pub spend_counter_cache: Arc<DualCache<LocalMemoryOps>>,
     pub proxy_config: Arc<ProxyConfigState>,
     pub prompts: Arc<AsyncRwLock<InMemoryPromptRegistry>>,
     pub agents: Arc<SharedAgents>,
+    pub mcp_registry: Arc<McpRegistry>,
+    // the one vector store and index registry config boot and the database loaders fill
+    pub vector_stores: Arc<VectorStores>,
     pub budget: Arc<BudgetServices>,
+    // the trace receiver the routes read, None while no trace store runs
+    pub trace_receiver: Option<Arc<dyn TraceRuntime>>,
     pub pass_through_logging: OnceLock<Arc<PassThroughRuntime>>,
     pub mcp_area: OnceLock<Arc<McpState>>,
-    pub router_completion: OnceLock<RouterCompletion>,
+    pub router_completion: OnceLock<AssembledCompletion>,
+    // the lifespan's live spend log row count, read on each /sso/get/ui_settings request
+    pub spend_logs_row_count: Arc<dyn Fn() -> i64 + Send + Sync>,
+    pub sso: OnceLock<SharedSso>,
 }
 
 pub(crate) struct CacheEvents(pub(crate) &'static str);
@@ -188,4 +229,13 @@ where
         default_major_version: 7,
     };
     wiring.build(request, environment).await.map(Arc::new)
+}
+
+// prisma_client.db for every server read: the startup database, or the CLI writer alone when the proxy started without one
+pub(crate) fn routed_stores(state: &Arc<ServerState>) -> Option<RoutedStores> {
+    state
+        .shared
+        .routed_db
+        .clone()
+        .or_else(|| cli_writer_store(state).map(RoutedStores::writer_only))
 }

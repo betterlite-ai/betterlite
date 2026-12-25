@@ -5,6 +5,7 @@ use std::time::SystemTime;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -15,6 +16,7 @@ use betterlite_guardrails::guardrail_records::record::{
     GuardrailInvocationRecord, GuardrailSpanSink,
 };
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
 use http::Request;
 use http::request::Parts;
 use rand::SeedableRng as _;
@@ -36,9 +38,11 @@ use crate::guardrails::pre_call_hook::walk::ports::AlertHooks;
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 use crate::guardrails::unified_guardrail::recorder::MetadataGuardrailRecorder;
 use crate::proxy_logging::state::CallbackEntry;
+use crate::proxy_router::router::ProxyRouter;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
+use crate::state::shared::SharedCli;
 
 pub(super) const BLOCKED_DETAIL: &str = "the test guardrail blocked the request";
 pub(super) const TWO_MODELS: &str = "model_list:\n  - {model_name: first, litellm_params: {model: openai/up-first, api_base: 'http://127.0.0.1:9/v1', api_key: deployment-key}}\n  - {model_name: second, litellm_params: {model: openai/up-second, api_base: 'http://127.0.0.1:9/v1', api_key: deployment-key}}\n";
@@ -64,6 +68,11 @@ pub(super) fn parts() -> Parts {
 
 // a server over the given config, with the startup router left empty as the binary leaves it
 pub(super) fn server_state(yaml: &str) -> Arc<ServerState> {
+    cli_server_state(yaml, SharedCli::default())
+}
+
+// the same server with the --model quick start's values that the lifespan hands over
+pub(super) fn cli_server_state(yaml: &str, cli: SharedCli) -> Arc<ServerState> {
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
@@ -71,17 +80,29 @@ pub(super) fn server_state(yaml: &str) -> Arc<ServerState> {
     .expect("the config loads");
     let executor =
         chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(7)).expect("the executor");
-    let state_shared = shared(
+    let mut state_shared = shared(
         Arc::clone(&executor.bundled_catalog),
         executor.client.clone(),
         BTreeMap::new(),
     )
     .expect("the shared state");
+    state_shared.cli = cli;
     Arc::new(ServerState::new(
         &config,
         Arc::new(executor),
         Arc::new(state_shared),
     ))
+}
+
+// the router the server's config builds, for the checks that read a live router
+pub(super) fn config_router(state: &ServerState) -> Arc<ProxyRouter> {
+    let built = ProxyRouter::build(RouterParts::from_config(
+        &state.config,
+        false,
+        RouterConstruction::default(),
+    ))
+    .expect("the config router builds");
+    Arc::new(built)
 }
 
 struct NoPipelines;

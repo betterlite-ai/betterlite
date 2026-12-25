@@ -15,7 +15,7 @@ use super::Runner;
 use super::first::First;
 use super::guardrails::{self, Guardrails, StartupConfig};
 use super::redis::redis_wiring;
-use super::shared::Shared;
+use super::shared::{Resolved, Shared};
 use crate::db_config_overlay::environ::{Workers, restore_oidc_tokens};
 use crate::db_config_overlay::reload::{PendingReload, resolve_reload};
 use crate::db_config_overlay::source::{ConfigSource, read_config};
@@ -56,28 +56,28 @@ pub(super) async fn load(
     shared: &Shared,
     startup: StartupConfig<'_>,
 ) -> Result<(Loaded, ConfigRead), LifespanError> {
-    let config_path = startup.path;
     let settings = &runner.inputs.config;
     let param_cache = settings.sections.config_param_cache;
     let clock = Arc::clone(&first.clock);
     let values = sync_values(&settings.general_settings, param_cache, clock)?;
-    let (config_state, read) = file_state(runner, &values, config_path).await?;
-    let cache = caches(runner, first, shared, &values)?;
+    let (config_state, read) = file_state(runner, &values, startup.path).await?;
+    let cache = caches(runner, first, shared, &values, startup.resolved)?;
     let audit = start_audit(runner, first, shared, &startup.resolved.chat.client).await?;
     apply_alerting(&runner.inputs.config, Arc::clone(&shared.proxy_logging))?;
     register_plugins(shared, config_state.as_ref())?;
     fill_alerts(runner, first, shared)?;
     let timezones = runner.inputs.startup.timezones();
-    let file = config_path.map(Path::new);
-    let hooks = shared.python_hooks.as_ref();
-    let plugins = resolve_plugins(&runner.inputs.config, hooks, file)
+    let file = startup.path.map(Path::new);
+    let plugins = resolve_plugins(&runner.inputs.config, shared.python_hooks.as_ref(), file)
         .await
         .map_err(RouterBootError::from)?;
     boot_router(RouterBootInputs {
         config: &mut runner.inputs.config,
         secrets: shared.secrets.as_ref(),
+        references: &startup.resolved.references,
         environment: &runner.inputs.environment,
         timezones: &timezones,
+        client: &startup.resolved.chat.client,
         cache: &cache,
         handle: shared.router.as_ref(),
         plugins,
@@ -192,6 +192,7 @@ fn caches(
     first: &First,
     shared: &Shared,
     values: &SyncValues,
+    resolved: &Resolved,
 ) -> Result<CacheBoot, LifespanError> {
     let config = &runner.inputs.config;
     let wiring = redis_wiring(config, Arc::clone(&shared.redis_factory))
@@ -203,6 +204,7 @@ fn caches(
     let cache = boot_cache(CacheBootInputs {
         config,
         secrets: shared.secrets.as_ref(),
+        references: &resolved.references,
         environment: &runner.inputs.environment,
         usage_redis: None,
         attach: CacheAttachTargets {

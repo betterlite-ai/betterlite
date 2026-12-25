@@ -4,7 +4,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use betterlite_core::api::stability::edit::error::StabilityEditError;
 use betterlite_core::api::stability::edit::reply::{
-    COST_HEADER, ModelInfoLookup, transform_image_edit_response,
+    COST_HEADER, CatalogPrices, transform_image_edit_response,
 };
 use betterlite_core::api::stability::edit::request::transform_image_edit_request;
 use betterlite_core::api::stability::edit::types::{EditOptions, EditValue};
@@ -14,7 +14,6 @@ use betterlite_core::api::stability::edit::{
     get_stability_image_edit_config as edit_config,
 };
 use betterlite_models::catalog::BundledCatalog;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::image_contracts::records::{
     ImageFile, ImageFiles, ImageHeaders, ImageHttpResponse, ImageParams,
 };
@@ -184,7 +183,10 @@ fn response_answer(call: &ResponseCall) -> Result<Value, Box<HelperError>> {
         headers: call.headers.clone(),
         body: call.body.as_bytes().to_vec(),
     };
-    match transform_image_edit_response(&call.model, &upstream, call.created, &Catalog) {
+    // B2225 reads its catalog prices from the same bundled asset, so the helper resolves the entry there
+    let catalog = BundledCatalog::default().get();
+    let prices = CatalogPrices { catalog: &catalog };
+    match transform_image_edit_response(&call.model, &upstream, call.created, &prices) {
         Ok(reply) => Ok(json!({
             "response": reply.response,
             "cost": reply.additional_headers.get(COST_HEADER),
@@ -246,24 +248,6 @@ fn files_value(files: &ImageFiles) -> Value {
             })
             .collect(),
     )
-}
-
-struct Catalog;
-
-impl ModelInfoLookup for Catalog {
-    fn model_info(&self, model: &str) -> Option<JsonObject> {
-        price_record(model)
-    }
-}
-
-// B2225 reads its catalog prices from the same bundled asset, so the helper resolves the entry there
-fn price_record(model: &str) -> Option<JsonObject> {
-    let mut bundled = BundledCatalog::default();
-    let catalog = bundled.get();
-    let canonical = catalog.lookup.get(model)?;
-    let entry = catalog.entries.get(&**canonical)?;
-    let prices = serde_json::to_value(&entry.prices).ok()?;
-    serde_json::from_value(prices).ok()
 }
 
 fn reply_error(error: &StabilityEditError) -> Box<HelperError> {

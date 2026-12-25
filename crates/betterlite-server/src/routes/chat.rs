@@ -25,12 +25,15 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::chat::{ChatRequest, RequestError};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_tokenizer::count::Counter;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::OnceCell;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::chat_stream::StreamCaller;
+use crate::app::inference::response_cache::CacheStepSlot;
+use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::server::failure;
@@ -38,6 +41,7 @@ use crate::state::ServerState;
 
 use self::answer::completion_response;
 use self::blocked::hook_answer;
+use self::cached::store_answer;
 use self::call_hooks::{CallFailure, Hooked, StepSlot, dispatch_call, request_data};
 use self::failure::{dispatch_failure, not_found_failure};
 use self::intake::{bare_prepared, routed_deployment};
@@ -49,6 +53,7 @@ pub(crate) fn chat_routes_with_call_id(
 ) -> Result<Router, EnvelopeError> {
     let errors = Arc::new(ErrorLayer::new()?);
     let executor = Arc::clone(&calls.executor);
+    let counter = Arc::clone(&calls.counter);
     let call_port: Arc<dyn ChatCall> = calls;
     let router = Router::new()
         .route("/chat/completions", post(chat_completion))
@@ -60,10 +65,12 @@ pub(crate) fn chat_routes_with_call_id(
         );
     Ok(router.with_state(ChatRouteState {
         executor,
+        counter,
         calls: call_port,
         include_call_id,
         errors,
         step: Arc::new(OnceCell::new()),
+        cache: Arc::new(OnceCell::new()),
     }))
 }
 
@@ -112,12 +119,15 @@ impl ErrorLayer {
 }
 
 #[derive(Clone)]
-struct ChatRouteState {
+pub(crate) struct ChatRouteState {
     executor: Arc<ChatExecutor>,
+    // the ChatCalls token counter, so a parked stream's failure row can be priced
+    counter: Arc<Counter>,
     calls: Arc<dyn ChatCall>,
     include_call_id: bool,
     errors: Arc<ErrorLayer>,
     step: StepSlot,
+    cache: CacheStepSlot,
 }
 
 #[derive(Clone)]
@@ -202,6 +212,8 @@ pub(crate) struct Stepped {
     pub(crate) server: Arc<ServerState>,
     pub(crate) parts: Parts,
     pub(crate) client_model: Option<String>,
+    // the response cache attempt a miss carries to the store once the answer is in
+    pub(crate) cache: Option<Box<CacheAttempt>>,
 }
 
 async fn execute_chat(
@@ -229,10 +241,11 @@ async fn execute_chat(
     let result = dispatch_call(&dispatch, operation, call.id, hooked).await;
     match result {
         Ok(CallResult::Chat(ChatResult::Completion(answer))) => {
+            store_answer(&prepared, &answer);
             Box::pin(completion_response(answer, deployment, call, prepared)).await
         }
         Ok(CallResult::Chat(ChatResult::Stream(answer))) => {
-            let rendered = render_stream(answer, deployment, call, &state.executor, prepared);
+            let rendered = render_stream(answer, deployment, call, state, prepared);
             Box::pin(rendered).await
         }
         Ok(_) => dispatch_failure(
@@ -246,6 +259,7 @@ async fn execute_chat(
 }
 
 mod answer;
+mod cached;
 mod failure;
 mod intake;
 mod stepped;

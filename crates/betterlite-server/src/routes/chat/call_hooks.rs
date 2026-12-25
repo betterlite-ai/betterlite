@@ -29,10 +29,11 @@ use crate::api::request_intake::IntakeCaller;
 use crate::api::vector_management_read::caller::CallerView;
 use crate::api::vector_management_read::error::ManagementReadError;
 use crate::app::inference::chat_stream::guardrail_headers;
+use crate::app::inference::success_logging::write_back::{metadata_snapshot, write_back_edits};
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::management_effects::wrapper::default_management_auth;
-use crate::pre_call_step::{PreCall, PreCallOutput};
+use crate::pre_call::step_port::{PreCall, PreCallOutput};
 use crate::proxy_logging::state::ProxyLogging;
 // ast-grep-ignore: no-long-names - the name LiteLLM's route calls it by
 use crate::proxy_logging::state::route_hooks::post_call_response_headers_hook as headers_hook;
@@ -78,6 +79,20 @@ pub(crate) struct Hooked {
     pub(crate) logging: Arc<Mutex<LoggingState>>,
     // the instant the model call resolved, stamped before a pending during-call hook is awaited
     pub(crate) answered_at: DateTime<FixedOffset>,
+}
+
+impl Hooked {
+    // the post-call hook, then what it recorded in the request's metadata copied onto the logging state the deferred log reads
+    pub(crate) async fn post_call(
+        &mut self,
+        body: JsonValue,
+        headers: &mut HeaderMap,
+    ) -> Result<JsonValue, ProxyHookError> {
+        let before = metadata_snapshot(&self.data);
+        let answered = self.hooks.answer(&mut self.data, body, headers).await;
+        write_back_edits(&self.logging, &before, &self.data);
+        answered
+    }
 }
 
 pub(crate) async fn dispatch_call(
@@ -140,19 +155,23 @@ impl RouteHooks {
                 default_management_auth(None).map_err(|source| HookSetupError::Key { source })?
             }
         };
-        let mut request_headers = BTreeMap::new();
-        for (name, value) in &caller.headers {
-            if let Ok(text) = value.to_str() {
-                request_headers.insert(name.as_str().to_owned(), text.to_owned());
-            }
-        }
-        Ok(Self {
+        Ok(Self::for_key(server, key, &caller.headers, call_type))
+    }
+
+    // a route that resolved its caller's key already hands it in beside the request's headers
+    pub(crate) fn for_key(
+        server: &ServerState,
+        key: UserAPIKeyAuth,
+        headers: &HeaderMap,
+        call_type: CallType,
+    ) -> Self {
+        Self {
             logging: Arc::clone(&server.shared.proxy_logging),
             key,
             call_type,
             tasks: server.shared.http.tracker.clone(),
-            request_headers,
-        })
+            request_headers: header_texts(headers),
+        }
     }
 
     pub(crate) fn attach(self, output: PreCallOutput) -> (String, Hooked) {
@@ -241,6 +260,17 @@ pub(crate) fn request_data(body: &[u8]) -> Option<JsonMap> {
         return Some(JsonMap::new());
     }
     serde_json::from_slice(body).ok()
+}
+
+// dict(request.headers): a value that is no visible ASCII text is left out
+pub(crate) fn header_texts(headers: &HeaderMap) -> BTreeMap<String, String> {
+    let mut texts = BTreeMap::new();
+    for (name, value) in headers {
+        if let Ok(text) = value.to_str() {
+            texts.insert(name.as_str().to_owned(), text.to_owned());
+        }
+    }
+    texts
 }
 
 pub(crate) fn overlay(headers: &mut HeaderMap, added: BTreeMap<String, String>) {

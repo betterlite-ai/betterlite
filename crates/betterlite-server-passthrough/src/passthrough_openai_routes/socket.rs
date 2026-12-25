@@ -7,9 +7,12 @@ use axum::body::Bytes;
 use axum::extract::Request;
 use axum::http::HeaderMap;
 use axum::response::Response;
+use betterlite_auth::model_grant_intersection::error::IntersectionError;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
+
+use crate::passthrough::websocket::{SetupModelRewriter, WebSocketState};
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
@@ -32,6 +35,7 @@ pub trait ClientSocket: Send + Sync {
     async fn send_bytes(&self, bytes: Bytes) -> Result<(), SocketError>;
     async fn close(&self, code: u16, reason: &str) -> Result<(), SocketError>;
     fn headers(&self) -> HeaderMap;
+    fn client_state(&self) -> WebSocketState;
 }
 
 #[async_trait]
@@ -41,7 +45,8 @@ pub trait RouteSocket: ClientSocket {
     fn query(&self) -> &str;
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+// no Debug or equality: the Vertex Live rewrite is a function
+#[derive(Clone)]
 pub struct WebSocketArgs {
     pub target: String,
     pub custom_headers: IndexMap<String, String>,
@@ -49,6 +54,7 @@ pub struct WebSocketArgs {
     pub endpoint: Option<String>,
     pub cost_per_request: Option<Decimal>,
     pub accept_websocket: bool,
+    pub setup_model_rewriter: Option<Arc<SetupModelRewriter>>,
 }
 
 pub enum SocketAuth {
@@ -87,11 +93,24 @@ pub async fn relay_authorized_socket(
         endpoint: Some(socket.path().to_owned()),
         cost_per_request: None,
         accept_websocket: false,
+        setup_model_rewriter: None,
     };
     relay.relay(&args, socket, key).await;
 }
 
+// enforced_model_allowlists raises on a failed read, so the socket fails closed instead of reading an empty answer
+#[derive(Debug, thiserror::Error)]
+pub enum AllowlistError {
+    #[error(transparent)]
+    Intersection(#[from] IntersectionError),
+    #[error("the model grant sources could not be built")]
+    SourcesUnavailable,
+}
+
 #[async_trait]
 pub trait ModelAllowlistPort: Send + Sync {
-    async fn model_allowlists(&self, auth: &UserAPIKeyAuth) -> Vec<Vec<String>>;
+    async fn model_allowlists(
+        &self,
+        auth: &UserAPIKeyAuth,
+    ) -> Result<Vec<Vec<String>>, AllowlistError>;
 }

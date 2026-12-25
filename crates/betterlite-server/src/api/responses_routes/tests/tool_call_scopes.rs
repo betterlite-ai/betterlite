@@ -8,12 +8,9 @@ use axum::Extension;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
-use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
-use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::responses_tool_results::tool_output::store_tool_calls;
-use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::catalog::BundledCatalog;
@@ -24,12 +21,11 @@ use tower::ServiceExt as _;
 
 use super::{
     BARE_RESPONSE, TEXT_DELTA, assert_terminal_usage, cached_call_write, estimate_stream,
-    master_view, post_events, terminal_usage,
+    master_view, other_key_view, post_events, terminal_usage,
 };
 use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
-use crate::state::ServerState;
 
 const CHAT_PLAIN: &str = r#"{"id":"chat_ok","object":"chat.completion","created":1741476542,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}"#;
 
@@ -70,19 +66,6 @@ fn tool_fixture(streaming: bool) -> Serving {
         Duration::ZERO,
     )
     .expect("the fixture serves")
-}
-
-fn other_key_view(state: &ServerState, api_key: &str) -> Arc<DualLocalCache> {
-    let auth = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::from([(
-        String::from("api_key"),
-        JsonData::String(api_key.to_owned()),
-    )])))
-    .expect("the key auth builds");
-    caller_tool_calls(
-        &state.shared.tool_calls,
-        state.config.general_settings.master_key.is_some(),
-        Some(&auth),
-    )
 }
 
 fn assistant_call_ids(body: &str) -> Vec<String> {

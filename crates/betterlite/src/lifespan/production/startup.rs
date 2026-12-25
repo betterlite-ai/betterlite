@@ -7,6 +7,7 @@ use betterlite_config::sections::settings::SettingsStore;
 use betterlite_config::types::Config;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_server::spend::runtime::SpendRuntimeSlot;
 use betterlite_server_ops::coord_redis_boot::settings::{
     CoordinationGeneralSettings, CoordinationRedisSettings,
 };
@@ -72,6 +73,9 @@ impl StartupSteps for ProductionStartup {
     }
     fn timezones(&self) -> TimeZoneDatabase {
         self.zone_database()
+    }
+    fn spend_runtime(&self) -> SpendRuntimeSlot {
+        Arc::clone(&self.spend_runtime)
     }
     fn configure_runtime(&self, tasks: TaskTracker, health_cancel: CancellationToken) {
         let mut runtime = self.runtime.lock().unwrap_or_else(PoisonError::into_inner);
@@ -150,7 +154,7 @@ impl StartupSteps for ProductionStartup {
         model: &'model CliModelConfig,
     ) -> StepFuture<'model, ()> {
         Box::pin(async move {
-            if model.model.is_some() {
+            if model.cli.user_model.is_some() {
                 let error = io::Error::other("the --model quick start is not supported yet");
                 return Err(StepError::new("install_cli_model", error));
             }

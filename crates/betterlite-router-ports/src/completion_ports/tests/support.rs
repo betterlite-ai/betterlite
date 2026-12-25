@@ -20,6 +20,8 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::retry_policy::backoff::BackoffSettings;
 use betterlite_router::retry_policy::policy::RetryPolicies;
+use betterlite_router::router_compaction::armings::Armings;
+use betterlite_router::router_compaction::port::SummaryDispatch;
 use betterlite_router::router_core::services::{CoolingDeploymentsFuture, RouteServices};
 use betterlite_router::router_observations::counter::{CounterError, CounterSink, Increment};
 use betterlite_router::router_predicates::params::{ParamSupport, ResolvedProvider};
@@ -31,6 +33,7 @@ use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::error::CallError;
+use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, ResponseMetadataUpdater};
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
@@ -49,6 +52,8 @@ use tokio::runtime::Handle;
 use crate::completion_ports::api_base::RuntimeApiBase;
 use crate::completion_ports::clients::{ClientsAdapter, ClientsConfig};
 use crate::completion_ports::compaction::CompactionAdapter;
+use crate::completion_ports::compaction::error::CompactionPortError;
+use crate::completion_ports::compaction::summary::RouterSummary;
 use crate::completion_ports::fallbacks::{FallbacksAdapter, FallbacksConfig};
 use crate::completion_ports::metrics::MetricsAdapter;
 use crate::completion_ports::prompts::{PromptCompiler, PromptsAdapter};
@@ -102,6 +107,7 @@ pub(crate) fn entry(group: &str, id: &str, model: &str) -> ModelEntry {
 pub(crate) fn parts(entries: Vec<ModelEntry>) -> RouterParts {
     RouterParts {
         entries,
+        generated_ids: Vec::new(),
         settings: ConfigSettings::default(),
         model_group_alias: IndexMap::new(),
         routing_groups: None,
@@ -189,6 +195,14 @@ impl ParamSupport for Unknown {
     }
 }
 
+// update_response_metadata, whose keys no completion_ports test reads
+pub(crate) struct Unstamped;
+
+#[async_trait]
+impl ResponseMetadataUpdater for Unstamped {
+    async fn update(&self, _hidden: Option<&mut JsonObject>, _update: MetadataUpdate<'_>) {}
+}
+
 pub(crate) struct Uncounted;
 
 #[async_trait]
@@ -233,15 +247,19 @@ pub(crate) struct OverLimit;
 
 #[async_trait]
 impl DeploymentPreCallCheck for OverLimit {
-    fn check(&self, deployment: &DeploymentSpec) -> Result<(), PreCallError> {
+    fn check(&self, deployment: &DeploymentSpec, _: &RequestMap) -> Result<(), PreCallError> {
         Err(PreCallError::RateLimited {
             deployment_id: deployment.id().unwrap_or_default().to_owned(),
             status: 429,
         })
     }
 
-    async fn async_check(&self, deployment: &DeploymentSpec) -> Result<(), PreCallError> {
-        self.check(deployment)
+    async fn async_check(
+        &self,
+        deployment: &DeploymentSpec,
+        request: &RequestMap,
+    ) -> Result<(), PreCallError> {
+        self.check(deployment, request)
     }
 }
 
@@ -263,6 +281,23 @@ pub(crate) fn routing_config(
         fallback_groups: Vec::new(),
         tool_calls: Arc::new(OneCache(cache())),
         tokens: Arc::new(Uncounted),
+    }
+}
+
+pub(crate) fn compaction_adapter(
+    source: Arc<dyn RouterSource>,
+    tokens: Arc<dyn TokenCounter + Send + Sync>,
+    armings: Armings,
+    summary: Arc<dyn SummaryDispatch<Error = CompactionPortError>>,
+) -> CompactionAdapter {
+    CompactionAdapter {
+        source,
+        tool_calls: Arc::new(OneCache(cache())),
+        tokens,
+        armings: Arc::new(armings),
+        turn_off_message_logging: false,
+        enable_pre_call_checks: false,
+        summary,
     }
 }
 
@@ -447,13 +482,19 @@ pub(crate) fn completion(
         config: Arc::new(routing_config(Vec::new(), Arc::new(Cooldowns::default()))),
     });
     let clients: Arc<dyn DeploymentClients> = Arc::new(clients_over(Arc::clone(&source), None));
+    let compaction = compaction_adapter(
+        Arc::clone(&source),
+        Arc::new(Uncounted),
+        Armings::default(),
+        Arc::new(RouterSummary::default()),
+    );
     let prompts = PromptsAdapter {
         source,
         routing,
         clients,
         compiler,
     };
-    let parts = completion_parts(prompts, target, fallbacks, scheduler);
+    let parts = completion_parts(prompts, target, fallbacks, scheduler, compaction);
     RouterCompletion {
         parts: Arc::new(parts),
         settings: Arc::new(RouterSettings::default()),
@@ -466,9 +507,9 @@ fn completion_parts(
     caller: Arc<dyn CallTarget>,
     fallbacks: Arc<dyn FallbackRuns>,
     scheduler: SchedulerAdapter,
+    compaction: CompactionAdapter,
 ) -> RouterCompletionParts {
-    let source = &prompts.source;
-    let runtime = Handle::current();
+    let (source, runtime) = (&prompts.source, Handle::current());
     RouterCompletionParts {
         api_base: Arc::new(RuntimeApiBase::bundled()),
         routing: Arc::clone(&prompts.routing),
@@ -487,11 +528,7 @@ fn completion_parts(
             source: Arc::clone(source),
             params: Arc::new(Unknown),
         }),
-        compaction: Arc::new(CompactionAdapter {
-            source: Arc::clone(source),
-            tool_calls: Arc::new(OneCache(cache())),
-            tokens: Arc::new(Uncounted),
-        }),
+        compaction: Arc::new(compaction),
         scheduler: Arc::new(scheduler),
         metrics: Arc::new(MetricsAdapter {
             source: Arc::clone(source),
@@ -503,6 +540,7 @@ fn completion_parts(
             runtime: runtime.clone(),
         },
         clock: Arc::new(Clock),
+        metadata: Arc::new(Unstamped),
         bridge: Arc::new(ThreadBridge { runtime }),
         async_target: Arc::clone(&caller),
         sync_target: caller,

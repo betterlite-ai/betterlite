@@ -45,19 +45,7 @@ use crate::state::shared::Shared;
 
 const PAYLOAD: &str = r#"{"id":"chatcmpl-1","trace_id":"trace-1","session_id":"session-1","call_type":"completion","response_cost":0.5,"status":"success","status_fields":{"llm_api_status":"success","guardrail_status":"not_run"},"total_tokens":5,"prompt_tokens":2,"completion_tokens":3,"startTime":1704067200.0,"endTime":1704067201.5,"completionStartTime":1704067200.5,"response_time":1.0,"model_map_information":{},"model":"gpt-4o","api_base":"https://api.openai.com","metadata":{},"saved_cache_cost":0.0,"request_tags":["team-a"],"model_parameters":{},"hidden_params":{},"end_user":"user-1","cache_hit":false,"response":{"id":"chatcmpl-resp","usage":{"total_tokens":5}}}"#;
 const MISSING_HEADERS: &str = "callback_settings:\n  my_webhook:\n    callback_type: generic_api\n    endpoint: https://hook\n";
-const ZEROBUS_SETTINGS: [(&str, &str); 5] = [
-    (
-        "ZEROBUS_SERVER_ENDPOINT",
-        "https://1234567890123456.zerobus.us-west-2.cloud.databricks.com",
-    ),
-    (
-        "ZEROBUS_WORKSPACE_URL",
-        "https://dbc-1a2b3c4d.cloud.databricks.com",
-    ),
-    ("ZEROBUS_CLIENT_ID", "sp-client-id"),
-    ("ZEROBUS_CLIENT_SECRET", "sp-client-secret"),
-    ("ZEROBUS_TABLE_NAME", "main.litellm.traces"),
-];
+const ZEROBUS: &str = "litellm_settings:\n  callbacks:\n    - zerobus\ncallback_settings:\n  zerobus:\n    server_endpoint: \"https://1234567890123456.zerobus.us-west-2.cloud.databricks.com\"\n    workspace_url: \"https://dbc-1a2b3c4d.cloud.databricks.com\"\n    client_id: sp-client-id\n    table_name: main.litellm.traces\n";
 
 fn config(source: &str) -> Config {
     ConfigLoader {
@@ -67,23 +55,25 @@ fn config(source: &str) -> Config {
     .unwrap()
 }
 
-fn shared_for(loaded: &Config, environment: &[(&str, &str)]) -> Shared {
-    let executor = chat_executor(loaded, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+fn shared_with(source: &str, environment: &[(&str, &str)]) -> (Config, Shared) {
+    let loaded = config(source);
+    let executor = chat_executor(&loaded, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let variables = environment
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect();
-    shared(
+    let values = shared(
         Arc::clone(&executor.bundled_catalog),
         executor.client.clone(),
         variables,
     )
-    .unwrap()
+    .unwrap();
+    (loaded, values)
 }
 
 fn slot_with(source: &str, environment: &[(&str, &str)]) -> Slot {
-    let loaded = config(source);
-    Slot::new(&loaded, &shared_for(&loaded, environment))
+    let (loaded, values) = shared_with(source, environment);
+    Slot::new(&loaded, &values)
 }
 
 fn resolve(slot: &Slot, name: &str) -> Result<Option<Arc<dyn CallbackLogger>>, RegistryError> {
@@ -171,19 +161,19 @@ async fn langsmith_comes_from_the_catalog() {
     assert_eq!(logger.callback_name(), "langsmith");
 }
 
+// the init read blocks a worker through block_in_place, so the slot resolves zerobus on a multi-thread runtime
 #[tokio::test(flavor = "multi_thread")]
 async fn callback_loggers_resolve_zerobus_with_the_live_secrets() {
-    let loaded = config("litellm_settings:\n  callbacks: [\"zerobus\"]\n");
-    let values = shared_for(&loaded, &[]);
-    values.live_secrets.environment.lock().await.extend(
-        ZEROBUS_SETTINGS
-            .iter()
-            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
+    let (loaded, values) = shared_with(ZEROBUS, &[]);
+    values.live_secrets.environment.lock().await.insert(
+        "ZEROBUS_CLIENT_SECRET".to_owned(),
+        "sp-client-secret".to_owned(),
     );
     let slot = Slot::new(&loaded, &values);
     let logger = resolve(&slot, "zerobus").unwrap().unwrap();
     assert_eq!(logger.callback_name(), "zerobus");
-    assert!(slot.existing("zerobus").is_some());
+    let built = slot.existing("zerobus").unwrap();
+    assert!(addr_eq(Arc::as_ptr(&logger), Arc::as_ptr(&built)));
 }
 
 #[tokio::test]
@@ -347,7 +337,7 @@ async fn an_unknown_name_is_an_unavailable_adapter_naming_it() {
 #[tokio::test]
 async fn an_uninstalled_catalog_arm_preserves_its_name() {
     let slot = slot_with("", &[]);
-    assert_eq!(unavailable_name(resolve(&slot, "bitbucket")), "bitbucket");
+    assert_eq!(unavailable_name(resolve(&slot, "wandb")), "wandb");
 }
 
 fn builtin_inputs(state: &Arc<ServerState>) -> BuiltinHookInputs {
@@ -411,4 +401,19 @@ async fn callback_loggers_fill_the_success_registry() {
     assert_eq!(third, &logger_identity("failure"));
     assert_eq!(budget.class_name, "_PROXY_MaxBudgetPerSessionHandler");
     assert_eq!(cache.class_name, "PromptCacheObserver");
+}
+
+#[tokio::test]
+async fn hook_names_resolve_to_none() {
+    let slot = slot_with("", &[]);
+    assert!(resolve(&slot, "detect_prompt_injection").unwrap().is_none());
+    assert!(resolve(&slot, "presidio").unwrap().is_none());
+    assert!(slot.existing("detect_prompt_injection").is_none());
+    assert!(slot.existing("presidio").is_none());
+    let detect = slot.catalog.resolve_logger("detect_prompt_injection");
+    assert_eq!(unavailable_name(detect), "detect_prompt_injection");
+    assert_eq!(
+        unavailable_name(slot.catalog.resolve_logger("presidio")),
+        "presidio"
+    );
 }

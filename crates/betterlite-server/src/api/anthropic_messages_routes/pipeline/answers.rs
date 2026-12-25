@@ -30,7 +30,7 @@ pub(super) async fn stream_answer(
 ) -> ProducedResponse {
     let callback = match pipeline
         .hooks
-        .post_call_response_headers_hook(&key, ROUTE_TYPE, None, &parts.headers)
+        .post_call_response_headers_hook(&key, &inputs.data, None, &parts.headers)
         .await
     {
         Ok(headers) => headers,
@@ -39,7 +39,7 @@ pub(super) async fn stream_answer(
                 kind: FailureKind::from(error),
                 data: inputs.data,
             };
-            return fail(pipeline, key, failure, parts).await;
+            return Box::pin(fail(pipeline, key, failure, parts)).await;
         }
     };
     let mut headers = response_headers(
@@ -84,13 +84,14 @@ async fn open_stream(
     }
     let call = SharedCall {
         source,
-        key,
+        key: key.auth,
         request_data: decision_object(&inputs.data),
         request: Some(parts),
     };
     let body = pipeline
-        .generator
-        .messages_stream(call, inputs.client_model.as_deref());
+        .streams
+        .serve(call, inputs.client_model.as_deref())
+        .await;
     first_chunk_answer(
         body,
         headers,
@@ -104,17 +105,17 @@ pub(super) async fn message_answer(
     pipeline: Arc<MessagesPipeline>,
     key: MessagesKey,
     body: JsonMap,
-    inputs: AnswerInputs,
+    mut inputs: AnswerInputs,
     parts: Parts,
 ) -> ProducedResponse {
-    match prepare_message(&pipeline, &key, body, &inputs).await {
-        Ok(answer) => finish_message(pipeline, key, inputs.data, answer, parts).await,
+    match prepare_message(&pipeline, &key, body, &mut inputs).await {
+        Ok(answer) => Box::pin(finish_message(pipeline, key, inputs.data, answer, parts)).await,
         Err(error) => {
             let failure = MessagesFailure {
                 kind: FailureKind::from(error),
                 data: inputs.data,
             };
-            fail(pipeline, key, failure, parts).await
+            Box::pin(fail(pipeline, key, failure, parts)).await
         }
     }
 }
@@ -123,13 +124,13 @@ async fn prepare_message(
     pipeline: &MessagesPipeline,
     key: &MessagesKey,
     body: JsonMap,
-    inputs: &AnswerInputs,
+    inputs: &mut AnswerInputs,
 ) -> Result<MessageAnswer, HookError> {
     let mut updated = pipeline
         .hooks
         .post_call_success_hook(SuccessfulCall {
             key,
-            data: &inputs.data,
+            data: &mut inputs.data,
             route_type: ROUTE_TYPE,
             body,
         })
@@ -163,7 +164,7 @@ async fn finish_message(
 ) -> ProducedResponse {
     match pipeline
         .hooks
-        .post_call_response_headers_hook(&key, ROUTE_TYPE, Some(&answer.body), &parts.headers)
+        .post_call_response_headers_hook(&key, &data, Some(&answer.body), &parts.headers)
         .await
     {
         Ok(Some(callback)) => answer.headers.extend(callback),
@@ -173,7 +174,7 @@ async fn finish_message(
                 kind: FailureKind::from(error),
                 data,
             };
-            return fail(pipeline, key, failure, parts).await;
+            return Box::pin(fail(pipeline, key, failure, parts)).await;
         }
     }
     let serialized = JsonValue::Object(answer.body.clone()).to_string();
@@ -185,7 +186,7 @@ async fn finish_message(
             kind: FailureKind::Proxy(Box::new(error.into_proxy_exception())),
             data,
         };
-        return fail(pipeline, key, failure, parts).await;
+        return Box::pin(fail(pipeline, key, failure, parts)).await;
     }
     if pipeline.settings.strip_anthropic_total_tokens {
         strip_total_tokens(&mut answer.body);

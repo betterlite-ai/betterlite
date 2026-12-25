@@ -1,11 +1,14 @@
 #![cfg(test)]
 
 mod blocked_create_body_and_stream;
+mod call_hooks;
 mod create_route_aliases;
 mod create_stream_failure_and_security;
 mod failure_reporter;
 mod polling_admission_and_owner;
+mod session_history;
 mod subscription;
+mod success_log;
 mod tool_call_scopes;
 
 use self::create_stream_failure_and_security::{Pace, Terminal, parse_events};
@@ -20,6 +23,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::responses_tool_namespaces::records::{
@@ -27,6 +31,7 @@ use betterlite_core::api::responses_tool_namespaces::records::{
 };
 use betterlite_core::api::responses_tool_results::tool_output::store_tool_calls;
 use betterlite_core::cost::prepare::BillingTokenCounter as _;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as CapturedRequest;
 use betterlite_http_fixture::server::{Serving, serve};
@@ -39,13 +44,16 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use tower::ServiceExt as _;
 
-use crate::auth_context::testing::master_caller;
+use crate::auth_context::testing::{caller_through_key_stage, master_caller};
 use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::spend::estimates::counter::TokenizerCounter;
 use crate::state::ServerState;
 use std::sync::Arc;
+
+// intake keeps a client mock_response only for a key or team whose metadata allows it, never for the master key, as add_litellm_data_to_request does
+const MOCK_KEY: &str = r#"{"metadata":{"allow_client_mock_response":true}}"#;
 
 const RESPONSE: &str = r#"{"id":"resp_a","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o","output":[{"type":"message","id":"msg_a","status":"completed","role":"assistant","phase":null,"content":[{"type":"output_text","text":"hello","annotations":[],"logprobs":null}]}],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}"#;
 
@@ -82,28 +90,28 @@ async fn provider_exchange(model: &str, path: &str, key: Option<&str>) {
 // Keyless and non-bearer requests are answered by the shared auth stage around the route.
 #[rstest]
 #[case::missing_input(
-    "Bearer sk-test-master",
+    None,
     "{}",
     (400, "invalid_request_error", "input", "/responses: Missing required parameter: 'input'.")
 )]
 #[case::null_input(
-    "Bearer sk-test-master",
+    None,
     r#"{"input":null}"#,
     (400, "invalid_request_error", "input", "/responses: Missing required parameter: 'input'.")
 )]
 #[case::background_missing_input(
-    "Bearer sk-test-master",
+    None,
     r#"{"background":true}"#,
     (400, "invalid_request_error", "input", "/responses: Missing required parameter: 'input'.")
 )]
 #[case::empty_input(
-    "Bearer sk-test-master",
+    Some(MOCK_KEY),
     r#"{"model":"gpt-4o","input":"","mock_response":"hello"}"#,
     (200, "", "", "")
 )]
 #[tokio::test]
 async fn create_auth_and_required_input(
-    #[case] auth: &str,
+    #[case] caller: Option<&str>,
     #[case] body: &str,
     #[case] expected_fields: (u16, &str, &str, &str),
 ) {
@@ -111,9 +119,12 @@ async fn create_auth_and_required_input(
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }
         .load("model_list:\n  - model_name: gpt-4o\n    litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:1/v1', api_key: sk-provider}\ngeneral_settings:\n  master_key: sk-test-master\n  dangerously_allow_mock_testing_request_params: true\nlitellm_settings:\n  responses:\n    background_mode:\n      polling_via_cache: all\nrouter_settings:\n  redis_url: redis://127.0.0.1:1\n").unwrap();
     let app = router(state_for(&config), Router::new(), Router::new());
-    let request = Request::post("/v1/responses")
-        .header("content-type", "application/json")
-        .header("authorization", auth);
+    let builder = Request::post("/v1/responses").header("content-type", "application/json");
+    // the auth stage keeps a caller the server already admitted
+    let request = match caller {
+        Some(fields) => builder.extension(caller_through_key_stage(fields)),
+        None => builder.header("authorization", "Bearer sk-test-master"),
+    };
     let response = app
         .oneshot(request.body(Body::from(body.to_owned())).unwrap())
         .await
@@ -553,6 +564,19 @@ fn master_view(state: &ServerState) -> Arc<DualLocalCache> {
         &state.shared.tool_calls,
         state.config.general_settings.master_key.is_some(),
         Some(auth),
+    )
+}
+
+fn other_key_view(state: &ServerState, api_key: &str) -> Arc<DualLocalCache> {
+    let auth = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::from([(
+        String::from("api_key"),
+        JsonData::String(api_key.to_owned()),
+    )])))
+    .expect("the key auth builds");
+    caller_tool_calls(
+        &state.shared.tool_calls,
+        state.config.general_settings.master_key.is_some(),
+        Some(&auth),
     )
 }
 

@@ -1,5 +1,8 @@
+use std::error::Error as StdError;
+
 use crate::api::assistant_records::error::class_name;
 use crate::api::response_id_traversal::response_id::ResponseRewriteError;
+use crate::api::responses_chat_call::error::AsyncCallError;
 use crate::api::responses_compact_call::error::CompactFailure;
 use crate::api::responses_create_http::error::CreateError as HttpCreateError;
 use crate::api::responses_create_http::error::ParamError as HttpParamError;
@@ -10,6 +13,7 @@ use crate::api::responses_provider_selection::error::compatibility_failure;
 use crate::api::responses_provider_selection::file_ids::FileMappingError;
 use crate::api::responses_provider_selection::prompting::PromptError;
 use crate::api::responses_provider_selection::provider_config::CompatibilityFailure;
+use crate::api::responses_session_history::error::SessionHistoryError;
 use betterlite_config::env_integer::timeout::TimeoutError;
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::error::details::ResponseDetails;
@@ -28,7 +32,28 @@ pub struct InterceptionError {
 #[error("{message}")]
 pub struct BridgeError {
     pub message: String,
+    // a LiteLLM exception the bridge raised, such as the session's BadRequestError; exception_type passes it unchanged
+    pub class: Option<ErrorClass>,
 }
+
+// the async bridge hands the session's BadRequestError on unchanged, and every other failure as its text
+impl<Source, Cold> From<AsyncCallError<Source, Cold>> for BridgeError
+where
+    Source: StdError + 'static,
+    Cold: StdError + 'static,
+{
+    fn from(error: AsyncCallError<Source, Cold>) -> Self {
+        let message = error.to_string();
+        let class = if let AsyncCallError::Session(SessionHistoryError::NoMessages(raised)) = error
+        {
+            Some(raised)
+        } else {
+            None
+        };
+        Self { message, class }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum CreateError {
     #[error(transparent)]
@@ -97,24 +122,17 @@ impl CreateError {
     }
     #[must_use]
     pub fn error_class(&self, provider: &str, model: &str, redactor: &Redactor) -> ErrorClass {
+        if let Self::Bridge(BridgeError {
+            class: Some(class), ..
+        }) = self
+        {
+            return class.clone();
+        }
         if let Self::Compatibility(failure) = self {
             return compatibility_failure(*failure, model, Some(provider), redactor);
         }
         if let Self::Affinity(error) = self {
-            let context = ErrorContext {
-                message: format!("litellm.BadRequestError: {error}"),
-                model: Some(model.to_owned()),
-                provider: Some(provider.to_owned()),
-                max_retries: None,
-                num_retries: None,
-                body_type: None,
-                body_param: None,
-                body_code: None,
-            };
-            return ErrorClass::BadRequest(Box::new(ResponseDetails::with_status(
-                context,
-                Some(400),
-            )));
+            return affinity_class(error, provider, model);
         }
         let (error_str, status) = if let Self::Request(HttpCreateError::Provider(error)) = self {
             (error.message.clone(), Some(error.status_code))
@@ -137,4 +155,19 @@ impl CreateError {
         };
         dispatch(&DispatchInput::Raw(Box::new(exception)), redactor)
     }
+}
+
+// the affinity header check raises LiteLLM's BadRequestError with its 400
+fn affinity_class(error: &AffinityError, provider: &str, model: &str) -> ErrorClass {
+    let context = ErrorContext {
+        message: format!("litellm.BadRequestError: {error}"),
+        model: Some(model.to_owned()),
+        provider: Some(provider.to_owned()),
+        max_retries: None,
+        num_retries: None,
+        body_type: None,
+        body_param: None,
+        body_code: None,
+    };
+    ErrorClass::BadRequest(Box::new(ResponseDetails::with_status(context, Some(400))))
 }

@@ -3,9 +3,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::db_config_overlay::runtime_sink::ProxyLoggingFailureSink;
+use crate::db_config_overlay::tracebacks::follow_tracebacks;
+use betterlite_auth::sso_mappings::repository::DatabaseSsoSettings;
 use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_cache::dual_cache::DualCache;
+use betterlite_config::collector::TracebackPolicy;
 use betterlite_db::auth_reconnect::serving::ServingReconnect;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::retry::WriteClock;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::table_ops::{DEFAULT_QUERY_TIMEOUT, TableSettings};
@@ -24,11 +28,12 @@ use betterlite_server_ops::periodic_reloads::PeriodicReloadChecks;
 use betterlite_server_ops::periodic_reloads::sources::ReloadSources;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::watch;
 use tokio::time::timeout;
 
 pub(crate) use self::beta_headers::ReloadPorts;
 use self::config_rows::ConfigReloadRows;
-use self::rows::{availability_snapshot, sso_settings};
+use self::rows::availability_snapshot;
 use self::secret_manager::SelectingSecretManager;
 use self::semantic_filter::SemanticFilterSlotReload;
 use self::websearch::WebsearchCallbacks;
@@ -62,6 +67,7 @@ pub struct DatabaseSettingsReloadsParts<Memory: MemoryCacheOps> {
     pub websearch: Arc<WebsearchCallbacks>,
     pub semantic_filter: Arc<SemanticFilterSlotReload>,
     pub semantic_filter_router: Option<Arc<dyn SemanticFilterRuntime>>,
+    pub tracebacks: watch::Sender<TracebackPolicy>,
 }
 
 pub struct DatabaseSettingsReloads<Memory: MemoryCacheOps> {
@@ -78,6 +84,8 @@ pub struct DatabaseSettingsReloads<Memory: MemoryCacheOps> {
     websearch: Arc<WebsearchCallbacks>,
     semantic_filter: Arc<SemanticFilterSlotReload>,
     reloader: AsyncMutex<SettingsReloader<Arc<ServingReconnect>>>,
+    // a published SSO or secret manager value reaches os.environ, so the spend traceback policy is re-read after it
+    tracebacks: watch::Sender<TracebackPolicy>,
 }
 
 impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<Memory> {
@@ -116,6 +124,7 @@ impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<Memory> {
             websearch: parts.websearch,
             semantic_filter: parts.semantic_filter,
             reloader: AsyncMutex::new(reloader),
+            tracebacks: parts.tracebacks,
         }
     }
 
@@ -131,7 +140,9 @@ impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<Memory> {
     pub async fn reload_sso_settings(&self) {
         let reloader = &mut *self.reloader.lock().await;
         self.prepare_environment(&mut reloader.environment).await;
-        let store = sso_settings(&self.handle);
+        let store = DatabaseSsoSettings {
+            stores: RoutedStores::from(&self.handle),
+        };
         match timeout(self.read_timeout, reloader.reload_sso(&store)).await {
             Ok(()) => {
                 self.publish_environment(&reloader.environment).await;
@@ -234,5 +245,6 @@ impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<Memory> {
                 }
             }
         }
+        follow_tracebacks(&self.tracebacks, &live);
     }
 }

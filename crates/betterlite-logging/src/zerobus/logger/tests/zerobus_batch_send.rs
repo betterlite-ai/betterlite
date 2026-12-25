@@ -9,8 +9,8 @@ use crate::zerobus::logger::ZerobusLogger;
 use crate::zerobus::logger::delivery::RowIngest;
 
 use super::support::{
-    Buffer, FakeIngest, SETTINGS, as_row_ingest, connection, connection_secrets, deps,
-    expected_ids, logger, params, proxied_client, push, queued_ids, row, set, subscribe,
+    Buffer, FakeIngest, as_row_ingest, connection, connection_secrets, deps, expected_ids, logger,
+    params, proxied_client, push, queued_ids, row, set, subscribe,
 };
 
 #[tokio::test]
@@ -91,7 +91,7 @@ async fn zerobus_batch_send_drops_the_rows_on_a_permanent_failure() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn zerobus_batch_send_keeps_the_rows_when_the_connection_cannot_be_resolved() {
-    let secrets = connection_secrets(&SETTINGS);
+    let secrets = connection_secrets();
     let mut configured = deps(params(10, 3600, false), None);
     configured.secrets = secrets.clone();
     let logger = ZerobusLogger::new(configured).expect("the connection resolves");
