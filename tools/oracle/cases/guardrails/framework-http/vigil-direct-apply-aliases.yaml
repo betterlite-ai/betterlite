@@ -1,0 +1,67 @@
+# both direct-apply paths reach the live Vigil class: input_type request scans user_input, response scans model_output, a blank text skips the scan, and no key means 401 before any scan
+name: guardrails-framework-http-vigil-direct-apply-aliases
+config: |
+  general_settings: {master_key: oracle-master}
+  guardrails:
+    - guardrail_name: vigil-direct
+      litellm_params:
+        guardrail: vigil_guard
+        mode: pre_call
+        api_base: "{{upstream}}"
+        api_key: oracle-vigil-key
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      decision: SANITIZED
+      sanitizedText: "Reach me at [PHONE]."
+      categories: [pii]
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      decision: SANITIZED
+      outputText: "The token is [SECRET]."
+      categories: [secrets]
+steps:
+  - request:
+      method: POST
+      path: /guardrails/apply_guardrail
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {guardrail_name: vigil-direct, text: "Reach me at 555-0100.", input_type: request}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - request:
+      method: POST
+      path: /apply_guardrail
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {guardrail_name: vigil-direct, text: "The token is abc123.", input_type: response}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - request:
+      method: POST
+      path: /apply_guardrail
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {guardrail_name: vigil-direct, text: "   "}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /guardrails/apply_guardrail
+      headers: {content-type: application/json}
+      body: {guardrail_name: vigil-direct, text: "Reach me at 555-0100."}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error message}
