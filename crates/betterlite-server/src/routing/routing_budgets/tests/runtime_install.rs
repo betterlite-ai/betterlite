@@ -8,7 +8,6 @@ use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
-use betterlite_sdk::router_completion::ports::Routing as _;
 use betterlite_sdk::router_completion::types::Selection;
 use serde_json::Number;
 use tokio::task::yield_now;
@@ -106,7 +105,10 @@ async fn runtime_install_adds_the_limiter_once_for_a_list_naming_it() {
     assert!(refused.to_string().starts_with(CROSSED));
     // the same list again reconciles nothing, so the limiter stays the one the first list built
     apply_checks(&state, &["router_budget_limiting"]);
-    assert!(routing.select(&selection).await.is_err());
+    routing
+        .select(&selection)
+        .await
+        .expect_err("the kept limiter still drops the spent deployment");
     yield_now().await;
     assert!(Arc::ptr_eq(&first, state.routing_budgets.get().unwrap()));
     close(&state, &tasks).await;
