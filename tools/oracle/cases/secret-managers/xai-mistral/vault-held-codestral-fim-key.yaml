@@ -1,0 +1,52 @@
+# The Codestral FIM deployment names its base and no key, litellm_settings has no api_key, and only Vault holds CODESTRAL_API_KEY, so the FIM call reads it when it runs and the upstream sees it as the bearer token.
+# The CLI's first load runs before LiteLLM's eligibility hook sets premium_user, so --config carries an empty config and CONFIG_FILE_PATH names the Vault config loaded at lifespan after the hook runs.
+name: vault-held-codestral-fim-key
+native_feature_eligibility: true
+config: |
+  model_list: []
+  general_settings: {}
+files:
+  vault-config.yaml: |
+    general_settings:
+      master_key: oracle-vault-held-codestral-fim-key
+      key_management_system: hashicorp_vault
+      key_management_settings:
+        hosted_keys:
+          - CODESTRAL_API_KEY
+    model_list:
+      - model_name: fim
+        litellm_params:
+          model: text-completion-codestral/codestral-latest
+          api_base: "{{upstream}}/v1/fim/completions"
+    router_settings:
+      num_retries: 0
+env:
+  CONFIG_FILE_PATH: "{{files}}/vault-config.yaml"
+  HCP_VAULT_ADDR: "{{upstream}}"
+  HCP_VAULT_TOKEN: oracle-vault-token
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      data:
+        data:
+          key: vault-codestral-key
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: chatcmpl-fixed, object: chat.completion, created: 1700000000, model: codestral-latest, choices: [{index: 0, message: {role: assistant, content: hi}, finish_reason: stop}], usage: {prompt_tokens: 3, completion_tokens: 1, total_tokens: 4}}
+request:
+  method: POST
+  path: /v1/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-vault-held-codestral-fim-key
+  body:
+    model: fim
+    prompt: "def hi():"
+    suffix: "\n"
+    max_tokens: 10
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

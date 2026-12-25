@@ -23,7 +23,7 @@ const ENV: &[(&str, &str)] = &[
 #[rstest]
 #[case::absent("", &[],None, "https://api.mistral.ai/v1",(None,None))]
 #[case::empty("", &[("MISTRAL_API_KEY",""),("MISTRAL_API_BASE",""),("CODESTRAL_API_KEY",""),("CODESTRAL_API_BASE","")],None,"https://api.mistral.ai/v1",(None,None))]
-#[case::environment("", ENV, Some("m"), "https://m", (Some("c"), None))]
+#[case::environment("", ENV, Some("m"), "https://m", (None, None))]
 #[case::global(
     GLOBALS,
     ENV,
@@ -52,7 +52,7 @@ fn xai_mistral_settings(
     assert_eq!(mistral.api_base, base);
     let codestral = &settings.codestral_credentials;
     assert_eq!(
-        codestral.fim_key.as_ref().map(ExposeSecret::expose_secret),
+        codestral.api_key.as_ref().map(ExposeSecret::expose_secret),
         fim_key
     );
     assert_eq!(codestral.global_base.as_deref(), fim_base);
@@ -64,10 +64,7 @@ fn xai_mistral_settings(
 }
 
 fn assert_leaf_settings(settings: &Sections, configured: bool) {
-    let codestral = &settings.codestral_credentials;
     if configured {
-        assert_eq!(codestral.chat_base, "https://c");
-        assert_eq!(codestral.chat_key.as_ref().unwrap().expose_secret(), "c");
         assert_eq!(settings.xai_identity.api_base.as_deref(), Some("https://x"));
         assert_eq!(
             settings
@@ -92,8 +89,6 @@ fn assert_leaf_settings(settings: &Sections, configured: bool) {
             Some("https://m")
         );
     } else {
-        assert_eq!(codestral.chat_base, "https://codestral.mistral.ai/v1");
-        assert!(codestral.chat_key.is_none());
         assert!(settings.xai_identity.environment_key.is_none());
     }
 }

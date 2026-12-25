@@ -25,7 +25,19 @@ use betterlite_openai::batches::records::BatchPage;
 use betterlite_openai::batches::sdk::{ClientSettings, Connection, TimeoutError};
 use betterlite_openai::xai_batches::error::XaiBatchesError;
 use betterlite_openai::xai_batches::execution::{CallContext, XaiBatches};
-use secrecy::SecretString;
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use secrecy::{ExposeSecret as _, SecretString};
+
+const XAI_API_BASE: &str = "XAI_API_BASE";
+const XAI_API_KEY: &str = "XAI_API_KEY";
+
+// the xAI section the config loaded and the live reader for the two variables the batch config reads per call
+#[derive(Clone, Copy)]
+pub(crate) struct XaiSources<'state> {
+    pub(crate) settings: &'state XaiSettings,
+    pub(crate) secrets: &'state LiveSecrets,
+}
 
 pub(crate) struct ProviderInput {
     provider: BatchListProvider,
@@ -54,7 +66,7 @@ pub(crate) fn provider_input(
 pub(crate) async fn list(
     client: &ProxiedClient,
     settings: &ResourceSdkSettings,
-    xai_settings: &XaiSettings,
+    xai: XaiSources<'_>,
     input: ProviderInput,
 ) -> Result<BatchListRouteResult, ProviderError> {
     validate_batch_list_limit(input.limit).map_err(ProviderError::Limit)?;
@@ -71,11 +83,11 @@ pub(crate) async fn list(
         max_event_bytes: limits.max_event_bytes,
         max_items: limits.max_items,
     };
-    execute_call(client, xai_settings, call, decode_limits).await
+    execute_call(client, xai, call, decode_limits).await
 }
 async fn execute_call(
     client: &ProxiedClient,
-    xai_settings: &XaiSettings,
+    xai: XaiSources<'_>,
     call: BatchProviderListCall,
     decode_limits: WireDecodeLimits,
 ) -> Result<BatchListRouteResult, ProviderError> {
@@ -88,7 +100,7 @@ async fn execute_call(
             run_openai_list(client, window, *provider).await
         }
         BatchListProviderCall::Xai(provider) => {
-            run_xai_list(client, xai_settings, window, *provider, decode_limits).await
+            run_xai_list(client, xai, window, *provider, decode_limits).await
         }
         BatchListProviderCall::Azure(_) => Err(ProviderError::Unsupported {
             provider: BatchListProvider::Azure.name().to_owned(),
@@ -135,12 +147,13 @@ fn openai_connection(
 }
 async fn run_xai_list(
     client: &ProxiedClient,
-    settings: &XaiSettings,
+    xai: XaiSources<'_>,
     window: BatchListWindow,
     provider: XaiBatchListCall,
     limits: WireDecodeLimits,
 ) -> Result<BatchListRouteResult, ProviderError> {
     let timeout = window.timeout.duration().map_err(ProviderError::Timeout)?;
+    let settings = call_settings(xai, &provider).await?;
     let context = CallContext {
         api_base: provider.api_base.as_deref(),
         api_key: provider.api_key.as_ref(),
@@ -148,7 +161,7 @@ async fn run_xai_list(
     };
     let response = XaiBatches {
         transport: client.clone(),
-        settings: settings.clone(),
+        settings,
         limits,
     }
     .list_batches(context, window.after.as_deref(), window.limit)
@@ -157,6 +170,31 @@ async fn run_xai_list(
         Ok(page) => Ok(BatchListRouteResult::from_xai_page(page)),
         Err(error) => Err(ProviderError::Xai(error)),
     }
+}
+
+// get_xai_api_base and the chat-order key read XAI_API_BASE and XAI_API_KEY when the call runs, each only when nothing before it in its chain is set
+async fn call_settings(
+    xai: XaiSources<'_>,
+    provider: &XaiBatchListCall,
+) -> Result<XaiSettings, ProviderError> {
+    let mut settings = XaiSettings::clone(xai.settings);
+    if provider.api_base.is_none() {
+        let base = read_secret(xai.secrets, XAI_API_BASE).await?;
+        settings.api_base = base.map(|text| text.expose_secret().to_owned());
+    }
+    if provider.api_key.is_none() && settings.xai_key.is_none() {
+        settings.environment_key = read_secret(xai.secrets, XAI_API_KEY).await?;
+    }
+    Ok(settings)
+}
+async fn read_secret(
+    secrets: &LiveSecrets,
+    name: &'static str,
+) -> Result<Option<SecretString>, ProviderError> {
+    secrets
+        .secret_str(name)
+        .await
+        .map_err(|source| ProviderError::SecretRead { name, source })
 }
 fn provider_request(input: ProviderInput) -> BatchProviderListInput {
     BatchProviderListInput {
@@ -209,6 +247,12 @@ pub(crate) enum ProviderError {
     Unsupported { provider: String },
     #[error("the provider timeout is invalid: {0}")]
     Timeout(#[source] TimeoutError),
+    #[error("the secret {name} could not be read")]
+    SecretRead {
+        name: &'static str,
+        #[source]
+        source: SecretLookupError,
+    },
 }
 pub(crate) fn failure_response(error: &ProviderError) -> Response {
     let status = match error {
@@ -220,9 +264,10 @@ pub(crate) fn failure_response(error: &ProviderError) -> Response {
         }) => StatusCode::from_u16(*status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
         ProviderError::Xai(xai) => StatusCode::from_u16(xai.status_code().unwrap_or(500))
             .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-        ProviderError::Page(_) | ProviderError::OpenAi(_) | ProviderError::Timeout(_) => {
-            StatusCode::INTERNAL_SERVER_ERROR
-        }
+        ProviderError::Page(_)
+        | ProviderError::OpenAi(_)
+        | ProviderError::Timeout(_)
+        | ProviderError::SecretRead { .. } => StatusCode::INTERNAL_SERVER_ERROR,
     };
     if let ProviderError::Limit(limit) = error {
         return super::response::limit_failure(limit);

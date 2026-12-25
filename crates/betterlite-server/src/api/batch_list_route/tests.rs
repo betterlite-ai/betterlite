@@ -53,6 +53,9 @@ use crate::routes;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
+#[path = "tests/live_xai_list.rs"]
+mod live_xai_list;
+
 const PAGE: &str = r#"{"object":"list","data":[{"id":"batch_abc","object":"batch","status":"completed","endpoint":"/v1/chat/completions","input_file_id":"file_in","completion_window":"24h","created_at":1700000000,"output_file_id":"file_out","error_file_id":""}],"first_id":"batch_abc","last_id":"batch_abc","has_more":false}"#;
 const MANAGED_BATCH_SCHEMA: &str = r#"CREATE TABLE "LiteLLM_ManagedObjectTable" (id TEXT PRIMARY KEY, unified_object_id TEXT NOT NULL, model_object_id TEXT NOT NULL, file_object JSONB NOT NULL, file_purpose TEXT NOT NULL, created_at TIMESTAMP NOT NULL, created_by TEXT, updated_at TIMESTAMP NOT NULL, team_id TEXT, api_key TEXT);"#;
 
@@ -233,6 +236,19 @@ fn xai_list_upstream() -> Router {
 
 async fn xai_list_page(server: &Arc<ServerState>, address: &str) -> BatchListRouteResult {
     let route_state = super::BatchListRouteState::new(server);
+    let base = Some(format!("http://{address}"));
+    let key = Some(SecretString::from("xai-test-key"));
+    xai_listing(&route_state, base, key)
+        .await
+        .expect("the XAI batch page decodes")
+}
+
+// one xAI listing through the route state's transport, with the call's own base and key
+async fn xai_listing(
+    route_state: &super::BatchListRouteState,
+    base: Option<String>,
+    key: Option<SecretString>,
+) -> Result<BatchListRouteResult, super::transport::ProviderError> {
     let input = BatchListRouteInput {
         data: JsonObject::new(),
         query: BatchListQuery {
@@ -246,21 +262,17 @@ async fn xai_list_page(server: &Arc<ServerState>, address: &str) -> BatchListRou
         headers: BatchListHeaders::default(),
         provider: None,
     };
-    let request = super::transport::provider_input(
-        "xai",
-        &input,
-        Some(format!("http://{address}")),
-        Some(SecretString::from("xai-test-key")),
-        None,
-    );
+    let request = super::transport::provider_input("xai", &input, base, key, None);
     super::transport::list(
-        &server.shared.client,
+        &route_state.server.shared.client,
         &route_state.provider_settings,
-        &route_state.xai_settings,
+        super::transport::XaiSources {
+            settings: &route_state.xai_settings,
+            secrets: &route_state.secrets,
+        },
         request,
     )
     .await
-    .expect("the XAI batch page decodes")
 }
 
 async fn assert_provider_page_response(
