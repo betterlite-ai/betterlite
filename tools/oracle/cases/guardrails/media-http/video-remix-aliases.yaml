@@ -1,0 +1,61 @@
+# a pre_call guardrail rewrites the remix prompt on both aliases; the encoded video id names the cinema deployment, so the scan sees that model and the provider gets the decoded id with the rewritten prompt
+kind: http_scenario
+name: guardrails-media-http-video-remix-aliases
+config: |-
+  model_list:
+    - model_name: cinema
+      litellm_params:
+        model: openai/sora-2
+        api_base: "{{upstream}}"
+        api_key: sk-upstream
+      model_info: {id: film}
+  guardrails:
+    - guardrail_name: video-prompt
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: v1-remix-prompt-rewritten
+    request:
+      method: POST
+      path: /v1/videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDpjaW5lbWE7dmlkZW9faWQ6dmlkZW9fMTIz/remix
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: oracle-call-video-remix-v1
+        x-litellm-trace-id: oracle-trace-video-remix-v1
+      body: {prompt: "Repaint the vault door at 7731 Elm Street."}
+    upstream: &rewrite_answers
+      - status: 200
+        headers: {content-type: application/json}
+        body: {action: GUARDRAIL_INTERVENED, texts: ["Repaint the vault door at [address]."]}
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: video_456, object: video, status: queued, seconds: "4", remixed_from_video_id: video_123}
+    compare: &scan_then_video
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [authorization, content-type, x-api-key]
+      ignore:
+        - {pointer: /upstream/0/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}
+      body: whole
+  - name: bare-remix-prompt-rewritten
+    request:
+      method: POST
+      path: /videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDpjaW5lbWE7dmlkZW9faWQ6dmlkZW9fMTIz/remix
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: oracle-call-video-remix-bare
+        x-litellm-trace-id: oracle-trace-video-remix-bare
+      body: {prompt: "Repaint the vault door at 7731 Elm Street."}
+    upstream: *rewrite_answers
+    compare: *scan_then_video
