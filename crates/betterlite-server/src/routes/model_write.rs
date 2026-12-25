@@ -35,7 +35,7 @@ use crate::caller_identity::audit_identity;
 use crate::config_fields::records::GENERAL_SETTINGS;
 use crate::error_body::unauthenticated;
 use crate::state::central_auth_checks::build::stores::invalidation_writer;
-use crate::state::{ServerState, audit_sink, auth_key_lookup};
+use crate::state::{ServerState, audit_sink, auth_key_lookup, shared::routed_stores};
 
 mod runtime;
 mod tests;
@@ -215,7 +215,7 @@ async fn update(
     let (request, raw) = input;
     let central = server.virtual_key_auth.central_ports.install(
         server,
-        || Some(Arc::clone(&teams.writer)),
+        || routed_stores(server),
         &server.auth_key_lookup.tasks,
     );
     let actor = context.principal.source_key.0.as_ref();
