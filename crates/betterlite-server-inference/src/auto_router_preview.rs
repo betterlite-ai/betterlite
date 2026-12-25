@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use self::error::RoutingTestError;
 use crate::router_preview_validation::error::PreviewError;
+use crate::router_preview_validation::validate;
 
 pub mod error;
 
@@ -45,28 +46,53 @@ pub struct RoutingAnswer {
 }
 
 impl RoutingTest {
-    // the field validators, then _resolve_request_carrier: prompt routes as one user turn with nothing around it
+    // the field validators in declaration order, then _resolve_request_carrier: prompt routes as one user turn
     pub fn messages(&self) -> Result<Vec<JsonObject>, BodyError> {
-        let refuse = |path: &[&str], message: &str| {
-            Err(BodyError::value_error(
-                path,
-                format!("Value error, {message}"),
-            ))
+        self.fields()?;
+        let refuse = |message: &str| {
+            let detail = format!("Value error, {message}");
+            Err(BodyError::value_error(&["body"], detail))
         };
-        for (index, message) in self.messages.iter().flatten().enumerate() {
-            if !matches!(message.get("role"), Some(Json::Text(role)) if !role.trim().is_empty()) {
-                let detail = format!("messages[{index}] needs a non-empty string role");
-                return refuse(&["body", "messages"], &detail);
+        if self
+            .prompt
+            .as_deref()
+            .is_some_and(|prompt| prompt.trim().is_empty())
+        {
+            return refuse("prompt must not be blank");
+        }
+        if self.messages.as_ref().is_some_and(Vec::is_empty) {
+            return refuse("messages must not be empty");
+        }
+        match (&self.prompt, &self.messages) {
+            (Some(prompt), None) => Ok(vec![JsonObject::from_iter([
+                ("role".to_owned(), Json::Text("user".to_owned())),
+                ("content".to_owned(), Json::Text(prompt.clone())),
+            ])]),
+            (None, Some(messages)) => Ok(messages.clone()),
+            (Some(_), Some(_)) | (None, None) => {
+                refuse("provide exactly one of prompt or messages")
             }
-            if !matches!(
+        }
+    }
+
+    // _reject_messages_no_surface_accepts, the system union, RequestComplexityRouterConfig and saved_model_id's min_length
+    fn fields(&self) -> Result<(), BodyError> {
+        for (index, message) in self.messages.iter().flatten().enumerate() {
+            let role =
+                matches!(message.get("role"), Some(Json::Text(name)) if !name.trim().is_empty());
+            let content = matches!(
                 message.get("content"),
                 None | Some(Json::Null | Json::Text(_) | Json::List(_))
-            ) {
-                let detail = format!(
-                    "messages[{index}] content must be a string, a list of blocks, or null"
-                );
-                return refuse(&["body", "messages"], &detail);
-            }
+            );
+            let refusal = match (role, content) {
+                (false, _) => format!("messages[{index}] needs a non-empty string role"),
+                (true, false) => {
+                    format!("messages[{index}] content must be a string, a list of blocks, or null")
+                }
+                (true, true) => continue,
+            };
+            let detail = format!("Value error, {refusal}");
+            return Err(BodyError::value_error(&["body", "messages"], detail));
         }
         if self
             .system
@@ -76,30 +102,15 @@ impl RoutingTest {
             let detail = "Input should be a valid string".to_owned();
             return Err(BodyError::value_error(&["body", "system"], detail));
         }
+        if let Some(error) = validate(self.complexity_router_config.clone()).error {
+            let location = ["body", "complexity_router_config"];
+            return Err(BodyError::value_error(&location, error));
+        }
         if self.saved_model_id.as_deref() == Some("") {
             let detail = "String should have at least 1 character".to_owned();
             return Err(BodyError::value_error(&["body", "saved_model_id"], detail));
         }
-        if self
-            .prompt
-            .as_deref()
-            .is_some_and(|prompt| prompt.trim().is_empty())
-        {
-            return refuse(&["body"], "prompt must not be blank");
-        }
-        if self.messages.as_ref().is_some_and(Vec::is_empty) {
-            return refuse(&["body"], "messages must not be empty");
-        }
-        match (&self.prompt, &self.messages) {
-            (Some(prompt), None) => Ok(vec![JsonObject::from_iter([
-                ("role".to_owned(), Json::Text("user".to_owned())),
-                ("content".to_owned(), Json::Text(prompt.clone())),
-            ])]),
-            (None, Some(messages)) => Ok(messages.clone()),
-            (Some(_), Some(_)) | (None, None) => {
-                refuse(&["body"], "provide exactly one of prompt or messages")
-            }
-        }
+        Ok(())
     }
 
     // wire_body with the metadata and proxy_server_request slots the serving path starts from
