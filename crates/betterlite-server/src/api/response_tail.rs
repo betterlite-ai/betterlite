@@ -58,13 +58,15 @@ pub fn logging_view(
 pub fn header_view(logging: &LoggingState) -> Result<LoggingHeaderView, ResponseRewriteError> {
     let mut params = JsonMap::new();
     for bucket in METADATA_BUCKETS {
-        if let Some(Json::Object(fields)) = logging.litellm_params.get(bucket)
-            && let Some(Json::Text(name)) = fields.get("deployment")
-        {
-            let mut metadata = JsonMap::new();
-            metadata.insert("deployment".to_owned(), JsonValue::String(name.clone()));
-            params.insert(bucket.to_owned(), JsonValue::Object(metadata));
-        }
+        let Some(Json::Object(fields)) = logging.litellm_params.get(bucket) else {
+            continue;
+        };
+        let Some(Json::Text(name)) = fields.get("deployment") else {
+            continue;
+        };
+        let mut metadata = JsonMap::new();
+        metadata.insert("deployment".to_owned(), JsonValue::String(name.clone()));
+        params.insert(bucket.to_owned(), JsonValue::Object(metadata));
     }
     Ok(LoggingHeaderView {
         cost_breakdown: logging.cost_breakdown.as_ref().map(transcode).transpose()?,
