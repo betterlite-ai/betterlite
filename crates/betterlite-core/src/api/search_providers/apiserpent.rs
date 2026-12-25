@@ -30,7 +30,7 @@ const JSON_CONTENT_TYPE: &str = "application/json";
 const QUICK_SEARCH_PATH: &str = "/api/search/quick";
 const DEEP_SEARCH_PATH: &str = "/api/search";
 
-const CREDENTIAL: ServerCredential = ServerCredential {
+pub(crate) const CREDENTIAL: ServerCredential = ServerCredential {
     key_vars: &[API_KEY_VARIABLE],
     base_var: Some(API_BASE_VARIABLE),
     default_base: Some(APISERPENT_API_BASE),
