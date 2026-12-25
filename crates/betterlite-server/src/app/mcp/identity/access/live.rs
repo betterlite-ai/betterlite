@@ -184,20 +184,23 @@ impl AccessParts<'_> {
     // B6591's union over the same registry read, with B4671 and B4670 behind its grant source
     #[must_use]
     pub fn union<'parts>(&'parts self, access: &'parts AccessView<'parts>) -> UnionView<'parts> {
-        let live = self.live;
+        let permissions = &self.live.permissions;
+        // LiveUnionReads reads toolsets only with a prisma client, as list_mcp_toolsets does
+        let toolsets = permissions.database.as_ref().map(|_store| &self.toolsets);
+        let reads = LiveUnionReads {
+            submitted: self.rows.as_ref(),
+            toolsets,
+        };
+        let registry: &ServerRegistry = &self.servers;
+        let settings = self.live.union.clone();
+        let cache = permissions.cache.clone();
+        let grants = AccessGrants { access };
         ServerUnion {
-            settings: live.union.clone(),
-            registry: &self.servers,
-            reads: LiveUnionReads {
-                submitted: self.rows.as_ref(),
-                toolsets: live
-                    .permissions
-                    .database
-                    .as_ref()
-                    .map(|_store| &self.toolsets),
-            },
-            grants: AccessGrants { access },
-            cache: live.permissions.cache.clone(),
+            settings,
+            registry,
+            reads,
+            grants,
+            cache,
         }
     }
 

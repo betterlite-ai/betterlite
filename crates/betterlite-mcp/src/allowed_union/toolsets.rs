@@ -1,4 +1,4 @@
-use super::{CacheValue, GrantSource, ServerUnion, ToolsetCache, UnionError, UnionReads};
+use super::{CacheValue, ToolsetCache, UnionError, UnionReads};
 use std::collections::BTreeMap;
 use std::future::Future;
 mod tests;
@@ -17,25 +17,6 @@ pub struct ToolsetResolver<'deps, U: UnionReads, C: ToolsetCache> {
     pub reads: &'deps U,
     pub cache: &'deps C,
     pub ttl_secs: u64,
-}
-
-impl<U: UnionReads, G: GrantSource, C: ToolsetCache> ToolsetPermissions
-    for ServerUnion<'_, U, G, C>
-{
-    async fn resolve_toolset_permissions(
-        &self,
-        ids: &[String],
-        requires_fresh_policy: bool,
-    ) -> Result<BTreeMap<String, Vec<String>>, UnionError> {
-        let resolver = ToolsetResolver {
-            reads: &self.reads,
-            cache: &self.cache,
-            ttl_secs: self.settings.toolset_ttl_secs,
-        };
-        resolver
-            .resolve_toolset_permissions(ids, requires_fresh_policy)
-            .await
-    }
 }
 
 impl<U: UnionReads, C: ToolsetCache> ToolsetPermissions for ToolsetResolver<'_, U, C> {

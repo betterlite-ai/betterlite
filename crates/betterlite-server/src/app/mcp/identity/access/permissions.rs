@@ -13,7 +13,6 @@ use betterlite_auth::auth_team_lookup::error::TeamLookupError;
 use betterlite_auth::auth_team_lookup::lookup::{TeamRequest, TeamSource};
 use betterlite_auth::auth_team_lookup::team::get_team_object;
 use betterlite_auth::auth_user_lookup::error::UserLookupError;
-use betterlite_auth::auth_user_lookup::lookup::UserLookupRequest;
 use betterlite_auth::central_auth_checks::fetch::SlotFailure;
 use betterlite_auth::central_auth_checks::input::EndUserFetch;
 use betterlite_config::sections::mcp_toolset_storage::sql::MCPToolsetRepository;
@@ -29,7 +28,7 @@ use betterlite_mcp::auth::object_permission_hydration::record::AGENT_NO_PERMISSI
 use betterlite_models::decisions::Json;
 use betterlite_server_mcp::mcp::union_reads::LiveUnionReads;
 
-use crate::app::mcp::identity::subjects::installed_keys;
+use crate::app::mcp::identity::subjects::{key_permission, user_row};
 use crate::app::mcp::toolsets::cache::AuthToolsetCache;
 use crate::app::mcp::toolsets::store::ToolsetStore;
 use crate::state::ServerState;
@@ -103,26 +102,8 @@ impl ObjectPermissionReads for ServerObjectPermissions {
         self.cache.cache.management_object_ttl()
     }
 
-    // a sentinel is a known absence, a non-empty id a link, and anything else a miss the row read settles
     async fn cached_link(&self, key: &str) -> Result<CachedLink, PermissionReadError> {
-        let link = match self.cache.cache.async_get(key, false).await {
-            Some(Json::Text(text))
-                if text == USER_NO_MCP_PERMISSION || text == AGENT_NO_PERMISSION_SENTINEL =>
-            {
-                CachedLink::NoPermission
-            }
-            Some(Json::Text(text)) if !text.is_empty() => CachedLink::Id(text),
-            Some(
-                Json::Text(_)
-                | Json::Null
-                | Json::Bool(_)
-                | Json::Number(_)
-                | Json::List(_)
-                | Json::Object(_),
-            )
-            | None => CachedLink::NoUsableLink,
-        };
-        Ok(link)
+        Ok(cached_link(self.cache.cache.async_get(key, false).await))
     }
 
     async fn store_link(
@@ -149,17 +130,7 @@ impl ObjectPermissionReads for ServerObjectPermissions {
         object_permission_id: &str,
         check_db_only: bool,
     ) -> Result<Option<ObjectPermission>, PermissionReadError> {
-        let (_server, composed) = installed_keys(&self.state)
-            .await
-            .ok_or(PermissionReadError::NotInstalled)?;
-        let permissions = composed
-            .lookups
-            .permissions
-            .clone()
-            .ok_or(PermissionError::NoDatabase)?;
-        Ok(permissions
-            .permission(object_permission_id, check_db_only)
-            .await?)
+        Ok(key_permission(&self.state, object_permission_id, check_db_only).await?)
     }
 
     // _get_team_object_permission: get_team_object already loads the team's object_permission
@@ -168,18 +139,22 @@ impl ObjectPermissionReads for ServerObjectPermissions {
         team_id: &str,
         check_db_only: bool,
     ) -> Result<Option<ObjectPermission>, PermissionReadError> {
-        let central = self.central()?;
-        let request = TeamRequest {
-            team_id,
-            source: if check_db_only {
-                TeamSource::Writer
-            } else {
-                TeamSource::CacheThenDatabase
-            },
-            team_id_upsert: false,
+        let source = if check_db_only {
+            TeamSource::Writer
+        } else {
+            TeamSource::CacheThenDatabase
         };
-        let team = get_team_object(&central.team_lookup, request).await?;
-        Ok(team.team.object_permission)
+        let central = self.central()?;
+        let found = get_team_object(
+            &central.team_lookup,
+            TeamRequest {
+                team_id,
+                source,
+                team_id_upsert: false,
+            },
+        )
+        .await?;
+        Ok(found.team.fields.object_permission)
     }
 
     // OrganizationNotFoundError is a confirmed absence; every other failure is an unresolved ceiling
@@ -223,23 +198,7 @@ impl ObjectPermissionReads for ServerObjectPermissions {
         user_id: &str,
         check_db_only: bool,
     ) -> Result<Option<String>, PermissionReadError> {
-        let state = self
-            .state
-            .upgrade()
-            .ok_or(PermissionReadError::NotInstalled)?;
-        let tasks = &state.auth_key_lookup.tasks;
-        let users = state
-            .auth_key_validation
-            .user_lookup(&state, Some(tasks))
-            .ok_or(PermissionReadError::NotInstalled)?;
-        let request = UserLookupRequest {
-            user_id: Some(user_id),
-            sso_user_id: None,
-            user_email: None,
-            user_id_upsert: false,
-            check_db_only: Some(check_db_only),
-        };
-        let found = users.get_user_object(request).await?;
+        let found = user_row(&self.state, user_id, check_db_only).await?;
         Ok(found
             .and_then(|user| user.object_permission_id)
             .filter(|id| !id.is_empty()))
@@ -285,5 +244,26 @@ impl ObjectPermissionReads for ServerObjectPermissions {
         Ok(resolver
             .resolve_toolset_permissions(toolset_ids, check_db_only)
             .await?)
+    }
+}
+
+// a sentinel is a known absence, a non-empty id a link, and anything else a miss the row read settles
+fn cached_link(cached: Option<Json>) -> CachedLink {
+    match cached {
+        Some(Json::Text(text))
+            if text == USER_NO_MCP_PERMISSION || text == AGENT_NO_PERMISSION_SENTINEL =>
+        {
+            CachedLink::NoPermission
+        }
+        Some(Json::Text(text)) if !text.is_empty() => CachedLink::Id(text),
+        Some(
+            Json::Text(_)
+            | Json::Null
+            | Json::Bool(_)
+            | Json::Number(_)
+            | Json::List(_)
+            | Json::Object(_),
+        )
+        | None => CachedLink::NoUsableLink,
     }
 }

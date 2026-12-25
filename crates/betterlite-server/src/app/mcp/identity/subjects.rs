@@ -2,7 +2,11 @@ mod tests;
 
 use std::sync::{Arc, Weak};
 
+use betterlite_auth::auth_prefetch::permission::lookup::PermissionError;
+use betterlite_auth::auth_user_lookup::error::UserLookupError;
+use betterlite_auth::auth_user_lookup::lookup::UserLookupRequest;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_db::budget_permission_rows::LiteLLMObjectPermissionTable;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_db::mcp_user_credentials::store::get_user_oauth_credential;
@@ -99,6 +103,44 @@ pub(crate) async fn installed_keys(
     KeySlot::install(&state).await?;
     let composed = KeySlot::composed(&state.auth_key_lookup)?;
     Some((state, composed))
+}
+
+// get_object_permission through the source the key lookup composes, so every MCP read shares its cache; nothing installed is no prisma client
+pub(crate) async fn key_permission(
+    server: &Weak<ServerState>,
+    object_permission_id: &str,
+    check_db_only: bool,
+) -> Result<Option<LiteLLMObjectPermissionTable>, PermissionError> {
+    let installed = installed_keys(server).await;
+    let Some(permissions) =
+        installed.and_then(|(_server, composed)| composed.lookups.permissions.clone())
+    else {
+        return Err(PermissionError::NoDatabase);
+    };
+    permissions
+        .permission(object_permission_id, check_db_only)
+        .await
+}
+
+// get_user_object without upsert over the key path's user lookup; get_user_object without a prisma client raises
+pub(crate) async fn user_row(
+    server: &Weak<ServerState>,
+    user_id: &str,
+    check_db_only: bool,
+) -> Result<Option<LiteLLMUserTable>, UserLookupError> {
+    let installed = server.upgrade().and_then(|state| {
+        let tasks = &state.auth_key_lookup.tasks;
+        state.auth_key_validation.user_lookup(&state, Some(tasks))
+    });
+    let users = installed.ok_or(UserLookupError::NoDatabase)?;
+    let request = UserLookupRequest {
+        user_id: Some(user_id),
+        sso_user_id: None,
+        user_email: None,
+        user_id_upsert: false,
+        check_db_only: Some(check_db_only),
+    };
+    users.get_user_object(request).await
 }
 
 impl ServerSubjects {

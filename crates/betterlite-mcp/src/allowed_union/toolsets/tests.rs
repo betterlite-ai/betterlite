@@ -1,9 +1,22 @@
 #![cfg(test)]
-use crate::allowed_union::tests::support::{permissions, registry, strings, tool_rows, union};
+use crate::allowed_union::tests::support::{
+    Fake, permissions, registry, strings, tool_rows, union,
+};
 use crate::allowed_union::toolsets::{ToolsetPermissions as _, ToolsetResolver};
-use crate::allowed_union::{CacheValue, UnionSettings};
+use crate::allowed_union::{CacheValue, ServerUnion, UnionSettings};
 use rstest::rstest;
 use std::collections::BTreeMap;
+
+// the resolver the union would build, over its own fakes and toolset ttl
+fn over_fakes<'fakes>(
+    fakes: &'fakes ServerUnion<'_, Fake, Fake, Fake>,
+) -> ToolsetResolver<'fakes, Fake, Fake> {
+    ToolsetResolver {
+        reads: &fakes.reads,
+        cache: &fakes.cache,
+        ttl_secs: fakes.settings.toolset_ttl_secs,
+    }
+}
 
 #[rstest]
 #[case::cached(false)]
@@ -11,28 +24,28 @@ use std::collections::BTreeMap;
 #[tokio::test]
 async fn cache_policy_and_writer(#[case] fresh: bool) {
     let registry = registry();
-    let mut resolver = union(&registry);
+    let mut fakes = union(&registry);
     let cached = BTreeMap::from([("test-cached".to_owned(), strings(&["test-old"]))]);
-    resolver.cache.cached = Some(CacheValue::Permissions(cached.clone()));
-    resolver.reads.tools = tool_rows();
-    resolver.settings.toolset_ttl_secs = 73;
+    fakes.cache.cached = Some(CacheValue::Permissions(cached.clone()));
+    fakes.reads.tools = tool_rows();
+    fakes.settings.toolset_ttl_secs = 73;
     let ids = strings(&["test-z", "test-a"]);
-    let actual = resolver
+    let actual = over_fakes(&fakes)
         .resolve_toolset_permissions(&ids, fresh)
         .await
         .unwrap();
     if fresh {
         assert_eq!(actual, permissions());
         assert_eq!(
-            *resolver.reads.calls.lock().unwrap(),
+            *fakes.reads.calls.lock().unwrap(),
             ["toolsets:test-z,test-a:true"]
         );
         assert_eq!(
-            *resolver.cache.calls.lock().unwrap(),
+            *fakes.cache.calls.lock().unwrap(),
             ["set:toolset_perms:test-a,test-z"]
         );
         assert_eq!(
-            *resolver.cache.writes.lock().unwrap(),
+            *fakes.cache.writes.lock().unwrap(),
             [(
                 "toolset_perms:test-a,test-z".to_owned(),
                 CacheValue::Permissions(permissions()),
@@ -41,9 +54,9 @@ async fn cache_policy_and_writer(#[case] fresh: bool) {
         );
     } else {
         assert_eq!(actual, cached);
-        assert!(resolver.reads.calls.lock().unwrap().is_empty());
+        assert!(fakes.reads.calls.lock().unwrap().is_empty());
         assert_eq!(
-            *resolver.cache.calls.lock().unwrap(),
+            *fakes.cache.calls.lock().unwrap(),
             ["get:toolset_perms:test-a,test-z"]
         );
     }
@@ -52,22 +65,22 @@ async fn cache_policy_and_writer(#[case] fresh: bool) {
 #[tokio::test]
 async fn miss_merges_native_names() {
     let registry = registry();
-    let mut resolver = union(&registry);
-    resolver.reads.tools = tool_rows();
-    resolver.reads.tools.extend(tool_rows());
+    let mut fakes = union(&registry);
+    fakes.reads.tools = tool_rows();
+    fakes.reads.tools.extend(tool_rows());
     assert_eq!(
-        resolver
+        over_fakes(&fakes)
             .resolve_toolset_permissions(&strings(&["test-z", "test-a"]), false)
             .await
             .unwrap(),
         permissions()
     );
     assert_eq!(
-        *resolver.reads.calls.lock().unwrap(),
+        *fakes.reads.calls.lock().unwrap(),
         ["toolsets:test-z,test-a:false"]
     );
     assert_eq!(
-        *resolver.cache.writes.lock().unwrap(),
+        *fakes.cache.writes.lock().unwrap(),
         [(
             "toolset_perms:test-a,test-z".to_owned(),
             CacheValue::Permissions(permissions()),
@@ -101,11 +114,11 @@ async fn miss_merges_native_names() {
 #[tokio::test]
 async fn failures_follow_freshness(#[case] fresh: bool, #[case] fault: &'static str) {
     let registry = registry();
-    let mut resolver = union(&registry);
-    resolver.cache.fault = Some(fault);
-    resolver.reads.fault = Some(fault);
-    resolver.reads.tools = tool_rows();
-    let result = resolver
+    let mut fakes = union(&registry);
+    fakes.cache.fault = Some(fault);
+    fakes.reads.fault = Some(fault);
+    fakes.reads.tools = tool_rows();
+    let result = over_fakes(&fakes)
         .resolve_toolset_permissions(&strings(&["test-set"]), fresh)
         .await;
     if fresh && fault != "get" {
@@ -123,42 +136,42 @@ async fn failures_follow_freshness(#[case] fresh: bool, #[case] fault: &'static 
 #[tokio::test]
 async fn empty_without_reads(#[case] no_database: bool, #[case] ids: &[&str]) {
     let registry = registry();
-    let mut resolver = union(&registry);
-    resolver.reads.no_database = no_database;
+    let mut fakes = union(&registry);
+    fakes.reads.no_database = no_database;
     assert!(
-        resolver
+        over_fakes(&fakes)
             .resolve_toolset_permissions(&strings(ids), false)
             .await
             .unwrap()
             .is_empty()
     );
-    assert!(resolver.cache.calls.lock().unwrap().is_empty());
-    assert!(resolver.reads.calls.lock().unwrap().is_empty());
+    assert!(fakes.cache.calls.lock().unwrap().is_empty());
+    assert!(fakes.reads.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn wrong_shape_and_empty_hit() {
     let registry = registry();
-    let mut resolver = union(&registry);
+    let mut fakes = union(&registry);
     let ids = strings(&["test-set"]);
-    resolver.cache.cached = Some(CacheValue::Submitted(Vec::new()));
+    fakes.cache.cached = Some(CacheValue::Submitted(Vec::new()));
     assert!(
-        resolver
+        over_fakes(&fakes)
             .resolve_toolset_permissions(&ids, false)
             .await
             .unwrap()
             .is_empty()
     );
-    assert!(resolver.reads.calls.lock().unwrap().is_empty());
-    resolver.cache.cached = Some(CacheValue::Permissions(BTreeMap::new()));
+    assert!(fakes.reads.calls.lock().unwrap().is_empty());
+    fakes.cache.cached = Some(CacheValue::Permissions(BTreeMap::new()));
     assert!(
-        resolver
+        over_fakes(&fakes)
             .resolve_toolset_permissions(&ids, false)
             .await
             .unwrap()
             .is_empty()
     );
-    assert!(resolver.reads.calls.lock().unwrap().is_empty());
+    assert!(fakes.reads.calls.lock().unwrap().is_empty());
 }
 
 use crate::allowed_union::tests::support::logs;
@@ -166,10 +179,10 @@ use tracing::instrument::WithSubscriber as _;
 #[tokio::test]
 async fn cache_fault_is_warned() {
     let registry = registry();
-    let mut resolver = union(&registry);
-    resolver.cache.fault = Some("get");
+    let mut fakes = union(&registry);
+    fakes.cache.fault = Some("get");
     let (buffer, subscriber) = logs();
-    resolver
+    over_fakes(&fakes)
         .resolve_toolset_permissions(&strings(&["test-set"]), false)
         .with_subscriber(subscriber)
         .await
