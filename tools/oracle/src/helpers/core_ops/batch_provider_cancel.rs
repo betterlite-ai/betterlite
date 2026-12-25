@@ -11,11 +11,14 @@ use betterlite_core::api::batch_provider_cancel::{
 use betterlite_openai::batches::records::BatchObject;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::json;
 use thiserror::Error;
 use tokio::runtime::Builder;
+use tokio::sync::Mutex;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -162,6 +165,11 @@ impl Helper for Op {
                 .clone()
                 .unwrap_or_default()
                 .configured(&input.env),
+            // the Azure and Vertex fallbacks are get_secret reads of the case environment
+            secrets: LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(Mutex::new(input.env.clone())),
+            },
         };
         let runtime = Builder::new_current_thread().build().map_err(|error| {
             Box::new(HelperError {

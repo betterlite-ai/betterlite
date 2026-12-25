@@ -51,50 +51,36 @@ fn yaml_environment_overrides_startup(
 }
 
 #[test]
-fn yaml_resource_environment_keeps_all_fields() {
-    let config = ConfigLoader { lookup: BTreeMap::new() }.load(
-        "litellm_settings: {api_base: global-base, api_key: global-key}\nenvironment_variables:\n  AZURE_AD_TOKEN: ad-token\n  OPENAI_API_KEY: openai-key\n  AZURE_OPENAI_API_KEY: azure-openai-key\n  AZURE_API_KEY: azure-key\n  VERTEXAI_CREDENTIALS: vertex-credentials\n  OPENAI_BASE_URL: base-url\n  OPENAI_API_BASE: api-base\n  OPENAI_ORGANIZATION: org\n  AZURE_API_BASE: azure-base\n  AZURE_API_VERSION: version\n  VERTEXAI_PROJECT: project\n  VERTEXAI_LOCATION: location\n"
-    ).unwrap();
+fn yaml_environment_overrides_only_the_openai_names() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([(
+            String::from("AZURE_API_KEY"),
+            String::from("process-azure-key"),
+        )]),
+    }
+    .load(
+        "litellm_settings: {api_base: global-base, api_key: global-key}\nenvironment_variables:\n  OPENAI_API_KEY: openai-key\n  OPENAI_BASE_URL: base-url\n  OPENAI_API_BASE: api-base\n  OPENAI_ORGANIZATION: org\n  AZURE_API_KEY: yaml-azure-key\n  AZURE_API_BASE: azure-base\n",
+    )
+    .unwrap();
     let settings = resource_settings(&config);
-    let secrets = [
-        settings.azure_ad_token,
-        settings.openai_api_key,
-        settings.azure_openai_api_key,
-        settings.azure_api_key,
-        settings.vertexai_credentials,
-        settings.api_key,
-    ]
-    .map(|value| value.unwrap().expose_secret().to_owned());
-    assert_eq!(secrets, SECRET_VALUES);
+    let secrets = [settings.openai_api_key, settings.api_key]
+        .map(|value| value.unwrap().expose_secret().to_owned());
+    assert_eq!(secrets, ["openai-key", "global-key"]);
     let strings = [
         settings.openai_base_url,
         settings.openai_api_base,
         settings.openai_organization,
-        settings.azure_api_base,
-        settings.azure_api_version,
-        settings.vertexai_project,
-        settings.vertexai_location,
         settings.api_base,
     ]
     .map(Option::unwrap);
-    assert_eq!(strings, TEXT_VALUES);
+    assert_eq!(strings, ["base-url", "api-base", "org", "global-base"]);
+    // the call reads the moved names through Shared.live_secrets, so the section keeps the startup values
+    assert_eq!(
+        settings
+            .azure_api_key
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("process-azure-key")
+    );
+    assert_eq!(settings.azure_api_base, None);
 }
-
-const SECRET_VALUES: [&str; 6] = [
-    "ad-token",
-    "openai-key",
-    "azure-openai-key",
-    "azure-key",
-    "vertex-credentials",
-    "global-key",
-];
-const TEXT_VALUES: [&str; 8] = [
-    "base-url",
-    "api-base",
-    "org",
-    "azure-base",
-    "version",
-    "project",
-    "location",
-    "global-base",
-];
