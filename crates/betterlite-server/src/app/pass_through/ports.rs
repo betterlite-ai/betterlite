@@ -11,6 +11,7 @@ use std::sync::{Arc, RwLock};
 use betterlite_bedrock::count_call::factory::BedrockModelInfo;
 use betterlite_bedrock::count_call::handler::BedrockCountTokensHandler;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
+use betterlite_core::api::vector_endpoint_access::VectorEndpointTables;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_server_ops::milvus_vector_config::MilvusProviderPorts;
 use tokio_util::task::TaskTracker;
@@ -18,23 +19,27 @@ use tokio_util::task::TaskTracker;
 use self::logging::HooksAdapter;
 use self::router::AllowlistAdapter;
 use self::tokens::CountTokensAdapter;
-use self::vector::{VectorAccessAdapter, VectorProviderAdapter, VectorRegistryAdapter};
+use self::vector::access::VectorAccessAdapter;
+use self::vector::{VectorProviderAdapter, VectorRegistryAdapter};
 use self::vertex::{CredentialAdapter, KeyAuthAdapter, RelayAdapter};
+use crate::api::vector_search_routes::registry::Stores;
 use crate::pass_through_credentials::PassthroughEndpointRouter;
 use crate::passthrough_route_helpers::routes::PassThroughRoutes;
 use crate::shared_ports::settings::ProxySettingsStore;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 // B641's handler over the server's client and AWS chain, as the utility token counter builds it
 pub type BedrockCountTokens =
     CountTokensAdapter<BedrockCountTokensHandler<ProxiedClient, AwsCredentialChain>>;
 
-// The values Shared does not hold: the one credential router, the one handler factory, the settings store and the tracker the grant reads spawn on
+// The values Shared does not hold: the credential router, the handler factory, the settings store, the grant read tracker and the vector endpoint tables
 pub struct PortInputs {
     pub credentials: Arc<RwLock<PassthroughEndpointRouter>>,
     pub routes: Arc<dyn PassThroughRoutes>,
     pub settings: ProxySettingsStore,
     pub tasks: TaskTracker,
+    pub tables: Arc<dyn VectorEndpointTables>,
 }
 
 // Build it at mount and keep it out of ServerState: the auth adapters hold the state, so storing them there is an Arc cycle
@@ -69,8 +74,14 @@ impl PassThroughPorts {
                 state: Arc::clone(state),
                 tasks: inputs.tasks,
             }),
-            vector_registry: Arc::new(VectorRegistryAdapter),
-            vector_access: Arc::new(VectorAccessAdapter),
+            vector_registry: Arc::new(VectorRegistryAdapter {
+                vector_stores: Arc::clone(&shared.vector_stores),
+            }),
+            vector_access: Arc::new(VectorAccessAdapter {
+                vector_stores: Arc::clone(&shared.vector_stores),
+                stores: Stores::new(state, routed_stores(state)),
+                tables: inputs.tables,
+            }),
             vector_providers: Arc::new(VectorProviderAdapter { milvus }),
             key_auth: Arc::new(KeyAuthAdapter {
                 state: Arc::clone(state),

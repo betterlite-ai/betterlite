@@ -1,101 +1,80 @@
 use std::fmt::Display;
+use std::sync::{Arc, PoisonError};
 
-use async_trait::async_trait;
-use axum::extract::Request;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::vector_store_access::store::ManagedVectorStore;
+use betterlite_core::api::vector_tool_selection::selection::get_vector_store_by_name;
 use betterlite_foundry::vector_stores::environment::{self as azure_search, Params};
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_server_ops::milvus_vector_config::{self as milvus_config, MilvusProviderPorts};
+use betterlite_server_ops::server_registries::vectors::VectorStores;
 use betterlite_server_passthrough::passthrough_azure_milvus::{
-    AccessError, ProviderError, VectorAccessPort, VectorProvider, VectorProviderPort,
-    VectorRegistryPort, VectorStoreIndex, VectorStoreParams,
+    ProviderError, VectorProvider, VectorProviderPort, VectorRegistryPort, VectorStoreIndex,
+    VectorStoreParams,
 };
 use betterlite_server_passthrough::passthrough_openai_routes::join_url_paths;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 
-use crate::vertex_passthrough_routes::deps::{StoreAccessError, VertexStoreAccess};
+pub mod access;
 
 mod tests;
 
-const NO_REGISTRY: &str = "no vector store registry is installed";
-
-// litellm.vector_store_registry and litellm.vector_store_index_registry left None; B9998 swaps in the registries it loads
-pub struct VectorRegistryAdapter;
+// litellm.vector_store_registry and litellm.vector_store_index_registry as B9998 loads them; an empty registry still exists
+pub struct VectorRegistryAdapter {
+    pub vector_stores: Arc<VectorStores>,
+}
 
 impl VectorRegistryPort for VectorRegistryAdapter {
     fn has_index_registry(&self) -> bool {
-        false
+        self.vector_stores
+            .indexes
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
     }
 
     fn has_store_registry(&self) -> bool {
-        false
+        self.vector_stores
+            .stores
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
     }
 
-    fn is_index(&self, _name: &str) -> bool {
-        false
+    // is_vector_store_index: B1062's index registry matches the name exactly
+    fn is_index(&self, name: &str) -> bool {
+        self.vector_stores
+            .indexes
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|registry| registry.contains_name(name))
     }
 
-    fn index_by_name(&self, _name: &str) -> Option<VectorStoreIndex> {
-        None
-    }
-
-    fn store_by_name(&self, _vector_store_name: &str) -> Option<ManagedVectorStore> {
-        None
-    }
-}
-
-// every check fails closed, as no registry is there to say a caller may reach a store
-pub struct VectorAccessAdapter;
-
-#[async_trait]
-impl VectorAccessPort for VectorAccessAdapter {
-    async fn assert_store_access(
-        &self,
-        _store: &ManagedVectorStore,
-        _key: &UserAPIKeyAuth,
-    ) -> Result<(), AccessError> {
-        Err(no_registry())
-    }
-
-    fn check_index_endpoint(
-        &self,
-        _provider: VectorProvider,
-        _index_name: &str,
-        _request: &Request,
-        _key: &UserAPIKeyAuth,
-    ) -> Result<(), AccessError> {
-        Err(no_registry())
-    }
-
-    fn assert_admin_for_index_create(&self, _key: &UserAPIKeyAuth) -> Result<(), AccessError> {
-        Err(no_registry())
-    }
-}
-
-#[async_trait]
-impl VertexStoreAccess for VectorAccessAdapter {
-    async fn managed_store(
-        &self,
-        _vector_store_id: &str,
-    ) -> Result<Option<ManagedVectorStore>, StoreAccessError> {
-        Ok(None)
-    }
-
-    // assert_user_can_access_vector_store, the one check the vector store routes run too
-    async fn assert_access(
-        &self,
-        store: &ManagedVectorStore,
-        auth: &UserAPIKeyAuth,
-    ) -> Result<(), StoreAccessError> {
-        self.assert_store_access(store, auth)
-            .await
-            .map_err(|error| StoreAccessError {
-                status: error.status,
-                detail: error.detail,
+    // get_vector_store_index_by_name: the two litellm_params fields the routes read
+    fn index_by_name(&self, name: &str) -> Option<VectorStoreIndex> {
+        self.vector_stores
+            .indexes
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|registry| registry.find_by_name(name))
+            .map(|index| VectorStoreIndex {
+                vector_store_name: index.litellm_params.vector_store_name.clone(),
+                vector_store_index: index.litellm_params.vector_store_index.clone(),
             })
+    }
+
+    // B1063's get_litellm_managed_vector_store_from_registry_by_name, with no database fallback
+    fn store_by_name(&self, vector_store_name: &str) -> Option<ManagedVectorStore> {
+        self.vector_stores
+            .stores
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|registry| get_vector_store_by_name(registry, vector_store_name))
+            .map(ManagedVectorStore)
     }
 }
 
@@ -195,14 +174,6 @@ impl StoreConfig for AzureSearch {
             api_base,
             &search_params(litellm_params),
         ))
-    }
-}
-
-// with no registry nothing can prove a caller may reach a store
-fn no_registry() -> AccessError {
-    AccessError {
-        status: 500,
-        detail: NO_REGISTRY.to_owned(),
     }
 }
 

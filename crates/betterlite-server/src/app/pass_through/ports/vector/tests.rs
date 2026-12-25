@@ -1,30 +1,62 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::Request;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_context::resource_config_selection::vector_stores::{
+    VectorStoreFilesConfigTag, VectorStoresConfigTag,
+};
+use betterlite_core::api::managed_store_access::error::{
+    ACCESS_DENIED_DETAIL, UNABLE_TO_VALIDATE_DETAIL,
+};
+use betterlite_core::api::vector_endpoint_access::VectorEndpointTables;
 use betterlite_core::api::vector_store_access::store::ManagedVectorStore;
-use betterlite_openai::api::vector_store_records::records::vector::LiteLlmManagedVectorStore;
+use betterlite_core::api::vector_store_registry::index::VectorStoreIndexRegistry;
+use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
+use betterlite_openai::api::vector_store_records::records::pydantic::{
+    IndexCreateLiteLlmParams, LiteLlmManagedVectorStoreIndex,
+};
+use betterlite_openai::api::vector_store_records::records::vector::{
+    LiteLlmManagedVectorStore, VectorStoreIndexEndpoints,
+};
+use betterlite_openai::milvus_vector_store;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_ops::milvus_vector_config::MilvusProviderPorts;
+use betterlite_server_ops::server_registries::vectors::VectorStores;
 use betterlite_server_passthrough::passthrough_azure_milvus::{
     AccessError, ProviderError, VectorAccessPort as _, VectorProvider, VectorProviderPort as _,
-    VectorRegistryPort as _, VectorStoreParams,
+    VectorRegistryPort as _, VectorStoreIndex, VectorStoreParams,
 };
 use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::SecretString;
 
-use super::{VectorAccessAdapter, VectorProviderAdapter, VectorRegistryAdapter};
+use super::access::VectorAccessAdapter;
+use super::{VectorProviderAdapter, VectorRegistryAdapter};
+use crate::api::vector_search_routes::registry::{RegistryError, Stores};
+use crate::routes::tests::{empty_config, state_for};
 use crate::vertex_passthrough_routes::deps::{StoreAccessError, VertexStoreAccess as _};
 
-const NO_REGISTRY: &str = "no vector store registry is installed";
 const MILVUS_MISSING_KEY: &str = "MILVUS_API_KEY is not set. Either set it in the litellm_params or set the MILVUS_API_KEY environment variable.";
 const MILVUS_MISSING_BASE: &str = "Milvus API base URL is required. Set MILVUS_API_BASE environment variable or pass api_base in litellm_params.";
 const AZURE_MISSING_SERVICE: &str = "Azure AI Search service name is required. Provide it via litellm_params['azure_search_service_name'] or api_base parameter";
+const INDEX_DENIED: &str = "User does not have permission to call vector store endpoint docs-index. Ask your administrator to add the necessary permissions to your API key/Team.";
+const READ_GRANT: &str = r#"{"metadata":{"allowed_vector_store_indexes":[{"index_name":"docs-index","index_permissions":["read"]}]}}"#;
+
+// the Milvus config's own table for every tag, as the route only asks for Milvus
+struct MilvusTables;
+
+impl VectorEndpointTables for MilvusTables {
+    fn store_endpoints(&self, _config: VectorStoresConfigTag) -> VectorStoreIndexEndpoints {
+        milvus_vector_store::endpoints()
+    }
+
+    fn file_endpoints(&self, _config: VectorStoreFilesConfigTag) -> VectorStoreIndexEndpoints {
+        VectorStoreIndexEndpoints::default()
+    }
+}
 
 fn provider(environment: &[(&str, &str)]) -> VectorProviderAdapter {
     VectorProviderAdapter {
@@ -50,20 +82,64 @@ fn params(
     }
 }
 
-fn caller() -> UserAPIKeyAuth {
-    UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap()
+fn key(fields: &str) -> UserAPIKeyAuth {
+    UserAPIKeyAuth::construct(AuthInput::Dict(serde_json::from_str(fields).unwrap())).unwrap()
 }
 
-fn refusal() -> AccessError {
-    AccessError {
-        status: 500,
-        detail: NO_REGISTRY.to_owned(),
+fn managed(fields: &str) -> LiteLlmManagedVectorStore {
+    serde_json::from_str(fields).unwrap()
+}
+
+// one teamless store named docs, one store of team-a, and the docs-index pointing at docs
+fn loaded() -> Arc<VectorStores> {
+    let vector_stores = Arc::new(VectorStores::default());
+    let mut stores = VectorStoreRegistry::default();
+    stores.add_store(managed(
+        r#"{"vector_store_id":"vs-1","vector_store_name":"docs"}"#,
+    ));
+    stores.add_store(managed(
+        r#"{"vector_store_id":"vs-team","vector_store_name":"private","team_id":"team-a"}"#,
+    ));
+    *vector_stores.stores.write().unwrap() = Some(stores);
+    *vector_stores.indexes.write().unwrap() = Some(VectorStoreIndexRegistry {
+        indexes: vec![LiteLlmManagedVectorStoreIndex {
+            id: "index-1".to_owned(),
+            index_name: "docs-index".to_owned(),
+            litellm_params: IndexCreateLiteLlmParams {
+                vector_store_index: "collection-a".to_owned(),
+                vector_store_name: "docs".to_owned(),
+            },
+            index_info: None,
+            created_at: None,
+            created_by: None,
+            updated_at: None,
+            updated_by: None,
+        }],
+    });
+    vector_stores
+}
+
+fn access(vector_stores: Arc<VectorStores>) -> VectorAccessAdapter {
+    VectorAccessAdapter {
+        vector_stores,
+        stores: Stores::new(&state_for(&empty_config()), None),
+        tables: Arc::new(MilvusTables),
     }
 }
 
+fn milvus_request(path: &str) -> Request {
+    Request::builder()
+        .method("POST")
+        .uri(path)
+        .body(Body::empty())
+        .unwrap()
+}
+
 #[test]
-fn registry_answers_as_if_no_registry_was_loaded() {
-    let registry = VectorRegistryAdapter;
+fn registry_answers_no_registry_until_a_loader_creates_one() {
+    let registry = VectorRegistryAdapter {
+        vector_stores: Arc::new(VectorStores::default()),
+    };
 
     assert!(!registry.has_index_registry());
     assert!(!registry.has_store_registry());
@@ -72,37 +148,170 @@ fn registry_answers_as_if_no_registry_was_loaded() {
     assert!(registry.store_by_name("docs").is_none());
 }
 
+#[test]
+fn registry_counts_an_empty_registry_as_present() {
+    let vector_stores = Arc::new(VectorStores::default());
+    *vector_stores.stores.write().unwrap() = Some(VectorStoreRegistry::default());
+    *vector_stores.indexes.write().unwrap() = Some(VectorStoreIndexRegistry::default());
+    let registry = VectorRegistryAdapter { vector_stores };
+
+    assert!(registry.has_index_registry());
+    assert!(registry.has_store_registry());
+    assert!(!registry.is_index("docs-index"));
+}
+
+#[test]
+fn registry_reads_the_loaded_index_and_store_by_name() {
+    let registry = VectorRegistryAdapter {
+        vector_stores: loaded(),
+    };
+
+    assert!(registry.is_index("docs-index"));
+    assert!(!registry.is_index("docs"));
+    assert_eq!(
+        registry.index_by_name("docs-index"),
+        Some(VectorStoreIndex {
+            vector_store_name: "docs".to_owned(),
+            vector_store_index: "collection-a".to_owned(),
+        })
+    );
+    let store = registry.store_by_name("docs").unwrap();
+    assert_eq!(store.0.vector_store_id.as_deref(), Some("vs-1"));
+    assert!(registry.store_by_name("vs-1").is_none());
+}
+
+#[rstest]
+#[case::teamless_store(r#"{"user_role":"internal_user"}"#, "vs-1", Ok(()))]
+#[case::proxy_admin(r#"{"user_role":"proxy_admin"}"#, "vs-team", Ok(()))]
+#[case::team_store_without_a_grant(
+    r#"{"user_role":"internal_user"}"#,
+    "vs-team",
+    Err(ACCESS_DENIED_DETAIL)
+)]
 #[tokio::test]
-async fn access_checks_fail_closed_without_a_registry() {
-    let access = VectorAccessAdapter;
-    let key = caller();
-    let store = ManagedVectorStore(LiteLlmManagedVectorStore::default());
-    let request = Request::new(Body::empty());
+async fn store_access_runs_the_managed_store_policy(
+    #[case] caller: &str,
+    #[case] vector_store_id: &str,
+    #[case] expected: Result<(), &str>,
+) {
+    let adapter = access(loaded());
+    let store = adapter
+        .managed_store(vector_store_id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let answer = adapter.assert_store_access(&store, &key(caller)).await;
 
     assert_eq!(
-        access.assert_store_access(&store, &key).await,
-        Err(refusal())
+        answer,
+        expected.map_err(|detail| AccessError {
+            status: 403,
+            detail: detail.to_owned(),
+        })
     );
-    assert_eq!(
-        access.check_index_endpoint(VectorProvider::AzureAi, "docs-index", &request, &key),
-        Err(refusal())
-    );
-    assert_eq!(access.assert_admin_for_index_create(&key), Err(refusal()));
 }
 
 #[tokio::test]
-async fn vertex_store_access_finds_no_store_and_refuses_access() {
-    let access = VectorAccessAdapter;
-    let store = ManagedVectorStore(LiteLlmManagedVectorStore::default());
+async fn vertex_store_access_reads_the_shared_registry() {
+    let adapter = access(loaded());
 
-    assert!(access.managed_store("vs-1").await.unwrap().is_none());
+    let found = adapter.managed_store("vs-1").await.unwrap().unwrap();
+
+    assert_eq!(found.0.vector_store_name.as_deref(), Some("docs"));
+    assert!(adapter.managed_store("vs-unknown").await.unwrap().is_none());
     assert_eq!(
-        access.assert_access(&store, &caller()).await,
-        Err(StoreAccessError {
+        adapter
+            .assert_access(&found, &key(r#"{"user_role":"internal_user"}"#))
+            .await,
+        Ok(())
+    );
+}
+
+#[tokio::test]
+async fn checks_fail_closed_when_the_grant_lookups_did_not_build() {
+    let adapter = VectorAccessAdapter {
+        vector_stores: loaded(),
+        stores: Err(RegistryError::Access),
+        tables: Arc::new(MilvusTables),
+    };
+    let store = ManagedVectorStore(managed(r#"{"vector_store_id":"vs-1"}"#));
+    let caller = key(r#"{"user_role":"internal_user"}"#);
+
+    assert_eq!(
+        adapter.assert_store_access(&store, &caller).await,
+        Err(AccessError {
             status: 500,
-            detail: NO_REGISTRY.to_owned(),
+            detail: UNABLE_TO_VALIDATE_DETAIL.to_owned(),
         })
     );
+    assert_eq!(
+        adapter.managed_store("vs-1").await,
+        Err(StoreAccessError {
+            status: 500,
+            detail: UNABLE_TO_VALIDATE_DETAIL.to_owned(),
+        })
+    );
+}
+
+#[rstest]
+#[case::proxy_admin(r#"{"user_role":"proxy_admin"}"#, Ok(()))]
+#[case::internal_user(
+    r#"{"user_role":"internal_user"}"#,
+    Err("Only proxy admins can create vector store indexes. Contact your LiteLLM administrator.")
+)]
+#[tokio::test]
+async fn index_create_needs_a_proxy_admin(
+    #[case] caller: &str,
+    #[case] expected: Result<(), &str>,
+) {
+    let answer = access(loaded()).assert_admin_for_index_create(&key(caller));
+
+    assert_eq!(
+        answer,
+        expected.map_err(|detail| AccessError {
+            status: 403,
+            detail: detail.to_owned(),
+        })
+    );
+}
+
+#[rstest]
+#[case::admin_writes(
+    r#"{"user_role":"proxy_admin"}"#,
+    "/milvus/v2/vectordb/entities/upsert",
+    true
+)]
+#[case::read_grant_searches(READ_GRANT, "/milvus/v2/vectordb/entities/search", true)]
+#[case::read_grant_cannot_write(READ_GRANT, "/milvus/v2/vectordb/entities/upsert", false)]
+#[case::no_grant(
+    r#"{"user_role":"internal_user"}"#,
+    "/milvus/v2/vectordb/entities/search",
+    false
+)]
+#[case::unlisted_endpoint(READ_GRANT, "/milvus/v2/vectordb/collections/list", false)]
+#[tokio::test]
+async fn index_endpoint_check_follows_the_provider_table(
+    #[case] caller: &str,
+    #[case] path: &str,
+    #[case] allowed: bool,
+) {
+    let answer = access(loaded()).check_index_endpoint(
+        VectorProvider::Milvus,
+        "docs-index",
+        &milvus_request(path),
+        &key(caller),
+    );
+
+    let expected = if allowed {
+        Ok(())
+    } else {
+        Err(AccessError {
+            status: 403,
+            detail: INDEX_DENIED.to_owned(),
+        })
+    };
+    assert_eq!(answer, expected);
 }
 
 #[test]
