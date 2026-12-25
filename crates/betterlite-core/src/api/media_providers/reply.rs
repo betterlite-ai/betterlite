@@ -18,51 +18,53 @@ pub enum FalImageAnswer {
     Plain(ImageResponse),
 }
 
-impl FalImageConfig {
-    // each profile's transform_image_generation_response; the seed and timings it hides never reach the answer
-    pub fn transform_response(
-        self,
-        reply: &ImageHttpResponse,
-        created_seconds: i64,
-    ) -> Result<FalImageAnswer, FalConfigError> {
-        let (status, headers, body) = (reply.status_code, &reply.headers, reply.body.as_slice());
-        let mut filled = ImageResponse {
-            created: created_seconds,
-            data: None,
-            usage: None,
-        };
-        let mut hidden = HiddenParams::new();
-        match self {
-            // FalAIBaseConfig's fal_images_to_image_objects, which the Flux and ByteDance transforms and the edit config also run
-            Self::GptImage2
-            | Self::NanoBanana
-            | Self::Flux(_)
-            | Self::Bytedance(_)
-            | Self::Generic => {
-                // LiteLLM's generation configs raise their own reply errors, never the edit config's parse message
-                return match transform_image_edit_response(status, headers, body, created_seconds) {
-                    Ok(answered) => Ok(FalImageAnswer::Fields(answered)),
-                    Err(FalEditError::Reply { source }) => Err(FalConfigError::Fal(source)),
-                    Err(other) => Err(FalConfigError::Edit(other)),
-                };
-            }
-            Self::Imagen4 => {
-                let mut projected = ImagenImageResponse::default();
-                imagen::project_response(status, headers, body, &mut projected)?;
-                let urls = projected.data.into_iter().map(|image| ImageData {
-                    b64_json: image.b64_json,
-                    revised_prompt: None,
-                    url: image.url,
-                });
-                filled.data = Some(urls.collect());
-            }
-            Self::RecraftV3 => recraft::append_url_images(&mut filled, status, headers, body)?,
-            Self::Bria => bria::append_singular_image(&mut filled, status, headers, body)?,
-            Self::IdeogramV3 => ideogram::reply::transform_reply(&mut filled, &mut hidden, reply)?,
-            Self::StableDiffusion => {
-                stable_diffusion::reply::transform_reply(&mut filled, &mut hidden, reply)?;
-            }
+// each profile's transform_image_generation_response; the seed and timings it hides never reach the answer
+pub fn transform_response(
+    config: FalImageConfig,
+    reply: &ImageHttpResponse,
+    created_seconds: i64,
+) -> Result<FalImageAnswer, FalConfigError> {
+    let (status, headers, body) = (reply.status_code, &reply.headers, reply.body.as_slice());
+    let mut filled = ImageResponse {
+        created: created_seconds,
+        data: None,
+        usage: None,
+    };
+    let mut hidden = HiddenParams::new();
+    match config {
+        // FalAIBaseConfig's fal_images_to_image_objects, which the Flux and ByteDance transforms and the edit config also run
+        FalImageConfig::GptImage2
+        | FalImageConfig::NanoBanana
+        | FalImageConfig::Flux(_)
+        | FalImageConfig::Bytedance(_)
+        | FalImageConfig::Generic => {
+            // LiteLLM's generation configs raise their own reply errors, never the edit config's parse message
+            return match transform_image_edit_response(status, headers, body, created_seconds) {
+                Ok(answered) => Ok(FalImageAnswer::Fields(answered)),
+                Err(FalEditError::Reply { source }) => Err(FalConfigError::Fal(source)),
+                Err(other) => Err(FalConfigError::Edit(other)),
+            };
         }
-        Ok(FalImageAnswer::Plain(filled))
+        FalImageConfig::Imagen4 => {
+            let mut projected = ImagenImageResponse::default();
+            imagen::project_response(status, headers, body, &mut projected)?;
+            let urls = projected.data.into_iter().map(|image| ImageData {
+                b64_json: image.b64_json,
+                revised_prompt: None,
+                url: image.url,
+            });
+            filled.data = Some(urls.collect());
+        }
+        FalImageConfig::RecraftV3 => {
+            recraft::append_url_images(&mut filled, status, headers, body)?;
+        }
+        FalImageConfig::Bria => bria::append_singular_image(&mut filled, status, headers, body)?,
+        FalImageConfig::IdeogramV3 => {
+            ideogram::reply::transform_reply(&mut filled, &mut hidden, reply)?;
+        }
+        FalImageConfig::StableDiffusion => {
+            stable_diffusion::reply::transform_reply(&mut filled, &mut hidden, reply)?;
+        }
     }
+    Ok(FalImageAnswer::Plain(filled))
 }

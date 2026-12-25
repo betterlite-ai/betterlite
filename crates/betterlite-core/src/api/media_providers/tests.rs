@@ -9,7 +9,7 @@ use rstest::rstest;
 use serde_json::Number;
 
 use super::error::FalConfigError;
-use super::reply::FalImageAnswer;
+use super::reply::{FalImageAnswer, transform_response};
 use super::{FalImageConfig, FalMapping, fal_image_config};
 use crate::api::fal::bytedance::BytedanceModel;
 use crate::api::fal::flux::FluxProfile;
@@ -212,12 +212,8 @@ fn media_providers_fal_map_refuses_an_unknown_param_without_drop_params() {
 
 #[test]
 fn media_providers_fal_generic_reply_keeps_the_provider_fields() {
-    let answer = FalImageConfig::Generic
-        .transform_response(
-            &reply(r#"{"images":[{"url":"https://fal.test/1.png","width":512,"height":256,"content_type":"image/png"}]}"#),
-            7,
-        )
-        .unwrap();
+    let body = r#"{"images":[{"url":"https://fal.test/1.png","width":512,"height":256,"content_type":"image/png"}]}"#;
+    let answer = transform_response(FalImageConfig::Generic, &reply(body), 7).unwrap();
     let FalImageAnswer::Fields(answered) = answer else {
         panic!("the generic profile keeps the provider fields");
     };
@@ -239,7 +235,7 @@ fn media_providers_fal_reply_of_a_fal_image_profile_keeps_the_fields(
     #[case] config: FalImageConfig,
 ) {
     let body = r#"{"images":[{"url":"u","width":4}],"seed":1,"timings":{"inference":1}}"#;
-    let answer = config.transform_response(&reply(body), 1).unwrap();
+    let answer = transform_response(config, &reply(body), 1).unwrap();
     let FalImageAnswer::Fields(answered) = answer else {
         panic!("the profile keeps the provider fields");
     };
@@ -264,7 +260,7 @@ fn media_providers_fal_reply_of_a_url_profile_fills_the_response(
     #[case] config: FalImageConfig,
     #[case] body: &str,
 ) {
-    let answer = config.transform_response(&reply(body), 9).unwrap();
+    let answer = transform_response(config, &reply(body), 9).unwrap();
     let FalImageAnswer::Plain(filled) = answer else {
         panic!("the profile keeps only the url");
     };
@@ -280,9 +276,7 @@ fn media_providers_fal_reply_of_a_url_profile_fills_the_response(
 fn media_providers_fal_reply_that_is_not_json_keeps_the_upstream_status(
     #[case] config: FalImageConfig,
 ) {
-    let failure = config
-        .transform_response(&reply("not json"), 1)
-        .unwrap_err();
+    let failure = transform_response(config, &reply("not json"), 1).unwrap_err();
     assert!(
         matches!(
             failure,

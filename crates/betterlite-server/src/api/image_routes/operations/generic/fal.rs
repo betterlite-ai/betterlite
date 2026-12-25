@@ -5,7 +5,7 @@ use betterlite_core::api::fal::images::settings::FalImageSettings;
 use betterlite_core::api::image_generation_call::error::value_failure;
 use betterlite_core::api::image_generation_call::operations::GenericRequest;
 use betterlite_core::api::media_providers::error::FalConfigError;
-use betterlite_core::api::media_providers::reply::FalImageAnswer;
+use betterlite_core::api::media_providers::reply::{FalImageAnswer, transform_response};
 use betterlite_core::api::media_providers::{FalImageConfig, fal_image_config};
 use betterlite_error::dispatch::RawException;
 use betterlite_openai::api::image_contracts::records::{ImageHeaders, ImageParams, ImageResponse};
@@ -81,10 +81,7 @@ impl BaseImageGenerationConfig for FalGeneration<'_> {
         &self,
         reply: ImageGenerationReply<'_>,
     ) -> Result<ImageResponse, Self::Error> {
-        match self
-            .config
-            .transform_response(reply.raw_response, now_seconds())?
-        {
+        match transform_response(self.config, reply.raw_response, now_seconds())? {
             // fal_images_to_image_objects keeps each image's width, height and content type, which B998's response has no place for
             FalImageAnswer::Fields(answered) => {
                 let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);

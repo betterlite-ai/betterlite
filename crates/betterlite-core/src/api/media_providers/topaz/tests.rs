@@ -205,7 +205,7 @@ async fn media_providers_topaz_async_call_raises_the_missing_api_key_type_error(
 async fn media_providers_topaz_negative_timeout_is_refused_before_the_post() {
     let transport = Recording::answering(200, b"enhanced");
     let mut call = request(false, ImageParams::new());
-    call.timeout_seconds = -1.0;
+    call.timeout_seconds = -1.0_f64;
     let failure = answered(&transport, call).await.unwrap_err();
     assert!(
         matches!(failure, ImageVariationError::InvalidTimeout { .. }),
