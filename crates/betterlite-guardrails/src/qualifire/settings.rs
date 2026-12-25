@@ -2,11 +2,11 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use betterlite_config::loader::EnvironmentLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::error::QualifireError;
 use super::init::QualifireArgs;
-use crate::hook_initializers::secret_lookup::SecretLookup;
 
 pub const DEFAULT_API_BASE: &str = "https://proxy.qualifire.ai";
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
@@ -49,19 +49,23 @@ pub struct QualifireSettings {
     pub timeout: Duration,
 }
 
-pub fn resolve(
+pub async fn resolve(
     args: &QualifireArgs,
-    secrets: &dyn SecretLookup,
+    secrets: &LiveSecrets,
     environment: &dyn EnvironmentLookup,
 ) -> Result<QualifireSettings, QualifireError> {
-    let api_key = args.api_key.clone().or_else(|| {
-        fallback_value("QUALIFIRE_API_KEY", secrets, environment).map(SecretString::from)
-    });
-    let api_base = args
-        .api_base
-        .clone()
-        .or_else(|| fallback_value("QUALIFIRE_BASE_URL", secrets, environment))
-        .unwrap_or_else(|| DEFAULT_API_BASE.to_owned());
+    let api_key = match &args.api_key {
+        Some(key) => Some(key.clone()),
+        None => fallback_value("QUALIFIRE_API_KEY", secrets, environment)
+            .await?
+            .map(SecretString::from),
+    };
+    let api_base = match &args.api_base {
+        Some(base) => base.clone(),
+        None => fallback_value("QUALIFIRE_BASE_URL", secrets, environment)
+            .await?
+            .unwrap_or_else(|| DEFAULT_API_BASE.to_owned()),
+    };
     let evaluation_id = args.evaluation_id.clone().filter(|id| !id.is_empty());
     let assertions = args.assertions.clone().unwrap_or_default();
     let mut checks = checks_from_args(args);
@@ -118,15 +122,14 @@ pub(super) fn insert_flag(checks: &mut BTreeSet<Check>, check: Check, enabled: O
     }
 }
 
-// an unset or empty secret falls through to the environment, and an empty variable counts as unset
-fn fallback_value(
+// get_secret_str, then the trailing os.environ.get: an unset or empty secret falls through, and an empty variable counts as unset
+async fn fallback_value(
     name: &str,
-    secrets: &dyn SecretLookup,
+    secrets: &LiveSecrets,
     environment: &dyn EnvironmentLookup,
-) -> Option<String> {
-    secrets
-        .get_secret_str(name)
-        .map(|secret| secret.expose_secret().to_owned())
-        .filter(|text| !text.is_empty())
-        .or_else(|| environment.lookup(name).filter(|text| !text.is_empty()))
+) -> Result<Option<String>, QualifireError> {
+    let secret = secrets.secret_str(name).await?;
+    Ok(secret
+        .map(|value| value.expose_secret().to_owned())
+        .or_else(|| environment.lookup(name).filter(|text| !text.is_empty())))
 }
