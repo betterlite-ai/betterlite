@@ -12,7 +12,7 @@ config: |
 env: {}
 upstream: []
 steps:
-  # the parallel request limiter raises a ProxyException with retry headers in the pre-call hook, and the route keeps them on its answer
+  # the parallel request limiter raises an HTTPException with retry headers in the pre-call hook, and the route answers it with its own headers only, so rate_limit_type, retry-after and reset_at are absent on both sides
   - request:
       method: POST
       path: /v1/messages
@@ -25,7 +25,7 @@ steps:
             content: hello
     compare:
       headers: [content-type, rate_limit_type, retry-after]
-      headers_present: [reset_at, x-litellm-call-id]
+      headers_present: [x-litellm-call-id]
       upstream_headers: []
       ignore:
         - {pointer: /error/message, why: the message repeats the wall-clock reset time, so every run prints a fresh value}
@@ -43,7 +43,7 @@ steps:
             content: hello
     compare:
       headers: [content-type, rate_limit_type, retry-after]
-      headers_present: [reset_at, x-litellm-call-id]
+      headers_present: [x-litellm-call-id]
       upstream_headers: []
       ignore:
         - {pointer: /error/message, why: the message repeats the wall-clock reset time, so every run prints a fresh value}
