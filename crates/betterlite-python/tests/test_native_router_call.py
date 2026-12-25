@@ -337,7 +337,7 @@ def test_async_calls_priority(
         started = time.monotonic()
         first, second = asyncio.run(both_calls(router))
         elapsed = time.monotonic() - started
-    assert answer_content(ANSWER.validate_json(first)) == "hi"
+    assert answer_content(ANSWER.validate_json(first)) == "queued"
     assert ANSWER.validate_json(second)["id"] == "msg_test"
     assert elapsed < SERIAL_LIMIT
 
@@ -431,6 +431,8 @@ async def messages_stream_session(
     model = stream.model()
     assert stream.fallback_headers_adopted() is False
     assert stream.has_buffered_provider_output() is False
+    assert stream.chunks_json() is None
+    assert stream.messages_json() is None
     await stream.aclose()
     await stream.aclose()
     assert await stream.anext_chunk() is None

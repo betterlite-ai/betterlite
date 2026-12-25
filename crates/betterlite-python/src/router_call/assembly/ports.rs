@@ -9,6 +9,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::fallback_plans;
 use betterlite_config::types::Config;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
+use betterlite_core::api::compression_interception::cache::system_now;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_router::cooldown_policy::direct::SetCooldown;
@@ -39,7 +40,6 @@ use tokio::runtime::Handle;
 use self::config::{fallbacks_config, plans_of, resolve_timeouts};
 use super::super::settings::RouterConfig;
 use super::{AssemblyInput, BuildError};
-use crate::cache::convert::wall_clock;
 
 pub(super) struct Wiring {
     pub(super) router: Arc<ProxyRouter>,
@@ -146,8 +146,8 @@ fn backing_of(
     });
     let timeouts = resolve_timeouts(&config.sections.routing_timeouts)?;
     let fallbacks = Arc::new(fallbacks_config(config, retry_policy, &services, timeouts));
-    let counters: Arc<dyn CounterSink> = Arc::clone(&caches.counters);
-    let cooldown: Arc<dyn SetCooldown> = Arc::clone(&caches.cooldowns);
+    let counters = Arc::clone(&caches.counters);
+    let cooldown = Arc::clone(&caches.cooldowns);
     Ok(Backing {
         services,
         timeouts,
@@ -179,7 +179,7 @@ fn router_state(
     });
     let armings =
         Armings::from_config(config).map_err(|source| BuildError::Armings(Box::new(source)))?;
-    let cache = DualLocalCache::with_clock(Arc::new(wall_clock))
+    let cache = DualLocalCache::with_clock(Arc::new(system_now))
         .map_err(|source| BuildError::Redaction(Box::new(source)))?;
     let tool_calls: Arc<dyn ToolCallViews> = Arc::new(OneToolCache {
         cache: Arc::new(cache),

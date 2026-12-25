@@ -2,7 +2,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::retry_policy::policy::RetryPolicy;
 
-use super::super::convert::{ConvertError, ObjectValue, field};
+use super::super::convert::{ConvertError, FieldValue as _, IntegerValue, ObjectValue, field};
 
 // RetryPolicy(**retry_policy): pydantic ignores a key the model does not declare.
 pub(super) fn retry_policy(fields: &JsonObject) -> Result<Option<RetryPolicy>, ConvertError> {
@@ -23,17 +23,11 @@ pub(super) fn retry_policy(fields: &JsonObject) -> Result<Option<RetryPolicy>, C
             "DefaultRetries" => &mut policy.fallback,
             _ => continue,
         };
-        *slot = match value {
-            Json::Null => None,
-            Json::Number(number) => Some(number.as_i64().ok_or_else(|| {
+        if !matches!(value, Json::Null) {
+            *slot = Some(IntegerValue::parse(&value).ok_or_else(|| {
                 ConvertError::Settings(format!("the retry_policy.{key} value must be an integer"))
-            })?),
-            Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => {
-                return Err(ConvertError::Settings(format!(
-                    "the retry_policy.{key} value must be an integer"
-                )));
-            }
-        };
+            })?);
+        }
     }
     Ok(Some(policy))
 }

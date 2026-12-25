@@ -99,7 +99,7 @@ pub(crate) trait FieldValue {
 }
 
 macro_rules! json_field_value {
-    ($name:ident, $output:ty, $expected:ident, $variant:ident, $convert:expr) => {
+    ($name:ident, $output:ty, $expected:ident, $variant:ident, |$inner:ident| $convert:expr) => {
         pub(crate) struct $name;
 
         impl FieldValue for $name {
@@ -107,10 +107,10 @@ macro_rules! json_field_value {
             const EXPECTED: &'static str = $expected;
 
             fn parse(value: &Json) -> Option<Self::Output> {
-                let Json::$variant(inner) = value else {
+                let Json::$variant($inner) = value else {
                     return None;
                 };
-                ($convert)(inner)
+                $convert
             }
         }
     };
@@ -216,7 +216,7 @@ impl NativeErrorPayload {
             model: metadata.model,
             body: None,
             headers,
-            num_retries,
+            num_retries: num_retries.or_else(|| metadata.retry.num_retries.map(i64::from)),
             max_retries: metadata.retry.max_retries.map(i64::from),
         }
     }

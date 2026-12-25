@@ -3,11 +3,9 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_router::router_compaction::port::SummaryDispatch;
 use betterlite_router_ports::completion_ports::api_base::RuntimeApiBase;
 use betterlite_router_ports::completion_ports::clients::ClientsAdapter;
 use betterlite_router_ports::completion_ports::compaction::CompactionAdapter;
-use betterlite_router_ports::completion_ports::compaction::error::CompactionPortError;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksAdapter;
 use betterlite_router_ports::completion_ports::metrics::MetricsAdapter;
 use betterlite_router_ports::completion_ports::prompts::{PromptsAdapter, UnmanagedPrompts};
@@ -125,8 +123,7 @@ fn router_ports(wiring: &Wiring) -> RouterPorts {
 
 #[cfg_attr(test, mutants::skip)]
 fn compaction_port(wiring: &Wiring) -> Arc<dyn Compaction> {
-    let summary: Arc<dyn SummaryDispatch<Error = CompactionPortError>> =
-        Arc::clone(&wiring.state.summary);
+    let summary = Arc::clone(&wiring.state.summary);
     Arc::new(CompactionAdapter {
         source: Arc::clone(&wiring.source),
         tool_calls: Arc::clone(&wiring.state.tool_calls),

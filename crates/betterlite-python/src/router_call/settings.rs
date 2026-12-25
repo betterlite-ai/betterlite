@@ -13,12 +13,9 @@ use jiff::tz::TimeZoneDatabase;
 
 use super::convert::ConvertError;
 
-mod entries;
-mod parse;
+pub(super) mod entries;
+pub(super) mod parse;
 mod retry;
-
-pub(crate) use entries::sanitized_entry;
-pub(crate) use parse::present;
 
 pub(crate) struct RouterConfig {
     pub(crate) config: Config,
@@ -38,7 +35,7 @@ pub(crate) fn parse_with_environment(
     let strategy = parse::routing_strategy(&fields)?;
     let lists = parse::fallback_lists(&fields)?;
     let timeout = parse::default_timeout(&fields)?;
-    let config = parse::load_config(&fields, &entries, &strategy, &environment)?;
+    let config = parse::load_config(&fields, &entries, strategy, &environment)?;
     let settings = parse::sdk_settings(&fields, &config, timeout, lists)?;
     let retry_policy = retry::retry_policy(&fields)?;
     let parts = router_parts(entries, &config, &settings, &environment);
@@ -60,7 +57,7 @@ fn router_parts(
 ) -> RouterParts {
     RouterParts {
         entries,
-        settings: (*config.router_settings).clone(),
+        settings: config.router_settings.as_ref().clone(),
         model_group_alias: IndexMap::new(),
         routing_groups: None,
         search_tools: Vec::new(),

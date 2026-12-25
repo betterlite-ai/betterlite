@@ -81,9 +81,9 @@ fn error_generic_messages_and_hop_causes_keep_their_class() {
         retry_skip_deployment_id: None,
         response_headers: None,
     }));
-    let payload = NativeErrorPayload::from_generic_error(&hop);
-    assert_eq!(payload.kind, "RateLimitError");
-    assert_eq!(payload.status_code, Some(429_u16));
+    let hop_payload = NativeErrorPayload::from_generic_error(&hop);
+    assert_eq!(hop_payload.kind, "RateLimitError");
+    assert_eq!(hop_payload.status_code, Some(429_u16));
 }
 
 #[test]
@@ -152,4 +152,21 @@ fn error_item_marks_the_payload_as_an_error() {
         Some(&Json::Object(JsonObject::new()))
     );
     assert!(fields.get("kind").is_none());
+}
+
+#[test]
+fn error_retry_counts_survive_generic_and_router_calls() {
+    let class = ErrorClass::ServiceUnavailable(Box::new(ErrorContext {
+        num_retries: Some(3_u32),
+        max_retries: Some(5_u32),
+        ..context("busy", None, None)
+    }));
+    let generic = NativeErrorPayload::from_generic_error(&GenericError::from(class.clone()));
+    assert_eq!(generic.num_retries, Some(3_i64));
+    assert_eq!(generic.max_retries, Some(5_i64));
+    let mut error = RouterError::from(class);
+    error.num_retries = Some(0_i64);
+    let routed = NativeErrorPayload::from_router_error(&error);
+    assert_eq!(routed.num_retries, Some(0_i64));
+    assert_eq!(routed.max_retries, Some(5_i64));
 }

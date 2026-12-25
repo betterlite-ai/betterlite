@@ -11,9 +11,10 @@ use betterlite_sdk::router_completion::RouterSettings;
 use serde_json::Number;
 
 use super::super::convert::{
-    BooleanValue, ConvertError, ListValue, ObjectValue, TextValue, field, object_text,
+    BooleanValue, ConvertError, FieldValue as _, ListValue, NumberValue, ObjectValue, TextValue,
+    field, object_text,
 };
-use super::sanitized_entry;
+use super::entries::sanitized_entry;
 
 const DEFAULT_ROUTING_STRATEGY: &str = "simple-shuffle";
 const CACHING_GROUPS: &str = "caching_groups";
@@ -114,12 +115,15 @@ fn boolean_settings(fields: &JsonObject) -> Result<(bool, bool), ConvertError> {
 
 pub(super) fn default_timeout(fields: &JsonObject) -> Result<Json, ConvertError> {
     match fields.get(TIMEOUT) {
-        Some(given @ (Json::Number(_) | Json::Text(_))) => Ok(given.clone()),
+        Some(given @ Json::Text(_)) => Ok(given.clone()),
+        Some(given @ Json::Number(_)) if NumberValue::parse(given).is_some() => Ok(given.clone()),
         None | Some(Json::Null) => Ok(Json::Null),
-        Some(Json::Bool(_) | Json::List(_) | Json::Object(_)) => Err(ConvertError::Field {
-            field: TIMEOUT,
-            expected: "a number or a string",
-        }),
+        Some(Json::Number(_) | Json::Bool(_) | Json::List(_) | Json::Object(_)) => {
+            Err(ConvertError::Field {
+                field: TIMEOUT,
+                expected: "a number or a string",
+            })
+        }
     }
 }
 
@@ -170,7 +174,7 @@ fn fallbacks_field(
 pub(super) fn load_config(
     fields: &JsonObject,
     entries: &[ModelEntry],
-    strategy: &RoutingStrategy,
+    strategy: RoutingStrategy,
     environment: &BTreeMap<String, String>,
 ) -> Result<Config, ConvertError> {
     let mut router = JsonObject::new();

@@ -22,16 +22,14 @@ fn entry_of(item: Json) -> Result<ModelEntry, ConvertError> {
             expected: "a list of objects",
         });
     };
-    let model_name =
-        field::<TextValue>(&entry, "model_name")?.ok_or_else(|| ConvertError::Field {
-            field: "model_name",
-            expected: "a string",
-        })?;
-    let params =
-        field::<ObjectValue>(&entry, "litellm_params")?.ok_or_else(|| ConvertError::Field {
-            field: "litellm_params",
-            expected: "a JSON object",
-        })?;
+    let model_name = field::<TextValue>(&entry, "model_name")?.ok_or(ConvertError::Field {
+        field: "model_name",
+        expected: "a string",
+    })?;
+    let params = field::<ObjectValue>(&entry, "litellm_params")?.ok_or(ConvertError::Field {
+        field: "litellm_params",
+        expected: "a JSON object",
+    })?;
     let model_info = field::<ObjectValue>(&entry, "model_info")?.unwrap_or_default();
     let extra: JsonObject = entry
         .iter()

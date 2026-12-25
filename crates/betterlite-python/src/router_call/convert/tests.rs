@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::fmt::Debug;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -27,6 +26,8 @@ use super::{
     BooleanValue, ConvertError, IntegerValue, ListValue, NativeErrorPayload, NumberValue,
     ObjectValue, TextValue, batch_answer, field, generic_request, object_text,
 };
+use crate::router_call::settings::entries::sanitized_entry;
+use crate::router_call::settings::parse::present;
 use crate::router_call::settings::{self, RouterConfig};
 
 const EVERY_SETTING: &str = r#"{
@@ -87,8 +88,15 @@ fn parse_settings(text: &str) -> RouterConfig {
     settings::parse_with_environment(text, BTreeMap::new()).unwrap()
 }
 
+fn invalid_settings(text: &str) -> ConvertError {
+    match settings::parse_with_environment(text, BTreeMap::new()) {
+        Err(error) => error,
+        Ok(_) => panic!("the invalid settings were accepted"),
+    }
+}
+
 fn field_error(text: &str) -> (&'static str, &'static str) {
-    let error = settings::parse_with_environment(text, BTreeMap::new()).unwrap_err();
+    let error = invalid_settings(text);
     if let ConvertError::Field { field, expected } = &error {
         return (*field, *expected);
     }
@@ -102,7 +110,7 @@ fn assert_field_errors(cases: &[(&str, &str, &str)]) {
 }
 
 fn assert_unknown_setting(text: &str, key: &str) {
-    let error = settings::parse_with_environment(text, BTreeMap::new()).unwrap_err();
+    let error = invalid_settings(text);
     if let ConvertError::UnknownSetting(actual) = &error {
         assert_eq!(actual.as_str(), key);
         assert!(error.to_string().contains(key));
@@ -112,7 +120,7 @@ fn assert_unknown_setting(text: &str, key: &str) {
 }
 
 fn assert_settings_error(text: &str, expected: &str) {
-    let error = settings::parse_with_environment(text, BTreeMap::new()).unwrap_err();
+    let error = invalid_settings(text);
     if let ConvertError::Settings(message) = &error {
         assert!(
             message.contains(expected),
@@ -129,12 +137,10 @@ fn assert_settings_errors(cases: &[(&str, &str)]) {
     }
 }
 
-fn assert_request_field<T: Debug>(
-    result: Result<Option<T>, ConvertError>,
-    field: &str,
-    expected: &str,
-) {
-    let error = result.unwrap_err();
+fn assert_request_field<T>(result: Result<Option<T>, ConvertError>, field: &str, expected: &str) {
+    let Err(error) = result else {
+        panic!("the malformed field {field} was accepted")
+    };
     if let ConvertError::Field {
         field: actual,
         expected: actual_expected,
@@ -180,7 +186,9 @@ fn rate_limited() -> ErrorClass {
 }
 
 fn generic_field_error(text: &str) -> (&'static str, &'static str) {
-    let error = generic_request(text).unwrap_err();
+    let Err(error) = generic_request(text) else {
+        panic!("the malformed generic request was accepted")
+    };
     if let ConvertError::Field { field, expected } = &error {
         return (*field, *expected);
     }

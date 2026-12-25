@@ -215,7 +215,7 @@ fn settings_unknown_key_is_refused_by_name() {
 fn settings_text_must_be_an_object() {
     assert_eq!(field_error("[1]"), ("the settings", "a JSON object"));
     assert_eq!(field_error("null"), ("the settings", "a JSON object"));
-    let error = settings::parse_with_environment("{", BTreeMap::new()).unwrap_err();
+    let error = invalid_settings("{");
     if let ConvertError::Json { .. } = error {
         return;
     }
@@ -594,7 +594,7 @@ fn settings_sanitized_entries_keep_only_non_null_models() {
         extra: object(r#"{"tag": "first"}"#),
     };
     assert_eq!(
-        settings::sanitized_entry(&with_model),
+        sanitized_entry(&with_model),
         json(r#"{"model_name": "named", "litellm_params": {"model": "provider/model"}}"#)
     );
 
@@ -605,7 +605,7 @@ fn settings_sanitized_entries_keep_only_non_null_models() {
         extra: JsonObject::new(),
     };
     assert_eq!(
-        settings::sanitized_entry(&with_null_model),
+        sanitized_entry(&with_null_model),
         json(r#"{"model_name": "null-model", "litellm_params": {}}"#)
     );
 }
@@ -613,10 +613,7 @@ fn settings_sanitized_entries_keep_only_non_null_models() {
 #[test]
 fn settings_present_ignores_absent_and_null_but_keeps_false() {
     let fields = object(r#"{"absent": null, "explicit_false": false}"#);
-    assert!(settings::present(&fields, "missing").is_none());
-    assert!(settings::present(&fields, "absent").is_none());
-    assert_eq!(
-        settings::present(&fields, "explicit_false"),
-        Some(&Json::Bool(false))
-    );
+    assert!(present(&fields, "missing").is_none());
+    assert!(present(&fields, "absent").is_none());
+    assert_eq!(present(&fields, "explicit_false"), Some(&Json::Bool(false)));
 }
