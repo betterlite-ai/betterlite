@@ -202,9 +202,9 @@ async fn rerank_second_call(#[case] extra: &str, #[case] calls: usize) {
     assert_eq!(sent.len(), calls);
     assert!(!first.contains_key(CACHE_KEY));
     assert_eq!(second.contains_key(CACHE_KEY), calls == 1);
-    let answered: JsonValue = serde_json::from_str(&answered).unwrap();
-    let missed: JsonValue = serde_json::from_str(&missed).unwrap();
-    assert_eq!(answered["results"], missed["results"]);
+    let answered_answer: JsonValue = serde_json::from_str(&answered).unwrap();
+    let missed_answer: JsonValue = serde_json::from_str(&missed).unwrap();
+    assert_eq!(answered_answer["results"], missed_answer["results"]);
     assert!(!sent.concat().contains("no-cache"), "{sent:?}");
 }
 
@@ -220,6 +220,6 @@ async fn audio_key_follows_the_bytes() {
     let (renamed, hit) = gateway.send(upload("renamed.wav", "RIFF-first")).await;
     assert_eq!(gateway.sent_bodies().len(), 2);
     assert!(!renamed[CACHE_KEY].is_empty());
-    let hit: JsonValue = serde_json::from_str(&hit).unwrap();
-    assert_eq!(hit["text"], "Cached hello.");
+    let hit_answer: JsonValue = serde_json::from_str(&hit).unwrap();
+    assert_eq!(hit_answer["text"], "Cached hello.");
 }
