@@ -617,3 +617,11 @@ fn settings_present_ignores_absent_and_null_but_keeps_false() {
     assert!(present(&fields, "absent").is_none());
     assert_eq!(present(&fields, "explicit_false"), Some(&Json::Bool(false)));
 }
+
+#[test]
+fn settings_timeout_rejects_non_finite_seconds_by_name() {
+    assert_eq!(
+        field_error(r#"{"timeout": 1e1000}"#),
+        ("timeout", "a number or a string")
+    );
+}
