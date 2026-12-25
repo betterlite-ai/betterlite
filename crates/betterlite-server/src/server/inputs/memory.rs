@@ -123,8 +123,6 @@ impl StartupOutputs {
             plugins: Arc::default(),
             jwt_signer: values.services.jwt_signer,
             guardrails: values.services.guards,
-            policy_registry: Arc::clone(&values.services.policies.policies),
-            attachment_registry: Arc::clone(&values.services.policies.attachments),
             policies: values.services.policies,
             proxy_logging: values.services.proxy_logging,
             callbacks: Arc::new(RwLock::new(CallbackRegistry::new(MAX_CALLBACKS))),
