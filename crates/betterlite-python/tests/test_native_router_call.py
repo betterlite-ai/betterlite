@@ -274,6 +274,8 @@ def test_blocking_completion_gil(monkeypatch: pytest.MonkeyPatch) -> None:
                     pass
                 case _native.NativeRouterChatStream():
                     raise AssertionError("completion did not return response text")
+                case _:
+                    raise AssertionError("completion returned an unsupported value")
         finally:
             progress.stopped.set()
             worker.join()
@@ -335,6 +337,8 @@ async def chat_stream_session(
             pass
         case str():
             raise AssertionError("completion did not return a chat stream")
+        case _:
+            raise AssertionError("completion returned an unsupported value")
     chunks = await drain_chat(stream)
     hidden = ANSWER.validate_json(stream.hidden_params())
     await stream.aclose()
@@ -372,6 +376,8 @@ def test_blocking_stream(
                 pass
             case str():
                 raise AssertionError("completion did not return a chat stream")
+            case _:
+                raise AssertionError("completion returned an unsupported value")
         chunks: list[str] = []
         while (chunk := stream.next_chunk()) is not None:
             chunks.append(chunk)
@@ -403,6 +409,8 @@ async def messages_stream_session(
             raise AssertionError("messages call did not return a messages stream")
         case bytes():
             raise AssertionError("messages call did not return a messages stream")
+        case _:
+            raise AssertionError("messages call returned an unsupported value")
     body = await drain_messages(stream)
     hidden = ANSWER.validate_json(stream.hidden_params())
     model = stream.model()
