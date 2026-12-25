@@ -48,6 +48,7 @@ pub enum FailurePortsError {
     Payload(#[from] SuccessInputsError),
 }
 
+#[derive(Clone, Copy)]
 pub struct FailureHookInputs<'state> {
     pub state: &'state ServerState,
 }

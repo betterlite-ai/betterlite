@@ -149,6 +149,7 @@ impl Fakes {
             baseline: None,
             flush: None,
             special_listeners: &[],
+            deployment_listeners: &[],
             counters: Vec::new(),
             excluded_fields: &[],
             stamp: ResponseStamp {

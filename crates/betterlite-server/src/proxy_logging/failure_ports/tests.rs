@@ -29,7 +29,7 @@ use super::runtime::failure_runtime;
 use super::{FailureHookInputs, FailurePortsError, failure_hook};
 use crate::alerting::bindings::install;
 use crate::failure_hook::ports::{
-    DeploymentCatalog as _, FailureLogging, LoggingFactory as _, RouteCallTypes as _,
+    DeploymentCatalog as _, FailureLogging as _, LoggingFactory as _, RouteCallTypes as _,
 };
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::proxy_router::tests::router_from_config;
