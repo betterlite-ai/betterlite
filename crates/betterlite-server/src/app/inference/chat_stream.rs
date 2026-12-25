@@ -185,7 +185,7 @@ pub(crate) async fn chat_stream(
 }
 
 // the pre-call's logging object with the success handler the end of the stream logs on; a route without the step logs nothing
-fn logged_request(
+pub(crate) fn logged_request(
     server: &Arc<ServerState>,
     logging: Option<&Arc<Mutex<LoggingState>>>,
     parking: Option<&Arc<RequestParking>>,

@@ -1,5 +1,6 @@
 use super::convert::{ConvertError, NativeTextErrorPayload};
 use crate::completion::error::SessionError as CompletionSessionError;
+use betterlite_config::loader::ConfigError;
 use betterlite_core::operation::moderation::route_error;
 use betterlite_error::dispatch::{DispatchInput, RawException, RawExceptionBody, dispatch};
 use betterlite_error::error::details::ResponseDetails;
@@ -35,6 +36,11 @@ pub(crate) enum SessionError {
     Redact {
         #[from]
         source: RedactionError,
+    },
+    #[error("the provider settings could not be read from the environment: {source}")]
+    Config {
+        #[source]
+        source: Box<ConfigError>,
     },
 }
 
@@ -95,9 +101,10 @@ impl From<SessionError> for PyErr {
         let message = error.to_string();
         match error {
             SessionError::Json(ConvertError::Json { .. }) => PyValueError::new_err(message),
-            SessionError::Json(_) | SessionError::Completion(_) | SessionError::Redact { .. } => {
-                PyRuntimeError::new_err(message)
-            }
+            SessionError::Json(_)
+            | SessionError::Completion(_)
+            | SessionError::Redact { .. }
+            | SessionError::Config { .. } => PyRuntimeError::new_err(message),
         }
     }
 }
