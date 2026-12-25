@@ -12,7 +12,7 @@ use betterlite_test_ports::refused_port::RefusedPort;
 use secrecy::SecretString;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
+use tokio::task::JoinSet;
 
 use super::{ProxiedKillSwitchClient, complete_text};
 use crate::routes::tests::state_for;
@@ -70,15 +70,17 @@ async fn answer_once(listener: TcpListener, reply: &'static [u8]) -> String {
     }
 }
 
-async fn serving(reply: &'static [u8]) -> (String, JoinHandle<String>) {
+async fn serving(reply: &'static [u8]) -> (String, JoinSet<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    (base, tokio::spawn(answer_once(listener, reply)))
+    let mut upstream = JoinSet::new();
+    upstream.spawn(answer_once(listener, reply));
+    (base, upstream)
 }
 
 #[tokio::test]
 async fn the_webhook_gets_the_configured_method_query_headers_auth_and_body() {
-    let (base, upstream) = serving(STOPPED).await;
+    let (base, mut upstream) = serving(STOPPED).await;
     let mut config = switch(format!("{base}/stop?mode=hard"));
     config.method = AgentKillSwitchMethod::Put;
     config
@@ -95,7 +97,7 @@ async fn the_webhook_gets_the_configured_method_query_headers_auth_and_body() {
         token: SecretString::from("sk-live"),
     });
     let result = fire_kill_switch("agent-1", &config, &client(), DEFAULT_TIMEOUT).await;
-    let request = upstream.await.unwrap();
+    let request = upstream.join_next().await.unwrap().unwrap();
     assert!(
         request.starts_with("PUT /stop?mode=hard&agent=a-1 HTTP/1.1\r\n"),
         "{request}"
@@ -122,7 +124,7 @@ async fn the_webhook_gets_the_configured_method_query_headers_auth_and_body() {
 
 #[tokio::test]
 async fn a_webhook_without_a_body_gets_no_content_type() {
-    let (base, upstream) = serving(STOPPED).await;
+    let (base, mut upstream) = serving(STOPPED).await;
     let result = fire_kill_switch(
         "agent-1",
         &switch(format!("{base}/stop")),
@@ -130,7 +132,7 @@ async fn a_webhook_without_a_body_gets_no_content_type() {
         DEFAULT_TIMEOUT,
     )
     .await;
-    let request = upstream.await.unwrap();
+    let request = upstream.join_next().await.unwrap().unwrap();
     assert!(request.starts_with("POST /stop HTTP/1.1\r\n"), "{request}");
     assert!(
         !request.to_lowercase().contains("content-type"),
@@ -141,7 +143,7 @@ async fn a_webhook_without_a_body_gets_no_content_type() {
 
 #[tokio::test]
 async fn a_character_split_across_two_chunks_reads_whole() {
-    let (base, upstream) = serving(SPLIT_CHARACTER).await;
+    let (base, mut upstream) = serving(SPLIT_CHARACTER).await;
     let result = fire_kill_switch(
         "agent-1",
         &switch(format!("{base}/stop")),
@@ -149,7 +151,7 @@ async fn a_character_split_across_two_chunks_reads_whole() {
         DEFAULT_TIMEOUT,
     )
     .await;
-    upstream.await.unwrap();
+    upstream.join_next().await.unwrap().unwrap();
     assert_eq!(result.status_code, Some(200));
     assert_eq!(result.response_body.as_deref(), Some("ab\u{e9}cd"));
 }
