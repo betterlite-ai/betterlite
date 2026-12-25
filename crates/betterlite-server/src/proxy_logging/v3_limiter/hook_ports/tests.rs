@@ -357,7 +357,6 @@ async fn hook_ports_tags_fail_open_on_store_failure() {
     let rows: Arc<dyn BudgetRows<TagTable>> = Arc::new(StoreTagRows {
         store: Some(Arc::new(PostgresStore { pool: None })),
         deadline_seconds: DatabaseFailuresSettings::default().deadline_seconds,
-        model_cost: Arc::new(CatalogStore::bundled()),
     });
     let failure = rows
         .registry_rows(TAG_REGISTRY_TAKE)
@@ -575,6 +574,7 @@ fn hook_ports_agents_answer_registered_policy() {
         responses_cache: responses_cache(),
         master_key: false,
         deadline_seconds: DatabaseFailuresSettings::default().deadline_seconds,
+        model_cost: Arc::new(CatalogStore::bundled()),
     });
     assert!(ports.agents.agent_by_id("agent-1").is_none());
     let agent: AgentResponse = serde_json::from_str(
