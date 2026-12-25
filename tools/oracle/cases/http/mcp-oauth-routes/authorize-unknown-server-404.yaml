@@ -1,0 +1,18 @@
+# B4719 through B8702's mount: a master key passes the auth step and an id no registry or session knows is the session lookup's 404
+name: mcp-oauth-routes-authorize-unknown-server-404
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-routes-master
+env: {}
+request:
+  method: GET
+  path: /v1/mcp/server/oauth/oracle_missing/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A3000%2Fcallback
+  headers: {host: proxy.example.test, authorization: Bearer sk-oauth-routes-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

@@ -1,4 +1,5 @@
 use betterlite_env::EnvError;
+use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use thiserror::Error;
 use tokio::task::JoinError;
@@ -44,4 +45,6 @@ pub enum CoordRedisError {
     LookupMissing,
     #[error(transparent)]
     Environment(#[from] EnvError),
+    #[error(transparent)]
+    RedisSettings(#[from] RedisSettingsError),
 }

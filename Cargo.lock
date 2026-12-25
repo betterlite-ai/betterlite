@@ -4636,6 +4636,7 @@ version = "0.1.0"
 dependencies = [
  "betterlite-env",
  "betterlite-redact",
+ "betterlite-secret-managers",
  "betterlite-test-ports",
  "crc16",
  "futures-util",
@@ -5038,6 +5039,7 @@ dependencies = [
  "betterlite-tracing",
  "betterlite-transcribe",
  "betterlite-vertex",
+ "betterlite-websearch",
  "bytes",
  "chrono",
  "clap",
@@ -5611,6 +5613,7 @@ dependencies = [
  "opentelemetry-http",
  "opentelemetry_sdk",
  "quick-xml",
+ "rand 0.10.3",
  "redis",
  "regex",
  "rstest",

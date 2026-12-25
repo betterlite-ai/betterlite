@@ -1,0 +1,102 @@
+kind: http_scenario
+name: video-status-provider
+config: |-
+  model_list:
+    - model_name: cinema
+      litellm_params:
+        model: openai/sora-2
+        api_base: "{{upstream}}"
+        api_key: sk-upstream
+      model_info: {id: fixed}
+  general_settings:
+    master_key: sk-test
+    completion_model: cinema
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: header-first
+    request:
+      method: GET
+      path: /videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm90aGVyO21vZGVsX2lkOjt2aWRlb19pZDp2aWRlb18xMjM=?custom_llm_provider=other
+      headers:
+        authorization: Bearer sk-test
+        custom-llm-provider: "openai"
+        content-type: application/json
+      body: {custom_llm_provider: other}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: video_123, object: video, status: completed, seconds: "4"}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+  - name: empty-header
+    request:
+      method: GET
+      path: /v1/videos/video_123?custom_llm_provider=openai
+      headers:
+        authorization: Bearer sk-test
+        custom-llm-provider: ""
+        content-type: application/json
+      body: {custom_llm_provider: other}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: video_123, object: video, status: completed, seconds: "4"}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+  - name: body-before-id
+    request:
+      method: GET
+      path: /videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm90aGVyO21vZGVsX2lkOjt2aWRlb19pZDp2aWRlb18xMjM=
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body: {custom_llm_provider: openai}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: video_123, object: video, status: completed, seconds: "4"}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+  - name: embedded-provider
+    request:
+      method: GET
+      path: /videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDo7dmlkZW9faWQ6dmlkZW9fMTIz
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body: {custom_llm_provider: ""}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: video_123, object: video, status: completed, seconds: "4"}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+  - name: openai-last
+    request:
+      method: GET
+      path: /v1/videos/video_123
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: video_123, object: video, status: completed, seconds: "4"}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
