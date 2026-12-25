@@ -18,7 +18,7 @@ use error::PerplexitySearchError;
 pub const PERPLEXITY_API_BASE: &str = "https://api.perplexity.ai";
 const API_BASE_VARIABLE: &str = "PERPLEXITY_API_BASE";
 // search reads PERPLEXITYAI_API_KEY only, unlike the other Perplexity configs
-const CREDENTIAL: ServerCredential = ServerCredential {
+pub const PERPLEXITY_CREDENTIAL: ServerCredential = ServerCredential {
     key_vars: &["PERPLEXITYAI_API_KEY"],
     base_var: Some(API_BASE_VARIABLE),
     default_base: Some(PERPLEXITY_API_BASE),
@@ -48,7 +48,7 @@ impl PerplexitySearch<'_> {
         api_key: Option<&SecretString>,
         api_base: Option<&str>,
     ) -> Result<Headers, PerplexitySearchError> {
-        let key = CREDENTIAL
+        let key = PERPLEXITY_CREDENTIAL
             .resolve(api_key.cloned(), api_base, self.environment)?
             .ok_or(PerplexitySearchError::MissingApiKey)?;
         headers.insert(

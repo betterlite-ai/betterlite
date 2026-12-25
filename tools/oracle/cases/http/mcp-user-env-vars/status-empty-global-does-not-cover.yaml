@@ -1,0 +1,34 @@
+# B4724 through B8700's mount: a global API_TOKEN with an empty value is dropped before the blocking test, so it does not cover the referenced user var of the same name and the status still lists it
+name: mcp-user-env-vars-status-empty-global-does-not-cover
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-user-env-master
+  mcp_servers:
+    oracle_env_globals:
+      server_id: oracle-env-globals
+      url: https://mcp.example.test/env-globals/mcp
+      transport: http
+      allow_all_keys: true
+      static_headers:
+        authorization: "Bearer ${API_TOKEN}"
+      env_vars:
+        - {name: API_TOKEN, scope: global, value: ""}
+        - {name: API_TOKEN, scope: user, description: Your own API token}
+env: {}
+database:
+  seed:
+    users: [{user_id: env-user}]
+    keys: [{token: sk-env-user, user_id: env-user, role: internal_user}]
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /v1/mcp/server/oracle-env-globals/user-env-vars
+      headers: {authorization: Bearer sk-env-user}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

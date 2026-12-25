@@ -28,7 +28,8 @@ pub struct Slot {
     pub(crate) service: ListingService,
     // the one models_by_provider of the process, which the model_info_v1 listing reads too
     pub(crate) sets: Arc<ProviderSets>,
-    providers: CatalogModels,
+    // the one provider listing of the process, which /model_group/info expands its wildcards through too
+    pub(crate) providers: Arc<CatalogModels>,
 }
 impl Slot {
     #[must_use]
@@ -39,7 +40,11 @@ impl Slot {
         });
         Self {
             service: ListingService::from_config(config),
-            providers: CatalogModels::from_config(config, shared, Arc::clone(&sets)),
+            providers: Arc::new(CatalogModels::from_config(
+                config,
+                shared,
+                Arc::clone(&sets),
+            )),
             sets,
         }
     }
@@ -49,7 +54,7 @@ impl Slot {
         request: &ListingRequest<'_>,
     ) -> Result<Vec<String>, WildcardError> {
         self.service
-            .authorized_models(request, &self.providers, None)
+            .authorized_models(request, &*self.providers, None)
     }
 }
 
@@ -66,7 +71,7 @@ pub(crate) struct ProviderSets {
     pub(crate) listings: CatalogDerived<ProviderListings>,
 }
 
-struct CatalogModels {
+pub(crate) struct CatalogModels {
     sets: Arc<ProviderSets>,
     provider_list: Vec<ProviderId>,
     environment: EnvironmentSnapshot,

@@ -36,6 +36,7 @@ use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 
 use crate::routes::completions::streaming::{StreamRoute, StreamUsage, provider_stream};
+use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::server::chat_setup::provider_call::{Runtimes, answer_chat, control_options};
 use crate::server::error::{ChatCallsError, chat_failure};
 use crate::state::ServerState;
@@ -54,6 +55,7 @@ pub(crate) struct ChatCalls {
     pub(crate) azure: Arc<Composition>,
     // the one text executor bridged chat calls send through, so its completion sets are built once per map
     pub(crate) completion: CompletionExecutor,
+    pub(crate) legacy: Arc<LegacyProviders>,
 }
 
 impl ChatCalls {
@@ -78,7 +80,20 @@ impl ChatCalls {
             subscription: Arc::clone(&state.subscription_runtime),
             azure: Arc::clone(&state.azure_runtime.composition),
             completion,
+            legacy: Arc::clone(&state.shared.legacy_providers),
         })
+    }
+
+    // every runtime a call through this port reaches
+    const fn runtimes(&self) -> Runtimes<'_> {
+        Runtimes {
+            anthropic: Some(&self.anthropic),
+            regional: Some(&self.regional),
+            self_hosted: Some(&self.self_hosted),
+            subscription: Some(&self.subscription),
+            azure: &self.azure,
+            legacy: Some(&self.legacy),
+        }
     }
 }
 
@@ -98,13 +113,7 @@ impl ChatCall for ChatCalls {
             call.request,
             &call.deployment,
             control,
-            Runtimes {
-                anthropic: Some(&self.anthropic),
-                regional: Some(&self.regional),
-                self_hosted: Some(&self.self_hosted),
-                subscription: Some(&self.subscription),
-                azure: &self.azure,
-            },
+            self.runtimes(),
         )
         .await
         .map_err(chat_failure)?;
@@ -151,11 +160,7 @@ impl ChatCall for ChatCalls {
             control,
             StreamRoute {
                 usage: StreamUsage::Chat,
-                anthropic: Some(&self.anthropic),
-                regional: Some(&self.regional),
-                self_hosted: Some(&self.self_hosted),
-                subscription: Some(&self.subscription),
-                azure: &self.azure,
+                runtimes: self.runtimes(),
             },
         )
         .await

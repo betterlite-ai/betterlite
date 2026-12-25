@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::{Future, ready};
+use std::sync::Arc;
 
 use betterlite_config::sections::batch_provider_create::Settings;
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -15,9 +17,13 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::api::batch_records::CreateBatchRequest;
 use betterlite_openai::batches::records::{BatchObject, BatchObjectKind, BatchStatus};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use tokio::runtime::{Builder, Runtime};
+use tokio::sync::Mutex;
 
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
@@ -65,14 +71,6 @@ fn settings(module: &Module, env: &BTreeMap<String, String>) -> Settings {
         openai_api_base: read("OPENAI_API_BASE"),
         openai_organization: read("OPENAI_ORGANIZATION"),
         openai_api_key: read("OPENAI_API_KEY").map(SecretString::from),
-        azure_api_base: read("AZURE_API_BASE"),
-        azure_api_version: read("AZURE_API_VERSION"),
-        azure_openai_api_key: read("AZURE_OPENAI_API_KEY").map(SecretString::from),
-        azure_api_key: read("AZURE_API_KEY").map(SecretString::from),
-        azure_ad_token: read("AZURE_AD_TOKEN").map(SecretString::from),
-        vertexai_project: read("VERTEXAI_PROJECT"),
-        vertexai_location: read("VERTEXAI_LOCATION"),
-        vertexai_credentials: read("VERTEXAI_CREDENTIALS").map(SecretString::from),
     }
 }
 
@@ -82,8 +80,8 @@ impl BatchCreateTransport for ScriptedTransport {
     fn create(
         &self,
         _call: &BatchProviderCreateCall,
-    ) -> Result<BatchObject, BatchProviderCreateError> {
-        Ok(BatchObject {
+    ) -> impl Future<Output = Result<BatchObject, BatchProviderCreateError>> + Send {
+        ready(Ok(BatchObject {
             id: "batch-oracle".to_owned(),
             completion_window: "24h".to_owned(),
             created_at: 0,
@@ -107,7 +105,7 @@ impl BatchCreateTransport for ScriptedTransport {
             request_counts: None,
             usage: None,
             provider_fields: Map::new(),
-        })
+        }))
     }
 }
 
@@ -229,10 +227,11 @@ fn transport_json(branch: &str, call: &ProviderBatchCall, extras: &[(&str, Value
 }
 
 fn step_outcome(
+    runtime: &Runtime,
     service: &BatchProviderCreate<'_, ScriptedTransport>,
     input: &BatchProviderCreateInput,
 ) -> Value {
-    match service.create(input) {
+    match runtime.block_on(service.create(input)) {
         Ok(result) => call_json(&result.call),
         Err(error) => json!({ "raised": error.status_code() }),
     }
@@ -261,12 +260,18 @@ impl Helper for Op {
             resolution: &context,
             transport: ScriptedTransport,
             limits: ApiLimits::default(),
+            // the Azure and Vertex fallbacks are get_secret reads of the case environment
+            secrets: LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(Mutex::new(input.env.clone())),
+            },
         };
+        let runtime = Builder::new_current_thread().build().or_config_error()?;
         Ok(Value::Array(
             input
                 .steps
                 .iter()
-                .map(|step| step_outcome(&service, step))
+                .map(|step| step_outcome(&runtime, &service, step))
                 .collect(),
         ))
     }

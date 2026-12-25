@@ -399,6 +399,17 @@ async fn shared_lists_the_semantic_filter_slot_the_lifespan_installed() {
 }
 
 #[tokio::test]
+async fn shared_legacy_providers() {
+    let chat = chat_executor(&empty_config(), &BTreeMap::new(), StdRng::seed_from_u64(2)).unwrap();
+    let startup = StartupOutputs::in_memory(&chat.model_cost).unwrap();
+    let loaded = Arc::clone(&startup.legacy_providers);
+    let shared = shared_from_startup(&chat, startup, &TaskTracker::new(), false)
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(&shared.legacy_providers, &loaded));
+}
+
+#[tokio::test]
 async fn shared_values_success_handler_uses_the_shared_assembler() {
     let config = empty_config();
     let environment = BTreeMap::new();
