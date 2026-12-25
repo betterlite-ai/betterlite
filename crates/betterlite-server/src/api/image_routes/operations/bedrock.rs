@@ -76,7 +76,8 @@ async fn dispatched(
         state: logging,
         env: &ServerProcessor::env(&operations.calls.executor.redactor),
     };
-    let result = dispatch(
+    // the leaf's future nests too deep for the route's own future to hold inline
+    let result = Box::pin(dispatch(
         OperationRequest::BedrockImage(BedrockImageRequest),
         BedrockImageOperation::Generate(operation),
         &operations.calls.generation.aws_credentials,
@@ -85,7 +86,7 @@ async fn dispatched(
             supplied: None,
         },
         &mut log,
-    )
+    ))
     .await
     .map_err(|error| failed(&error, model))?;
     branch_answer(result, model)
