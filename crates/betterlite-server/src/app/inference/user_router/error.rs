@@ -1,3 +1,4 @@
+use betterlite_cache::backend::BackendError;
 use betterlite_config::loader::ConfigError;
 use betterlite_core::api::user_router_ports::UserConfigRefusal;
 use betterlite_router_ports::proxy_router::error::ProxyRouterError;
@@ -26,6 +27,8 @@ pub enum UserRouterError {
     Encode(#[source] serde_json::Error),
     #[error(transparent)]
     Load(Box<ConfigError>),
+    #[error("the user router's cache does not build: {0}")]
+    Cache(#[source] Box<BackendError>),
     #[error("the user router's random source is unavailable: {0}")]
     Random(#[from] SysError),
     #[error("the user router's deployments do not build: {0}")]
@@ -68,6 +71,7 @@ impl From<UserRouterError> for UserConfigRefusal {
                 param: None,
             },
             UserRouterError::Encode(_)
+            | UserRouterError::Cache(_)
             | UserRouterError::Random(_)
             | UserRouterError::Executor(_)
             | UserRouterError::ChatCalls(_)

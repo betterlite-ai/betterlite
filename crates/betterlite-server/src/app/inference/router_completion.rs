@@ -9,6 +9,8 @@ mod tool_calls;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::types::Config;
 use betterlite_router::router_compaction::armings::ArmingsError;
 use betterlite_router_ports::completion_ports::compaction::summary::RouterSummary;
@@ -67,6 +69,8 @@ pub(crate) struct RouterSeam<'seam> {
     // None only where the routing counter cache did not start, and then nothing cools
     pub(crate) runtime: Option<&'seam RoutingRuntime>,
     pub(crate) calls: Arc<ChatCalls>,
+    // Router.cache: the usage windows and prompt affinity count in it, so a user router never reads the proxy's
+    pub(crate) cache: Arc<DualCache<LocalMemoryOps>>,
     // the proxy's provider budget runtime; a per-request router keeps no spend between requests, so it has none
     pub(crate) budgets: Option<Arc<RoutingBudgets>>,
 }
@@ -78,6 +82,7 @@ pub(crate) fn proxy_seam(state: &ServerState) -> Result<RouterSeam<'_>, RouterPo
         config: &state.config,
         runtime: state.token_limits.as_ref(),
         calls: chat_calls(state).map_err(|source| RouterPortError::Calls(Box::new(source)))?,
+        cache: Arc::clone(&state.shared.cache),
         budgets: state.routing_budgets.get().cloned().flatten(),
     })
 }

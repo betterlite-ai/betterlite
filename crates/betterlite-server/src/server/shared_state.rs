@@ -45,7 +45,7 @@ use crate::shared_ports::agents::SharedAgents;
 use crate::state::shared::{ChatCallsSlot, Shared};
 
 // LiteLLM's InMemoryCache max_size_per_item, in KiB
-const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
+pub(crate) const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
 
 #[derive(Debug, Error)]
 pub enum SharedStateError {

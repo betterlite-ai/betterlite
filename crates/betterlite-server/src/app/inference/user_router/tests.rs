@@ -21,15 +21,17 @@ use rstest::rstest;
 
 use super::{UserRouter, UserRouterSource};
 use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::cooldown_selection::cool;
 use crate::app::inference::router_completion::tests::state_from;
 
 const ANSWER: &str = r#"{"id":"answer","model":"gpt-4o","object":"chat.completion","created":1,"choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}]}"#;
+const RATE_LIMITED: &str = r#"{"error":{"message":"slow down","type":"rate_limit_error"}}"#;
 const UNREACHABLE: &str = "127.0.0.1:1";
 
 fn proxy_config(address: &str) -> String {
     format!(
-        "model_list:\n  - model_name: proxy-model\n    model_info:\n      id: proxy-one\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://{address}/v1\n      api_key: proxy-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n"
+        "model_list:\n  - model_name: proxy-model\n    model_info:\n      id: proxy-one\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://{address}/v1\n      api_key: proxy-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n  allowed_fails: 0\n"
     )
 }
 
@@ -182,6 +184,50 @@ async fn the_user_router_keeps_its_own_cooldowns() {
     assert!(sent_head(upstream).contains("authorization: bearer user-key"));
 }
 
+#[tokio::test]
+async fn a_cooldown_the_user_router_sets_leaves_the_proxy_router_alone() {
+    let limited = serve(
+        reply(
+            "429 Too Many Requests",
+            &[("content-type", "application/json")],
+            RATE_LIMITED,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let upstream = answering();
+    let users = source_at(&upstream.address.to_string());
+    let row = user_row(&limited.address.to_string(), "proxy-one");
+    let config = format!(r#"{{"model_list":[{row}],"num_retries":0,"allowed_fails":0}}"#);
+    let built = users.build(user_config(&config)).await.unwrap();
+    let failed = built
+        .calls
+        .completion
+        .acompletion(chat_request("user-model"), None, None)
+        .await;
+    let Err(_refused) = failed else {
+        panic!("the rate limited row answered");
+    };
+    assert!(sent_head(limited).contains("authorization: bearer user-key"));
+    // the user router cooled proxy-one in its own service, so the proxy still calls its own row of that id
+    let proxy = router_completion(&users.state).unwrap().completion;
+    proxy
+        .acompletion(chat_request("proxy-model"), None, None)
+        .await
+        .unwrap();
+    assert!(sent_head(upstream).contains("authorization: bearer proxy-key"));
+}
+
+#[tokio::test]
+async fn the_user_router_drops_with_the_last_handle() {
+    let built = source().build(user_config("{}")).await.unwrap();
+    let router = Arc::downgrade(&built.router);
+    let calls = Arc::downgrade(&built.calls);
+    drop(built);
+    assert!(router.upgrade().is_none());
+    assert!(calls.upgrade().is_none());
+}
+
 #[rstest]
 #[case::decisions(<&str>::from(CallType::Adecisions))]
 #[case::systemone(<&str>::from(CallType::Asystemone))]
@@ -244,7 +290,7 @@ async fn refuse_environment_reference_with_the_health_route_message() {
 }
 
 #[tokio::test]
-async fn refuse_a_null_redis_argument_is_its_default() {
+async fn a_null_redis_argument_is_its_default() {
     let config = format!(
         r#"{{"model_list":[{}],"redis_host":null,"redis_url":null}}"#,
         user_row(UNREACHABLE, "user-one")

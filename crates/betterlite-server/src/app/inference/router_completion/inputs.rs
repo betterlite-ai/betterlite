@@ -199,7 +199,7 @@ fn started_services(
     state: &ServerState,
     seam: &RouterSeam<'_>,
 ) -> Result<RouterServices, RouterPortError> {
-    let started = startup_services(state, seam.config, seam.runtime)
+    let started = startup_services(state, seam.config, seam.runtime, &seam.cache)
         .map_err(|source| RouterPortError::Services(Box::new(source)))?
         .with_routing_budgets(seam.budgets.as_ref().map(Arc::clone), seam.config);
     let Some(runtime) = seam.runtime else {

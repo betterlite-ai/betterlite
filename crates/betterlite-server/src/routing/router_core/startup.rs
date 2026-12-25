@@ -3,6 +3,7 @@ use std::time::SystemTime;
 
 use async_trait::async_trait;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::types::Config;
 use betterlite_core::message_utilities::prompt_cache_checks::PromptCacheSettings;
 use betterlite_router::io_token_limits::{Outcome, settle};
@@ -46,11 +47,12 @@ pub enum StartupServicesError {
     PromptAffinity(#[from] PromptAffinityError),
 }
 
-// Router.__init__ registers the optional pre-call checks the config names, over the server's shared cache and routing Runtime
+// Router.__init__ registers the optional pre-call checks the config names, over the router's own cache and routing Runtime
 pub fn startup_services(
     state: &ServerState,
     config: &Config,
     runtime: Option<&RoutingRuntime>,
+    cache: &Arc<DualCache<LocalMemoryOps>>,
 ) -> Result<RouterServices, StartupServicesError> {
     let client = Arc::new(state.shared.client.clone());
     let counter = Arc::new(runtime_counter(
@@ -58,12 +60,12 @@ pub fn startup_services(
         &client,
         &state.shared.bundled_catalog,
     )?);
-    let inputs = prompt_affinity_inputs(state, config, Arc::clone(&counter))?;
+    let inputs = prompt_affinity_inputs(state, config, cache, Arc::clone(&counter))?;
     let started = RouterServices::from_config(config, inputs)?;
     let services = started
         .with_model_rate_limits(model_rate_limits_inputs(state, runtime, counter))
         .with_usage_windows(Arc::new(CacheWindows {
-            cache: Arc::clone(&state.shared.cache),
+            cache: Arc::clone(cache),
         }))
         .with_credentials(Arc::clone(&state.shared.credentials));
     let Some(routing) = runtime else {
@@ -79,6 +81,7 @@ pub fn startup_services(
 fn prompt_affinity_inputs(
     state: &ServerState,
     config: &Config,
+    cache: &Arc<DualCache<LocalMemoryOps>>,
     counter: Arc<Counter>,
 ) -> Result<PromptAffinityInputs<LocalMemoryOps>, StartupServicesError> {
     let settings = PromptCacheSettings {
@@ -87,7 +90,7 @@ fn prompt_affinity_inputs(
     let policy = facts::cache_policy(config, &state.shared.environment);
     let catalog = Arc::clone(&state.shared.bundled_catalog);
     Ok(PromptAffinityInputs {
-        cache: Arc::clone(&state.shared.cache),
+        cache: Arc::clone(cache),
         gate: Arc::new(CountingGate {
             counter,
             settings,

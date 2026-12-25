@@ -136,7 +136,7 @@ fn fallbacks_config(
     seam: &RouterSeam<'_>,
 ) -> Result<FallbacksConfig, RouterCallsError> {
     let sections = &seam.config.sections;
-    let services = startup_services(state, seam.config, seam.runtime)
+    let services = startup_services(state, seam.config, seam.runtime, &seam.cache)
         .map_err(|source| RouterPortError::Services(Box::new(source)))?;
     let route_services: Arc<dyn RouteServices> = Arc::new(services);
     let router_timeouts = timeouts::resolve(&sections.routing_timeouts)

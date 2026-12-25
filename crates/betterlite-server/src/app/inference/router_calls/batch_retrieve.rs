@@ -40,7 +40,7 @@ pub(super) fn batch_lists(
 ) -> Result<BatchLists, RouterPortError> {
     let runtime = seam.runtime.ok_or(RouterPortError::MissingTokenLimits)?;
     let handle = Arc::clone(&seam.router);
-    let services = startup_services(state, seam.config, seam.runtime)
+    let services = startup_services(state, seam.config, seam.runtime, &seam.cache)
         .map_err(|error| RouterPortError::Services(Box::new(error)))?
         .with_cooldowns(Arc::clone(&runtime.cooldowns), Arc::clone(&handle))
         .with_health(Arc::clone(&runtime.health), seam.config);
