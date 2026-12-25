@@ -22,8 +22,8 @@ use betterlite_models::resolution::ProviderIdentity;
 use betterlite_openai::image_generation::reply::ImageGenerationReply;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 
-use super::super::answer::{answered, generated};
 use super::super::{ImageCalls, error};
+use super::answer::{answered, generated};
 use super::mapper::RouteMapper;
 use super::{azure, bedrock, generic, openai};
 
@@ -79,7 +79,10 @@ pub(super) fn not_supported(provider: &str, model: Option<&str>) -> Box<RawExcep
 }
 
 // a text value of the litellm_params B998 built, such as the api_base the generic arm wrote before any secret
-pub(super) fn text_param<'params>(params: &'params Params, name: &str) -> Option<&'params str> {
+pub(in crate::api::image_routes) fn text_param<'params>(
+    params: &'params Params,
+    name: &str,
+) -> Option<&'params str> {
     match params.get(name) {
         Some(Json::Text(value)) => Some(value.as_str()),
         None

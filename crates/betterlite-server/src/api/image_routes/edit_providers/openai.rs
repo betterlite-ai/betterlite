@@ -16,10 +16,12 @@ use betterlite_openai::api::image_contracts::records::{ImageFile, ImageParams, I
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::credentials::OpenAiCredentials;
 use betterlite_openai::image_edits::environment::{complete_url, validate_environment};
-use betterlite_openai::image_edits::family::{SUPPORTED_OPENAI_PARAMS, select_image_edit_family};
+use betterlite_openai::image_edits::family::{
+    ImageEditFamily, SUPPORTED_OPENAI_PARAMS, select_image_edit_family,
+};
 use betterlite_openai::image_edits::file::{ImageEditFile, multipart_parts};
 use betterlite_openai::image_edits::request::{
-    ImageEditRequest as SdkEditRequest, transform_image_edit_request,
+    ImageEditForm, ImageEditRequest as SdkEditRequest, transform_image_edit_request,
 };
 use betterlite_openai::image_edits::response::transform_image_edit_response;
 use betterlite_openai::image_generation::decode::original_response;
@@ -81,22 +83,31 @@ impl OpenAiEdits<'_> {
                 decode_replacing_invalid(&response.body),
             ));
         }
-        let reply = transform_image_edit_response(response.status, &response.body, now_seconds())
-            .map_err(|source| {
-            upstream(source.status().unwrap_or(500), error::edit_message(&source))
-        })?;
-        let body = original_response(&response.body)
-            .map_err(|source| upstream(500, source.to_string()))?;
-        *self.kept.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some(ImageEditResult { reply, body });
-        Ok(ImageResponse::default())
+        kept_reply(response.status, &response.body, self.kept)
     }
 }
 
-fn edit_request(
-    deployment: &ChatDeployment,
+// OpenAIImageEditConfig.transform_image_edit_response, kept with the raw body for the route to answer in place of B999's response
+pub(super) fn kept_reply(
+    status: u16,
+    body: &[u8],
+    kept: &Mutex<Option<ImageEditResult>>,
+) -> Result<ImageResponse, ImageEditError> {
+    let reply = transform_image_edit_response(status, body, now_seconds())
+        .map_err(|source| upstream(source.status().unwrap_or(500), error::edit_message(&source)))?;
+    let answered = original_response(body).map_err(|source| upstream(500, source.to_string()))?;
+    *kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(ImageEditResult {
+        reply,
+        body: answered,
+    });
+    Ok(ImageResponse::default())
+}
+
+// OpenAIImageEditConfig.transform_image_edit_request over the uploads B999 handed the send
+pub(super) fn sdk_form(
+    family: ImageEditFamily,
     request: &ImageEditSendRequest<'_>,
-) -> Result<OutboundRequest, ImageEditError> {
+) -> Result<ImageEditForm, ImageEditError> {
     let edit = SdkEditRequest {
         model: request.model.to_owned(),
         prompt: request.prompt.map(str::to_owned),
@@ -104,9 +115,15 @@ fn edit_request(
         mask: request.mask.map(|mask| vec![Some(nameless(mask))]),
         options: request.optional_params.clone(),
     };
-    let family = select_image_edit_family(request.model);
-    let form = transform_image_edit_request(family, &edit)
-        .map_err(|source| upstream(source.status().unwrap_or(500), error::edit_message(&source)))?;
+    transform_image_edit_request(family, &edit)
+        .map_err(|source| upstream(source.status().unwrap_or(500), error::edit_message(&source)))
+}
+
+fn edit_request(
+    deployment: &ChatDeployment,
+    request: &ImageEditSendRequest<'_>,
+) -> Result<OutboundRequest, ImageEditError> {
+    let form = sdk_form(select_image_edit_family(request.model), request)?;
     let url = complete_url(&deployment.api_base)
         .map_err(|source| upstream(source.status().unwrap_or(500), error::edit_message(&source)))?;
     let credentials = OpenAiCredentials {

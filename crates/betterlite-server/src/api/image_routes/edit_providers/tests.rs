@@ -11,7 +11,7 @@ use serde_json::Number;
 
 use crate::api::image_routes::ImageCalls;
 use crate::api::image_routes::operations::tests::{
-    STABILITY_REPLY, answering, body, loaded, reads, recorded,
+    STABILITY_REPLY, answering, body, loaded, parsed, reads, recorded,
 };
 use crate::routing::simple_shuffle::pick_deployment;
 
@@ -68,6 +68,30 @@ async fn edit_route_openai_edit_sends_the_sdk_multipart_request() {
             .contains("name=\"image[]\"; filename=\"image.png\"")
     );
     assert!(!sent.body.contains("sk-openai"));
+}
+
+// an Azure edit posts OpenAI's form, without the model, to the deployment's dated images/edits URL with the api-key header
+#[tokio::test]
+async fn edit_route_azure_edit_posts_to_the_deployment_images_edits_url() {
+    let serving = answering(OPENAI_REPLY);
+    let config = parsed(&format!(
+        "model_list:\n  - model_name: image-model\n    litellm_params:\n      model: azure/my-edits\n      api_base: \"http://{}\"\n      api_key: azure-key\n      api_version: \"2024-02-01\"\n",
+        serving.address
+    ));
+    let (route, reader) = recorded(&config, &[]);
+    let answer = edited(&route, &one_image()).await.expect("the edit");
+    assert_eq!(answer.body, body(OPENAI_REPLY));
+    let sent = serving.finish().expect("the request");
+    assert_eq!(
+        sent.line,
+        "POST /openai/deployments/my-edits/images/edits?api-version=2024-02-01 HTTP/1.1"
+    );
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("api-key: azure-key"), "{head}");
+    assert!(head.contains("multipart/form-data"), "{head}");
+    assert!(sent.body.contains(&field("prompt", "repaint the door")));
+    assert!(!sent.body.contains("name=\"model\""), "{}", sent.body);
+    assert!(reads(&reader).is_empty());
 }
 
 // with no key or base of its own the Stability edit reads STABILITY_API_KEY, then STABILITY_API_BASE, and posts the form to the model's endpoint

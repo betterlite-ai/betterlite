@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
+use betterlite_config::sections::azure_url_policy::AzureCredentials;
 use betterlite_config::sections::bedrock_aws_endpoints::Settings as BedrockEndpoints;
 use betterlite_config::sections::image_edit_call::Settings as EditSettings;
 use betterlite_config::sections::image_generation_call::Settings;
@@ -27,12 +28,13 @@ use self::seam::RouteImageOperations;
 use super::success::now_seconds;
 use super::{ImageCalls, error};
 
-mod azure;
+pub(super) mod answer;
+pub(super) mod azure;
 mod bedrock;
 mod generic;
 mod mapper;
 mod openai;
-mod seam;
+pub(super) mod seam;
 pub(crate) mod tests;
 
 // What B998's plan and B999's edit read beside the deployment: the litellm_settings sections, the environment and the live secret reads
@@ -48,7 +50,9 @@ pub(crate) struct GenerationSetup {
     pub(super) secrets: LiveSecrets,
     // the model_list entries, whose litellm_params.api_version ChatDeployment does not carry
     model_list: Vec<ModelDeployment>,
-    azure: AzureSetup,
+    // get_azure_credentials of each model_list entry, in the same order
+    azure_credentials: Vec<AzureCredentials>,
+    pub(super) azure: AzureSetup,
     bedrock_endpoints: BedrockEndpoints,
     aws_credentials: AwsCredentialChain,
 }
@@ -76,6 +80,7 @@ impl GenerationSetup {
             drop_params: config.sections.drop_params.policy.global_drop_params,
             secrets,
             model_list: config.model_list.clone(),
+            azure_credentials: config.sections.azure_url_policy.deployments.clone(),
             azure: AzureSetup::new(config),
             bedrock_endpoints: config.sections.bedrock_aws_endpoints.clone(),
             aws_credentials,
@@ -98,16 +103,19 @@ impl GenerationSetup {
         }
     }
 
-    // the executor builds one deployment per model_list entry in order, so the picked one's id names its own entry
+    // the executor builds one deployment per model_list entry in order, so the picked one's id names its own entry and its Azure credentials
     pub(super) fn entry(
         &self,
         deployments: &[ChatDeployment],
         deployment: &ChatDeployment,
-    ) -> Option<&ModelDeployment> {
+    ) -> Option<(&ModelDeployment, &AzureCredentials)> {
         let index = deployments
             .iter()
             .position(|found| found.model_id == deployment.model_id)?;
-        self.model_list.get(index)
+        Some((
+            self.model_list.get(index)?,
+            self.azure_credentials.get(index)?,
+        ))
     }
 }
 
@@ -123,7 +131,7 @@ pub(super) async fn generate(
     let mut kwargs = optional_params.clone();
     // a null or non-text prompt is kept for the OpenAI arm, whose SDK body sends it as given
     let prompt_override = kwargs.shift_remove("prompt");
-    let entry = setup.entry(&calls.executor.deployments, deployment);
+    let (entry, _azure) = setup.entry(&calls.executor.deployments, deployment).unzip();
     let call = image_call(deployment, prompt, kwargs, entry)?;
     let context = setup.context(calls.executor.bundled_catalog.as_ref());
     let identity = CatalogIdentity { context: &context };

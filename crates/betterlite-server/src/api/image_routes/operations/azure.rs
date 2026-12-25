@@ -32,9 +32,9 @@ use crate::api::responses_read_routes::processor::ServerProcessor;
 use crate::shared_ports::secrets::azure::{EntraTokens, ProductionAzureTokens};
 
 // the Azure sections AzureChatCompletion.image_generation reads at every call
-pub(super) struct AzureSetup {
-    endpoints: EndpointSettings,
-    refresh_enabled: bool,
+pub(in crate::api::image_routes) struct AzureSetup {
+    pub(in crate::api::image_routes) endpoints: EndpointSettings,
+    pub(in crate::api::image_routes) refresh_enabled: bool,
     polling_timeout: Duration,
 }
 
@@ -184,7 +184,7 @@ pub(super) fn foundry_headers(
 }
 
 // initialize_azure_sdk_client reads the credential keys of litellm_params, the only ones B998 carries there
-fn client_params(params: &Params) -> LiteLlmParams {
+pub(in crate::api::image_routes) fn client_params(params: &Params) -> LiteLlmParams {
     LiteLlmParams {
         azure_ad_token: text_param(params, "azure_ad_token").map(SecretString::from),
         auth: AuthParams {

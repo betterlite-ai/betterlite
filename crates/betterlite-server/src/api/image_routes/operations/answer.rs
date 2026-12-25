@@ -6,10 +6,10 @@ use betterlite_openai::image_generation::reply::{
 };
 use indexmap::IndexMap;
 
-use super::error;
+use super::super::error;
 
 // the ImageResponse a provider config filled, dumped the way the proxy answers it; the SDK's own fields stay unset
-pub(super) fn generated(
+pub(in crate::api::image_routes) fn generated(
     response: ImageResponse,
 ) -> Result<ImageGenerationResult, ImageRouteFailure> {
     let usage = response.usage.unwrap_or_default();

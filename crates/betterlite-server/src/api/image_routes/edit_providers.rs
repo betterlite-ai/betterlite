@@ -1,5 +1,6 @@
 use std::sync::{Mutex, PoisonError};
 
+use betterlite_config::sections::azure_url_policy::AzureCredentials;
 use betterlite_config::types::ModelDeployment;
 use betterlite_context::media_config_selection::image_edit::ImageEditConfigTag;
 use betterlite_core::api::image_edit_call::call::{ImageEditCall, ImageInput};
@@ -27,12 +28,14 @@ use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use serde::de::DeserializeOwned;
 
+use self::azure::AzureEdits;
 use self::openai::OpenAiEdits;
 use self::stability::StabilityEdits;
-use super::answer::generated;
+use super::operations::answer::generated;
 use super::operations::{count, text};
 use super::{ImageCalls, error};
 
+mod azure;
 mod handler;
 mod openai;
 mod stability;
@@ -41,17 +44,41 @@ mod tests;
 // one provider per edit config the route has a send for; every other tag answers B999's missing-config error and sends nothing
 struct RouteEditProviders<'call> {
     openai: OpenAiEdits<'call>,
+    azure: AzureEdits<'call>,
     stability: StabilityEdits<'call>,
+}
+
+impl<'call> RouteEditProviders<'call> {
+    fn new(
+        calls: &'call ImageCalls,
+        deployment: &'call ChatDeployment,
+        azure: Option<&'call AzureCredentials>,
+        kept: &'call Mutex<Option<ImageEditResult>>,
+    ) -> Self {
+        Self {
+            openai: OpenAiEdits {
+                calls,
+                deployment,
+                kept,
+            },
+            azure: AzureEdits {
+                calls,
+                credentials: azure,
+                kept,
+            },
+            stability: StabilityEdits { calls },
+        }
+    }
 }
 
 impl ImageEditProviderSource for RouteEditProviders<'_> {
     fn provider(&self, tag: &ImageEditConfigTag) -> Option<&dyn ImageEditProvider> {
         match tag {
             ImageEditConfigTag::OpenAi(_model) => Some(&self.openai),
+            ImageEditConfigTag::Azure => Some(&self.azure),
             ImageEditConfigTag::Stability(_model) => Some(&self.stability),
             // B046 adds the hosted vLLM, Recraft, Black Forest Labs and fal.ai edits; the studio and Vertex ports serve theirs
             ImageEditConfigTag::HostedVllm(_)
-            | ImageEditConfigTag::Azure
             | ImageEditConfigTag::Recraft
             | ImageEditConfigTag::BlackForestLabs
             | ImageEditConfigTag::FalAi(_)
@@ -133,18 +160,11 @@ pub(super) async fn edit(
     options: &ImageParams,
 ) -> Result<ImageEditResult, ImageRouteFailure> {
     let setup = &calls.generation;
-    let entry = setup.entry(&calls.executor.deployments, deployment);
+    let (entry, azure) = setup.entry(&calls.executor.deployments, deployment).unzip();
     let call = edit_call(deployment, prompt, &files, options, entry)?;
     let context = setup.context(calls.executor.bundled_catalog.as_ref());
     let kept = Mutex::new(None);
-    let providers = RouteEditProviders {
-        openai: OpenAiEdits {
-            calls,
-            deployment,
-            kept: &kept,
-        },
-        stability: StabilityEdits { calls },
-    };
+    let providers = RouteEditProviders::new(calls, deployment, azure, &kept);
     let edits = ImageEdits {
         settings: &setup.edit_settings,
         resolution: &context,
