@@ -1,0 +1,103 @@
+# getGuardrailsList GETs /v2/guardrails/list and, only when that fails, /guardrails/list. Both routes answer
+# here on their own, for a proxy admin and an internal user session key, so each shape is checked
+# independently; the fallback decision is the client's. The selectors read guardrails[].guardrail_name, and
+# keep inherited guardrails through guardrail_info and the global default_on flag. The v2 list projects the
+# loaded guardrails with guardrail_definition_location and masks the api_key; the v1 list returns the config
+# entries. A config guardrail with no team_id is visible to every caller of v2.
+name: ui-management-selectors-guardrail-v2-and-v1
+config: |
+  general_settings: {master_key: oracle-master}
+  guardrails:
+    - guardrail_name: global-tools
+      guardrail_id: global-tools-1
+      litellm_params: {guardrail: tool_policy, mode: pre_call, default_on: true, api_key: abcdefgh}
+      guardrail_info: {description: Runs on every request}
+    - guardrail_name: opt-in-tools
+      guardrail_id: opt-in-tools-1
+      litellm_params: {guardrail: tool_policy, mode: pre_call}
+      guardrail_info: {description: Chosen per key or team}
+env: {ORACLE_CASE_GROUP: ui-management-selectors-guardrail-v2-and-v1}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: admin-user, user_email: admin@example.com}
+      - {user_id: member, user_email: member@example.com}
+    keys:
+      - {token: sk-admin, user_id: admin-user, role: proxy_admin}
+      - {token: sk-member, user_id: member, role: internal_user}
+steps:
+  - request:
+      method: GET
+      path: /v2/guardrails/list
+      headers: {authorization: Bearer sk-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /guardrails/0/guardrail_name
+          reference: global-tools
+          rust: global-tools
+          why: the selector lists guardrail_name, in the loaded config order
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_endpoints.py#L285-L323
+        - pointer: /guardrails/0/litellm_params/default_on
+          reference: true
+          rust: true
+          why: a default_on guardrail applies globally, which the key and team forms keep as inherited
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_endpoints.py#L285-L323
+        - pointer: /guardrails/1/guardrail_info/description
+          reference: Chosen per key or team
+          rust: Chosen per key or team
+          why: v2 copies the configured guardrail_info into each entry
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_endpoints.py#L285-L323
+  - request:
+      method: GET
+      path: /guardrails/list
+      headers: {authorization: Bearer sk-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /guardrails/1/guardrail_name
+          reference: opt-in-tools
+          rust: opt-in-tools
+          why: the v1 fallback lists the config file's guardrails in file order
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_endpoints.py#L107-L131
+  - request:
+      method: GET
+      path: /v2/guardrails/list
+      headers: {authorization: Bearer sk-member}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /guardrails/1/guardrail_name
+          reference: opt-in-tools
+          rust: opt-in-tools
+          why: an internal user without teams still sees every guardrail that has no team_id
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_endpoints.py#L231-L255
+  - request:
+      method: GET
+      path: /guardrails/list
+      headers: {authorization: Bearer sk-member}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /guardrails/0/guardrail_info/description
+          reference: Runs on every request
+          rust: Runs on every request
+          why: the v1 list is open to internal users and returns the same config entries
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_endpoints.py#L134-L183

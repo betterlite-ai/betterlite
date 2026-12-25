@@ -113,7 +113,7 @@ async fn send_with(
         );
     }
     let reached = Arc::new(AtomicBool::new(false));
-    let application = routes::router(
+    let application = routes::tests::router(
         state,
         Router::new().route(ROUTE, post(mark_called)),
         Router::new(),

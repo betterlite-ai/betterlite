@@ -13,8 +13,7 @@ use super::support::{
 use crate::api::anthropic_messages_routes::handler::MESSAGES_PATH;
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::routes::chat::call_hooks::tests::drain_tasks;
-use crate::routes::router;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{router, state_for};
 
 const MESSAGE: &str = r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-3-haiku-20240307","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":2,"output_tokens":1}}"#;
 
