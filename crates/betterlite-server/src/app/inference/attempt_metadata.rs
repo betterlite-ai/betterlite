@@ -1,6 +1,8 @@
 use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_bedrock::mantle_inputs::records::MantleGlobals;
+use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_core::cost::prepare::BillingTokenCounter;
 use betterlite_core::cost::recording::CostCalculation as _;
@@ -18,7 +20,7 @@ use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, ResponseMetadataUpd
 use serde_json::Number;
 
 use self::logged::Logged;
-use self::priced::{Priced, model_info_id};
+use self::priced::{Priced, Regions, model_info_id};
 use crate::cost_service::CostService;
 use crate::cost_service::calculation::ServiceCost;
 
@@ -31,6 +33,9 @@ pub struct AttemptMetadata {
     pub service: Option<Arc<CostService<ProviderFormulas>>>,
     pub counter: Arc<dyn BillingTokenCounter>,
     pub detailed_timing: bool,
+    // the default Vertex location and the Mantle globals a priced answer's regions fall back to
+    pub vertex: VertexSettings,
+    pub mantle: MantleGlobals,
 }
 
 #[async_trait]
@@ -123,12 +128,26 @@ impl AttemptMetadata {
         let Some(service) = self.service.as_deref() else {
             return Json::Null;
         };
+        self.priced_cost(service, hidden, update).await
+    }
+
+    async fn priced_cost(
+        &self,
+        service: &CostService<ProviderFormulas>,
+        hidden: &JsonObject,
+        update: &MetadataUpdate<'_>,
+    ) -> Json {
         // a stream seed has no body, and completion_cost reads its CustomStreamWrapper as an answer without usage
         let unread = Json::Object(JsonObject::new());
         let answer = update.answer.unwrap_or(&unread);
         let router_model_id =
             model_info_id(update.request).or_else(|| text(hidden.get("model_id")));
-        let priced = match Priced::read(answer, hidden, update) {
+        let regions = Regions {
+            service,
+            vertex: &self.vertex,
+            mantle: &self.mantle,
+        };
+        let priced = match Priced::read(answer, hidden, update, &regions) {
             Ok(priced) => priced,
             Err(error) => {
                 tracing::debug!(%error, "the answer's cost request could not be read");

@@ -4,6 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_bedrock::mantle_inputs::records::MantleGlobals;
+use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_core::cost::prepare::BillingTokenCounter;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
@@ -25,6 +27,7 @@ use indexmap::IndexMap;
 use rstest::rstest;
 
 use super::AttemptMetadata;
+use super::priced::{Priced, Regions};
 use crate::cost_estimate_route::testing::service_from;
 
 const CHAT_REQUEST: &str = r#"{"model":"gpt-4o","custom_llm_provider":"openai","litellm_call_id":"call-1","metadata":{"litellm_received_at":1767225600.0}}"#;
@@ -68,6 +71,8 @@ fn step() -> AttemptMetadata {
         service: Some(Arc::new(service)),
         counter: Arc::new(NoCounts),
         detailed_timing: false,
+        vertex: VertexSettings::default(),
+        mantle: MantleGlobals::default(),
     }
 }
 
@@ -267,4 +272,63 @@ async fn additional_headers_come_back_prefixed_with_the_internal_ones_kept() {
         hidden.get("additional_headers"),
         Some(&Json::Object(expected))
     );
+}
+
+// the attempt's request stands in for the logging object's optional_params and litellm_params
+#[rstest]
+#[case::declared_vertex_location(
+    r#"{"custom_llm_provider":"vertex_ai","vertex_location":"europe-west4"}"#,
+    "vertex_ai/gemini-2.5-pro",
+    Some("europe-west4"),
+    None
+)]
+#[case::provider_from_the_model_prefix(
+    r#"{"vertex_ai_location":"asia-northeast1"}"#,
+    "vertex_ai/gemini-2.5-pro",
+    Some("asia-northeast1"),
+    None
+)]
+#[case::vertex_default_location(
+    r#"{"custom_llm_provider":"vertex_ai"}"#,
+    "vertex_ai/gemini-2.5-pro",
+    Some("us-central1"),
+    None
+)]
+#[case::mantle_region(
+    r#"{"custom_llm_provider":"bedrock_mantle","aws_region_name":"eu-west-1"}"#,
+    "bedrock_mantle/openai.gpt-oss-120b",
+    None,
+    Some("eu-west-1")
+)]
+#[case::other_provider(r#"{"custom_llm_provider":"openai"}"#, "gpt-4o", None, None)]
+fn cost_request_carries_the_attempt_regions(
+    #[case] params: &str,
+    #[case] model: &str,
+    #[case] location: Option<&str>,
+    #[case] region: Option<&str>,
+) {
+    let metadata = step();
+    let service = metadata
+        .service
+        .as_deref()
+        .expect("the step holds a service");
+    let request = object(params);
+    let answer: Json = serde_json::from_str(CHAT_ANSWER).expect("the answer is JSON");
+    let hidden = JsonObject::new();
+    let update = MetadataUpdate {
+        logging: None,
+        call_type: "acompletion",
+        model: Some(model),
+        request: &request,
+        times: times(),
+        answer: Some(&answer),
+    };
+    let regions = Regions {
+        service,
+        vertex: &metadata.vertex,
+        mantle: &metadata.mantle,
+    };
+    let priced = Priced::read(&answer, &hidden, &update, &regions).expect("the answer reads");
+    let cost = priced.request(&answer, &update, None);
+    assert_eq!((cost.vertex_location, cost.region_name), (location, region));
 }

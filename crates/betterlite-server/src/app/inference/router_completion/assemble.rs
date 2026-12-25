@@ -1,6 +1,9 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use betterlite_bedrock::mantle_inputs::records::MantleGlobals;
+use betterlite_bedrock::signing::target::RegionInputs;
+use betterlite_provider::bedrock_dispatch::runtime::mantle_globals;
 use betterlite_router_ports::completion_ports::api_base::RuntimeApiBase;
 use betterlite_router_ports::completion_ports::clients::ClientsAdapter;
 use betterlite_router_ports::completion_ports::compaction::summary::RouterSummary;
@@ -104,6 +107,8 @@ fn source_ports(
             counter: Arc::clone(&inputs.counter),
         }),
         detailed_timing: state.config.sections.detailed_timing.enabled,
+        vertex: state.config.sections.vertex_credential_sources.clone(),
+        mantle: attempt_mantle(state),
     };
     SourcePorts {
         stamps: Arc::new(StampsAdapter {
@@ -173,4 +178,16 @@ pub(super) fn parts(
     let base = base_adapters(state, runtime, &inputs)?;
     let ports = source_ports(state, &base, &inputs, runtime, summary);
     Ok(parts_from(base, ports, async_target, sync_target))
+}
+
+// resolve_mantle_region's globals: the proxy's Mantle settings over the environment's AWS regions
+fn attempt_mantle(state: &ServerState) -> MantleGlobals {
+    let sections = &state.config.sections;
+    let endpoints = &sections.bedrock_aws_endpoints;
+    let regions = RegionInputs {
+        environment_region_name: endpoints.aws_region_name.as_deref(),
+        environment_region: endpoints.aws_region.as_deref(),
+        session_region: endpoints.session_region.as_deref(),
+    };
+    mantle_globals(&sections.bedrock_mantle_inputs, regions)
 }
