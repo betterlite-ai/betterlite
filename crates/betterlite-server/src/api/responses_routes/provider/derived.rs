@@ -27,7 +27,7 @@ use betterlite_openai::fireworks_ai_responses::url::get_complete_url as firework
 use betterlite_openai::openrouter_responses;
 use betterlite_openai::perplexity_responses;
 use betterlite_openai::perplexity_responses::error::PerplexityResponsesError;
-use betterlite_openai::response_events::{RawResponse, ResponsesReply, get_complete_url};
+use betterlite_openai::response_events::{RawResponse, ResponsesReply};
 use betterlite_openai::response_input::transform_responses_request;
 use betterlite_prompts::arguments::json::Object;
 use secrecy::SecretString;
@@ -124,27 +124,28 @@ impl CreateConfig for DerivedProvider<'_> {
         ready(result)
     }
 
-    fn complete_url(
-        &self,
-        params: &CreateParams,
-    ) -> impl Future<Output = Result<String, ConfigFailure>> + Send {
+    async fn complete_url(&self, params: &CreateParams) -> Result<String, ConfigFailure> {
         let api_base = params.api_base.as_deref();
-        ready(Ok(match &self.derived {
-            Derived::Fireworks(env) => fireworks_url(api_base, env),
-            Derived::Perplexity => {
-                perplexity_responses::get_complete_url(api_base, self.environment)
-            }
-            Derived::Openrouter => openrouter_responses::get_complete_url(
+        match &self.derived {
+            Derived::Fireworks(env) => Ok(fireworks_url(api_base, env)),
+            Derived::Perplexity => Ok(perplexity_responses::get_complete_url(
+                api_base,
+                self.environment,
+            )),
+            Derived::Openrouter => Ok(openrouter_responses::get_complete_url(
                 api_base,
                 self.globals.api_base.as_deref(),
                 self.environment,
-            ),
-            // the resolved Eden base goes through the OpenAI URL builder alone
+            )),
+            // EdenAIResponsesConfig.get_complete_url hands the resolved Eden base to the OpenAI config it extends
             Derived::EdenAi(env) => {
-                let base = resolve_api_base(api_base, env);
-                get_complete_url(Some(&base), None, None, None)
+                let resolved = CreateParams {
+                    api_base: Some(resolve_api_base(api_base, env)),
+                    ..params.clone()
+                };
+                self.openai.complete_url(&resolved).await
             }
-        }))
+        }
     }
 
     fn transform_request(
