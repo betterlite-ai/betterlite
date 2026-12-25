@@ -127,11 +127,7 @@ impl RealtimeSession {
         let sections = SessionSections::load(&document, &environment)?;
         let pieces = transport(&environment, &sections)?;
         let callbacks = wiring::callbacks(registered, &sections, &environment, &pieces)?;
-        let logging = wiring::logging_pieces(
-            &sections,
-            wire.cost,
-            Arc::new(RwLock::new(callbacks.registry)),
-        )?;
+        let logging = wiring::logging_pieces(&sections, wire.cost, callbacks.registry)?;
         Ok(Self {
             environment,
             http_settings: sections.http,

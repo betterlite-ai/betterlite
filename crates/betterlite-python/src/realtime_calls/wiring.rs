@@ -222,8 +222,9 @@ pub(crate) struct SessionLogging {
 pub(crate) fn logging_pieces(
     sections: &SessionSections,
     cost: SettingsWire,
-    callbacks: Arc<RwLock<CallbackRegistry>>,
+    registry: CallbackRegistry,
 ) -> Result<SessionLogging, SessionError> {
+    let callbacks = Arc::new(RwLock::new(registry));
     let redactor =
         Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(SessionError::Redact)?);
     let port = RealtimeSuccessCost::build(sections, cost).map_err(SessionError::Cost)?;
