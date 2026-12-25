@@ -907,7 +907,7 @@ async fn a_failed_call_answers_502_under_fail_closed() {
             status: 502,
             detail: IndexMap::from([(
                 "error".to_owned(),
-                GuardrailValue::Text("TypeSafe evaluation service returned an error".to_owned()),
+                GuardrailValue::Text("TypeSafe evaluation service request failed".to_owned()),
             )]),
         }
     );

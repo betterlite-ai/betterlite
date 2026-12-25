@@ -29,6 +29,8 @@ use betterlite_openai::api::responses_event_records::records::{
 use betterlite_openai::response_events::event_decode::{
     DecodedStreamResponse, EventClass, KnownClass, ResponseEventDecodeError, decode_response_event,
 };
+use betterlite_openai::volcengine_responses::error::VolcengineResponsesError;
+use betterlite_openai::volcengine_responses::stream::decode_stream_event;
 use betterlite_openai::xai_responses::{restate_stream_event, restates_terminal_event};
 use betterlite_secrets::secret_codec::{NonceSource, diagnostics::SecretDiagnostics};
 use betterlite_tokenizer::count::Counter;
@@ -137,7 +139,7 @@ fn events(
                 Err(error) => { yield Err(failure(match error { SourceFailure::Decode(text) => text, SourceFailure::Transport(transport) => transport.message })); return; }
             };
             if bytes == b"[DONE]" { break; }
-            match event(&bytes, &policy, context.as_ref(), &mut rewritten) {
+            match event(&bytes, &setup.custom_llm_provider, &policy, context.as_ref(), &mut rewritten) {
                 Ok(mut body) => {
                     let event_terminal = restates_terminal_event(body.get("type"));
                     terminal |= event_terminal;
@@ -165,10 +167,13 @@ enum EventError {
     Security(#[from] ResponsesIdSecurityError),
     #[error(transparent)]
     Raw(#[from] serde_json::Error),
+    #[error(transparent)]
+    Volcengine(#[from] VolcengineResponsesError),
 }
 
 fn event<N, D>(
     bytes: &[u8],
+    provider: &str,
     policy: &ResponsesIdSecurity<'_, N, D>,
     context: Option<&AuthContext>,
     rewritten: &mut BTreeMap<String, String>,
@@ -177,17 +182,7 @@ where
     N: NonceSource,
     D: SecretDiagnostics,
 {
-    let decoded = decode_response_event(bytes)?;
-    let error_event = decoded.class() == EventClass::Known(KnownClass::Error);
-    // LiteLLM re-serializes a provider event without the fields it never set; only the error code is coalesced.
-    let mut body = match decoded {
-        DecodedStreamResponse::Known { record, .. } if error_event => transcode(&record)?,
-        DecodedStreamResponse::Known { .. } => {
-            serde_json::from_slice::<IndexMap<String, Json>>(bytes)?
-        }
-        DecodedStreamResponse::Generic(record) => transcode(&record)?,
-        DecodedStreamResponse::Lax { fields, .. } => fields,
-    };
+    let mut body = provider_event(bytes, provider)?;
     if let Some(auth) = context {
         let kind = match body.shift_remove("type") {
             Some(Json::Text(name)) => name,
@@ -225,4 +220,27 @@ pub(super) async fn synthetic(
         setup: value.setup,
         source: Box::new(PrefetchedSource::new(items)),
     })
+}
+
+// Volcengine's config decodes its own events and fills the fields one omits, so its record is what LiteLLM sends
+fn provider_event(bytes: &[u8], provider: &str) -> Result<IndexMap<String, Json>, EventError> {
+    let volcengine = provider == "volcengine";
+    let decoded = if volcengine {
+        decode_stream_event(bytes)?
+    } else {
+        decode_response_event(bytes)?
+    };
+    let error_event = decoded.class() == EventClass::Known(KnownClass::Error);
+    // LiteLLM re-serializes a provider event without the fields it never set; only the error code is coalesced.
+    let body = match decoded {
+        DecodedStreamResponse::Known { record, .. } if error_event || volcengine => {
+            transcode(&record)?
+        }
+        DecodedStreamResponse::Known { .. } => {
+            serde_json::from_slice::<IndexMap<String, Json>>(bytes)?
+        }
+        DecodedStreamResponse::Generic(record) => transcode(&record)?,
+        DecodedStreamResponse::Lax { fields, .. } => fields,
+    };
+    Ok(body)
 }

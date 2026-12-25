@@ -3,6 +3,7 @@
 mod behaviors;
 mod boundaries;
 mod budgets;
+mod encrypted_affinity;
 pub(crate) mod support;
 
 use std::future::{Future, Ready, ready};

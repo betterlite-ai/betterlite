@@ -168,6 +168,23 @@ pub struct Selection<'request>(
     pub Option<&'request dyn CallCompaction>,
 );
 
+// A pick and the request keys the route assigned while it picked, which Python's filters make in place on request_kwargs.
+pub struct Picked {
+    pub deployment: Deployment,
+    pub edits: RequestMap,
+}
+
+impl Picked {
+    // Completion callers lend the request's own messages list; the others lend a made-up turn or the embedding input, with no thinking block to strip.
+    pub fn apply(self, request: &mut RequestMap, messages: &mut Json) -> Deployment {
+        if let Some(edited) = self.edits.get("messages") {
+            messages.clone_from(edited);
+        }
+        request.extend(self.edits);
+        self.deployment
+    }
+}
+
 // litellm_logging_obj and the authenticated key: every attempt of one router call gets the ones the call was handed
 #[derive(Clone, Default)]
 pub struct AttemptScope {
