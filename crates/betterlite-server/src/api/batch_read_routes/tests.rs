@@ -84,7 +84,7 @@ async fn fetch(
         builder = builder.header(name, value);
     }
     let request = builder.body(Body::empty()).expect("the request builds");
-    let response = routes::router(server, Router::new(), Router::new())
+    let response = routes::tests::router(server, Router::new(), Router::new())
         .oneshot(request)
         .await
         .expect("the route answers");
@@ -182,7 +182,7 @@ async fn batch_provider_fallback_ignores_the_body() {
         .header("content-type", "application/json")
         .body(Body::from(r#"{"custom_llm_provider":"azure"}"#))
         .expect("the request builds");
-    let response = routes::router(server, Router::new(), Router::new())
+    let response = routes::tests::router(server, Router::new(), Router::new())
         .oneshot(request)
         .await
         .expect("the route answers");

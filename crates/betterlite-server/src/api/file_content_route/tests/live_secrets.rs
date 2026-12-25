@@ -11,7 +11,7 @@ use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, liv
 use tower::ServiceExt as _;
 
 use super::support;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
