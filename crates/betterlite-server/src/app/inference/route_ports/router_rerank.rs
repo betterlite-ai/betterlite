@@ -224,7 +224,10 @@ fn not_found(model: &str) -> RerankFailure {
 }
 
 // an HTTPException the route answers as str(e): its status, then the repr of its detail dict
-fn http_detail<Detail: Serialize>(status: u16, detail: &Detail) -> RerankFailure {
+fn http_detail<Detail>(status: u16, detail: &Detail) -> RerankFailure
+where
+    Detail: Serialize,
+{
     repr(detail).map_or_else(
         |failure| RerankFailure::internal(&failure),
         |text| RerankFailure::http_exception(status, &text),
