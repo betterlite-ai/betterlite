@@ -1,4 +1,4 @@
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::sections::azure_url_policy::AzureCredentials;
 use betterlite_config::types::ModelDeployment;
@@ -20,6 +20,7 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::updates::{self, CallUpdate};
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_openai::api::image_contracts::records::{ImageFile, ImageParams, ImageResponse};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::image_edits::family::SUPPORTED_OPENAI_PARAMS;
@@ -52,12 +53,19 @@ struct RouteEditProviders<'call> {
     bedrock: BedrockEdits<'call>,
 }
 
+// the call's one load of the live cost map, and the resolution context built over its catalog
+#[derive(Clone, Copy)]
+struct EditCatalog<'call> {
+    snapshot: &'call Arc<CatalogSnapshot>,
+    resolution: &'call ResolutionContext<'call>,
+}
+
 impl<'call> RouteEditProviders<'call> {
     const fn new(
         calls: &'call ImageCalls,
         deployment: &'call ChatDeployment,
         azure: Option<&'call AzureCredentials>,
-        resolution: &'call ResolutionContext<'call>,
+        catalog: EditCatalog<'call>,
         kept: &'call Mutex<Option<ImageEditResult>>,
     ) -> Self {
         Self {
@@ -71,8 +79,8 @@ impl<'call> RouteEditProviders<'call> {
                 credentials: azure,
                 kept,
             },
-            stability: StabilityEdits { calls },
-            bedrock: BedrockEdits { calls, resolution },
+            stability: StabilityEdits { calls, catalog },
+            bedrock: BedrockEdits { calls, catalog },
         }
     }
 }
@@ -168,9 +176,14 @@ pub(super) async fn edit(
     let setup = &calls.generation;
     let (entry, azure) = setup.entry(&calls.executor.deployments, deployment).unzip();
     let call = edit_call(deployment, prompt, &files, options, entry)?;
-    let context = setup.context(calls.executor.bundled_catalog.as_ref());
+    let snapshot = calls.executor.model_cost.load();
+    let context = setup.context(&snapshot.catalog);
+    let catalog = EditCatalog {
+        snapshot: &snapshot,
+        resolution: &context,
+    };
     let kept = Mutex::new(None);
-    let providers = RouteEditProviders::new(calls, deployment, azure, &context, &kept);
+    let providers = RouteEditProviders::new(calls, deployment, azure, catalog, &kept);
     let edits = ImageEdits {
         settings: &setup.edit_settings,
         resolution: &context,
