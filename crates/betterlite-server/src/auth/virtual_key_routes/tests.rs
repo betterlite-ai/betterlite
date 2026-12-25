@@ -97,7 +97,7 @@ fn guarded_application(config: &Config, context: AuthContext) -> Router {
 }
 
 fn chained_application(config: &Config) -> Router {
-    routes::router(
+    routes::tests::router(
         state_for(config),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),

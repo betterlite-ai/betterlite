@@ -3,6 +3,7 @@ use std::mem;
 use std::sync::{Arc, Mutex};
 
 use betterlite_auth::auth_identity::records::Principal;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, StreamItem};
 use betterlite_core::guardrails::streaming_rewrite::traits::UserApiKey;
 use betterlite_core::routes::catalog::RouteCatalog;
@@ -37,6 +38,7 @@ where
     pub registry: &'request TranslationRegistry<T>,
     pub routes: &'request RouteCatalog,
     pub principal: &'request Principal,
+    pub tool_calls: &'request Arc<DualLocalCache>,
     pub request_route: Option<&'request str>,
     pub logging: Option<&'request dyn ParkedStreamLogging>,
 }
@@ -165,6 +167,7 @@ where
                 source: self.pipelines,
                 pipelines,
                 principal: self.principal,
+                tool_calls: self.tool_calls,
                 call_type,
                 translation,
                 shared: SharedRequestData::clone(shared),

@@ -13,7 +13,7 @@ pub(super) async fn apply(
     candidates: CandidateSet,
     route: &RouteContext<'_>,
 ) -> Result<CandidateSet, RoutingError> {
-    let health = route.services.health_inputs();
+    let health = route.services.health_inputs().await;
     let routing = HealthRouting {
         enabled: health.enabled,
         has_allowed_fails_policy: health.has_allowed_fails_policy,
