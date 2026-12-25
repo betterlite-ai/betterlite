@@ -11,6 +11,7 @@ use betterlite_models::model_capability_predicates::{
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_openai::compatible_wire::ChatParams as WireParams;
 use betterlite_openai::mistral_options;
+use betterlite_openai::nlp_cloud_chat::params::SUPPORTED_OPENAI_PARAMS as NLP_CLOUD_PARAMS;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_vertex::gemini_options::params::{self as gemini, ReasoningSupport as _};
 use betterlite_vertex::partner_openai::ai21::Ai21Config;
@@ -23,6 +24,11 @@ use super::families::{CatalogFamily, Family, GoogleFamily};
 use super::openai;
 use super::sources::Sources;
 use crate::bedrock_dispatch::config_params::{ConfigParams, config_params};
+use crate::hosted_platform_dispatch::gateway::params::supported as hosted_names;
+use crate::regional_host_dispatch::compatible_gateway::params::supported_names as compatible_names;
+use crate::regional_host_dispatch::gateway::Regional;
+use crate::regional_host_dispatch::gateway::prepare::supported_names as regional_gateway_names;
+use crate::self_hosted_dispatch::gateway::params::supported_names as self_hosted_names;
 
 pub(super) struct Lookup<'call> {
     pub(super) family: Family,
@@ -52,6 +58,11 @@ pub(super) async fn names(lookup: &Lookup<'_>, model: &str) -> Option<Vec<String
             ConfigParams::Fixed(fixed) => fixed,
         },
         Family::Google(family) => google_names(family, lookup, model).await,
+        Family::Hosted(platform) => {
+            hosted_names(platform, model, catalog, sources.resolution.catalog).ok()?
+        }
+        Family::Regional(regional) => regional_names(regional, lookup, model)?,
+        Family::SelfHosted(member) => self_hosted_names(member, model, catalog),
         Family::Unported => return None,
     };
     Some(listed.into_iter().map(str::to_owned).collect())
@@ -125,5 +136,35 @@ async fn google_names(family: GoogleFamily, lookup: &Lookup<'_>, model: &str) ->
         GoogleFamily::Mistral => {
             mistral_options::supported_openai_params(model, support.supports_reasoning(model))
         }
+    }
+}
+
+// The regional lists sit in the compatible gateway's seven arms, GigaChat and MiniMax's gateway and NLP Cloud's constant.
+fn regional_names(
+    regional: Regional,
+    lookup: &Lookup<'_>,
+    model: &str,
+) -> Option<Vec<&'static str>> {
+    // only MiniMax and Tencent read supports_reasoning, each under its own slug, and the other members ignore the answer
+    let support = ReasoningLookup {
+        sources: lookup.sources,
+        provider: Some(regional.slug()),
+    };
+    let reasons = support.supports_reasoning(model);
+    match regional {
+        Regional::Gigachat | Regional::Minimax => Some(regional_gateway_names(
+            regional,
+            model,
+            lookup.catalog,
+            reasons,
+        )),
+        Regional::NlpCloud => Some(NLP_CLOUD_PARAMS.to_vec()),
+        Regional::Dashscope
+        | Regional::Qwencloud
+        | Regional::QwenAiPlatform
+        | Regional::Ai21Chat
+        | Regional::Modelscope
+        | Regional::Tencent
+        | Regional::Volcengine => compatible_names(regional, model, lookup.catalog, reasons).ok(),
     }
 }

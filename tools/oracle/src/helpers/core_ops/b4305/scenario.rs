@@ -36,6 +36,7 @@ async fn scenario_report(scenario: &Scenario) -> Result<Value, Box<HelperError>>
     let source = cache.as_ref().map(|fixture| CacheSource {
         cache: fixture,
         async_support: read_support(scenario.operation),
+        replaced_read: None,
     });
     let services = scenario_services(scenario, source.as_ref(), &context, &worker, &tokens)?;
     run_scenario(scenario, &snapshots, &services).await

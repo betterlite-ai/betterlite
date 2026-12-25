@@ -23,7 +23,7 @@ use super::{GuardrailRouteState, mount};
 use crate::app::guardrails::policy_mount;
 use crate::auth::route_match::admit;
 use crate::routes::key_auth::with_key_auth;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
