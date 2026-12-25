@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -6,20 +6,19 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use betterlite_config::types::RouterSettings;
 use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_core::cost::completion::lookup::{CatalogLookup as ModelCostLookup, NoHfConfig};
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_registration::{JsonObject, ModelRegistry};
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router::catalog_queries::CatalogQueries;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
-use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::deployment_model_info::cache::DiscoveryCache;
 use betterlite_router::model_catalog_lookup::alias;
 use betterlite_router::model_catalog_lookup::alias::AliasMap;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::model_group_lookups::access_groups::AccessGroups;
 use betterlite_router::model_group_lookups::group_info::GroupInfoCache;
+use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
 use betterlite_router::routing_plugins::{RoutingPlugin, TierPlugins};
 use betterlite_router::search_tool_routing::entry::SearchToolList;
@@ -27,8 +26,7 @@ use indexmap::IndexMap;
 use serde_json::value::RawValue;
 
 use super::build::{
-    hf_client, inferred_names, log_initialized_models, model_cost_lookup, routing_group_index,
-    seeded_registry,
+    BundledTables, CatalogIndexes, hf_client, inferred_names, log_initialized_models,
 };
 use super::construction::{build_catalog, registered_cost_map};
 use super::error::ProxyRouterError;
@@ -72,6 +70,8 @@ pub struct ProxyRouter {
     // startup's resolved operator plugins: router_settings.plugins in order, and each complexity router's own by its deployment id
     pub routing_plugins: Vec<Arc<dyn RoutingPlugin>>,
     pub tier_plugins: BTreeMap<String, TierPlugins>,
+    // the router_settings values update_settings applied at runtime, empty until the database sync runs
+    pub applied: RwLock<Arc<AppliedSettings>>,
 }
 
 impl ProxyRouter {
@@ -91,7 +91,7 @@ impl ProxyRouter {
     }
 
     fn build_with(parts: RouterParts, metadata: RouterMetadata) -> Result<Self, ProxyRouterError> {
-        let mut bundled = BundledTables::load(&parts.entries)?;
+        let mut bundled = BundledTables::load(&parts)?;
         let hf = hf_client();
         let snapshot = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
         let model_info = RouterModelInfo {
@@ -124,6 +124,7 @@ impl ProxyRouter {
             redis: RwLock::new(None),
             routing_plugins: Vec::new(),
             tier_plugins: BTreeMap::new(),
+            applied: RwLock::new(Arc::new(AppliedSettings::default())),
         })
     }
 
@@ -161,6 +162,15 @@ impl ProxyRouter {
         let snapshot = Arc::clone(&held);
         drop(held);
         snapshot
+    }
+
+    // The runtime router_settings of this moment; the next update swaps in a new value and keeps this one readable.
+    #[must_use]
+    pub fn applied_settings(&self) -> Arc<AppliedSettings> {
+        let held = self.applied.read().unwrap_or_else(PoisonError::into_inner);
+        let applied = Arc::clone(&held);
+        drop(held);
+        applied
     }
 
     // CatalogQueries over the snapshot and the router's live lookup handles.
@@ -241,47 +251,6 @@ impl ProxyRouter {
             .write()
             .unwrap_or_else(PoisonError::into_inner);
         *live = Arc::new(snapshot);
-    }
-}
-
-// The bundled asset tables every build seeds from: the raw catalog, its cost map, lookup and seeded registry.
-struct BundledTables {
-    bytes: Vec<u8>,
-    cost_map: ModelCostMap,
-    lookup: Arc<ModelCostLookup>,
-    registry: ModelRegistry,
-}
-
-impl BundledTables {
-    fn load(entries: &[ModelEntry]) -> Result<Self, ProxyRouterError> {
-        let bytes = (BundledCatalog::default().asset)()?;
-        let cost_map = ModelCostMap::parse(&bytes)?;
-        // the lookup resolves against every config entry's name, before the update names any deployment
-        let lookup = Arc::new(model_cost_lookup(&bytes, entries)?);
-        let registry = seeded_registry(&bytes)?;
-        Ok(Self {
-            bytes,
-            cost_map,
-            lookup,
-            registry,
-        })
-    }
-}
-
-// The catalog's routing groups and discovery slots, computed from its named deployments.
-struct CatalogIndexes {
-    routing_groups: RoutingGroupIndex,
-    discovery: DiscoveryCache,
-}
-
-impl CatalogIndexes {
-    fn new(parts: &RouterParts, catalog: &DeploymentCatalog) -> Result<Self, ProxyRouterError> {
-        // LiteLLM's known_model_names holds the deployments it created, not every config entry
-        let known: BTreeSet<String> = catalog.name_index.keys().cloned().collect();
-        Ok(Self {
-            routing_groups: routing_group_index(parts, &known)?,
-            discovery: DiscoveryCache::for_deployments(catalog.models.len()),
-        })
     }
 }
 

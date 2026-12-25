@@ -104,7 +104,7 @@ async fn requires_key(#[case] method: Method, #[case] path: &str) {
 #[tokio::test]
 async fn cache_refuses_nonmaster(#[case] path: &str) {
     let server = state(BTreeMap::new());
-    let app = routes::router(server, Router::new(), Router::new());
+    let app = routes::tests::router(server, Router::new(), Router::new());
     let response = send(app, Method::GET, path, Some("Bearer sk-other")).await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
@@ -186,7 +186,7 @@ async fn master_sees_live_counts() {
 #[tokio::test]
 async fn master_sees_partitioned_items() {
     let server = state(BTreeMap::new());
-    let app = routes::router(Arc::clone(&server), Router::new(), Router::new());
+    let app = routes::tests::router(Arc::clone(&server), Router::new(), Router::new());
     populate(&server);
     let response = send(app, Method::GET, ITEMS, Some(MASTER)).await;
     assert_eq!(response.status(), StatusCode::OK);

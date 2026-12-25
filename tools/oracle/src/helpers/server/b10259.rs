@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::PoisonError;
 
 use betterlite_config::sections::deployment_construction::RouterConstruction;
@@ -69,6 +70,7 @@ impl Helper for Op {
             routing_groups: None,
             search_tools: Vec::new(),
             cache_responses: false,
+            environment: BTreeMap::new(),
             construction: RouterConstruction::default(),
             timezones: TimeZoneDatabase::from_env(),
         })

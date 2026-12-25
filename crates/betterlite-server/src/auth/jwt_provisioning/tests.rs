@@ -282,7 +282,7 @@ async fn failure_stops_downstream() {
         Some(Arc::new(services(Arc::new(ReachedIdentity))));
     let reached = Arc::new(AtomicBool::new(false));
     let request = request(&reached);
-    let application = routes::router(
+    let application = routes::tests::router(
         Arc::clone(&state),
         Router::new().route(CHAT_ROUTE, post(mark_called)),
         Router::new(),

@@ -12,6 +12,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::compatible_models::TokenLimits;
+use betterlite_router::cooldown_state::health::{HealthSnapshot, HealthState};
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
 use betterlite_server_management::model_info_v1::error::MODEL_LIST_MISSING;
 use betterlite_server_management::model_info_v1::pipeline::Effects as _;
@@ -36,6 +37,7 @@ use crate::routes::model_info_shared::spec_of_row;
 use crate::routes::model_info_shared::tests::{
     STORED_SECRET, install_live_router, install_stored, loaded_state, state_of,
 };
+use crate::routing::routing_value_store::wall_clock;
 use crate::state::ServerState;
 use crate::utility_routes::listing::ListingFilters;
 
@@ -182,6 +184,34 @@ async fn model_info_answers_both_paths(#[case] path: &str) {
     let (status, body) = call(&state, Some(&master), path).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(listed_names(&body), vec!["first", "second", "alias-first"]);
+}
+
+// a probe marked id-first unhealthy: healthy_only hides "first", whose only deployment it is, and keeps the alias row
+#[rstest]
+#[case::healthy_only("/v1/model/info?healthy_only=true", &["second", "alias-first"])]
+#[case::every_model("/v1/model/info", &["first", "second", "alias-first"])]
+#[tokio::test]
+async fn healthy_only_hides_a_model_whose_every_deployment_is_unhealthy(
+    #[case] uri: &str,
+    #[case] listed: &[&str],
+) {
+    let state = state_of(CONFIG);
+    let verdict = HealthState {
+        is_healthy: false,
+        timestamp: wall_clock()(),
+        reason: String::from("probe failed"),
+    };
+    let states = HealthSnapshot::from([(String::from("id-first"), verdict)]);
+    let runtime = state.token_limits.as_ref().expect("routing runtime");
+    runtime
+        .health
+        .set_states(&states)
+        .await
+        .expect("health write");
+    let master = master_caller();
+    let (status, body) = call(&state, Some(&master), uri).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed_names(&body), listed);
 }
 
 #[tokio::test]
