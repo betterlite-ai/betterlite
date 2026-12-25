@@ -272,7 +272,7 @@ def test_blocking_completion_gil(monkeypatch: pytest.MonkeyPatch) -> None:
             match router.completion(request_text("gpt-group", "hi")):
                 case str() as text:
                     pass
-                case _:
+                case _native.NativeRouterChatStream():
                     raise AssertionError("completion did not return response text")
         finally:
             progress.stopped.set()
@@ -333,7 +333,7 @@ async def chat_stream_session(
     match answer:
         case _native.NativeRouterChatStream() as stream:
             pass
-        case _:
+        case str():
             raise AssertionError("completion did not return a chat stream")
     chunks = await drain_chat(stream)
     hidden = ANSWER.validate_json(stream.hidden_params())
@@ -370,7 +370,7 @@ def test_blocking_stream(
         match router.completion(request_text("gpt-group", "hi", stream=True)):
             case _native.NativeRouterChatStream() as stream:
                 pass
-            case _:
+            case str():
                 raise AssertionError("completion did not return a chat stream")
         chunks: list[str] = []
         while (chunk := stream.next_chunk()) is not None:
@@ -399,7 +399,9 @@ async def messages_stream_session(
     match answer:
         case _native.NativeRouterMessagesStream() as stream:
             pass
-        case _:
+        case str():
+            raise AssertionError("messages call did not return a messages stream")
+        case bytes():
             raise AssertionError("messages call did not return a messages stream")
     body = await drain_messages(stream)
     hidden = ANSWER.validate_json(stream.hidden_params())
