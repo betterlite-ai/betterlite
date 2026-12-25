@@ -15,15 +15,15 @@ deviations:
   - what: A generic call that answers an HTTP passthrough reply raises `ValueError` naming the unbuilt carry instead of returning a reply object.
     why: The Python bridge has no passthrough reply type; every other outcome is JSON or bytes.
     link: ''
-  - what: anthropic_messages runs the plain fallback walk; B312's mid-stream wrapping attempt is not built, so `fallback_headers_adopted` stays false and a mid-stream fallback does not switch sources.
-    why: The MessagesAttempt port is B312's, and no implementation exists yet; the messages stream wraps B6021's MessagesStream and reports the source's current facts unchanged.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3789-L3830
-  - what: routing_strategy is validated at build time, but every model group picks by simple shuffle; least-busy, usage-based and custom strategies are not dispatchers yet.
-    why: B016's strategy dispatch is not built, and the router bridge only supplies the Routing port; a working setup with the default simple-shuffle sees LiteLLM's selection.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L275-L300
-  - what: allowed_fails is read and type-checked but no deployment is taken out of rotation on failures, and cooldown_time only appears in the no-deployment error text.
-    why: B016's cooldown counters are not built; the settings keep LiteLLM's names and defaults so the text loads.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1119-L1124
+  - what: The messages stream reports header adoption when the shared stream signals it or its hidden parameters change. A fallback with identical hidden parameters can leave the flag false.
+    why: B10552 exposes the current hidden parameters through GenericStream. The underlying fallback's adoption flag is private to the adapter.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L663
+  - what: A routing_strategy other than simple-shuffle is rejected by name at startup.
+    why: The Python router uses local cache services without strategy state for other routing algorithms.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1098
+  - what: The router applies pre-call cooldowns but does not record deployment successes or failures through Python callbacks.
+    why: B10617 owns the attempt counters and failure cooldown writes. The shared cache already serves cooldown reads and pre-call rate limits.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1165-L1183
   - what: The messages bridge leaves cache-control injection, MCP expansion and the responses/chat bridges in their empty case.
     why: B4126 owns cache-control injection, and B982 owns the MCP expansion and responses/chat bridge legs; this router has no Python callables or configured MCP gateway.
     link: ''
