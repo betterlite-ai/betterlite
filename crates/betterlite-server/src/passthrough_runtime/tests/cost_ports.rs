@@ -390,7 +390,7 @@ const TYPED_IMAGE_ANSWER: &str = r#"{"created":1700000000,"data":[{"url":"https:
 
 // The success bodies' _response_cost_calculator(result=...) over the server's recorder, for an aimage_generation log.
 fn typed_image_cost(result: &SuccessResult) -> Option<Decimal> {
-    let mut log = logging_state().expect("the logging state builds");
+    let mut log = logging_state()?;
     log.model = TYPED_IMAGE_MODEL.to_owned();
     log.call_type = "aimage_generation".to_owned();
     log.model_call_details.insert(
