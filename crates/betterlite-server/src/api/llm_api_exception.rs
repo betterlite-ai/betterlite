@@ -35,6 +35,7 @@ use crate::proxy_logging::state::route_hooks::post_call_failure_hook;
 // ast-grep-ignore: no-long-names - ProxyLogging owns this hook name
 use crate::proxy_logging::state::route_hooks::post_call_response_headers_hook as header_hook;
 use crate::proxy_logging::state::{FailureCall as HookCall, ProxyLogging};
+use crate::sse_error_frames::exception_detail_parts;
 
 use self::answer::answer;
 
@@ -177,6 +178,22 @@ pub(crate) struct HookTarget<'call> {
     pub(crate) path: Option<&'call str>,
     // None builds a fresh logging object for the hook
     pub(crate) logging: Option<Arc<dyn FailureLogging>>,
+}
+
+// The exception post_call_failure_hook is handed: an HTTPException keeps its status and detail text, anything else that is no ProxyException goes by its text
+impl From<&LlmApiFailure> for ProxyHookError {
+    fn from(failure: &LlmApiFailure) -> Self {
+        match failure {
+            LlmApiFailure::Proxy(exception) => Self::Proxy(exception.clone()),
+            LlmApiFailure::Http { status, detail, .. } => Self::Http {
+                status: *status,
+                detail: exception_detail_parts(detail).0,
+            },
+            LlmApiFailure::Upstream { .. } | LlmApiFailure::Other(_) => {
+                Self::Other(failure.to_string())
+            }
+        }
+    }
 }
 
 // post_call_failure_hook may hand back an HTTPException that replaces the caught exception

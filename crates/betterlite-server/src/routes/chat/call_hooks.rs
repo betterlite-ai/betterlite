@@ -1,3 +1,4 @@
+pub(crate) mod error;
 pub(crate) mod failure;
 pub(crate) mod tests;
 
@@ -8,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
-use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::call_context::{CallContext as DispatchContext, CallInputs};
 use betterlite_core::dispatch::Dispatch;
@@ -27,7 +28,6 @@ use uuid::Uuid;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::api::vector_management_read::caller::CallerView;
-use crate::api::vector_management_read::error::ManagementReadError;
 use crate::app::inference::chat_stream::guardrail_headers;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::app::inference::success_logging::write_back::{metadata_snapshot, write_back_edits};
@@ -41,27 +41,9 @@ use crate::proxy_logging::state::route_hooks::post_call_response_headers_hook as
 use crate::proxy_logging::state::route_hooks::{
     during_call_hook, post_call_success_hook, update_request_status,
 };
-use crate::server::logging_start::SuccessInputsError;
 use crate::state::ServerState;
 
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum HookSetupError {
-    #[error("the caller's key could not be read: {source}")]
-    Principal {
-        #[source]
-        source: Box<ManagementReadError>,
-    },
-    #[error("the default key could not be built: {source}")]
-    Key {
-        #[source]
-        source: AuthError,
-    },
-    #[error("the failure logging could not be built: {source}")]
-    Failure {
-        #[source]
-        source: SuccessInputsError,
-    },
-}
+use self::error::HookSetupError;
 
 // what ended a hooked call: the during-call hook, or the call itself
 pub(crate) enum CallFailure<E> {
