@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::ptr::addr_eq;
 use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
@@ -151,7 +152,7 @@ async fn rotation_locks_with_the_shared_spend_lock() {
     let stores =
         RoutedStores::writer_only(cli_writer_store(&state).expect("the writer store builds"));
     let tick = super::scheduler::rotation_tick(&state, &stores, TaskTracker::new());
-    assert!(std::ptr::addr_eq(
+    assert!(addr_eq(
         tick.lock,
         Arc::as_ptr(&state.shared.model_sync.spend_lock)
     ));
