@@ -25,7 +25,9 @@ pub(crate) struct SamlAssertion {
     pub(crate) attributes: BTreeMap<String, Vec<String>>,
     pub(crate) audience: String,
     pub(crate) destination: String,
-    pub(crate) request_id_capture: String,
+    // without one the response answers no AuthnRequest, as an IdP-initiated login does
+    #[serde(default)]
+    pub(crate) request_id_capture: Option<String>,
     pub(crate) assertion_id: String,
     #[serde(default = "default_not_before_seconds")]
     pub(crate) not_before_offset_seconds: i64,
@@ -63,7 +65,9 @@ impl SamlAssertion {
         check_text("destination", &self.destination, MAX_DESTINATION_BYTES)?;
         check_destination(&self.destination)?;
         check_assertion_id(&self.assertion_id)?;
-        check_capture_name(&self.request_id_capture)?;
+        if let Some(capture) = &self.request_id_capture {
+            check_capture_name(capture)?;
+        }
         if let Some(relay_state) = &self.relay_state {
             check_length("relay_state", relay_state, MAX_RELAY_STATE_BYTES)?;
         }

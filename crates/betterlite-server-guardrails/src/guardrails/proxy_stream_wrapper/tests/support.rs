@@ -920,6 +920,7 @@ impl Harness {
             tool_calls: &self.tool_calls,
             request_route: route,
             logging: Some(&self.logging),
+            live_data: None,
         }
     }
 

@@ -42,6 +42,7 @@ async fn forward_request(
         .get_or_init(|| async {
             pipeline_test_routes(PipelineTestState {
                 executor: Arc::clone(&parts.pipelines.executor),
+                tool_calls: Arc::clone(&parts.pipelines.tool_calls),
             })
         })
         .await;

@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use super::{INSIGHTS_PATH, TABLE, WINDOW, WINDOW_SQL, canonical, compared, seeded_peers};
 use crate::http::Response;
-use crate::model_insights_http::peers::InsightsPeers;
+use crate::model_insights_http::peers::{InsightsPeers, MASTER_KEY};
 
 const RANGE_DETAIL: &str = "Date range must be between 1 and 365 days";
 const DATE_DETAIL: &str = "Dates must use YYYY-MM-DD";
@@ -126,7 +126,7 @@ fn top_models_http(#[case] metric: &str, #[case] rank: &str) {
         return;
     };
     let path = format!("{INSIGHTS_PATH}?{WINDOW}&metric={metric}");
-    let exchange = compared(&peers, &path, &format!("top-models-{metric}"));
+    let exchange = compared(&peers, &path, MASTER_KEY, &format!("top-models-{metric}"));
     let top = fixture_top(&peers, rank);
     let daily = fixture_daily(&peers, &top);
     let totals = fixture_totals(&peers);
@@ -146,7 +146,7 @@ fn empty_window_http() {
         return;
     };
     let path = format!("{INSIGHTS_PATH}?start_date=2026-02-01&end_date=2026-02-28");
-    let exchange = compared(&peers, &path, "empty-window");
+    let exchange = compared(&peers, &path, MASTER_KEY, "empty-window");
     peers.close().unwrap();
     assert_eq!(exchange.litellm.status, 200);
     assert_eq!(exchange.litellm.body["start_date"], "2026-02-01");
@@ -168,16 +168,19 @@ fn default_metric_http() {
     let omitted = compared(
         &peers,
         &format!("{INSIGHTS_PATH}?{WINDOW}"),
+        MASTER_KEY,
         "default-metric",
     );
     let tokens = compared(
         &peers,
         &format!("{INSIGHTS_PATH}?{WINDOW}&metric=tokens"),
+        MASTER_KEY,
         "default-metric-tokens",
     );
     let requests = compared(
         &peers,
         &format!("{INSIGHTS_PATH}?{WINDOW}&metric=requests"),
+        MASTER_KEY,
         "default-metric-requests",
     );
     peers.close().unwrap();
@@ -219,7 +222,7 @@ fn window_boundaries_http(#[case] query: &str, #[case] expected: Window) {
         return;
     };
     let path = format!("{INSIGHTS_PATH}?{query}");
-    let exchange = compared(&peers, &path, &format!("window {query}"));
+    let exchange = compared(&peers, &path, MASTER_KEY, &format!("window {query}"));
     peers.close().unwrap();
     let body = &exchange.litellm.body;
     match expected {

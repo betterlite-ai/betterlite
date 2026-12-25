@@ -1,7 +1,9 @@
 use betterlite_cache::cache_key::value::{KeyObject, KeyValue};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_sdk::call_setup::RequestMap;
 
 const METADATA: &str = "metadata";
 const MODEL_GROUP: &str = "model_group";
@@ -63,4 +65,21 @@ pub(crate) fn call_kwargs(
         }
     }
     Ok(kwargs)
+}
+
+// the router's generic attempt already formed {**data, "caching", **kwargs, "model"}, so its kwargs key the call in their own order, and its model is the deployment's
+pub(crate) fn formed_kwargs(args: &RequestMap) -> Result<(String, KeyObject), serde_json::Error> {
+    let model = match args.get("model") {
+        Some(Json::Text(name)) => name.clone(),
+        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
+        | None => String::new(),
+    };
+    let kwargs = args
+        .iter()
+        .map(|(name, field)| {
+            let value = serde_json::to_value(field).and_then(serde_json::from_value::<KeyValue>)?;
+            Ok((name.clone(), value))
+        })
+        .collect::<Result<KeyObject, serde_json::Error>>()?;
+    Ok((model, kwargs))
 }

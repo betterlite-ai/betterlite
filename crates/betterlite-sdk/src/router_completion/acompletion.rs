@@ -13,8 +13,8 @@ use super::support::{
     text_field, with_identity,
 };
 use super::types::{
-    AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, PromptCalls, RouterError, RouterService,
-    Selection, StreamTakeover,
+    AsyncAnswer, AsyncAttempt, AttemptScope, Deployment, DeploymentSlot, PromptCalls, RouterError,
+    RouterService, Selection, StreamTakeover,
 };
 use super::{CountKind, INCLUDE_FALLBACK_ERRORS, RouterCompletion, SILENT_MODEL};
 use crate::call_setup::RequestMap;
@@ -24,33 +24,38 @@ use crate::call_setup::correlation::CallOutcome;
 pub(crate) struct RouterAsyncAttempt {
     pub(crate) router: RouterCompletion,
     pub(crate) compaction: Arc<dyn CallCompaction>,
+    pub(crate) scope: AttemptScope,
 }
 
 #[async_trait]
 impl AsyncAttempt for RouterAsyncAttempt {
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
         self.router
-            .acompletion_attempt(request, &self.compaction)
+            .acompletion_attempt(request, &self.compaction, &self.scope)
             .await
     }
 }
 
-pub(crate) struct QueuedCompletion(pub(crate) RouterCompletion);
+pub(crate) struct QueuedCompletion {
+    pub(crate) router: RouterCompletion,
+    pub(crate) scope: AttemptScope,
+}
 
 #[async_trait]
 impl AsyncAttempt for QueuedCompletion {
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        run_queued(&self.0, request).await
+        run_queued(&self.router, &self.scope, request).await
     }
 }
 
 // The queued call never reads a priority again, so a default_priority cannot send it round the queue.
 async fn run_queued(
     router: &RouterCompletion,
+    scope: &AttemptScope,
     request: RequestMap,
 ) -> Result<AsyncAnswer, RouterError> {
     let started = router.parts.clock.now();
-    let answer = PromptCalls(router).with_fallbacks(request).await?;
+    let answer = PromptCalls(router, scope).with_fallbacks(request).await?;
     router.parts.metrics.service_success(
         RouterService::ACompletion,
         started,
@@ -63,6 +68,7 @@ async fn run_queued(
 pub(crate) async fn begin_attempt(
     router: &RouterCompletion,
     compaction: &Arc<dyn CallCompaction>,
+    scope: &AttemptScope,
     mut request: RequestMap,
 ) -> Result<AttemptContext, RouterError> {
     let parts = router.parts.as_ref();
@@ -73,7 +79,7 @@ pub(crate) async fn begin_attempt(
         &messages,
         specific.as_deref(),
         &request,
-        None,
+        scope.caller.as_deref(),
         handle,
     );
     let started = parts.clock.now();
@@ -95,6 +101,7 @@ pub(crate) async fn begin_attempt(
         deployment,
         request,
         model_name: None,
+        scope: scope.clone(),
     })
 }
 
@@ -113,7 +120,11 @@ pub(crate) async fn complete_attempt(
         release_slot(slot);
         return Err(error);
     }
-    let outcome = match parts.async_target.call(arguments, None).await {
+    let outcome = match parts
+        .async_target
+        .call(arguments, context.scope.logging.as_ref())
+        .await
+    {
         Ok(outcome) => outcome,
         Err(error) => {
             release_slot(slot);
@@ -126,10 +137,12 @@ pub(crate) async fn complete_attempt(
 fn async_attempt(
     router: &RouterCompletion,
     compaction: &Arc<dyn CallCompaction>,
+    scope: &AttemptScope,
 ) -> Arc<RouterAsyncAttempt> {
     Arc::new(RouterAsyncAttempt {
         router: router.clone(),
         compaction: Arc::clone(compaction),
+        scope: scope.clone(),
     })
 }
 
@@ -169,7 +182,7 @@ pub(super) fn finish_outcome(
                 stream,
                 model: model_name,
                 slot,
-                attempt: async_attempt(router, compaction),
+                attempt: async_attempt(router, compaction, &context.scope),
             };
             Ok(AsyncAnswer::Stream(parts.streams.wrap(Box::new(takeover))))
         }
@@ -213,7 +226,7 @@ fn start_async_mirrors(
     params: &mut JsonObject,
     context: &AttemptContext,
 ) -> Result<(), RouterError> {
-    for invocation in silent_mirrors(router, params, &context.messages, &context.request)? {
+    for invocation in silent_mirrors(router, params, context)? {
         let _mirror = router.parts.silent.start(invocation);
     }
     Ok(())

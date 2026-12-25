@@ -25,6 +25,7 @@ mod buffered;
 pub mod errors;
 mod failure;
 mod jobs;
+pub mod keepalive;
 pub mod logging;
 pub mod ports;
 mod reply;

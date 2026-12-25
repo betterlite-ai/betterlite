@@ -1,0 +1,22 @@
+name: pass-through-mounts-configured-wrong-method
+# A configured endpoint that lists only POST answers a GET on its path with 405 and the Allow header, and never calls its target.
+config: |
+  general_settings:
+    master_key: oracle-master
+    pass_through_endpoints:
+      - path: /mounts-post-only
+        target: "{{upstream}}/post-only"
+        methods: [POST]
+env: {}
+request:
+  method: GET
+  path: /mounts-post-only
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type, allow]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
