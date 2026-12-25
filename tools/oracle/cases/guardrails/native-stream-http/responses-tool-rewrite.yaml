@@ -1,0 +1,70 @@
+# a post_call pipeline runs Vigil on a tool-only Responses stream; its SANITIZED reply rewrites the function_call arguments, and the argument deltas, the done event, both item events and the completed envelope agree on the call count, name, call_id and new arguments
+name: guardrails-native-stream-responses-tool-rewrite
+config: |
+  general_settings:
+    master_key: sk-test
+  model_list:
+    - model_name: responses-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/v1"
+        api_key: sk-upstream
+  guardrails:
+    - guardrail_name: vigil-tools
+      litellm_params:
+        guardrail: vigil_guard
+        mode: post_call
+        default_on: false
+        api_base: "{{upstream}}"
+        api_key: oracle-vigil-key
+  policies:
+    tool-writeback:
+      guardrails:
+        add: [vigil-tools]
+      pipeline:
+        mode: post_call
+        steps:
+          - {guardrail: vigil-tools, on_pass: allow, on_fail: block}
+  policy_attachments:
+    - {policy: tool-writeback, scope: "*"}
+  router_settings:
+    num_retries: 0
+env: {}
+request:
+  method: POST
+  path: /openai/v1/responses
+  headers:
+    authorization: Bearer sk-test
+    content-type: application/json
+    x-litellm-call-id: oracle-call-native-responses-tool
+    x-litellm-trace-id: oracle-trace-native-responses-tool
+  body:
+    model: responses-model
+    input: Look up the account for my card.
+    stream: true
+    tools:
+      - type: function
+        name: lookup_account
+        description: Look up an account by card number.
+        parameters: {type: object, properties: {account: {type: string}}, required: [account]}
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"type":"response.created","sequence_number":0,"response":{"id":"resp_native_tool","object":"response","created_at":1741476542,"status":"in_progress","model":"gpt-4o-2024-08-06","output":[],"parallel_tool_calls":true,"tool_choice":"auto","tools":[]}}'
+      - '{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"function_call","id":"fc_native_lookup","call_id":"call_native_lookup","name":"lookup_account","arguments":"","status":"in_progress"}}'
+      - '{"type":"response.function_call_arguments.delta","sequence_number":2,"item_id":"fc_native_lookup","output_index":0,"delta":"{\"account\":\"4111"}'
+      - '{"type":"response.function_call_arguments.delta","sequence_number":3,"item_id":"fc_native_lookup","output_index":0,"delta":" 1111 1111 1111\"}"}'
+      - '{"type":"response.function_call_arguments.done","sequence_number":4,"item_id":"fc_native_lookup","output_index":0,"arguments":"{\"account\":\"4111 1111 1111 1111\"}"}'
+      - '{"type":"response.output_item.done","sequence_number":5,"output_index":0,"item":{"type":"function_call","id":"fc_native_lookup","call_id":"call_native_lookup","name":"lookup_account","arguments":"{\"account\":\"4111 1111 1111 1111\"}","status":"completed"}}'
+      - '{"type":"response.completed","sequence_number":6,"response":{"id":"resp_native_tool","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o-2024-08-06","output":[{"type":"function_call","id":"fc_native_lookup","call_id":"call_native_lookup","name":"lookup_account","arguments":"{\"account\":\"4111 1111 1111 1111\"}","status":"completed"}],"parallel_tool_calls":true,"tool_choice":"auto","tools":[],"usage":{"input_tokens":30,"output_tokens":18,"total_tokens":48}}}'
+  - status: 200
+    headers: {content-type: application/json}
+    body: {decision: SANITIZED, sanitizedText: '{"account":"[card]"}'}
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /0/response/id, why: Response ID encryption uses a fresh random nonce.}
+    - {pointer: /6/response/id, why: Response ID encryption uses a fresh random nonce.}
