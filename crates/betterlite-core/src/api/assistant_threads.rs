@@ -176,25 +176,24 @@ where
     Runtime: ThreadRuntime<T> + Sync,
     'deps: 'call,
 {
-    let prepared = match call {
-        FacadeCall::Create(create) => threads.prepare(create_request(create)?).await?,
+    let request = match call {
+        FacadeCall::Create(create) => create_request(create)?,
         FacadeCall::Get(get) => {
             let flag = get
                 .kwargs
                 .remove("aget_thread")
                 .map(|value| matches!(value, Json::Bool(true)));
-            threads
-                .prepare(PrepareRequest {
-                    provider: get.custom_llm_provider,
-                    operation: Operation::Retrieve(get.thread_id),
-                    client: get.client,
-                    kwargs: &*get.kwargs,
-                    facade: ThreadOperation::Get,
-                    flag,
-                })
-                .await?
+            PrepareRequest {
+                provider: get.custom_llm_provider,
+                operation: Operation::Retrieve(get.thread_id),
+                client: get.client,
+                kwargs: &*get.kwargs,
+                facade: ThreadOperation::Get,
+                flag,
+            }
         }
     };
+    let prepared = threads.prepare(request).await?;
     runtime.run(prepared).await
 }
 

@@ -135,14 +135,19 @@ impl ResourceSdkSettings {
         let keys = [&request.api_key, &self.api_key, &self.azure_key];
         let key = keys.map(|tier| tier.as_ref().map(SecretString::expose_secret));
         let api_base = live_value(secrets, &base, &["AZURE_API_BASE"], ReadAs::Secret).await?;
-        let mut api_version = None;
-        if reads.order == AzureOrder::VersionThenKey {
-            api_version = live_value(secrets, &version, &AZURE_VERSION, ReadAs::Secret).await?;
-        }
+        let version_first = match reads.order {
+            AzureOrder::VersionThenKey => {
+                live_value(secrets, &version, &AZURE_VERSION, ReadAs::Secret).await?
+            }
+            AzureOrder::KeyThenVersion => None,
+        };
         let api_key = live_value(secrets, &key, &AZURE_KEYS, ReadAs::Secret).await?;
-        if reads.order == AzureOrder::KeyThenVersion {
-            api_version = live_value(secrets, &version, &AZURE_VERSION, ReadAs::Secret).await?;
-        }
+        let api_version = match reads.order {
+            AzureOrder::VersionThenKey => version_first,
+            AzureOrder::KeyThenVersion => {
+                live_value(secrets, &version, &AZURE_VERSION, ReadAs::Secret).await?
+            }
+        };
         let env_ad_token = match reads.ad_token {
             AdTokenRead::FromEnvironment => {
                 live_value(secrets, &[], &["AZURE_AD_TOKEN"], ReadAs::Secret).await?

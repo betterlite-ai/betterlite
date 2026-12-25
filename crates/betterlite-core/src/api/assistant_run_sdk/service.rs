@@ -83,19 +83,14 @@ where
         &self,
         call: RunThreadCall,
     ) -> Result<RunOutcome<O::Stream>, AssistantRunError> {
-        let target = self.prepare(&call).await?;
         if matches!(call.stream, Some(Some(RunFlag::Bool(true)))) {
-            return self
-                .operations
-                .stream(target)
-                .map(RunOutcome::Streaming)
-                .map_err(AssistantRunError::Dispatch);
+            let stream = self.open_stream(&call).await?;
+            return Ok(RunOutcome::Streaming(stream));
         }
-        self.operations
-            .poll(target)
-            .await
-            .map(|reply| RunOutcome::Polled(Box::new(reply)))
-            .map_err(AssistantRunError::Dispatch)
+        let target = self.prepare(&call).await?;
+        let polled = self.operations.poll(target).await;
+        let reply = polled.map_err(AssistantRunError::Dispatch)?;
+        Ok(RunOutcome::Polled(Box::new(reply)))
     }
 
     // run_thread_stream(*, event_handler=None, **kwargs) -> run_thread(stream=True, ...); async here because prepare reads secrets
@@ -107,7 +102,12 @@ where
             return Err(AssistantRunError::DuplicateStream);
         }
         call.stream = Some(Some(RunFlag::Bool(true)));
-        let target = self.prepare(&call).await?;
+        self.open_stream(&call).await
+    }
+
+    // run_thread(stream=True) hands back the manager over the prepared target, before any request
+    async fn open_stream(&self, call: &RunThreadCall) -> Result<O::Stream, AssistantRunError> {
+        let target = self.prepare(call).await?;
         self.operations
             .stream(target)
             .map_err(AssistantRunError::Dispatch)
@@ -209,7 +209,7 @@ where
         timeout: Duration,
     ) -> Result<AzureRun<'data>, AssistantRunError> {
         let client_timeout = supplied_timeout(call)?;
-        let params = litellm_params(call)?;
+        let params = litellm_params(&call.params)?;
         // an extra_body the facade refuses fails before any secret is read
         let (ad_token, body_token) = facade_token(call)?;
         let options = ResourceSdkRequestOptions::from(&call.params);

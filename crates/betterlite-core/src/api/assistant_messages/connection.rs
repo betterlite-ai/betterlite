@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::Number;
 use serde_with::rust::double_option;
 
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
 use crate::api::resource_sdk_settings::live_chains::assistant_reads::{
     AdTokenRead, AssistantReads, AzureOrder,
 };
@@ -127,38 +128,51 @@ pub async fn prepare(input: &PrepareInput<'_>) -> Result<Prepared, SetupError> {
     })
 }
 
-// add_message's and get_messages' azure arm reads base, version and key through get_secret, then the token
 async fn route_of(input: &PrepareInput<'_>) -> Result<Route, SetupError> {
-    let settings = input.settings;
-    let options = &ResourceSdkRequestOptions::from(input.params);
+    let options = ResourceSdkRequestOptions::from(input.params);
     match input.provider {
-        "openai" => Ok(Route::OpenAi(OpenAiCredentials {
-            api_base: settings.openai_base(options),
-            api_key: settings.openai_api_key(options).cloned(),
-            organization: settings.openai_organization(options).map(str::to_owned),
-        })),
-        "azure" => {
-            let (ad_token, body_token) = facade_ad_token(input.params);
-            let reads = AssistantReads {
-                order: AzureOrder::VersionThenKey,
-                ad_token,
-            };
-            let credentials = settings
-                .azure_assistant_credentials(options, input.secrets, reads)
-                .await?;
-            Ok(Route::Azure(AzureCredentials {
-                api_base: credentials.api_base,
-                api_version: credentials.api_version,
-                api_key: credentials.api_key,
-                facade_ad_token: body_token.or(credentials.env_ad_token),
-                params: azure_params(input.params),
-            }))
-        }
+        "openai" => Ok(Route::OpenAi(openai_route(input.settings, &options))),
+        "azure" => Ok(Route::Azure(azure_route(input, &options).await?)),
         other => Err(SetupError::UnsupportedProvider {
             provider: other.to_owned(),
             operation: input.operation,
         }),
     }
+}
+
+// the openai arm reads OPENAI_BASE_URL and its kin with os.getenv, so the settings snapshot answers them
+fn openai_route(
+    settings: &ResourceSdkSettings,
+    options: &ResourceSdkRequestOptions,
+) -> OpenAiCredentials {
+    OpenAiCredentials {
+        api_base: settings.openai_base(options),
+        api_key: settings.openai_api_key(options).cloned(),
+        organization: settings.openai_organization(options).map(str::to_owned),
+    }
+}
+
+// add_message's and get_messages' azure arm reads base, version and key through get_secret, then the token
+async fn azure_route(
+    input: &PrepareInput<'_>,
+    options: &ResourceSdkRequestOptions,
+) -> Result<AzureCredentials, LiveChainError> {
+    let (ad_token, body_token) = facade_ad_token(input.params);
+    let reads = AssistantReads {
+        order: AzureOrder::VersionThenKey,
+        ad_token,
+    };
+    let credentials = input
+        .settings
+        .azure_assistant_credentials(options, input.secrets, reads)
+        .await?;
+    Ok(AzureCredentials {
+        api_base: credentials.api_base,
+        api_version: credentials.api_version,
+        api_key: credentials.api_key,
+        facade_ad_token: body_token.or(credentials.env_ad_token),
+        params: azure_params(input.params),
+    })
 }
 
 pub(crate) fn resolve_timeout(

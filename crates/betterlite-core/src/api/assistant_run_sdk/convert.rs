@@ -168,18 +168,20 @@ impl From<&RunParams> for ResourceSdkRequestOptions {
 }
 
 // get_litellm_params' Azure subset, whose raw timeout keyword the Azure client reads in place of the facade's
-pub(super) fn litellm_params(call: &RunThreadCall) -> Result<LiteLlmParams, AssistantRunError> {
+pub(super) fn litellm_params(params: &RunParams) -> Result<LiteLlmParams, AssistantRunError> {
+    let timeout = azure_timeout(params)?;
+    let auth = AuthParams {
+        tenant_id: params.tenant_id.clone(),
+        client_id: params.client_id.clone(),
+        client_secret: params.client_secret.clone(),
+        azure_username: params.azure_username.clone(),
+        azure_password: params.azure_password.clone(),
+        azure_scope: params.azure_scope.clone(),
+    };
     Ok(LiteLlmParams {
-        azure_ad_token: call.params.azure_ad_token.clone(),
-        auth: AuthParams {
-            tenant_id: call.params.tenant_id.clone(),
-            client_id: call.params.client_id.clone(),
-            client_secret: call.params.client_secret.clone(),
-            azure_username: call.params.azure_username.clone(),
-            azure_password: call.params.azure_password.clone(),
-            azure_scope: call.params.azure_scope.clone(),
-        },
-        max_retries: call.params.max_retries,
-        timeout: azure_timeout(&call.params)?,
+        azure_ad_token: params.azure_ad_token.clone(),
+        auth,
+        max_retries: params.max_retries,
+        timeout,
     })
 }

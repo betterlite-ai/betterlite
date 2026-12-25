@@ -32,6 +32,7 @@ use betterlite_openai::thread_runs::stream::{
     RunChunks, RunEventHandler, RunStream, RunStreamTransport,
 };
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use futures_util::stream::iter;
 use futures_util::{Stream, StreamExt as _};
 use http::HeaderMap;
@@ -48,6 +49,9 @@ use crate::api::assistant_run_sdk::service::{
     AssistantRunSdk, RunOperations, RunOutcome, RunTarget,
 };
 use crate::api::resource_sdk_settings::ResourceSdkSettings;
+use crate::api::resource_sdk_settings::live_chains::fixtures::{
+    environment_only, live_environment,
+};
 use crate::api::resource_sdk_settings::timeout::{StructuredTimeout, TimeoutValue};
 
 const BASE: &str = "https://example.test/v1";
@@ -347,6 +351,8 @@ impl RunOperations for CaptureRuns {
 
 struct Fixture {
     settings: ResourceSdkSettings,
+    // the get_secret reader, over an empty environment unless a test installs its own
+    secrets: LiveSecrets,
     azure: AzureSettings,
     environment: BTreeMap<String, String>,
     sources: NoSources,
@@ -359,6 +365,7 @@ impl Fixture {
         settings.api_key = Some(secret("sk-test"));
         Self {
             settings,
+            secrets: live_environment(BTreeMap::new()),
             azure: AzureSettings::default(),
             environment: BTreeMap::new(),
             sources: NoSources,
@@ -370,6 +377,7 @@ impl Fixture {
         AssistantRunSdk {
             operations,
             settings: &self.settings,
+            secrets: &self.secrets,
             azure: &self.azure,
             environment: &self.environment,
             sources: &self.sources,
@@ -678,7 +686,7 @@ async fn azure_extra_body_token_choices(
     #[case] expected: Option<&str>,
 ) {
     let mut fixture = Fixture::new();
-    fixture.settings.azure_ad_token = Some(secret("env-token"));
+    fixture.secrets = environment_only(&[("AZURE_AD_TOKEN", "env-token")]);
     let operations = CaptureRuns::default();
     let sdk = fixture.sdk(operations);
     let mut params = run_params();
@@ -841,5 +849,6 @@ async fn a_server_error_body_reaches_the_mapped_error() {
     assert_eq!(metadata.openai_code.as_deref(), Some("server_boom"));
 }
 
+mod live_secrets;
 mod polls;
 mod streams;
