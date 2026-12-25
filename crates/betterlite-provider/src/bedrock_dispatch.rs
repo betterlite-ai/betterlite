@@ -8,7 +8,7 @@ pub mod gateway;
 pub mod legacy;
 mod mapping;
 mod nova;
-mod platform;
+pub(crate) mod platform;
 pub(crate) mod reply;
 mod request;
 pub mod runtime;

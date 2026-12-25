@@ -1,4 +1,5 @@
 #![cfg(test)]
+use super::super::platform::live_platform_environment;
 use super::super::{
     BedrockChat, BedrockChatPrepared, BedrockChatResult, Globals,
     runtime::{
@@ -11,6 +12,7 @@ use super::super::{
 use super::catalog;
 use super::requests::with_params;
 use crate::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, beta_config};
+use crate::anthropic_dispatch::tests::gateway::support::environment_secrets;
 use crate::operation::{ChatOperation, OperationError, OperationRequest, OperationResult};
 use crate::prepared::PreparedRequest;
 use crate::prepared::deployment::Deployment;
@@ -32,6 +34,7 @@ use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_prompts::bedrock_images::remote::{RemoteImage, TRANSPORT_LIMITS};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use http::HeaderMap;
 use rstest::rstest;
 use secrecy::SecretString;
@@ -74,6 +77,16 @@ pub(crate) fn deployment() -> Deployment {
 }
 
 fn configured_deployment(source: &str, environment: BTreeMap<String, String>) -> Deployment {
+    let secrets = environment_secrets(environment.clone());
+    configured_with(source, environment, secrets)
+}
+
+// a deployment whose Claude platform names come from the given LiveSecrets, a manager reader included
+pub(super) fn configured_with(
+    source: &str,
+    environment: BTreeMap<String, String>,
+    secrets: LiveSecrets,
+) -> Deployment {
     let config = ConfigLoader {
         lookup: environment.clone(),
     }
@@ -92,6 +105,7 @@ fn configured_deployment(source: &str, environment: BTreeMap<String, String>) ->
         &client,
         Arc::new(ModelCatalog::default()),
         Arc::new(beta_config(&config, &client)),
+        secrets,
     )
     .unwrap();
     let deployments = resolved_deployments(&config);
@@ -300,6 +314,9 @@ pub(super) async fn signed_call(
         chat: &inner.chat,
         call: &inner.completion,
         deployment: inputs,
+        platform: &live_platform_environment(&shared.secrets, &inner.completion, runtime, index)
+            .await
+            .unwrap(),
     };
     let signed = wire::request(shared, &request).await.unwrap().request;
     let body = serde_json::from_slice(&signed.body).unwrap();
