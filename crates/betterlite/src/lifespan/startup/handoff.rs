@@ -141,6 +141,7 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         credentials: shared.credentials,
         jwt_signer: shared.jwt_signer,
         python_hooks: shared.python_hooks,
+        legacy_providers: shared.legacy_providers,
         gateway_requests: shared.gateway_requests,
         proxy_config: booted.loaded.proxy_config,
         config_sync: booted.config_sync,
