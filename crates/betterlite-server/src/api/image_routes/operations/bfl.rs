@@ -25,13 +25,15 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio::time::Instant;
 
 use super::super::success::now_seconds;
-use super::seam::{RouteImageOperations, looked_up};
+use super::seam::{RouteImageOperations, SecretNames, config_secrets, looked_up};
 use crate::api::responses_read_routes::processor::ServerProcessor;
 
 const PROVIDER: &str = "black_forest_labs";
 // validate_environment reads BFL_API_KEY, then BLACK_FOREST_LABS_API_KEY, without a key of the call's own
-const API_KEY_SECRETS: [&str; 2] = ["BFL_API_KEY", "BLACK_FOREST_LABS_API_KEY"];
-const API_BASE_SECRET: &str = "BFL_API_BASE";
+const BFL_SECRETS: SecretNames<'static> = SecretNames {
+    keys: &["BFL_API_KEY", "BLACK_FOREST_LABS_API_KEY"],
+    base: "BFL_API_BASE",
+};
 
 // what the BFL config reads beside the call: the configured key and the base it posts to without a base of the call's own
 pub(in crate::api::image_routes) struct Configured {
@@ -126,27 +128,18 @@ pub(in crate::api::image_routes) async fn configured(
     secrets: &LiveSecrets,
     params: &CallParams,
 ) -> Result<Configured, SecretLookupError> {
-    let key_unset = params
-        .api_key
-        .as_ref()
-        .is_none_or(|key| key.expose_secret().is_empty());
-    let key = if key_unset {
-        secrets.first_str(&API_KEY_SECRETS).await?
-    } else {
-        None
-    };
+    let own_key = params.api_key.as_ref();
+    let found = config_secrets(secrets, &BFL_SECRETS, own_key, params.api_base.as_deref()).await?;
     // an empty environment answers the default base, https://api.bfl.ai
     let (_unset, mut base) =
         RouterSettings::bfl_generation_settings(&BTreeMap::<String, String>::new());
-    // validate_environment raises without any key before get_complete_url reads the base
-    let keyed = !key_unset || key.is_some();
-    if keyed
-        && params.api_base.as_deref().is_none_or(str::is_empty)
-        && let Some(secret) = secrets.secret_str(API_BASE_SECRET).await?
-    {
+    if let Some(secret) = found.base {
         secret.expose_secret().clone_into(&mut base);
     }
-    Ok(Configured { key, base })
+    Ok(Configured {
+        key: found.key,
+        base,
+    })
 }
 
 // every failure is LiteLLM's BlackForestLabsError with the status its step raised, and a 500 where the step has none

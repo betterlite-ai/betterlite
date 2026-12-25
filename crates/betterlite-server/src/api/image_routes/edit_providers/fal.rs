@@ -30,11 +30,14 @@ use secrecy::ExposeSecret as _;
 
 use super::super::ImageCalls;
 use super::super::operations::answer::answered;
+use super::super::operations::seam::{SecretNames, config_secrets};
 use super::super::success::now_seconds;
 use super::handler::{OwnedEdit, handled};
 
-const API_KEY_SECRET: &str = "FAL_AI_API_KEY";
-const API_BASE_SECRET: &str = "FAL_AI_API_BASE";
+const FAL_SECRETS: SecretNames<'static> = SecretNames {
+    keys: &["FAL_AI_API_KEY"],
+    base: "FAL_AI_API_BASE",
+};
 
 // get_fal_ai_image_edit_config's two configs through B2451's handler; the reply's provider fields wait here for the route's answer
 pub(super) struct FalEdits<'call> {
@@ -91,23 +94,15 @@ impl FalEdits<'_> {
             .api_key
             .as_ref()
             .filter(|key| !key.expose_secret().is_empty());
-        if own_key.is_none() {
-            settings.api_key = secrets
-                .secret_str(API_KEY_SECRET)
-                .await
-                .map_err(|source| ImageEditError::Raised(source.to_string()))?;
-        }
+        let found = config_secrets(secrets, &FAL_SECRETS, own_key, edit.api_base.as_deref())
+            .await
+            .map_err(|source| ImageEditError::Raised(source.to_string()))?;
+        settings.api_key = found.key;
         let auth = settings
             .authorize(&ImageHeaders::new(), own_key)
             .map_err(|missing| ImageEditError::Raised(missing.to_string()))?;
-        if edit.api_base.as_deref().is_none_or(str::is_empty) {
-            let found = secrets
-                .secret_str(API_BASE_SECRET)
-                .await
-                .map_err(|source| ImageEditError::Raised(source.to_string()))?;
-            if let Some(base) = found {
-                base.expose_secret().clone_into(&mut settings.api_base);
-            }
+        if let Some(base) = found.base {
+            base.expose_secret().clone_into(&mut settings.api_base);
         }
         Ok(FalEdit {
             selected: for_model(&edit.model),
@@ -166,15 +161,14 @@ pub(super) enum FalCallError {
     Answer(ImageEditError),
 }
 
-// a reply Fal's decoder refuses raises get_error_class with the upstream status; the request checks are ValueErrors
+// a reply that is not JSON raises get_error_class with the upstream status; JSON that is not an object fails at response_json.get, a plain exception like the request checks
 impl From<FalCallError> for ImageEditError {
     fn from(failure: FalCallError) -> Self {
         match failure {
             FalCallError::Edit(FalEditError::Reply {
                 source:
                     FalImageError::ReplyTooLarge { status, .. }
-                    | FalImageError::ReplyDecode { status, .. }
-                    | FalImageError::ReplyNotAnObject { status, .. },
+                    | FalImageError::ReplyDecode { status, .. },
             }) => Self::Provider(ProviderFailure {
                 status_code: status,
                 message: failure.to_string(),
@@ -186,6 +180,7 @@ impl From<FalCallError> for ImageEditError {
                 FalEditError::Reply {
                     source:
                         FalImageError::MissingApiKey
+                        | FalImageError::ReplyNotAnObject { .. }
                         | FalImageError::UnsupportedParameters { .. }
                         | FalImageError::SizeNotText
                         | FalImageError::FieldNotText { .. },

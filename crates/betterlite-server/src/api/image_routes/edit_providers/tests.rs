@@ -1,14 +1,18 @@
 #![cfg(test)]
 
+use betterlite_core::api::fal::edit::error::FalEditError;
+use betterlite_core::api::fal::images::error::FalImageError;
+use betterlite_core::api::image_edit_call::error::ImageEditError;
 use betterlite_core::operation::image_edit::{
     ImageEditCall as EditPort, ImageEditFiles, ImageEditResult,
 };
 use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_models::decisions::Json;
-use betterlite_openai::api::image_contracts::records::ImageParams;
+use betterlite_openai::api::image_contracts::records::{ImageHeaders, ImageParams};
 use betterlite_openai::image_edits::file::ImageEditFile;
 use serde_json::Number;
 
+use super::fal::FalCallError;
 use crate::api::image_routes::ImageCalls;
 use crate::api::image_routes::operations::tests::{
     STABILITY_REPLY, answering, body, loaded, parsed, reads, recorded,
@@ -28,15 +32,24 @@ async fn edited(
     calls: &ImageCalls,
     options: &ImageParams,
 ) -> Result<ImageEditResult, ImageRouteFailure> {
-    let deployment = pick_deployment(&calls.executor, "image-model")
-        .expect("the deployment")
-        .clone();
     let image = [ImageEditFile {
         content: b"abc".to_vec(),
         name: None,
     }];
+    uploaded(calls, options, &image).await
+}
+
+// the edit port over the route's deployment with these form uploads
+async fn uploaded(
+    calls: &ImageCalls,
+    options: &ImageParams,
+    image: &[ImageEditFile],
+) -> Result<ImageEditResult, ImageRouteFailure> {
+    let deployment = pick_deployment(&calls.executor, "image-model")
+        .expect("the deployment")
+        .clone();
     let files = ImageEditFiles {
-        image: Some(&image),
+        image: Some(image),
         mask: None,
     };
     EditPort::edit(calls, deployment, Some("repaint the door"), files, options).await
@@ -245,6 +258,47 @@ async fn edit_route_recraft_edit_without_a_key_raises_before_the_base_read() {
         failure.message
     );
     assert_eq!(reads(&reader), ["RECRAFT_API_KEY"]);
+}
+
+// a named upload still goes out as image.png: the proxy hands the transform BytesIO, which has no name, and not a BufferedReader
+#[tokio::test]
+async fn edit_route_recraft_edit_sends_a_named_upload_as_image_png() {
+    let serving = answering(RECRAFT_REPLY);
+    let base = format!("http://{}", serving.address);
+    let answers = [
+        ("RECRAFT_API_KEY", "sk-recraft"),
+        ("RECRAFT_API_BASE", base.as_str()),
+    ];
+    let (route, _reader) = recorded(&loaded("recraft/recraftv3", None, None), &answers);
+    let image = [ImageEditFile {
+        content: b"abc".to_vec(),
+        name: Some(String::from("a.png")),
+    }];
+    uploaded(&route, &one_image(), &image)
+        .await
+        .expect("the edit");
+    let sent = serving.finish().expect("the request");
+    assert!(
+        sent.body.contains("name=\"image\"; filename=\"image.png\""),
+        "{}",
+        sent.body
+    );
+    assert!(!sent.body.contains("a.png"), "{}", sent.body);
+}
+
+// a Fal reply that is JSON but not an object fails at response_json.get, outside get_error_class, so the reply's status is not the failure's
+#[test]
+fn fal_reply_that_is_not_an_object_raises_a_plain_exception() {
+    let failure = FalCallError::Edit(FalEditError::Reply {
+        source: FalImageError::ReplyNotAnObject {
+            status: 200,
+            headers: ImageHeaders::new(),
+        },
+    });
+    assert!(matches!(
+        ImageEditError::from(failure),
+        ImageEditError::Raised(_)
+    ));
 }
 
 // a hosted vLLM edit posts OpenAI's form under the base's /v1 with the deployment's key, and reads no secret

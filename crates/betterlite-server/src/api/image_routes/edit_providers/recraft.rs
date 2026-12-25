@@ -13,7 +13,7 @@ use betterlite_core::api::recraft::edit::RecraftImageEditConfig;
 use betterlite_core::api::recraft::generation::get_recraft_image_generation_config as recraft_config;
 use betterlite_core::api::recraft::reply::RecraftReplyError;
 use betterlite_openai::api::image_contracts::records::{
-    ImageFiles, ImageHeaders, ImageParams, ImageResponse,
+    ImageFile, ImageFiles, ImageHeaders, ImageParams, ImageResponse,
 };
 use betterlite_provider::api::image_contracts::edit::{
     BaseImageEditConfig, ImageEditEnvironment, ImageEditReply, ImageEditRequest,
@@ -22,11 +22,9 @@ use betterlite_provider::api::image_contracts::error::ImageContractError;
 use secrecy::ExposeSecret as _;
 
 use super::super::ImageCalls;
+use super::super::operations::seam::{RECRAFT_SECRETS, config_secrets};
 use super::super::success::now_seconds;
 use super::handler::{OwnedEdit, handled};
-
-const API_KEY_SECRET: &str = "RECRAFT_API_KEY";
-const API_BASE_SECRET: &str = "RECRAFT_API_BASE";
 
 // RecraftImageEditConfig through B2451's handler, its key and base read through LiveSecrets when the call leaves them unset
 pub(super) struct RecraftEdits<'call> {
@@ -51,9 +49,14 @@ impl ImageEditProvider for RecraftEdits<'_> {
         optional_params_image_edit(&RecraftOptions, model, options, policy)
     }
 
-    // Recraft takes one image, so only the first upload reaches the form
+    // Recraft takes one image, so only the first upload reaches the form; the proxy hands BytesIO, so the transform names it image.png
     fn send(&self, request: ImageEditSendRequest<'_>) -> Result<ImageEditStep<'_>, ImageEditError> {
-        let edit = OwnedEdit::new(&request, request.images.first().cloned());
+        let image = request.images.first().map(|file| ImageFile {
+            filename: None,
+            content: file.content.clone(),
+            content_type: file.content_type.clone(),
+        });
+        let edit = OwnedEdit::new(&request, image);
         Ok(ImageEditStep::Pending(Box::pin(async move {
             let config = self.config(&edit).await?;
             handled(self.calls, &config, &edit).await
@@ -72,24 +75,16 @@ impl RecraftEdits<'_> {
             .api_key
             .as_ref()
             .filter(|key| !key.expose_secret().is_empty());
-        if own_key.is_none() {
-            config.settings.api_key = secrets
-                .secret_str(API_KEY_SECRET)
-                .await
-                .map_err(|source| ImageEditError::Raised(source.to_string()))?;
-        }
+        let found = config_secrets(secrets, &RECRAFT_SECRETS, own_key, edit.api_base.as_deref())
+            .await
+            .map_err(|source| ImageEditError::Raised(source.to_string()))?;
+        config.settings.api_key = found.key;
         let auth = config
             .validate_environment(ImageHeaders::new(), own_key)
             .map_err(|missing| ImageEditError::Raised(missing.to_string()))?;
-        if edit.api_base.as_deref().is_none_or(str::is_empty) {
-            let found = secrets
-                .secret_str(API_BASE_SECRET)
-                .await
-                .map_err(|source| ImageEditError::Raised(source.to_string()))?;
-            if let Some(base) = found {
-                base.expose_secret()
-                    .clone_into(&mut config.settings.api_base);
-            }
+        if let Some(base) = found.base {
+            base.expose_secret()
+                .clone_into(&mut config.settings.api_base);
         }
         Ok(RecraftEdit { config, auth })
     }
