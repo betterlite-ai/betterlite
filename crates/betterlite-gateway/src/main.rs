@@ -33,9 +33,8 @@ fn main() -> ExitCode {
         config: &cli.config,
         host: &cli.host,
         port: cli.port,
-        keepalive_timeout: settings
-            .keep_alive_given
-            .then_some(settings.keep_alive_seconds),
+        // the resolved value, uvicorn's default 5 included, so the proxy CLI never falls back to KEEPALIVE_TIMEOUT on its own
+        keepalive_timeout: Some(settings.keep_alive_seconds),
     };
     run_component(&parts, environment, &component)
 }

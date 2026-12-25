@@ -84,10 +84,14 @@ fn pooler_check_reads_the_database_settings_before_the_pool_settings() {
 
 #[rstest]
 #[case::keep_alive_flag_over_a_broken_variable(Some(30_i64), &[("KEEPALIVE_TIMEOUT", "abc")], 30_i64, true)]
+#[case::keep_alive_flag_over_a_broken_uvicorn_variable(Some(30_i64), &[("UVICORN_TIMEOUT_KEEP_ALIVE", "abc")], 30_i64, true)]
 #[case::keep_alive_variable(None, &[("KEEPALIVE_TIMEOUT", "75")], 75_i64, true)]
 #[case::keep_alive_variable_with_spaces(None, &[("KEEPALIVE_TIMEOUT", " 75 ")], 75_i64, true)]
+#[case::keep_alive_variable_over_a_broken_uvicorn_variable(None, &[("KEEPALIVE_TIMEOUT", "75"), ("UVICORN_TIMEOUT_KEEP_ALIVE", "abc")], 75_i64, true)]
+#[case::keep_alive_uvicorn_variable(None, &[("UVICORN_TIMEOUT_KEEP_ALIVE", "40")], 40_i64, true)]
+#[case::keep_alive_empty_uvicorn_variable_is_absent(None, &[("UVICORN_TIMEOUT_KEEP_ALIVE", "")], 5_i64, false)]
 #[case::keep_alive_default(None, &[], 5_i64, false)]
-fn keep_alive_resolves_flag_then_variable_then_default(
+fn keep_alive_resolves_flag_then_variables_then_default(
     #[case] flag: Option<i64>,
     #[case] pairs: &[(&str, &str)],
     #[case] seconds: i64,
@@ -103,14 +107,18 @@ fn keep_alive_resolves_flag_then_variable_then_default(
 }
 
 #[rstest]
-#[case::keep_alive_empty("")]
-#[case::keep_alive_not_a_number("abc")]
-fn keep_alive_refuses_a_bad_variable_with_clicks_message(#[case] value: &str) {
+#[case::keep_alive_empty("KEEPALIVE_TIMEOUT", "")]
+#[case::keep_alive_not_a_number("KEEPALIVE_TIMEOUT", "abc")]
+#[case::keep_alive_uvicorn_not_a_number("UVICORN_TIMEOUT_KEEP_ALIVE", "abc")]
+fn keep_alive_refuses_a_bad_variable_with_clicks_message(
+    #[case] variable: &str,
+    #[case] value: &str,
+) {
     let flags = LaunchFlags {
         workers: None,
         timeout_keep_alive: None,
     };
-    let refused = resolve(&flags, &environment(&[("KEEPALIVE_TIMEOUT", value)])).unwrap_err();
+    let refused = resolve(&flags, &environment(&[(variable, value)])).unwrap_err();
     assert_eq!(
         refused.to_string(),
         format!("Invalid value for '--timeout-keep-alive': '{value}' is not a valid integer.")
@@ -134,10 +142,14 @@ fn keep_alive_flag_takes_both_spellings(#[case] arguments: &[&str]) {
 #[rstest]
 #[case::workers_flag(Some(4_i64), &[], 4_i64)]
 #[case::workers_flag_over_a_broken_variable(Some(4_i64), &[("WEB_CONCURRENCY", "x")], 4_i64)]
+#[case::workers_flag_over_a_broken_uvicorn_variable(Some(4_i64), &[("UVICORN_WORKERS", "x")], 4_i64)]
 #[case::workers_from_web_concurrency(None, &[("WEB_CONCURRENCY", "3")], 3_i64)]
+#[case::workers_uvicorn_variable_over_a_broken_web_concurrency(None, &[("UVICORN_WORKERS", "6"), ("WEB_CONCURRENCY", "x")], 6_i64)]
+#[case::workers_empty_uvicorn_variable_is_absent(None, &[("UVICORN_WORKERS", ""), ("WEB_CONCURRENCY", "3")], 3_i64)]
+#[case::workers_uvicorn_variable_zero_is_one(None, &[("UVICORN_WORKERS", "0")], 1_i64)]
 #[case::workers_flag_zero_is_one(Some(0_i64), &[], 1_i64)]
 #[case::workers_default(None, &[], 1_i64)]
-fn workers_resolve_flag_then_variable_then_one(
+fn workers_resolve_flag_then_variables_then_one(
     #[case] flag: Option<i64>,
     #[case] pairs: &[(&str, &str)],
     #[case] workers: i64,
@@ -161,4 +173,39 @@ fn workers_refuse_a_bad_web_concurrency() {
     let refused = resolve(&flags, &environment(&[("WEB_CONCURRENCY", "x")])).unwrap_err();
     assert!(matches!(refused, LaunchError::InvalidWebConcurrency { .. }));
     assert_eq!(refused.exit_code(), ExitCode::FAILURE);
+}
+
+#[test]
+fn workers_refuse_a_bad_uvicorn_variable_with_clicks_message() {
+    let flags = LaunchFlags {
+        workers: None,
+        timeout_keep_alive: None,
+    };
+    let refused = resolve(&flags, &environment(&[("UVICORN_WORKERS", "x")])).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "Invalid value for '--workers': 'x' is not a valid integer."
+    );
+    assert_eq!(refused.exit_code(), ExitCode::from(2));
+}
+
+// click converts uvicorn's command line first, then fills absent options in declaration order, --workers before --timeout-keep-alive
+#[rstest]
+#[case::keep_alive_on_the_command_line_before_uvicorn_workers(&[("KEEPALIVE_TIMEOUT", "abc"), ("UVICORN_WORKERS", "x")], "'--timeout-keep-alive'")]
+#[case::workers_uvicorn_variable_before_the_uvicorn_keep_alive(&[("UVICORN_TIMEOUT_KEEP_ALIVE", "abc"), ("UVICORN_WORKERS", "x")], "'--workers'")]
+#[case::keep_alive_uvicorn_variable_before_web_concurrency(&[("UVICORN_TIMEOUT_KEEP_ALIVE", "abc"), ("WEB_CONCURRENCY", "x")], "'--timeout-keep-alive'")]
+fn keep_alive_and_workers_report_the_first_error_click_meets(
+    #[case] pairs: &[(&str, &str)],
+    #[case] option: &str,
+) {
+    let flags = LaunchFlags {
+        workers: None,
+        timeout_keep_alive: None,
+    };
+    let refused = resolve(&flags, &environment(pairs)).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .starts_with(&format!("Invalid value for {option}:"))
+    );
 }

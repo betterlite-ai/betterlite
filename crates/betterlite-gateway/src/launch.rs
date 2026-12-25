@@ -15,10 +15,13 @@ mod tests;
 
 const KEEPALIVE_TIMEOUT: &str = "KEEPALIVE_TIMEOUT";
 const WEB_CONCURRENCY: &str = "WEB_CONCURRENCY";
+// uvicorn's click command reads its options from UVICORN_<NAME> through auto_envvar_prefix
+const UVICORN_TIMEOUT_KEEP_ALIVE: &str = "UVICORN_TIMEOUT_KEEP_ALIVE";
+const UVICORN_WORKERS: &str = "UVICORN_WORKERS";
 // uvicorn's --timeout-keep-alive default
 const DEFAULT_KEEP_ALIVE_SECONDS: i64 = 5;
 
-// no clap env or default here: KEEPALIVE_TIMEOUT and WEB_CONCURRENCY follow launch.py's and uvicorn's own rules in resolve
+// no clap env or default here: KEEPALIVE_TIMEOUT, WEB_CONCURRENCY and the UVICORN_ names follow launch.py's and uvicorn's own rules in resolve
 #[derive(Debug, Args)]
 pub struct LaunchFlags {
     #[arg(long, value_name = "WORKERS", allow_negative_numbers = true)]
@@ -30,7 +33,7 @@ pub struct LaunchFlags {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LaunchSettings {
     pub keep_alive_seconds: i64,
-    // uvicorn_argv hands uvicorn the flag only when the flag or KEEPALIVE_TIMEOUT gave a value
+    // false only when no flag or variable gave a value and uvicorn's default applies
     pub keep_alive_given: bool,
     pub workers: i64,
 }
@@ -54,6 +57,12 @@ pub enum LaunchError {
         #[source]
         source: ParseIntError,
     },
+    #[error("Invalid value for '--workers': '{value}' is not a valid integer.")]
+    InvalidWorkers {
+        value: String,
+        #[source]
+        source: ParseIntError,
+    },
     #[error("environment variable WEB_CONCURRENCY is not a valid integer: '{value}'")]
     InvalidWebConcurrency {
         value: String,
@@ -63,11 +72,11 @@ pub enum LaunchError {
 }
 
 impl LaunchError {
-    // click stops a bad --timeout-keep-alive with its usage status 2, every other launch refusal exits 1
+    // click stops a bad --timeout-keep-alive or --workers with its usage status 2, every other launch refusal exits 1
     #[must_use]
     pub fn exit_code(&self) -> ExitCode {
         match self {
-            Self::InvalidKeepAlive { .. } => ExitCode::from(2),
+            Self::InvalidKeepAlive { .. } | Self::InvalidWorkers { .. } => ExitCode::from(2),
             Self::Settings(_)
             | Self::Url(_)
             | Self::Pool(_)
@@ -100,26 +109,64 @@ pub fn check_pooler(environment: &BTreeMap<String, String>) -> Result<(), Launch
     Err(LaunchError::PoolerWithoutDatabase)
 }
 
+// uvicorn_argv puts KEEPALIVE_TIMEOUT on uvicorn's command line, and click converts the command line before the UVICORN_ names
 pub fn resolve(
     flags: &LaunchFlags,
     environment: &BTreeMap<String, String>,
 ) -> Result<LaunchSettings, LaunchError> {
-    let (keep_alive_seconds, keep_alive_given) =
-        match (flags.timeout_keep_alive, environment.get(KEEPALIVE_TIMEOUT)) {
-            (Some(seconds), _) => (seconds, true),
-            (None, Some(value)) => {
-                let seconds = value.trim().parse::<i64>().map_err(|source| {
-                    LaunchError::InvalidKeepAlive {
-                        value: value.clone(),
-                        source,
-                    }
-                })?;
-                (seconds, true)
-            }
-            (None, None) => (DEFAULT_KEEP_ALIVE_SECONDS, false),
-        };
+    let command_line = match flags.timeout_keep_alive {
+        Some(seconds) => Some(seconds),
+        None => environment
+            .get(KEEPALIVE_TIMEOUT)
+            .map(String::as_str)
+            .map(parse_keep_alive)
+            .transpose()?,
+    };
+    // click fills the absent options in uvicorn's declaration order, so UVICORN_WORKERS is read before UVICORN_TIMEOUT_KEEP_ALIVE
+    let click_workers = match flags.workers {
+        Some(workers) => Some(workers),
+        None => uvicorn_workers(environment)?,
+    };
+    let keep_alive = match command_line {
+        Some(seconds) => Some(seconds),
+        None => environment
+            .get(UVICORN_TIMEOUT_KEEP_ALIVE)
+            .map(String::as_str)
+            .filter(|value| !value.is_empty())
+            .map(parse_keep_alive)
+            .transpose()?,
+    };
+    Ok(LaunchSettings {
+        keep_alive_seconds: keep_alive.unwrap_or(DEFAULT_KEEP_ALIVE_SECONDS),
+        keep_alive_given: keep_alive.is_some(),
+        workers: config_workers(click_workers, environment)?,
+    })
+}
+
+// click skips an empty UVICORN_ value, as if the variable were absent
+fn uvicorn_workers(environment: &BTreeMap<String, String>) -> Result<Option<i64>, LaunchError> {
+    environment
+        .get(UVICORN_WORKERS)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            value
+                .trim()
+                .parse::<i64>()
+                .map_err(|source| LaunchError::InvalidWorkers {
+                    value: value.clone(),
+                    source,
+                })
+        })
+        .transpose()
+}
+
+// uvicorn's Config reads WEB_CONCURRENCY only when click gave no workers, through a plain int(), then `workers or 1` turns 0 into one worker
+fn config_workers(
+    click_workers: Option<i64>,
+    environment: &BTreeMap<String, String>,
+) -> Result<i64, LaunchError> {
     let requested =
-        match (flags.workers, environment.get(WEB_CONCURRENCY)) {
+        match (click_workers, environment.get(WEB_CONCURRENCY)) {
             (Some(workers), _) => workers,
             (None, Some(value)) => value.trim().parse::<i64>().map_err(|source| {
                 LaunchError::InvalidWebConcurrency {
@@ -129,11 +176,16 @@ pub fn resolve(
             })?,
             (None, None) => 1_i64,
         };
-    // uvicorn's `workers or 1` turns 0 into one worker
-    let workers = if requested == 0_i64 { 1_i64 } else { requested };
-    Ok(LaunchSettings {
-        keep_alive_seconds,
-        keep_alive_given,
-        workers,
-    })
+    Ok(if requested == 0_i64 { 1_i64 } else { requested })
+}
+
+// click's int type runs Python's int(), which ignores surrounding whitespace
+fn parse_keep_alive(value: &str) -> Result<i64, LaunchError> {
+    value
+        .trim()
+        .parse::<i64>()
+        .map_err(|source| LaunchError::InvalidKeepAlive {
+            value: value.to_owned(),
+            source,
+        })
 }
