@@ -17,6 +17,7 @@ use self::search_tools::load::load_search_tools;
 use self::settings::{apply_safe_overrides, sync_settings};
 use crate::db_config_overlay::state::OverlayState;
 
+pub mod mcp;
 pub mod object_rows;
 pub mod ports;
 pub mod prompts;
@@ -54,7 +55,7 @@ pub struct DbObjectSync {
     pub vector_stores: Arc<VectorStores>,
     pub prompts: Prompts,
     pub search_tool_router: Option<Arc<SearchToolList>>,
-    // reload_search_tools_from_db is called without a database handle, so the store it refreshes from is held here
+    // Scheduled reloads take no arguments, so this store holds their rows and the MCP registry from config boot
     pub database: Option<Arc<dyn DbObjectStore>>,
     pub reconcile_lock: ModelReconcileLock,
 }
@@ -68,21 +69,51 @@ impl DbObjectSync {
         apply_safe_overrides(self, db).await;
     }
 
-    // LiteLLM's init entry point for a proxy without the MCP module: the gate, then one debug line and no load
     pub async fn init_mcp_servers_from_db(&self) {
         let general = general_settings(self.overlay.as_ref()).await;
         if !should_load_db_object(&general, MCP) {
             return;
         }
-        tracing::debug!("MCP module not available, skipping MCP server initialization");
+        if let Some(db) = self.database.as_deref() {
+            Self::init_mcp_servers(db).await;
+        }
     }
 
-    // LiteLLM's reload logs nothing here when the module is absent; B9997 puts the registry reload after this gate
-    #[cfg_attr(test, mutants::skip)]
+    async fn init_mcp_servers(db: &dyn DbObjectStore) {
+        let Some(mcp) = db.mcp() else {
+            tracing::debug!("MCP module not available, skipping MCP server initialization");
+            return;
+        };
+        if let Err(error) = mcp.backfill_flows().await {
+            tracing::error!(
+                "litellm.proxy.proxy_server.py::ProxyConfig:_init_mcp_servers_in_db backfill - {error}"
+            );
+        }
+        if let Err(error) = mcp.heal_issuers().await {
+            tracing::error!(
+                "litellm.proxy.proxy_server.py::ProxyConfig:_init_mcp_servers_in_db issuer stamp backfill - {error}"
+            );
+        }
+        if let Err(error) = mcp.reload().await {
+            tracing::error!(
+                "litellm.proxy.proxy_server.py::ProxyConfig:_init_mcp_servers_in_db - {error}"
+            );
+        }
+    }
+
+    // The timer retries discovery but must never repeat the startup writes.
     pub async fn reload_mcp_servers_from_db(&self) {
         let general = general_settings(self.overlay.as_ref()).await;
-        if should_load_db_object(&general, MCP) {
-            // B9997 replaces this branch with the registry reload; without the MCP module an open gate loads nothing.
+        if !should_load_db_object(&general, MCP) {
+            return;
+        }
+        let Some(mcp) = self.database.as_deref().and_then(DbObjectStore::mcp) else {
+            return;
+        };
+        if let Err(error) = mcp.reload().await {
+            tracing::error!(
+                "litellm.proxy.proxy_server.py::ProxyConfig:reload_mcp_servers_from_db - {error}"
+            );
         }
     }
 
