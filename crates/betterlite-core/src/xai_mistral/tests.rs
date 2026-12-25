@@ -14,7 +14,6 @@ use betterlite_openai::mistral_embedding::MistralEmbeddingConfig;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::xai_realtime::normalizer::XaiRealtimeNormalizer;
 use edges::finish_server;
-use secrecy::ExposeSecret as _;
 
 // the dispatcher entry the routes take, driven from a native action by the transport tests
 async fn native(
