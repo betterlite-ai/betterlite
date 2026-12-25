@@ -10,7 +10,6 @@ use self::messages::MessagesDispatchAdapter;
 use self::sandbox::{HostInitializer, SdkSessions};
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
-use crate::state::audit_sink::Slot;
 use betterlite_core::api::skills::hook::settings::{HookKwargs, HookSettings};
 use betterlite_core::api::skills::wiring::sandbox::{SkillsSandboxAdapter, sandbox_executor};
 use betterlite_core::skills::sandbox::session::{SdkFailure, SessionError};
@@ -25,7 +24,7 @@ fn sandbox_sessions(
     settings: &HookSettings,
     initializer: HostInitializer,
 ) -> SdkSessions {
-    let spawner = Arc::clone(&Slot::parts(state).spawner);
+    let spawner = Arc::clone(&state.audit_sink.parts.spawner);
     SdkSessions {
         deadline: settings.sandbox_timeout,
         spawner,

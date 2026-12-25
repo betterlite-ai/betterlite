@@ -1,21 +1,34 @@
-use super::super::effects::Unconfigured;
+use super::super::backend::Backend;
+use super::super::effects::Effects;
 use super::{database::setup, request};
 use crate::routes::tests::state_for;
 use crate::state::auth_key_lookup::Slot;
 use axum::http::StatusCode;
 use betterlite_auth::auth_cache::keys::CacheKey;
-use betterlite_config::sections::settings::JsonValue;
-use betterlite_server_base::audit_events::callbacks::AuditCallbackRegistry as _;
 use rstest::rstest;
+use std::sync::Arc;
+use tokio_util::task::TaskTracker;
 
-#[test]
-fn callback_registry_is_unavailable() {
-    assert!(Unconfigured.resolve("custom").is_none());
-    assert!(
-        Unconfigured
-            .build_dedicated_s3_logger(&JsonValue::Null)
-            .is_err()
-    );
+#[tokio::test]
+async fn effects_share_the_audit_sink() {
+    let (fixture, state, store) = setup().await;
+    Slot::install(&state).await.unwrap();
+    let composed = Slot::composed(&state.auth_key_lookup).unwrap();
+    let tasks = TaskTracker::new();
+    let backend = Backend {
+        state: &state,
+        store: &store,
+        tasks: &tasks,
+    };
+    let effects = Effects::build(&backend, Arc::clone(&composed.invalidation));
+    let parts = &state.audit_sink.parts;
+    assert!(Arc::ptr_eq(&effects.sink, &parts.sink));
+    assert!(Arc::ptr_eq(&effects.keys.scheduler, &parts.scheduler));
+    drop(effects);
+    drop(composed);
+    drop(state);
+    drop(store);
+    fixture.close_async().await.unwrap();
 }
 
 #[rstest]

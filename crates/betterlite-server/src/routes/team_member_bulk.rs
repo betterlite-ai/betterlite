@@ -37,6 +37,7 @@ use crate::management_effects::wrapper::{
 };
 use crate::routes::team_member_writes::routes as member_write_routes;
 use crate::state::ServerState;
+use crate::state::creation_defaults::CreationDefaults;
 
 use self::member_add::MemberAddCall;
 use self::respond::{respond_error, unprocessable};
@@ -56,7 +57,8 @@ struct BulkState {
     tables: Option<Arc<dyn TeamPermissionTables>>,
     member_add: Option<Arc<dyn BulkMemberAdd>>,
     access: Option<TeamAccess>,
-    available_teams: AvailableTeams,
+    // the permission routes read default_internal_user_params.available_teams per call, which a stored row sets
+    defaults: Arc<CreationDefaults>,
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -105,16 +107,19 @@ fn bulk_state(state: &Arc<ServerState>) -> BulkState {
         tables,
         member_add,
         access,
-        available_teams: state.config.sections.team_state.available_teams.clone(),
+        defaults: Arc::clone(&state.creation_defaults),
     }
 }
 
-fn team_permissions(state: &BulkState) -> TeamMemberPermissions<'_> {
+fn team_permissions<'state>(
+    state: &'state BulkState,
+    available_teams: &'state AvailableTeams,
+) -> TeamMemberPermissions<'state> {
     TeamMemberPermissions {
         lookup: state.lookup.as_deref(),
         tables: state.tables.as_deref(),
         access: state.access.as_ref(),
-        available_teams: &state.available_teams,
+        available_teams,
     }
 }
 

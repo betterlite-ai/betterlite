@@ -888,8 +888,6 @@ impl Harness {
             spend_logs_monitor: self.monitor(),
             periodic_reload: self.tick("periodic_reload"),
             fallback_stats: self.factory("fallback_stats"),
-            key_rotation: self.factory("key_rotation"),
-            ui_session_cleanup: self.factory("ui_session_cleanup"),
             cleanup: self.tick("cleanup"),
         }
     }

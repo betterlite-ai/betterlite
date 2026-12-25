@@ -10,7 +10,6 @@ use tower::ServiceExt as _;
 use super::{Action, DenyAllOrgRoles, Endpoint, Pod, codec, handle, routes};
 use crate::proxy_router::tests::router_from_config;
 use crate::routes::tests::{empty_config, state_for};
-use crate::state::audit_sink;
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
 use betterlite_db::database_replica::availability::Availability;
@@ -99,7 +98,7 @@ async fn snapshot_tracks_the_live_router() {
     let pod = Pod {
         server: &state,
         identity: CallerIdentity::default(),
-        audit: audit_sink::Slot::parts(&state),
+        audit: Arc::clone(&state.audit_sink.parts),
     };
     assert!(pod.snapshot().is_none());
     assert!(
@@ -119,7 +118,7 @@ async fn marker_and_audit_follow_the_write() {
     let pod = Pod {
         server: &state,
         identity: CallerIdentity::default(),
-        audit: audit_sink::Slot::parts(&state),
+        audit: Arc::clone(&state.audit_sink.parts),
     };
     let cipher = codec(&state.config.general_settings.cipher);
     let existing = StoredDeployment {
