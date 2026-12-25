@@ -134,13 +134,17 @@ impl Peer {
             self_check: false,
             paths: Vec::new(),
         };
-        let input = GatewayInput {
-            options: &options,
-            group_dir: folder.path(),
-            config_path: &config,
-            case_env: &BTreeMap::new(),
-        };
-        let gateway = gateway::start(&input, first).unwrap();
+        // GatewayInput's Drop cleans a staged dashboard fixture, so the input ends with this statement and the folder can move
+        let gateway = gateway::start(
+            &GatewayInput {
+                options: &options,
+                group_dir: folder.path(),
+                config_path: &config,
+                case_env: &BTreeMap::new(),
+            },
+            first,
+        )
+        .unwrap();
         Self {
             gateway,
             provider,
