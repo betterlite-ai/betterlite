@@ -34,8 +34,8 @@ const RESET_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 const MESSAGES: &str = "/v1/messages";
 // the oracle case's two aliases, with summary-chat as compact_20260112's summary model
 const SUMMARY_CONFIG: &str = "general_settings:\n  master_key: sk-priority-master\n  context_management_summary_model: summary-chat\n  context_management_summary_max_tokens: 16\nlitellm_settings:\n  use_chat_completions_url_for_anthropic_messages: true\nmodel_list:\n  - model_name: limited-chat\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: '{upstream}'\n      api_key: oracle-key\n  - model_name: summary-chat\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: '{upstream}'\n      api_key: oracle-key\nrouter_settings:\n  num_retries: 0\n";
-// each "1," counts two tokens, so the history passes 50000, the smallest trigger compact_20260112 accepts
-const HISTORY_REPEATS: usize = 25_250;
+// about 120000 tokens, as the gateway's own compaction test sends, far past 50000, the smallest trigger compact_20260112 accepts
+const HISTORY_REPEATS: usize = 60_000;
 const COMPACTION: &str = r#"{"model":"limited-chat","max_tokens":32,"context_management":{"edits":[{"type":"compact_20260112","trigger":{"type":"input_tokens","value":50000}}]},"messages":[{"role":"user","content":"{history}"},{"role":"assistant","content":"Noted."},{"role":"user","content":"What did I say?"}]}"#;
 const SUMMARY_CHAT: &str =
     r#"{"model":"summary-chat","messages":[{"role":"user","content":"Say hello."}]}"#;
@@ -325,7 +325,7 @@ async fn summary_usage_is_charged() {
         first_then_answer(First::Summary),
     ))
     .await;
-    let body = COMPACTION.replace("{history}", &"1,".repeat(HISTORY_REPEATS));
+    let body = COMPACTION.replace("{history}", &"hello world ".repeat(HISTORY_REPEATS));
     let compacted = read(open(proxy.router.clone(), MESSAGES, &body).await).await;
     assert_eq!(compacted.status, StatusCode::OK, "{}", compacted.text);
     // the parent's answer leads with the compaction block the summary call wrote
