@@ -83,6 +83,15 @@ fn keeps_the_raw_router_settings_separate_from_the_typed_model() {
 #[case::routing_strategy("routing_strategy", "1")]
 #[case::strategy_args("routing_strategy_args", "[]")]
 #[case::routing_groups("routing_groups", r#""g""#)]
+#[case::group_entry("routing_groups", "[1]")]
+#[case::group_without_models(
+    "routing_groups",
+    r#"[{"group_name": "g", "routing_strategy": "simple-shuffle"}]"#
+)]
+#[case::priority_map_missing_a_model(
+    "routing_groups",
+    r#"[{"group_name": "g", "models": ["m", "n"], "routing_strategy": "priority", "model_priorities": {"m": 1}}]"#
+)]
 #[case::retry_policy("retry_policy", r#""two""#)]
 #[case::group_retry_policy("model_group_retry_policy", r#"{"g": 2}"#)]
 #[case::affinity("model_group_affinity_config", r#"{"g": "m"}"#)]

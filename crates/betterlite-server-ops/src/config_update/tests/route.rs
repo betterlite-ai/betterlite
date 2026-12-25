@@ -6,6 +6,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use betterlite_config::sections::settings::{JsonValue, Section};
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
+use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use tower::ServiceExt as _;
 
@@ -39,24 +40,23 @@ async fn an_unauthenticated_call_is_refused() {
     assert_eq!(error_field(&body, "type").as_str(), Some("auth_error"));
 }
 
+#[rstest]
+#[case::wrong_type(
+    r#"{"router_settings": {"allowed_fails": "three"}}"#,
+    r#"["body", "router_settings", "allowed_fails"]"#
+)]
+#[case::priority_map_missing_a_model(
+    r#"{"router_settings": {"routing_groups": [{"group_name": "tiered", "models": ["m1", "m2"], "routing_strategy": "priority", "model_priorities": {"m1": 1}}]}}"#,
+    r#"["body", "router_settings", "routing_groups", 0]"#
+)]
 #[tokio::test]
-async fn a_bad_body_is_a_422_even_for_a_non_admin() {
+async fn a_bad_body_is_a_422_even_for_a_non_admin(#[case] body_text: &str, #[case] loc: &str) {
     let harness = Harness::new(config_state());
-    let (status, body) = send(
-        &harness,
-        Some(user()),
-        r#"{"router_settings": {"allowed_fails": "three"}}"#,
-    )
-    .await;
+    let (status, body) = send(&harness, Some(user()), body_text).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    let detail = body.get("detail").and_then(|detail| detail.get(0));
-    let loc = detail
-        .and_then(|issue| issue.get("loc"))
-        .expect("a location");
-    assert_eq!(
-        loc,
-        &parsed(r#"["body", "router_settings", "allowed_fails"]"#)
-    );
+    let first = body.get("detail").and_then(|detail| detail.get(0));
+    assert_eq!(first.and_then(|issue| issue.get("loc")), Some(&parsed(loc)));
+    assert!(harness.store.upserts().is_empty());
 }
 
 #[tokio::test]

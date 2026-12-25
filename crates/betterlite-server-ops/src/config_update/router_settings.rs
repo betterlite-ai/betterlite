@@ -5,6 +5,7 @@ use betterlite_models::decisions::Json;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::router_runtime_settings::UPDATABLE_ROUTER_SETTINGS;
 use betterlite_router::routing_groups::group::parse_routing_groups;
+use serde_json::Map;
 
 use super::body::RouterSettingsBody;
 use super::{ConfigUpdateError, SettingsMap};
@@ -122,12 +123,7 @@ fn check_groups(value: Option<&JsonValue>) -> Result<(), ConfigUpdateError> {
     let mut parsed: Vec<JsonMap> = Vec::with_capacity(groups.len());
     for entry in groups {
         match entry {
-            JsonValue::Object(fields) => parsed.push(
-                fields
-                    .iter()
-                    .map(|(key, field)| (key.clone(), decision(field)))
-                    .collect(),
-            ),
+            JsonValue::Object(fields) => parsed.push(json_map(fields)),
             JsonValue::Null
             | JsonValue::Bool(_)
             | JsonValue::Number(_)
@@ -176,11 +172,14 @@ fn decision(value: &JsonValue) -> Json {
         JsonValue::Number(number) => Json::Number(number.clone()),
         JsonValue::String(text) => Json::Text(text.clone()),
         JsonValue::Array(items) => Json::List(items.iter().map(decision).collect()),
-        JsonValue::Object(fields) => Json::Object(
-            fields
-                .iter()
-                .map(|(key, field)| (key.clone(), decision(field)))
-                .collect(),
-        ),
+        JsonValue::Object(fields) => Json::Object(json_map(fields)),
     }
+}
+
+// an object in the decisions form the routing_groups parser reads
+pub(crate) fn json_map(fields: &Map<String, JsonValue>) -> JsonMap {
+    fields
+        .iter()
+        .map(|(key, field)| (key.clone(), decision(field)))
+        .collect()
 }
