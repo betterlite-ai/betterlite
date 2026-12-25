@@ -114,5 +114,5 @@ pitfalls:
   - "config's LiteLlmParams holds only eleven typed keys; build the model_list as ModelEntry values for RouterParts, never through config's ModelDeployment, or a provider key such as aws_region_name is lost."
 review_level: standard
 budget:
-  max_changed_lines: 2200
+  max_changed_lines: 3300
   max_new_expects: 4
