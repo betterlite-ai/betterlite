@@ -20,9 +20,7 @@ use rstest::rstest;
 use super::error::BuildError;
 use super::{aporia, lakera};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
-use crate::guardrails::callback_caps::traits::{
-    GuardrailCallback as _, HookOverrides, PreCallReturn, ProxyCallback as _,
-};
+use crate::guardrails::callback_caps::traits::{HookOverrides, PreCallReturn, ProxyCallback as _};
 use crate::routes::tests::state_in;
 
 const APORIA: &str = "litellm_settings:\n  callbacks: [aporia_prompt_injection]\n";
