@@ -20,6 +20,7 @@ use super::subjects::installed_keys;
 use crate::state::ServerState;
 
 // B10126's reads for reload_admitted_user: get_user_object and get_object_permission, fresh or cached as asked
+#[derive(Clone)]
 pub struct ServerUserReads {
     // weak, since the MCP state lives inside the server state it reads
     pub state: Weak<ServerState>,

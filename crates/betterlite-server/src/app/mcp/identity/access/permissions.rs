@@ -63,6 +63,7 @@ pub enum PermissionReadError {
 }
 
 // B4668's reads over the proxy's own lookups and user_api_key_cache, so every MCP level shares their caches
+#[derive(Clone)]
 pub struct ServerObjectPermissions {
     // weak, since the MCP state lives inside the server state it reads
     pub state: Weak<ServerState>,
@@ -74,7 +75,7 @@ pub struct ServerObjectPermissions {
 
 impl ServerObjectPermissions {
     // the team, org and end-user lookups common_checks composes once
-    fn central(&self) -> Result<Arc<CentralPorts>, PermissionReadError> {
+    pub(super) fn central(&self) -> Result<Arc<CentralPorts>, PermissionReadError> {
         let state = self
             .state
             .upgrade()
