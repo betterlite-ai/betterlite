@@ -4,7 +4,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import TracebackType
-from typing import ClassVar, Self, TypedDict, cast
+from typing import ClassVar, Self, TypedDict
 
 import pytest
 from completion_server import GOOD_KEY, GOOD_MODEL
@@ -269,7 +269,8 @@ def test_blocking_completion_gil(monkeypatch: pytest.MonkeyPatch) -> None:
         worker = threading.Thread(target=progress.run_until_stopped, daemon=True)
         worker.start()
         try:
-            text = cast(str, router.completion(request_text("gpt-group", "hi")))
+            text = router.completion(request_text("gpt-group", "hi"))
+            assert isinstance(text, str)
         finally:
             progress.stopped.set()
             worker.join()
@@ -326,7 +327,8 @@ async def chat_stream_session(
     router: _native.NativeRouter,
 ) -> tuple[list[str], dict[str, JsonValue]]:
     answer = await router.acompletion(request_text("gpt-group", "hi", stream=True))
-    stream = cast(_native.NativeRouterChatStream, answer)
+    assert isinstance(answer, _native.NativeRouterChatStream)
+    stream = answer
     chunks = await drain_chat(stream)
     hidden = ANSWER.validate_json(stream.hidden_params())
     await stream.aclose()
@@ -359,10 +361,9 @@ def test_blocking_stream(
     with RouterServer() as chat, MessagesServer() as messages:
         prepare_env(monkeypatch, chat, messages)
         router = router_for(chat, messages)
-        stream = cast(
-            _native.NativeRouterChatStream,
-            router.completion(request_text("gpt-group", "hi", stream=True)),
-        )
+        answer = router.completion(request_text("gpt-group", "hi", stream=True))
+        assert isinstance(answer, _native.NativeRouterChatStream)
+        stream = answer
         chunks: list[str] = []
         while (chunk := stream.next_chunk()) is not None:
             chunks.append(chunk)
@@ -387,7 +388,8 @@ async def messages_stream_session(
     answer = await router.anthropic_messages(
         request_text("claude-group", "Hi", stream=True, max_tokens=32)
     )
-    stream = cast(_native.NativeRouterMessagesStream, answer)
+    assert isinstance(answer, _native.NativeRouterMessagesStream)
+    stream = answer
     body = await drain_messages(stream)
     hidden = ANSWER.validate_json(stream.hidden_params())
     model = stream.model()

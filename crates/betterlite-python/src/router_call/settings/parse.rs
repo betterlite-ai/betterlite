@@ -10,7 +10,9 @@ use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_sdk::router_completion::RouterSettings;
 use serde_json::Number;
 
-use super::super::convert::{ConvertError, boolean_field, list_field, object_field, text_field};
+use super::super::convert::{
+    ConvertError, boolean_field, list_field, object_field, object_text, text_field,
+};
 use super::sanitized_entry;
 
 const DEFAULT_ROUTING_STRATEGY: &str = "simple-shuffle";
@@ -49,14 +51,7 @@ pub(super) struct FallbackLists {
 }
 
 pub(super) fn read_settings(text: &str) -> Result<JsonObject, ConvertError> {
-    let parsed: Json =
-        serde_json::from_str(text).map_err(|source| ConvertError::Json { source })?;
-    let Json::Object(fields) = parsed else {
-        return Err(ConvertError::Field {
-            field: "the settings",
-            expected: "a JSON object",
-        });
-    };
+    let fields = object_text(text, "the settings", "a JSON object")?;
     for key in fields.keys() {
         if !KNOWN_SETTINGS.contains(&key.as_str()) {
             return Err(ConvertError::UnknownSetting(key.clone()));
@@ -94,8 +89,9 @@ pub(super) fn sdk_settings(
     timeout: Json,
     lists: FallbackLists,
 ) -> Result<RouterSettings, ConvertError> {
+    let (cache_responses, expose_router_debug_in_errors) = boolean_settings(fields)?;
     Ok(RouterSettings {
-        cache_responses: boolean_field(fields, "cache_responses")?.unwrap_or(false),
+        cache_responses,
         default_priority: config
             .sections
             .request_scheduler
@@ -105,9 +101,15 @@ pub(super) fn sdk_settings(
         fallbacks: lists.fallbacks,
         context_window_fallbacks: lists.context_window,
         content_policy_fallbacks: lists.content_policy,
-        expose_router_debug_in_errors: boolean_field(fields, "expose_router_debug_in_errors")?
-            .unwrap_or(false),
+        expose_router_debug_in_errors,
     })
+}
+
+fn boolean_settings(fields: &JsonObject) -> Result<(bool, bool), ConvertError> {
+    let cache_responses = boolean_field(fields, "cache_responses")?.unwrap_or(false);
+    let expose_router_debug_in_errors =
+        boolean_field(fields, "expose_router_debug_in_errors")?.unwrap_or(false);
+    Ok((cache_responses, expose_router_debug_in_errors))
 }
 
 pub(super) fn default_timeout(fields: &JsonObject) -> Result<Json, ConvertError> {
