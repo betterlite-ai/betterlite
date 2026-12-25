@@ -1,0 +1,92 @@
+# a guardrail that answers only the query replacement leaves the scanned instruction as the caller sent it: hosted vLLM forwards that untouched instruction, and Cohere gets the new query with the documents unchanged
+kind: http_scenario
+name: guardrails-media-http-rerank-short-rewrite
+config: |-
+  model_list:
+    - model_name: cohere/rerank-english-v3.0
+      litellm_params:
+        model: cohere/rerank-english-v3.0
+        api_base: "{{upstream}}"
+        api_key: oracle-cohere-key
+    - model_name: vllm-rerank
+      litellm_params:
+        model: hosted_vllm/oracle-rerank
+        api_base: "{{upstream}}"
+        api_key: oracle-vllm-key
+  environment_variables:
+    COHERE_API_BASE: "{{upstream}}"
+  guardrails:
+    - guardrail_name: rerank-input
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env:
+  COHERE_API_KEY: oracle-cohere-key
+steps:
+  - name: v2-vllm-instruction-untouched
+    request:
+      method: POST
+      path: /v2/rerank
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: oracle-call-rerank-short-vllm
+        x-litellm-trace-id: oracle-trace-rerank-short-vllm
+      body:
+        model: vllm-rerank
+        query: "Which clause insures vault 7731?"
+        instruction: "Rank clauses about vault 7731 first."
+        documents: ["Clause one: vault 7731 is insured.", "Clause two: parking rules."]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {action: GUARDRAIL_INTERVENED, texts: ["Which clause insures vault [redacted]?"]}
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: rerank-vllm-1
+          model: oracle-rerank
+          results:
+            - {index: 0, relevance_score: 0.875}
+            - {index: 1, relevance_score: 0.125}
+          usage: {total_tokens: 21}
+    compare: &scan_then_rerank
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [authorization, content-type, x-api-key]
+      ignore:
+        - {pointer: /upstream/0/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}
+      body: whole
+  - name: bare-cohere-query-only-rewritten
+    request:
+      method: POST
+      path: /rerank
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: oracle-call-rerank-short-cohere
+        x-litellm-trace-id: oracle-trace-rerank-short-cohere
+      body:
+        model: cohere/rerank-english-v3.0
+        query: "Which clause insures vault 7731?"
+        instruction: "Rank clauses about vault 7731 first."
+        documents: ["Clause one: vault 7731 is insured.", "Clause two: parking rules."]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {action: GUARDRAIL_INTERVENED, texts: ["Which clause insures vault [redacted]?"]}
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: provider-id
+          results:
+            - {index: 0, relevance_score: 0.9}
+            - {index: 1, relevance_score: 0.2}
+    compare: *scan_then_rerank

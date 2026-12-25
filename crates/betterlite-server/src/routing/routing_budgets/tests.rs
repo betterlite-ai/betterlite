@@ -18,7 +18,7 @@ use betterlite_router::routing_budget_state::event::{CallType, SuccessEvent};
 use betterlite_router::routing_budget_state::spend_redis::{
     SpendRead, SpendRedis as _, set_local_spend,
 };
-use betterlite_router::routing_budgets::{BudgetError, ProviderLookup as _};
+use betterlite_router::routing_budgets::{BudgetExceeded, ProviderLookup as _};
 use chrono::DateTime;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
@@ -28,14 +28,14 @@ use tokio::task::yield_now;
 use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 
-use super::{Providers, filter, install};
+use super::{Providers, install};
 use crate::cost_estimate_route::deployments::DeploymentSet;
 use crate::routes::tests::{empty_config, state_for};
 use crate::routing::budget_windows::PeriodParser;
 use crate::state::ServerState;
 use crate::state::audit_sink::Slot;
 
-async fn shutdown(tasks: &TaskTracker) {
+pub(crate) async fn shutdown(tasks: &TaskTracker) {
     tasks.close();
     timeout(Duration::from_secs(2), tasks.wait()).await.unwrap();
 }
@@ -85,7 +85,7 @@ async fn routing_budgets_spend() {
     let redis = runtime.increments.cache.redis.as_ref().unwrap();
     let key = "provider_spend:openai:1d".to_owned();
     let keys = [key.clone()];
-    let policy = filter(&state, None).unwrap();
+    let policy = installed.filter(None);
     let expected = |amount| SpendRead::Values(BTreeMap::from([(key.clone(), Some(amount))]));
     assert_eq!(
         policy.cache.read_spends(&keys).await,
@@ -138,16 +138,16 @@ async fn routing_budgets_failed_batch() {
     let runtime = &installed.runtime;
     let cache = runtime.increments.cache.as_ref();
     set_local_spend(cache, "tag_spend:stale:1d", Decimal::TWO).unwrap();
-    let policy = filter(&state, None).unwrap();
+    let policy = installed.filter(None);
     let mut tags = vec!["stale".to_owned()];
     assert!(matches!(
         policy.filter(candidate(), &tags).await,
-        Err(BudgetError::Exceeded)
+        Err(BudgetExceeded)
     ));
     tags.push("missing".to_owned());
     assert!(matches!(
         policy.filter(candidate(), &tags).await,
-        Err(BudgetError::Exceeded)
+        Err(BudgetExceeded)
     ));
     drop(fixture);
     assert_eq!(
@@ -187,11 +187,11 @@ async fn routing_budgets_provider(
     );
     let key = format!("provider_spend:{provider}:1mo");
     set_local_spend(runtime.increments.cache.as_ref(), &key, Decimal::ONE).unwrap();
-    let policy = filter(&state, None).unwrap();
+    let policy = installed.filter(None);
     assert!(installed.providers.resolution.registry.exists("helicone"));
     assert!(matches!(
         policy.filter(candidate(), &[]).await,
-        Err(BudgetError::Exceeded)
+        Err(BudgetExceeded)
     ));
     shutdown(&tasks).await;
 }
@@ -229,7 +229,7 @@ router_settings:
     )
     .unwrap();
     deployments.push(prefixed.clone());
-    let policy = filter(&state, None).unwrap();
+    let policy = installed.filter(None);
     let pool = CandidateSet { deployments };
     let kept = policy.filter(pool, &[]).await.unwrap();
     assert_eq!(kept.deployments, [prefixed]);
@@ -340,13 +340,20 @@ const PAYLOAD: &str = r#"{
 // the clock the memory windows and their expiries read, fixed so a window's TTL is exact
 const CLOCK_SECONDS: f64 = 1_000.0_f64;
 
-async fn installed_at(source: &str) -> (Arc<ServerState>, TaskTracker) {
+// the runtime install hands the server, over a config with no Redis
+pub(crate) async fn installed_at(source: &str) -> (Arc<ServerState>, TaskTracker) {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
     .load(source)
     .unwrap();
     let state = state_for(&config);
+    let tasks = install_local(&state).await;
+    (state, tasks)
+}
+
+// the install startup runs once the config loads, over the fixed clock and no time zone database
+pub(crate) async fn install_local(state: &Arc<ServerState>) -> TaskTracker {
     let tasks = TaskTracker::new();
     let database = TimeZoneDatabase::none();
     let parser = PeriodParser {
@@ -354,8 +361,8 @@ async fn installed_at(source: &str) -> (Arc<ServerState>, TaskTracker) {
         timezone: None,
         database: &database,
     };
-    install(&state, &tasks, parser, Arc::new(|| CLOCK_SECONDS)).await;
-    (state, tasks)
+    install(state, &tasks, parser, Arc::new(|| CLOCK_SECONDS)).await;
+    tasks
 }
 
 fn payload() -> StandardLoggingPayload {

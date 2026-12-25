@@ -1,0 +1,23 @@
+name: parallel-ai
+# Parallel AI posts /v1/search with x-api-key, default mode basic and list search_queries; explicit advanced_settings win and the reply extras survive.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: parity-parallel, litellm_params: {search_provider: parallel_ai, api_key: sk-parallel-fixture, api_base: "{{upstream}}"}}
+env: {}
+request:
+  method: POST
+  path: /v1/search/parity-parallel
+  headers: {authorization: Bearer search-parity, content-type: application/json}
+  body: {query: [parallel first, parallel second], max_results: 5, advanced_settings: {max_results: 2}}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      search_id: search-parity-fixture
+      session_id: session-parity-fixture
+      results: [{title: Parallel fixture result, url: "https://parallel.example.test/page", publish_date: "2025-01-10", excerpts: [First excerpt., Second excerpt.]}]
+      usage: [{name: sku_search, count: 1}]
+      warnings: [{type: info, message: fixture warning}]
+compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [x-api-key, content-type], ignore: []}

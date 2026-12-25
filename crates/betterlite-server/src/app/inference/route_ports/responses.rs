@@ -33,7 +33,8 @@ impl ResponsesGenerator {
         let principal = call.context.as_ref().map(|caller| &caller.principal);
         let source_key = principal.and_then(|caller| caller.source_key.0.as_ref());
         let key = default_management_auth(source_key).map_err(io::Error::other)?;
-        let logged = logged_request(&self.server, Some(&call.logging)).map_err(io::Error::other)?;
+        let logged =
+            logged_request(&self.server, Some(&call.logging), None).map_err(io::Error::other)?;
         let state = call.logging.lock().unwrap_or_else(PoisonError::into_inner);
         let call_id = state.litellm_call_id.clone();
         drop(state);

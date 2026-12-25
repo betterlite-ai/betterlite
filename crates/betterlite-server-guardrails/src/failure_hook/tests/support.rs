@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::{DateTime, FixedOffset};
@@ -198,7 +199,7 @@ impl LoggingFactory for FakeFactory {
         route: &str,
         call_id: &str,
         request_data: &JsonMap,
-    ) -> Arc<dyn FailureLogging> {
+    ) -> Result<Arc<dyn FailureLogging>, LoggingStateError> {
         self.journal
             .record(format!("create:{route}:{call_id}:{}", request_data.len()));
         let logging = Arc::new(FakeLogging::new(
@@ -211,9 +212,9 @@ impl LoggingFactory for FakeFactory {
         logging.set_details(logging_details);
         self.created
             .lock()
-            .expect("created lock")
+            .unwrap_or_else(PoisonError::into_inner)
             .push(Arc::clone(&logging));
-        logging
+        Ok(logging)
     }
 }
 

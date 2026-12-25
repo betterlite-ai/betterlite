@@ -24,6 +24,7 @@ use crate::api::rerank_routes::handler::rerank_args;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::router_completion::RouterPortError;
+use crate::app::inference::router_completion::assemble::attempt_mantle;
 use crate::spend::estimates::counter::TokenizerCounter;
 use crate::state::ServerState;
 
@@ -49,6 +50,8 @@ pub(crate) fn rerank_executor(
             counter: Arc::new(counter),
         }),
         detailed_timing: state.config.sections.detailed_timing.enabled,
+        vertex: state.config.sections.vertex_credential_sources.clone(),
+        mantle: attempt_mantle(state),
     };
     let executor: Arc<dyn GenericCallExecutor> = Arc::new(RerankExecutor {
         direct: DirectRerank::from_server(state),
