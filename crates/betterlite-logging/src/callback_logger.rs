@@ -1,6 +1,7 @@
 pub mod error;
 pub mod event;
 pub mod payload_reader;
+pub mod prometheus_jobs;
 pub mod resolver;
 mod tests;
 
@@ -11,6 +12,7 @@ use async_trait::async_trait;
 use error::LoggerError;
 use event::{LoggerEvent, SuccessCall};
 use payload_reader::RequestPayloadReader;
+use prometheus_jobs::PrometheusJobs;
 
 use crate::audit::payload::StandardAuditLogPayload;
 use crate::cold_storage_key::ColdStorageTarget;
@@ -53,6 +55,11 @@ pub trait CallbackLogger: Send + Sync {
 
     // only an AdditionalLoggingUtils logger serves a whole logged request by its id
     fn payload_reader(&self) -> Option<&dyn RequestPayloadReader> {
+        None
+    }
+
+    // only the Prometheus logger serves the capture rate and budget refresh jobs, which look it up in the registry on every run
+    fn prometheus_jobs(&self) -> Option<&dyn PrometheusJobs> {
         None
     }
 

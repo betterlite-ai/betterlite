@@ -134,6 +134,7 @@ pub(crate) fn chat_stream(body: Json, converted_from_mock: bool) -> CallOutcome 
         model_response: body,
         json_mode: false,
         converted_from_mock,
+        additional_headers: IndexMap::new(),
     })
 }
 
@@ -660,10 +661,10 @@ impl MaxTokensModifier for FakeTokens {
     }
 }
 
-#[derive(Default)]
 // each update's call type, whether hidden params were handed, and the answer handed beside them
 type MetadataRecord = (String, bool, Option<Json>);
 
+#[derive(Default)]
 pub(crate) struct RecordingMetadata {
     updates: Mutex<Vec<MetadataRecord>>,
 }

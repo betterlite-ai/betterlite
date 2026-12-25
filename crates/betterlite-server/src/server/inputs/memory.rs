@@ -101,8 +101,7 @@ struct ClientServices {
 impl StartupOutputs {
     // what start makes, built without a database, Redis or config, so a test builds a ServerState without the lifespan
     pub fn in_memory() -> Result<Self, InMemoryError> {
-        let values = memory_values()?;
-        Ok(Self {
+        memory_values().map(|values| Self {
             db: None,
             routed_db: None,
             redis: values.redis,
@@ -139,7 +138,6 @@ impl StartupOutputs {
             prometheus_registry: values.prometheus_registry,
             in_flight: values.in_flight,
             shutdown: values.shutdown,
-            environment: Arc::clone(&values.services.live_secrets.environment),
             live_secrets: values.services.live_secrets,
             tool_calls: values.services.tool_calls,
         })

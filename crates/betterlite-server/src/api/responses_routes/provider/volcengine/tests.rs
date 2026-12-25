@@ -29,7 +29,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use tower::ServiceExt as _;
 
 use super::VolcengineProvider;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 
 const MODEL: &str = "volcengine/doubao-seed-2-0-pro-260215";
