@@ -40,7 +40,7 @@ use super::{routes, target_models};
 use crate::api::vector_file_routes::tests::support::context;
 use crate::api::vector_store_routes::projection::wire_text;
 use crate::auth::auth_identity::AuthContext;
-use crate::routes::{router, tests::state_for};
+use crate::routes::tests::{router, state_for};
 
 const SEARCH: &str = "/v1/vector_stores/vs_a/search";
 const INDEX: &str = "/v1/indexes";

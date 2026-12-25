@@ -36,7 +36,7 @@ pub(crate) fn enqueued_scopes(
     Ok(resolve_enqueued_scopes(&caller))
 }
 
-pub(crate) fn principal_text<'value>(
+pub fn principal_text<'value>(
     principal: &'value BatchLimitPrincipal,
     name: &'static str,
 ) -> Result<Option<&'value str>, BatchPrecallError> {

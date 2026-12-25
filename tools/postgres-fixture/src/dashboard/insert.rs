@@ -3,18 +3,22 @@ use tokio_postgres::Client;
 use tokio_postgres::types::ToSql;
 
 use super::payload::JsonPayload;
-use super::{DashboardFixtureError, SpendLogSeed};
+use super::{DashboardFixtureError, ErrorLogSeed, SpendLogSeed};
 use crate::seed::FixtureSeed;
 
 const COLUMNS: &str = "\"request_id\",\"call_type\",\"api_key\",\"spend\",\"total_tokens\",\
 \"prompt_tokens\",\"completion_tokens\",\"startTime\",\"endTime\",\"completionStartTime\",\
 \"request_duration_ms\",\"model\",\"model_id\",\"model_group\",\"custom_llm_provider\",\"user\",\
-\"team_id\",\"end_user\",\"session_id\",\"status\",\"cache_hit\",\"litellm_call_id\",\"metadata\",\
-\"request_tags\",\"messages\",\"response\",\"proxy_server_request\"";
+\"team_id\",\"end_user\",\"session_id\",\"status\",\"cache_hit\",\"litellm_call_id\",\
+\"organization_id\",\"metadata\",\"request_tags\",\"messages\",\"response\",\"proxy_server_request\"";
 
 const TIMESTAMP_CAST: &str = "::text::timestamp(3)";
 const SPEND_CAST: &str = "::text::numeric::double precision";
 const JSON_CAST: &str = "::text::jsonb";
+
+const ERROR_LOG_INSERT: &str = "INSERT INTO \"LiteLLM_ErrorLogs\" \
+(\"request_id\",\"startTime\",\"endTime\",\"api_base\",\"model_group\",\"status_code\") \
+VALUES ($1,$2::text::timestamp(3),$3::text::timestamp(3),$4,$5,$6)";
 
 struct Bindings<'log> {
     placeholders: Vec<String>,
@@ -117,7 +121,28 @@ fn bind_log<'log>(
     bindings.bind(&log.status, "");
     bindings.bind(&log.cache_hit, "");
     bindings.bind(&log.litellm_call_id, "");
+    bindings.bind(&log.organization_id, "");
     for payload in payloads {
         bindings.bind_or_default(payload.as_ref(), JSON_CAST);
     }
+}
+
+pub(super) async fn insert_error_log(
+    client: &Client,
+    row: usize,
+    log: &ErrorLogSeed,
+) -> Result<(), DashboardFixtureError> {
+    let params: [&(dyn ToSql + Sync); 6] = [
+        &log.request_id,
+        &log.start_time,
+        &log.end_time,
+        &log.api_base,
+        &log.model_group,
+        &log.status_code,
+    ];
+    client
+        .execute(ERROR_LOG_INSERT, &params)
+        .await
+        .map_err(|source| DashboardFixtureError::ErrorLogInsert { row, source })?;
+    Ok(())
 }
