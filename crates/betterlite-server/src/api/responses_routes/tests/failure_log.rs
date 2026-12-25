@@ -175,19 +175,35 @@ async fn responses_failure_log_served_create_logs_no_failure() {
     assert_eq!(served.test.hooks.calls().failures, 0);
 }
 
+// the iterator's _handle_failure runs on a stream that ends early and on an error after its terminal event, never on a clean end
+#[rstest]
+#[case::cut_after_its_first_event(CUT_STREAM.to_owned(), "ended before a terminal event", 1)]
+#[case::broken_after_its_terminal_event(
+    format!("data: {{\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{RESPONSE}}}\n\ndata: 42\n\n"),
+    "response.completed",
+    1
+)]
+#[case::ended_on_its_terminal_event(
+    format!("data: {{\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{RESPONSE}}}\n\n"),
+    "response.completed",
+    0
+)]
 #[tokio::test]
-async fn responses_failure_log_stream_cut_after_its_first_event_logs_one_failure() {
-    let cut = exchange(
-        ("200 OK", "text/event-stream", CUT_STREAM),
+async fn responses_failure_log_stream_logs_one_failure_unless_it_ends_on_its_terminal_event(
+    #[case] stream: String,
+    #[case] shown: &str,
+    #[case] failures: usize,
+) {
+    let streamed = exchange(
+        ("200 OK", "text/event-stream", &stream),
         r#"{"model":"gpt-4o","input":"hello","stream":true}"#,
     )
     .await;
-    assert!(
-        cut.body.contains("ended before a terminal event"),
-        "{}",
-        cut.body
+    assert!(streamed.body.contains(shown), "{}", streamed.body);
+    assert_eq!(
+        streamed.seen.call_ids(),
+        vec![Some(CALL_ID.to_owned()); failures]
     );
-    assert_eq!(cut.seen.call_ids(), vec![Some(CALL_ID.to_owned())]);
 }
 
 #[tokio::test]

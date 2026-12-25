@@ -179,7 +179,8 @@ fn events(
         while let Some(payload) = source.next_payload().await {
             let bytes = match payload {
                 Ok(bytes) => bytes,
-                Err(error) => { broken = Some(match error { SourceFailure::Decode(text) => text, SourceFailure::Transport(transport) => transport.message }); break; }
+                // the iterator stops cleanly on a read or protocol error once a terminal event came in
+                Err(error) => { broken = match error { SourceFailure::Transport(transport) if terminal && transport.is_transport() => None, SourceFailure::Transport(transport) => Some(transport.message), SourceFailure::Decode(text) => Some(text) }; break; }
             };
             if bytes == b"[DONE]" { break; }
             match event(&bytes, &policy, context.as_ref(), &mut rewritten) {
@@ -196,8 +197,9 @@ fn events(
                 Err(error) => { broken = Some(error.to_string()); break; }
             }
         }
-        if !terminal { let message = broken.take().unwrap_or_else(|| String::from("Responses stream ended before a terminal event")); log_failure(&log, &mut state, &message, &server.executor.redactor).await; broken = Some(message); }
-        if let Some(message) = broken { yield Err(failure(message)); }
+        if broken.is_none() && !terminal { broken = Some(String::from("Responses stream ended before a terminal event")); }
+        // _handle_failure runs on any error the iterator raises, after the terminal event too
+        if let Some(message) = broken { log_failure(&log, &mut state, &message, &server.executor.redactor).await; yield Err(failure(message)); }
     }.boxed()
 }
 

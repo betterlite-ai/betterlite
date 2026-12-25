@@ -56,7 +56,7 @@ fn report(delivery: &FailureDelivery) -> FailureReport {
     }
 }
 
-// _handle_failure when the stream breaks before its terminal event: the failure handlers run once on the request's state, async first
+// _handle_failure when the stream breaks or ends before its terminal event: the failure handlers run once on the request's state, async first
 pub(super) async fn log_failure(
     log: &RequestLog,
     state: &mut ResponsesStreamBaseState,
