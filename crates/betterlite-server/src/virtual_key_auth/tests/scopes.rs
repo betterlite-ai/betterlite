@@ -60,38 +60,43 @@ async fn scopes_cover_builder_and_close_on_failure(
     assert_eq!(*order.lock().unwrap(), expected);
 }
 
-// the stage loop and an OAuth2 proxy caller, who skips it, both stamp the admission denial on the auth phase
+const OAUTH2_PROXY: &str = "general_settings:\n  master_key: sk-master\n  enable_oauth2_proxy_auth: true\n  trusted_proxy_ranges: [10.0.0.0/8]\n  oauth2_config_mappings:\n    user_id: X-User-Id\n";
+
+// an OAuth2 proxy caller skips the stage loop, yet its admission denial stamps the phase and its identity is sealed after it
 #[rstest]
-#[case::stage_loop("", "/health/liveliness")]
-#[case::dispatched(
-    "general_settings:\n  enable_oauth2_proxy_auth: true\n  trusted_proxy_ranges: [10.0.0.0/8]\n  oauth2_config_mappings:\n    user_id: X-User-Id\n",
-    "/v1/models"
-)]
+#[case::stage_loop_denial("", "/health/liveliness", true, vec!["enter", "fail raised", "close"])]
+#[case::dispatched_denial(OAUTH2_PROXY, "/v1/models", true, vec!["enter", "fail raised", "close"])]
+#[case::dispatched(OAUTH2_PROXY, "/v1/models", false, vec!["enter", "close", "seal"])]
 #[tokio::test]
-async fn an_admission_denial_stamps_its_exception_on_the_phase(
+async fn admission_runs_inside_the_auth_phase(
     #[case] source: &str,
     #[case] route: &str,
+    #[case] rejected: bool,
+    #[case] expected: Vec<&str>,
 ) {
     let order = Arc::new(Mutex::new(Vec::new()));
     let mut state = state_yaml(source);
-    Arc::get_mut(&mut state).unwrap().virtual_key_auth.scopes = Arc::new(RecordingScopes {
+    let slot = &mut Arc::get_mut(&mut state).unwrap().virtual_key_auth;
+    slot.scopes = Arc::new(RecordingScopes {
         order: Arc::clone(&order),
     });
-    let gate = Arc::new(Gate::failing(no_db_exception()));
+    slot.identity_seal = Arc::new(RecordingSeal {
+        order: Arc::clone(&order),
+    });
     let mut caller = request("GET", route, &[("x-user-id", "oauth-user")], "");
     let extensions = caller.extensions_mut();
     let peer = SocketAddr::from((Ipv4Addr::new(10, 0, 0, 5), 4000));
     extensions.insert(ConnectInfo(peer));
-    extensions.insert(admission_rule(Arc::clone(&state), gate));
-    let denied = authorized(&state, None, caller)
-        .await
-        .expect_err("the admission stage rejects the caller");
-    assert!(matches!(
-        denied.failure.as_deref(),
-        Some(StageFailure::AuthAdmission(_))
-    ));
+    if rejected {
+        let gate = Arc::new(Gate::failing(no_db_exception()));
+        extensions.insert(admission_rule(Arc::clone(&state), gate));
+    }
+    let master = state.config.general_settings.master_key.clone();
+    let outcome = authorized(&state, master, caller).await;
+    let failure = outcome.err().and_then(|denied| denied.failure);
     assert_eq!(
-        *order.lock().unwrap(),
-        vec!["enter", "fail raised", "close"]
+        matches!(failure.as_deref(), Some(StageFailure::AuthAdmission(_))),
+        rejected
     );
+    assert_eq!(*order.lock().unwrap(), expected);
 }
