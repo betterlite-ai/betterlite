@@ -3,7 +3,7 @@ use betterlite_models::decisions::Json;
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::io_token_reservations::limits::IoLimits;
 
-use super::error::ModelRateLimitError;
+use super::error::{ModelRateLimitError, RateLimitChannel, RateLimitExceeded};
 
 // ModelRateLimitingCheck._get_deployment_limits: the tpm and rpm a deployment sets, wherever the config put them
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -73,5 +73,24 @@ pub fn model(deployment: &DeploymentSpec) -> Option<&str> {
         Some(Json::Text(value)) => Some(value),
         Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) | Json::Null)
         | None => None,
+    }
+}
+
+// _raise_rate_limit_error builds the same body the async and blocking checks reject with
+pub(super) fn exceeded(
+    deployment: &DeploymentSpec,
+    channel: RateLimitChannel,
+    limit: i64,
+    current: i64,
+    num_retries: Option<u32>,
+) -> RateLimitExceeded {
+    RateLimitExceeded {
+        channel,
+        limit,
+        current,
+        model_id: model_id(deployment).unwrap_or("None").to_owned(),
+        model: model(deployment).unwrap_or("None").to_owned(),
+        model_group: deployment.model_name.clone(),
+        num_retries,
     }
 }
