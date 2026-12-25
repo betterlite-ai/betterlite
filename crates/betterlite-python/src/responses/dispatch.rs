@@ -71,15 +71,15 @@ pub(crate) async fn run(
     state: &Arc<SessionState>,
     call: &ResponsesCreateCall,
 ) -> Result<Created<()>, Failure> {
-    let gateway = SessionGateway::new(state);
-    let interception = interception(state, &gateway);
-    let subscription = &state.subscription;
-    let copilot_native = subscription.copilot_responses_supported(&call.model).await;
     // LiteLLM's SDK reads the session environment with no secret manager
     let secrets = LiveSecrets {
         lookup: Arc::new(SecretLookup::environment_only()),
         environment: Arc::new(AsyncMutex::new(state.environment.clone())),
     };
+    let gateway = SessionGateway::new(state);
+    let interception = interception(state, &gateway);
+    let subscription = &state.subscription;
+    let copilot_native = subscription.copilot_responses_supported(&call.model).await;
     let configs = ResponsesConfigs {
         secrets: &secrets,
         subscription,
