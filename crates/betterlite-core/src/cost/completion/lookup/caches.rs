@@ -1,16 +1,19 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use betterlite_models::full_model_metadata::cache::ModelInfoCache;
 use betterlite_models::lemonade_model_metadata::ModelInfoClient;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
-use betterlite_models::price_lookup::PricedModel;
+use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
+use betterlite_models::model_metadata_resolution::hf_config::huggingface_model_info;
+use betterlite_models::model_metadata_resolution::{MetadataRequest, get_model_info_helper};
+use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_models::source::CatalogSnapshot;
-use betterlite_models::source::derived::CatalogDerived;
+use futures_util::FutureExt as _;
 use serde_json::value::{RawValue, to_raw_value};
 
 use super::CatalogLookup;
-use crate::cost::call_price::model_names::inferred_hf;
-use crate::cost::completion::resolver::{MetadataCacheKind as Cache, priced_model};
+use crate::cost::call_price::model_names::{bounded_repo_path, inferred_hf};
+use crate::cost::completion::resolver::MetadataCacheKind as Cache;
 
 // the model info caches and the lowercase key map one loaded cost map fills; a swap starts a fresh set, LiteLLM's cache_clear on adopt
 pub struct LookupCaches {
@@ -19,65 +22,73 @@ pub struct LookupCaches {
     pub keys: Mutex<ModelCostKeys>,
 }
 
-impl<Client: ModelInfoClient> CatalogLookup<Client> {
-    // The server shares this synchronous lookup with savings, media and model management; every rebuilt cache keeps this size.
-    #[must_use]
-    pub fn with_cache(mut self, cache: ModelInfoCache) -> Self {
-        let size = i64::try_from(cache.cache_info().maxsize).unwrap_or(i64::MAX);
-        self.cache_size = size;
-        self.derived = CatalogDerived::default();
-        let loaded = self.model_cost.load();
-        let _seeded = self
-            .derived
-            .get(&loaded, |_snapshot, _previous| LookupCaches {
-                cache,
-                full_cache: ModelInfoCache::new(size),
-                keys: Mutex::new(ModelCostKeys::default()),
-            });
-        self
-    }
-
-    // the caches of the loaded map: kept while it stays, empty at the configured size once a swap replaced it
-    #[must_use]
-    pub fn caches(&self, snapshot: &Arc<CatalogSnapshot>) -> Arc<LookupCaches> {
-        self.derived
-            .get(snapshot, |_loaded, _previous| LookupCaches {
-                cache: ModelInfoCache::new(self.cache_size),
-                full_cache: ModelInfoCache::new(self.cache_size),
-                keys: Mutex::new(ModelCostKeys::default()),
-            })
-    }
-    pub fn resolved(&self, model: &str, provider: Option<&str>) -> Option<Box<RawValue>> {
-        let loaded = self.model_cost.load();
-        let caches = self.caches(&loaded);
-        cached(&caches.cache, model, provider)
-            .or_else(|| cached(&caches.full_cache, model, provider))
-            .or_else(|| self.uncached(&loaded, &caches, model, provider))
-    }
-    pub(crate) fn full_raw(&self, model: &str, provider: Option<&str>) -> Option<Box<RawValue>> {
-        let loaded = self.model_cost.load();
-        let caches = self.caches(&loaded);
-        if let Some(found) = cached(&caches.full_cache, model, provider) {
-            return Some(found);
-        }
-        let raw = self.uncached(&loaded, &caches, model, provider)?;
-        // Only a completed full fetch may populate the Hugging Face entry, never a synchronous fallback.
-        if !inferred_hf(model, provider, &self.resolution(&loaded)) {
-            caches.full_cache.remember(model, provider, &raw);
-        }
-        Some(raw)
-    }
-    pub fn priced(&self, kind: Cache, model: &str, provider: Option<&str>) -> Option<PricedModel> {
-        let raw = match kind {
-            Cache::Helper if provider == Some("huggingface") => self.resolved(model, provider),
-            Cache::Helper | Cache::Full | Cache::Tool => self.full_raw(model, provider),
-        }?;
-        priced_model(raw.get())
-    }
-}
-
-fn cached(cache: &ModelInfoCache, model: &str, provider: Option<&str>) -> Option<Box<RawValue>> {
+pub(super) fn cached(
+    cache: &ModelInfoCache,
+    model: &str,
+    provider: Option<&str>,
+) -> Option<Box<RawValue>> {
     let handle = cache.find(model, provider, None)?;
     let info = handle.lock().unwrap_or_else(PoisonError::into_inner);
     to_raw_value(&*info).ok()
+}
+
+// a cache miss resolves over the loaded map, keeping its lowercase keys in that map's caches
+pub(super) fn uncached<Client: ModelInfoClient>(
+    lookup: &CatalogLookup<Client>,
+    loaded: &CatalogSnapshot,
+    caches: &LookupCaches,
+    model: &str,
+    provider: Option<&str>,
+) -> Option<Box<RawValue>> {
+    let resolution = lookup.resolution(loaded);
+    if !bounded_repo_path(model) && inferred_hf(model, provider, &resolution) {
+        return huggingface_model_info(model, None).ok();
+    }
+    let environment = lookup.environment(loaded, &resolution);
+    let request = MetadataRequest {
+        model,
+        custom_llm_provider: provider,
+        api_base: None,
+        api_key: None,
+    };
+    let mut keys = caches.keys.lock().unwrap_or_else(PoisonError::into_inner);
+    let result = get_model_info_helper(
+        &request,
+        &environment,
+        &mut keys,
+        &NoDynamicMetadata,
+        &lookup.hf,
+    )
+    .now_or_never();
+    drop(keys);
+    match result.and_then(Result::ok) {
+        Some(value) => Some(value),
+        None if inferred_hf(model, provider, &resolution) => {
+            huggingface_model_info(model, None).ok()
+        }
+        None => None,
+    }
+}
+
+impl<Client: ModelInfoClient> PriceLookup for CatalogLookup<Client> {
+    fn effective_model_info(
+        &self,
+        model: &str,
+        custom_llm_provider: Option<&str>,
+    ) -> Option<PriceRecord> {
+        serde_json::from_str(self.resolved(model, custom_llm_provider)?.get()).ok()
+    }
+
+    fn raw_cost_map_entry(&self, key: &str) -> Option<PriceRecord> {
+        let loaded = self.model_cost.load();
+        serde_json::from_str(loaded.cost_map.entries.get(key)?.get()).ok()
+    }
+
+    fn effective_priced_model(
+        &self,
+        model: &str,
+        custom_llm_provider: Option<&str>,
+    ) -> Option<PricedModel> {
+        self.priced(Cache::Helper, model, custom_llm_provider)
+    }
 }

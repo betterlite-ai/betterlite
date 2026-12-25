@@ -539,8 +539,8 @@ async fn config_limit(#[case] body: &[u8], #[case] expected: Option<i64>) {
 }
 #[test]
 fn full_cache_mirrors_the_helper_cache_limit() {
-    let cached = lookup().with_cache(ModelInfoCache::new(7));
-    let caches = cached.caches(&cached.model_cost.load());
+    let sized = lookup().with_cache(ModelInfoCache::new(7));
+    let caches = sized.caches(&sized.model_cost.load());
     assert_eq!(caches.cache.cache_info().maxsize, 7);
     assert_eq!(caches.full_cache.cache_info().maxsize, 7);
     let mapped_catalog = mapped().0;

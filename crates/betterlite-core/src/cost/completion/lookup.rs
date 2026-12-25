@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, ready};
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use betterlite_models::catalog::{CatalogError, ModelCatalog, UnknownFields};
 use betterlite_models::fetch_policy::response::FetchResponse;
@@ -11,28 +11,23 @@ use betterlite_models::full_model_metadata::{
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::lemonade_model_metadata::{ModelInfoClient, ModelInfoRequest};
 use betterlite_models::model_catalog_keys::ModelCostKeys;
+use betterlite_models::model_metadata_resolution::MetadataEnvironment;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
-use betterlite_models::model_metadata_resolution::hf_config::{
-    HF_CONFIG_BASE_URL, HfConfigClient, huggingface_model_info,
-};
+use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
 use betterlite_models::model_metadata_resolution::names::{
     ModelCostMap, ModelCostMapError, NameNormalizers,
 };
-use betterlite_models::model_metadata_resolution::{
-    MetadataEnvironment, MetadataRequest, get_model_info_helper,
-};
-use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
+use betterlite_models::price_lookup::PricedModel;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::derived::CatalogDerived;
 use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
-use futures_util::FutureExt as _;
 use serde_json::value::RawValue;
 
-use self::caches::LookupCaches;
+use self::caches::{LookupCaches, cached, uncached};
 use crate::cost::call_price::model_names::{bounded_repo_path, inferred_hf, names_for};
-use crate::cost::completion::resolver::MetadataCacheKind as Cache;
+use crate::cost::completion::resolver::{MetadataCacheKind as Cache, priced_model};
 
 pub mod caches;
 
@@ -90,11 +85,17 @@ impl CatalogLookup<NoHfConfig> {
     // the server's lookup over its live store, so a reloaded price reaches the next call
     #[must_use]
     pub fn live(model_cost: Arc<CatalogStore>, settings: LookupSettings) -> Self {
-        let hf = HfConfigClient {
-            client: NoHfConfig,
-            base_url: HF_CONFIG_BASE_URL.to_owned(),
-        };
-        Self::over(model_cost, settings, hf)
+        Self {
+            model_cost,
+            settings,
+            registry: JSONProviderRegistry::load(),
+            hf: HfConfigClient {
+                client: NoHfConfig,
+                base_url: HF_CONFIG_BASE_URL.to_owned(),
+            },
+            derived: CatalogDerived::default(),
+            cache_size: 0,
+        }
     }
 
     // a private store no reload swaps, for the SDK, the oracle helpers and the proxy router's own registry
@@ -127,23 +128,43 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
             cost_map: Arc::new(cost_map),
             provenance: CatalogProvenance::default(),
         };
-        let store = Arc::new(CatalogStore::from(Arc::new(snapshot)));
-        Ok(Self::over(store, settings, hf).with_cache(cache))
-    }
-
-    fn over(
-        model_cost: Arc<CatalogStore>,
-        settings: LookupSettings,
-        hf: HfConfigClient<Client>,
-    ) -> Self {
-        Self {
-            model_cost,
+        let lookup = Self {
+            model_cost: Arc::new(CatalogStore::from(Arc::new(snapshot))),
             settings,
             registry: JSONProviderRegistry::load(),
             hf,
             derived: CatalogDerived::default(),
             cache_size: 0,
-        }
+        };
+        Ok(lookup.with_cache(cache))
+    }
+
+    // The server shares this synchronous lookup with savings, media and model management; every rebuilt cache keeps this size.
+    #[must_use]
+    pub fn with_cache(mut self, cache: ModelInfoCache) -> Self {
+        let size = i64::try_from(cache.cache_info().maxsize).unwrap_or(i64::MAX);
+        self.cache_size = size;
+        self.derived = CatalogDerived::default();
+        let loaded = self.model_cost.load();
+        let _seeded = self
+            .derived
+            .get(&loaded, |_snapshot, _previous| LookupCaches {
+                cache,
+                full_cache: ModelInfoCache::new(size),
+                keys: Mutex::new(ModelCostKeys::default()),
+            });
+        self
+    }
+
+    // the caches of the loaded map: kept while it stays, empty at the configured size once a swap replaced it
+    #[must_use]
+    pub fn caches(&self, snapshot: &Arc<CatalogSnapshot>) -> Arc<LookupCaches> {
+        self.derived
+            .get(snapshot, |_loaded, _previous| LookupCaches {
+                cache: ModelInfoCache::new(self.cache_size),
+                full_cache: ModelInfoCache::new(self.cache_size),
+                keys: Mutex::new(ModelCostKeys::default()),
+            })
     }
 
     #[must_use]
@@ -231,63 +252,31 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
             let _retry = get_model_info_helper_cached(&query, &sources, &mut keys, cache).await;
         }
     }
-    fn uncached(
-        &self,
-        loaded: &CatalogSnapshot,
-        caches: &LookupCaches,
-        model: &str,
-        provider: Option<&str>,
-    ) -> Option<Box<RawValue>> {
-        let resolution = self.resolution(loaded);
-        if !bounded_repo_path(model) && inferred_hf(model, provider, &resolution) {
-            return huggingface_model_info(model, None).ok();
-        }
-        let environment = self.environment(loaded, &resolution);
-        let request = MetadataRequest {
-            model,
-            custom_llm_provider: provider,
-            api_base: None,
-            api_key: None,
-        };
-        let mut keys = caches.keys.lock().unwrap_or_else(PoisonError::into_inner);
-        let result = get_model_info_helper(
-            &request,
-            &environment,
-            &mut keys,
-            &NoDynamicMetadata,
-            &self.hf,
-        )
-        .now_or_never();
-        drop(keys);
-        match result.and_then(Result::ok) {
-            Some(value) => Some(value),
-            None if inferred_hf(model, provider, &resolution) => {
-                huggingface_model_info(model, None).ok()
-            }
-            None => None,
-        }
-    }
-}
-
-impl<Client: ModelInfoClient> PriceLookup for CatalogLookup<Client> {
-    fn effective_model_info(
-        &self,
-        model: &str,
-        custom_llm_provider: Option<&str>,
-    ) -> Option<PriceRecord> {
-        serde_json::from_str(self.resolved(model, custom_llm_provider)?.get()).ok()
-    }
-
-    fn raw_cost_map_entry(&self, key: &str) -> Option<PriceRecord> {
+    pub fn resolved(&self, model: &str, provider: Option<&str>) -> Option<Box<RawValue>> {
         let loaded = self.model_cost.load();
-        serde_json::from_str(loaded.cost_map.entries.get(key)?.get()).ok()
+        let caches = self.caches(&loaded);
+        cached(&caches.cache, model, provider)
+            .or_else(|| cached(&caches.full_cache, model, provider))
+            .or_else(|| uncached(self, &loaded, &caches, model, provider))
     }
-
-    fn effective_priced_model(
-        &self,
-        model: &str,
-        custom_llm_provider: Option<&str>,
-    ) -> Option<PricedModel> {
-        self.priced(Cache::Helper, model, custom_llm_provider)
+    pub(crate) fn full_raw(&self, model: &str, provider: Option<&str>) -> Option<Box<RawValue>> {
+        let loaded = self.model_cost.load();
+        let caches = self.caches(&loaded);
+        if let Some(found) = cached(&caches.full_cache, model, provider) {
+            return Some(found);
+        }
+        let raw = uncached(self, &loaded, &caches, model, provider)?;
+        // Only a completed full fetch may populate the Hugging Face entry, never a synchronous fallback.
+        if !inferred_hf(model, provider, &self.resolution(&loaded)) {
+            caches.full_cache.remember(model, provider, &raw);
+        }
+        Some(raw)
+    }
+    pub fn priced(&self, kind: Cache, model: &str, provider: Option<&str>) -> Option<PricedModel> {
+        let raw = match kind {
+            Cache::Helper if provider == Some("huggingface") => self.resolved(model, provider),
+            Cache::Helper | Cache::Full | Cache::Tool => self.full_raw(model, provider),
+        }?;
+        priced_model(raw.get())
     }
 }
