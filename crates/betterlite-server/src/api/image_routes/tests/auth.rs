@@ -7,7 +7,7 @@ use rstest::rstest;
 use tokio::net::TcpListener;
 use tokio_util::task::TaskTracker;
 
-use crate::routes::router as application;
+use crate::routes::tests::router as application;
 use crate::routes::tests::state_for;
 
 use super::*;

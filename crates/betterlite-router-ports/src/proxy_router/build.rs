@@ -7,7 +7,6 @@ use betterlite_core::cost::completion::lookup::{
 };
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
-use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
 use betterlite_models::model_registration::{JsonObject, ModelCostEntries, ModelRegistry};
@@ -114,20 +113,20 @@ pub(super) fn seeded_registry(bytes: &[u8]) -> Result<ModelRegistry, ProxyRouter
     })
 }
 
-// B205 over the bundled cost map, so litellm.get_model_info resolves a backend model the way a request would.
+// B205 over the bundled cost map and the builder's environment, so litellm.get_model_info resolves a backend model the way a request would.
 pub(super) fn model_cost_lookup(
     bytes: &[u8],
-    entries: &[ModelEntry],
+    parts: &RouterParts,
 ) -> Result<ModelCostLookup, ProxyRouterError> {
     let model_catalog = BundledCatalog::default().get();
     let settings = LookupSettings {
-        known_model_names: entries
+        known_model_names: parts
+            .entries
             .iter()
             .map(|entry| entry.model_name.clone())
             .collect(),
         custom_providers: BTreeSet::new(),
-        environment: BTreeMap::new(),
-        registry: JSONProviderRegistry::default(),
+        environment: parts.environment.clone(),
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::default(),
         normalizers: name_normalizers(),
