@@ -10,7 +10,7 @@ pub mod model_sync_offline;
 mod tests;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::auth_cache::AuthCache;
@@ -27,8 +27,6 @@ use betterlite_guardrails::guardrail_startup::router_list::RouterGuardrail;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_policy::attachment::AttachmentRegistry;
-use betterlite_policy::registry::PolicyRegistry;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -84,8 +82,6 @@ pub struct StartupOutputs {
     pub guardrail_runtime: Arc<GuardrailRuntime<DatabaseGuardrailRows>>,
     pub router_guardrails: Arc<Vec<RouterGuardrail>>,
     pub guardrail_classes: Arc<GuardrailClasses<DatabaseGuardrailRows>>,
-    pub policy_registry: Arc<Mutex<PolicyRegistry>>,
-    pub attachment_registry: Arc<Mutex<AttachmentRegistry>>,
     pub policies: Arc<PolicyRuntime>,
     pub router: Arc<RouterHandle>,
     pub credentials: Arc<CredentialRegistry>,
