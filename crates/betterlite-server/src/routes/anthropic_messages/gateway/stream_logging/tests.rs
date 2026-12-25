@@ -1,13 +1,12 @@
 #![cfg(test)]
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::http::Request;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
 use betterlite_core::api::messages_native_execute::entry::{
     MessagesEntryResult, MessagesExecuteStream,
 };
@@ -24,8 +23,6 @@ use betterlite_logging::passthrough_stream_logging::object::{
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_tokenizer::count::Counter;
-use betterlite_tokenizer::count::runtime::runtime_counter;
 use chrono::Utc;
 use futures_util::StreamExt as _;
 use futures_util::stream;
@@ -36,23 +33,17 @@ use super::super::tests::{anthropic_config, anthropic_request, clock, no_interce
 use super::{GatewayStreamSeams, NativeStreams};
 use crate::api::anthropic_messages_routes::state::{MessagesStreams as _, StreamLog};
 use crate::api::anthropic_messages_routes::tests::support::{CALL_ID, logging_state};
-use crate::app::inference::chat_stream::parking::{StreamParking, stream_parking};
 use crate::app::inference::shared_stream_ports::ProxyMessagesStreams;
 use crate::app::inference::success_logging::SuccessExit;
-use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
-use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::guardrails::proxy_stream_wrapper::serve_log::ParkedStreamLogging as _;
 use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome};
 use crate::passthrough_runtime::PassThroughRuntime;
-use crate::passthrough_runtime::tests::base;
 use crate::pre_call::route_type::RouteType;
-use crate::proxy_logging::deferred_stream::RequestParking;
-use crate::proxy_logging::deferred_stream::arming::StreamProducer;
-use crate::proxy_logging::deferred_stream::tests::support::{
-    FakeBases, Hooked, Listed, caller_key, hook_execution, installed_parts,
+use crate::proxy_logging::deferred_stream::tests::server::{
+    GUARD, arm_native, fire_deferred, fired_and_run, guard_post_call, job_parked,
+    record_guardrail_run, recorded_runtime, state_counter,
 };
-use crate::proxy_logging::state::callbacks::add_guardrail_callbacks;
-use crate::proxy_logging::stream_guardrails::install_stream_parts;
+use crate::proxy_logging::deferred_stream::tests::support::caller_key;
 use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::routes::tests::state_for;
 use crate::shared_stream::call::{SharedCall, SharedSource};
@@ -88,16 +79,6 @@ fn sent(text: &str) -> Result<Option<Vec<u8>>, MessagesExecuteError> {
     Ok(Some(text.as_bytes().to_vec()))
 }
 
-// a server whose success callbacks record what they got, with the pass-through runtime B8640 installs at startup
-fn installed(state: &Arc<ServerState>) -> (Arc<SeenSuccesses>, Arc<PassThroughRuntime>) {
-    let seen = Arc::new(SeenSuccesses::default());
-    record_successes(state, &seen);
-    let runtime = Arc::new(PassThroughRuntime::new(base()));
-    let set = state.shared.pass_through_logging.set(Arc::clone(&runtime));
-    assert!(matches!(set, Ok(())), "the runtime is installed once");
-    (seen, runtime)
-}
-
 fn native_streams(state: &ServerState) -> NativeStreams {
     NativeStreams {
         shared: Arc::clone(&state.shared),
@@ -131,7 +112,7 @@ async fn stream_logging_a_native_stream_logs_its_assembled_message_once_under_th
     .unwrap();
     let api_base = format!("http://{}", upstream.address);
     let state = state_for(&anthropic_config(&api_base));
-    let (seen, runtime) = installed(&state);
+    let (seen, runtime) = recorded_runtime(&state);
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let request = Arc::new(Mutex::new(logging_state()));
     let data = anthropic_request(&api_base, r#","stream":true"#);
@@ -155,7 +136,7 @@ async fn stream_logging_a_native_stream_logs_its_assembled_message_once_under_th
 #[tokio::test]
 async fn stream_logging_a_client_that_drops_after_two_chunks_is_billed_once_from_them() {
     let state = state_for(&anthropic_config("http://127.0.0.1:9"));
-    let (seen, runtime) = installed(&state);
+    let (seen, runtime) = recorded_runtime(&state);
     let request = Arc::new(Mutex::new(logging_state()));
     let answered = chunks(vec![sent(HELLO), sent(THERE), sent(WORLD)]);
     let MessagesEntryResult::Stream(mut stream) = native_streams(&state).logged(answered, &request)
@@ -184,7 +165,7 @@ async fn stream_logging_a_client_that_drops_after_two_chunks_is_billed_once_from
 #[tokio::test]
 async fn stream_logging_an_upstream_error_mid_stream_logs_nothing() {
     let state = state_for(&anthropic_config("http://127.0.0.1:9"));
-    let (seen, runtime) = installed(&state);
+    let (seen, runtime) = recorded_runtime(&state);
     let request = Arc::new(Mutex::new(logging_state()));
     let broken = MessagesExecuteError::Raised(Box::new(RaisedException {
         class: "InternalServerError".to_owned(),
@@ -222,7 +203,7 @@ async fn stream_logging_an_upstream_error_mid_stream_logs_nothing() {
 async fn stream_logging_the_seams_route_the_anthropic_stream_and_take_the_state_when_the_log_runs()
 {
     let state = state_for(&anthropic_config("http://127.0.0.1:9"));
-    let (seen, runtime) = installed(&state);
+    let (seen, runtime) = recorded_runtime(&state);
     let request = Arc::new(Mutex::new(logging_state()));
     let seams = GatewayStreamSeams {
         router: Arc::clone(&runtime.streaming.router),
@@ -277,81 +258,17 @@ async fn stream_logging_the_seams_route_the_anthropic_stream_and_take_the_state_
     );
 }
 
-const GUARD: &str = "post-call-guard";
-
-// a post_call guardrail ProxyLogging lists, with stream parts whose bases answer it, so a stream arms its log
-fn guard_post_call(state: &ServerState) {
-    let logging = &state.shared.proxy_logging;
-    let post_call = Some(LitellmParamsMode::One("post_call".to_owned()));
-    let bases = FakeBases(BTreeMap::from([(GUARD, post_call)]));
-    install_stream_parts(logging, installed_parts(&hook_execution(bases))).unwrap();
-    let hooked = Arc::new(Hooked::named(GUARD, Ok(None)));
-    let listed: Arc<dyn ProxyCallback> = hooked;
-    add_guardrail_callbacks(logging, Arc::new(Listed(vec![listed])));
-}
-
-fn counter(state: &ServerState) -> Arc<Counter> {
-    let client = Arc::new(state.shared.client.clone());
-    let catalog = Arc::clone(&state.shared.model_cost.load().catalog);
-    Arc::new(runtime_counter(&state.config, &client, &catalog).unwrap())
-}
-
 fn streamed_data() -> JsonObject {
     serde_json::from_str(r#"{"model":"messages-test","stream":true}"#).unwrap()
-}
-
-// the arming the messages streams run, over the runtime's stream worker
-async fn arm(
-    state: &Arc<ServerState>,
-    runtime: &PassThroughRuntime,
-    request: &Arc<Mutex<LoggingState>>,
-) -> Option<Arc<RequestParking>> {
-    let data = streamed_data();
-    let counted = counter(state);
-    let key = caller_key();
-    let worker = Arc::clone(&runtime.worker);
-    let armed = stream_parking(StreamParking {
-        server: state,
-        state: request,
-        data: &data,
-        counter: &counted,
-        key: &key,
-        exit: SuccessExit::for_server(state).unwrap(),
-        producer: StreamProducer::Native(worker),
-        route_type: RouteType::AnthropicMessages,
-    })
-    .await;
-    armed.unwrap()
-}
-
-// what the end-of-stream guardrail leaves on the request's state before the stream hooks fire the parked log
-fn record_guardrail_run(request: &Mutex<LoggingState>) {
-    let entry: Json = serde_json::from_str(
-        r#"[{"guardrail_name":"post-call-guard","guardrail_status":"success"}]"#,
-    )
-    .unwrap();
-    let mut state = request.lock().unwrap();
-    let metadata = state
-        .litellm_params
-        .entry("metadata".to_owned())
-        .or_insert_with(|| Json::Object(IndexMap::new()));
-    let Json::Object(fields) = metadata else {
-        panic!("the request's metadata is no object");
-    };
-    fields.insert("standard_logging_guardrail_information".to_owned(), entry);
-}
-
-fn job_parked(parking: &RequestParking) -> bool {
-    parking.parked_job.lock().unwrap().is_some()
 }
 
 #[tokio::test]
 async fn stream_deferred_an_armed_native_stream_logs_once_after_the_fire_with_the_guardrail_run() {
     let state = state_for(&anthropic_config("http://127.0.0.1:9"));
-    let (seen, runtime) = installed(&state);
+    let (seen, runtime) = recorded_runtime(&state);
     guard_post_call(&state);
     let request = Arc::new(Mutex::new(logging_state()));
-    let parking = arm(&state, &runtime, &request)
+    let parking = arm_native(&state, &runtime, &request, RouteType::AnthropicMessages)
         .await
         .expect("a post_call guardrail arms the stream");
     let answered = chunks(vec![sent(HELLO), sent(WORLD)]);
@@ -361,15 +278,19 @@ async fn stream_deferred_an_armed_native_stream_logs_once_after_the_fire_with_th
     };
     while let Some(_chunk) = stream.next_chunk().await.unwrap() {}
     drop(stream);
-    let _flushed = runtime.messages_worker.flush().await;
+    settled(&state, &runtime).await;
+    assert!(
+        seen.logged().is_empty(),
+        "the armed stream waits for the fire"
+    );
     assert_eq!(runtime.messages_worker.stats().accepted, 0);
     assert!(job_parked(&parking), "the finished stream parks its log");
     assert_eq!(call_id(&request), CALL_ID, "the parked log keeps the state");
     record_guardrail_run(&request);
-    let fired = parking.take_deferred().expect("the parked log fires");
-    fired.work.await;
-    let _ran = runtime.worker.flush().await;
-    settled(&state, &runtime).await;
+    fire_deferred(&state, &request, &parking);
+    fired_and_run(&state, &runtime).await;
+    assert!(!job_parked(&parking), "the fire takes the parked log");
+    assert_eq!(runtime.worker.stats().accepted, 1);
     let logged = seen.logged();
     assert_eq!(logged.len(), 1);
     assert_eq!(logged[0].call_id, CALL_ID);
@@ -381,9 +302,13 @@ async fn stream_deferred_an_armed_native_stream_logs_once_after_the_fire_with_th
 #[tokio::test]
 async fn stream_deferred_without_a_post_call_guardrail_the_stream_logs_at_its_end() {
     let state = state_for(&anthropic_config("http://127.0.0.1:9"));
-    let (seen, runtime) = installed(&state);
+    let (seen, runtime) = recorded_runtime(&state);
     let request = Arc::new(Mutex::new(logging_state()));
-    assert!(arm(&state, &runtime, &request).await.is_none());
+    assert!(
+        arm_native(&state, &runtime, &request, RouteType::AnthropicMessages)
+            .await
+            .is_none()
+    );
     assert!(request.lock().unwrap().parked.job_slot.is_none());
     let answered = chunks(vec![sent(HELLO), sent(WORLD)]);
     let MessagesEntryResult::Stream(mut stream) = native_streams(&state).logged(answered, &request)
@@ -402,10 +327,10 @@ async fn stream_deferred_without_a_post_call_guardrail_the_stream_logs_at_its_en
 #[tokio::test]
 async fn stream_deferred_a_client_that_leaves_an_armed_stream_is_billed_once_at_once() {
     let state = state_for(&anthropic_config("http://127.0.0.1:9"));
-    let (seen, runtime) = installed(&state);
+    let (seen, runtime) = recorded_runtime(&state);
     guard_post_call(&state);
     let request = Arc::new(Mutex::new(logging_state()));
-    let parking = arm(&state, &runtime, &request)
+    let parking = arm_native(&state, &runtime, &request, RouteType::AnthropicMessages)
         .await
         .expect("a post_call guardrail arms the stream");
     let answered = chunks(vec![sent(HELLO), sent(THERE), sent(WORLD)]);
@@ -433,11 +358,11 @@ async fn stream_deferred_a_client_that_leaves_an_armed_stream_is_billed_once_at_
 #[tokio::test]
 async fn stream_deferred_the_messages_streams_arm_a_streamed_request_while_its_body_lives() {
     let state = state_for(&anthropic_config("http://127.0.0.1:9"));
-    let (_seen, _runtime) = installed(&state);
+    let (_seen, _runtime) = recorded_runtime(&state);
     guard_post_call(&state);
     let request = Arc::new(Mutex::new(logging_state()));
     let (mut parts, ()) = Request::new(()).into_parts();
-    parts.extensions.insert(counter(&state));
+    parts.extensions.insert(state_counter(&state));
     let items: ItemStream = stream::empty::<Result<StreamItem, StreamFailure>>().boxed();
     let call = SharedCall {
         source: SharedSource {

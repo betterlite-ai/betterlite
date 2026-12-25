@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+pub(crate) mod server;
 pub(crate) mod support;
 
 use std::collections::BTreeMap;

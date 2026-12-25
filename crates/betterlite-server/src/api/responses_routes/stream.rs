@@ -7,6 +7,7 @@ use crate::auth::auth_identity::AuthContext;
 use crate::cache_settings_read::route::stored_cipher;
 use crate::state::ServerState;
 use axum::http::HeaderMap;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
@@ -40,15 +41,19 @@ use indexmap::IndexMap;
 pub(super) mod cache;
 mod cost;
 mod estimate;
-mod state;
-mod success;
+mod parking;
+pub(super) mod state;
+pub(super) mod success;
 use self::cost::StreamCost;
+use self::parking::stream_call;
 use self::state::stream_state;
 use self::success::log_terminal;
 
+use crate::api::responses_read_routes::error::internal;
 use crate::data_generator_select::GeneratorInput;
 use crate::first_byte_sse::ProducedResponse;
 use crate::messages_first_chunk::answer::first_chunk_answer;
+use crate::proxy_logging::deferred_stream::RequestParking;
 use crate::shared_stream::call::StreamAbort;
 use crate::shared_stream::sse::Emitted;
 use crate::sse_data_generator::types::{
@@ -58,10 +63,11 @@ use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
 
 const CLIENT_MODEL_KEY: &str = "_litellm_client_requested_model";
 
-// what the generator reads per stream: the caller, whose key the stream hooks get, and the logging object its cleanup works on
+// what the generator reads per stream: the key the stream hooks get, the logging object its cleanup works on and the parking both fire
 pub(crate) struct StreamCall {
-    pub(crate) context: Option<AuthContext>,
+    pub(crate) key: UserAPIKeyAuth,
     pub(crate) logging: Arc<Mutex<LoggingState>>,
+    pub(crate) parking: Option<Arc<RequestParking>>,
 }
 
 pub(super) async fn answer(
@@ -70,20 +76,14 @@ pub(super) async fn answer(
     request: &AnswerRequest<'_>,
     called: &CalledRequest,
 ) -> ProducedResponse {
+    let call = match stream_call(&state.server, request, called).await {
+        Ok(call) => call,
+        Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
+    };
     let server = Arc::clone(&state.server);
     let context = request.context.cloned();
     let counter = request.counter.cloned();
     let items = events(live, server, context, counter, called.log.clone());
-    let mut request_data: BTreeMap<String, JsonValue> = called
-        .hooked
-        .data
-        .iter()
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-    // the streaming iterator's model restamp reads the pre-alias client model from here
-    if let Some(model) = request.client_model.filter(|model| !model.is_empty()) {
-        request_data.insert(CLIENT_MODEL_KEY.to_owned(), JsonValue::from(model));
-    }
     let emitted = state
         .generator
         .generate(GeneratorInput {
@@ -92,11 +92,8 @@ pub(super) async fn answer(
                 hidden: IndexMap::new(),
                 snapshot: None,
             },
-            key: StreamCall {
-                context: request.context.cloned(),
-                logging: Arc::clone(&called.log.state),
-            },
-            request_data,
+            key: call,
+            request_data: generator_data(called, request.client_model),
             request: None,
             responses_stream_errors: true,
         })
@@ -108,6 +105,23 @@ pub(super) async fn answer(
         })
         .boxed();
     first_chunk_answer(emitted, HeaderMap::new(), None, false).await
+}
+
+// the request data the generator reads; the streaming iterator's model restamp reads the pre-alias client model from it
+fn generator_data(
+    called: &CalledRequest,
+    client_model: Option<&str>,
+) -> BTreeMap<String, JsonValue> {
+    let mut request_data: BTreeMap<String, JsonValue> = called
+        .hooked
+        .data
+        .iter()
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    if let Some(model) = client_model.filter(|model| !model.is_empty()) {
+        request_data.insert(CLIENT_MODEL_KEY.to_owned(), JsonValue::from(model));
+    }
+    request_data
 }
 
 fn events(

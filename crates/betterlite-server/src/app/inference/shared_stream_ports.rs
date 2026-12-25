@@ -17,13 +17,12 @@ use futures_util::stream::BoxStream;
 
 use self::release::ProxyReservationRelease;
 use super::chat_stream::logging::{ChatRequestLogging, LoggedRequest, disconnect_cleanup};
-use super::chat_stream::parking::{StreamParking, stream_parking};
+use super::chat_stream::parking::{StreamParking, native_parking};
 use super::stream_generator::hooks::ProxyStreamHooks;
 use super::stream_generator::proxy_stream_hooks;
 use crate::api::anthropic_messages_routes::state::{MessagesStreams, StreamLog};
 use crate::pre_call::route_type::RouteType;
 use crate::proxy_logging::deferred_stream::RequestParking;
-use crate::proxy_logging::deferred_stream::arming::StreamProducer;
 use crate::shared_stream::call::{SharedCall, StreamAbort};
 use crate::shared_stream::generator::{DEFAULT_LIMITS, SharedStreamGenerator};
 use crate::shared_stream::sse::Emitted;
@@ -113,32 +112,23 @@ impl ProxyMessagesStreams {
         parts: Option<&Parts>,
         log: StreamLog,
     ) -> Option<LoggedRequest> {
-        let runtime = self.state.shared.pass_through_logging.get()?;
         let counter = parts?.extensions.get::<Arc<Counter>>()?;
-        let worker = Arc::clone(&runtime.worker);
         let success = Arc::clone(&log.exit.handler);
-        let arming = stream_parking(StreamParking {
+        let parking = native_parking(StreamParking {
             server: &self.state,
             state: &log.state,
             data,
             counter,
             key,
             exit: log.exit,
-            producer: StreamProducer::Native(worker),
             route_type: RouteType::AnthropicMessages,
         })
-        .await;
-        match arming {
-            Ok(parking) => parking.map(|held| LoggedRequest {
-                state: log.state,
-                parking: Some(held),
-                success,
-            }),
-            Err(error) => {
-                tracing::error!(%error, "the /v1/messages stream logs at its end: its deferred log could not be armed");
-                None
-            }
-        }
+        .await?;
+        Some(LoggedRequest {
+            state: log.state,
+            parking: Some(parking),
+            success,
+        })
     }
 }
 

@@ -170,3 +170,13 @@ pub async fn arm_request(arm: RequestArm) -> Option<Arc<RequestParking>> {
         .job_slot = Some(slot);
     Some(parking)
 }
+
+// the request's Job slot while post-call guardrails hold its completion armed; without one a native stream logs at its end
+#[must_use]
+pub fn armed_slot(request: &Mutex<LoggingState>) -> Option<Arc<dyn DeferredStreamLogging>> {
+    let state = request.lock().unwrap_or_else(PoisonError::into_inner);
+    state.parked.on_complete.as_ref()?;
+    let slot = state.parked.job_slot.as_ref().and_then(Weak::upgrade);
+    drop(state);
+    slot
+}

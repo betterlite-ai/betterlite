@@ -13,27 +13,21 @@ use crate::app::inference::chat_stream::logged_request;
 use crate::app::inference::chat_stream::logging::{ChatRequestLogging, disconnect_cleanup};
 use crate::app::inference::stream_generator::stream_generator;
 use crate::data_generator_select::{AsyncDataGenerator, GeneratorInput};
-use crate::management_effects::wrapper::default_management_auth;
 use crate::sse_data_generator::types::StreamSource;
 use crate::state::ServerState;
 use crate::stream_cleanup::cleanup::DisconnectCleanup;
 
-// select_data_generator for /v1/responses: the production generator, its cleanup holding the request's own logging object
+// select_data_generator for /v1/responses: the production generator, its cleanup and stream hooks holding the request's logging object and parking
 pub(crate) struct ResponsesGenerator {
     pub(crate) server: Arc<ServerState>,
 }
 
 impl ResponsesGenerator {
-    // the caller's key and B8605's cleanup, built for each stream as the chat route builds them
-    fn per_stream(
-        &self,
-        call: &StreamCall,
-    ) -> Result<(UserAPIKeyAuth, DisconnectCleanup<UserAPIKeyAuth>), io::Error> {
-        let principal = call.context.as_ref().map(|caller| &caller.principal);
-        let source_key = principal.and_then(|caller| caller.source_key.0.as_ref());
-        let key = default_management_auth(source_key).map_err(io::Error::other)?;
+    // B8605's cleanup for each stream as the chat route builds it, over the request's logging object and its armed parking
+    fn cleanup(&self, call: &StreamCall) -> Result<DisconnectCleanup<UserAPIKeyAuth>, io::Error> {
+        let parking = call.parking.as_ref();
         let logged =
-            logged_request(&self.server, Some(&call.logging), None).map_err(io::Error::other)?;
+            logged_request(&self.server, Some(&call.logging), parking).map_err(io::Error::other)?;
         let state = call.logging.lock().unwrap_or_else(PoisonError::into_inner);
         let call_id = state.litellm_call_id.clone();
         drop(state);
@@ -42,8 +36,11 @@ impl ResponsesGenerator {
             tracker: self.server.shared.http.tracker.clone(),
             now: SystemTime::now,
         };
-        let cleanup = disconnect_cleanup(&self.server, Arc::new(logging), &call_id);
-        Ok((key, cleanup))
+        Ok(disconnect_cleanup(
+            &self.server,
+            Arc::new(logging),
+            &call_id,
+        ))
     }
 }
 
@@ -52,10 +49,11 @@ impl AsyncDataGenerator<StreamCall> for ResponsesGenerator {
     type Stream = BoxStream<'static, Result<Bytes, io::Error>>;
 
     fn generate(&self, input: GeneratorInput<StreamSource, StreamCall>) -> Self::Stream {
-        let (key, cleanup) = match self.per_stream(&input.key) {
-            Ok(parts) => parts,
+        let cleanup = match self.cleanup(&input.key) {
+            Ok(cleanup) => cleanup,
             Err(error) => return once(ready(Err(error))).boxed(),
         };
+        let StreamCall { key, parking, .. } = input.key;
         let routed = GeneratorInput {
             response: input.response,
             key,
@@ -66,7 +64,7 @@ impl AsyncDataGenerator<StreamCall> for ResponsesGenerator {
         let server = Arc::clone(&self.server);
         // stream_generator reads the callbacks and the router when the stream starts, as LiteLLM's generator does
         once(async move {
-            let generator = stream_generator(&server, Arc::new(cleanup), None).await;
+            let generator = stream_generator(&server, Arc::new(cleanup), parking).await;
             generator.generate(routed)
         })
         .flatten()

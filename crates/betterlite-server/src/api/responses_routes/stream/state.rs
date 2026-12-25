@@ -18,7 +18,10 @@ use num_traits::ToPrimitive as _;
 use tokio_util::task::TaskTracker;
 
 // The create stream's own accumulation state: it feeds the terminal estimate and the terminal success log.
-pub(super) fn stream_state(setup: &StreamSetup, tracker: TaskTracker) -> ResponsesStreamBaseState {
+pub(in crate::api::responses_routes) fn stream_state(
+    setup: &StreamSetup,
+    tracker: TaskTracker,
+) -> ResponsesStreamBaseState {
     let base = StreamBase::default();
     let resolution = ResolutionContext {
         catalog: &base.catalog,

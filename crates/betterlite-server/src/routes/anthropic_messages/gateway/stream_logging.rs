@@ -1,6 +1,6 @@
 use std::convert::Infallible;
 use std::mem::{replace, take};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_core::api::messages_native_execute::entry::{
@@ -31,6 +31,7 @@ use indexmap::IndexMap;
 
 use super::host;
 use crate::passthrough_runtime::PassThroughRuntime;
+use crate::proxy_logging::deferred_stream::arming::armed_slot;
 use crate::state::shared::Shared;
 
 mod tests;
@@ -266,15 +267,6 @@ impl Drop for LoggedStream {
                 .bill_collected_chunks(take(&mut self.chunks), true);
         }
     }
-}
-
-// the request's Job slot when post-call guardrails armed its completion; without one the stream logs at its end
-fn armed_slot(request: &Mutex<LoggingState>) -> Option<Arc<dyn DeferredStreamLogging>> {
-    let state = request.lock().unwrap_or_else(PoisonError::into_inner);
-    state.parked.on_complete.as_ref()?;
-    let slot = state.parked.job_slot.as_ref().and_then(Weak::upgrade);
-    drop(state);
-    slot
 }
 
 // _on_deferred_stream_complete's native shape answers the one parked logging coroutine as it is
