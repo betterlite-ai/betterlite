@@ -6,6 +6,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::passthrough_call::{PassthroughCallArgs, PassthroughClient};
 use betterlite_core::dispatch::llm_passthrough::route::{PassthroughRouteInput, RouteFlag};
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use bytes::Bytes;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize;
@@ -20,7 +21,7 @@ const GIGACHAT_CLIENT: PassthroughClient = PassthroughClient {
 
 const MODEL: &str = "model";
 
-const NAMED: [&str; 11] = [
+const NAMED: [&str; 13] = [
     "method",
     "endpoint",
     MODEL,
@@ -29,6 +30,8 @@ const NAMED: [&str; 11] = [
     "api_key",
     "request_query_params",
     "request_headers",
+    "content",
+    "data",
     "json",
     "params",
     "cookies",
@@ -45,6 +48,8 @@ struct NamedArgs {
     api_key: Option<SecretString>,
     request_query_params: Option<IndexMap<String, String>>,
     request_headers: Option<IndexMap<String, String>>,
+    content: Option<String>,
+    data: Option<JsonMap>,
     json: Option<JsonValue>,
     params: Option<IndexMap<String, String>>,
     cookies: Option<IndexMap<String, String>>,
@@ -63,10 +68,10 @@ pub fn passthrough_args(
         }
     }
     // the call's separate model stands in when the data carries none
-    if let Some(separate) = model
-        && !named.contains_key(MODEL)
-    {
-        named.insert(MODEL.to_owned(), JsonValue::from(separate));
+    if let Some(separate) = model {
+        named
+            .entry(MODEL)
+            .or_insert_with(|| JsonValue::from(separate));
     }
     let read: NamedArgs = serde_json::from_value(JsonValue::Object(named))?;
     // B3627 leaves the GigaChat client to the pipeline, and a client the request already carries wins
@@ -83,8 +88,9 @@ pub fn passthrough_args(
         request_headers: read
             .request_headers
             .map(|pairs| pairs.into_iter().collect()),
-        content: None,
-        data: None,
+        content: read.content.map(Bytes::from),
+        data: read.data,
+        // an upload list has no JSON form, so a files key stays in the kwargs
         files: None,
         json: read.json,
         params: read.params.map(|pairs| pairs.into_iter().collect()),

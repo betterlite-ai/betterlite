@@ -94,11 +94,10 @@ impl From<LlmPassthroughError> for LlmApiFailure {
                 headers,
                 body,
             }) => {
-                let headers = headers.into_iter().collect();
                 return Self::Upstream {
                     status,
                     body,
-                    headers,
+                    headers: headers.into_iter().collect(),
                 };
             }
             LlmPassthroughError::Call(PassthroughCallError::Mapped(provider)) => {
@@ -110,9 +109,10 @@ impl From<LlmPassthroughError> for LlmApiFailure {
                 return Self::from((ProxyModelNotFoundError::STATUS.as_u16(), detail));
             }
             LlmPassthroughError::Blocked(_) => {
-                let message = format!("litellm.PermissionDeniedError: {message}");
-                let status = Some(ModelBlockedError::STATUS.as_u16());
-                return Self::from(Raised { status, message });
+                return Self::from(Raised {
+                    status: Some(ModelBlockedError::STATUS.as_u16()),
+                    message: format!("litellm.PermissionDeniedError: {message}"),
+                });
             }
             LlmPassthroughError::Call(PassthroughCallError::Routing { status, .. }) => Some(status),
             // get_llm_provider's BadRequestError, and the user_config refusal
@@ -165,7 +165,11 @@ impl From<PipelineError> for LlmApiFailure {
                 ReplyError::Hook(hook)
                 | ReplyError::EventStream(EventStreamError::Hook(PostCallHookError::Hook(hook))),
             ) => hook,
-            other => {
+            other @ (PipelineError::Arguments(_)
+            | PipelineError::KeyFields(_)
+            | PipelineError::Gate(_)
+            | PipelineError::Reply(_)
+            | PipelineError::Parts(_)) => {
                 let message = other.to_string();
                 return Self::from(Raised {
                     status: None,
