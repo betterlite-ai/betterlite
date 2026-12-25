@@ -72,6 +72,10 @@ steps:
         - x-ratelimit-model_saturation_check-limit-tokens
         - x-litellm-priority
         - x-litellm-rate-limiter-version
-      headers_present: []
+      headers_present:
+        - x-ratelimit-model_saturation_check-remaining-tokens
+        - x-ratelimit-model_saturation_check-limit-tokens
+        - x-litellm-priority
+        - x-litellm-rate-limiter-version
       upstream_headers: [authorization, content-type]
       ignore: []

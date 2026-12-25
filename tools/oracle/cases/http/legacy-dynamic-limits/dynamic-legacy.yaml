@@ -82,7 +82,13 @@ steps:
         - x-ratelimit-remaining-model-tokens
         - x-ratelimit-remaining-model-requests
         - x-ratelimit-current-active-projects
-      headers_present: []
+      # the active project count is unset until the pre-call hook's background set write lands, so only the other five must be sent
+      headers_present:
+        - x-litellm-model_group
+        - x-ratelimit-remaining-litellm-project-tokens
+        - x-ratelimit-remaining-litellm-project-requests
+        - x-ratelimit-remaining-model-tokens
+        - x-ratelimit-remaining-model-requests
       upstream_headers: [authorization, content-type]
       ignore: []
   # tpm 0 and rpm 0 both leave no capacity; the hook checks tokens first and no provider request follows
@@ -104,3 +110,5 @@ steps:
       ignore:
         - pointer: /error/message
           why: betterlite writes its own message
+        - pointer: /error/provider_specific_fields/error
+          why: the dict detail repeats the message there, with the minted key's hash in it

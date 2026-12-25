@@ -152,7 +152,7 @@ steps:
         stream: false
     compare:
       headers: [content-type, x-litellm-priority, x-litellm-rate-limiter-version]
-      headers_present: []
+      headers_present: [x-litellm-priority, x-litellm-rate-limiter-version]
       upstream_headers: [authorization, content-type]
       ignore: []
   - request:
@@ -168,7 +168,7 @@ steps:
         stream: false
     compare:
       headers: [content-type, x-litellm-priority, x-litellm-rate-limiter-version]
-      headers_present: []
+      headers_present: [x-litellm-priority, x-litellm-rate-limiter-version]
       upstream_headers: [authorization, content-type]
       ignore: []
   # Latin-1 cannot carry the priority, so x-litellm-priority is absent on both sides
@@ -185,6 +185,6 @@ steps:
         stream: false
     compare:
       headers: [content-type, x-litellm-priority, x-litellm-rate-limiter-version]
-      headers_present: []
+      headers_present: [x-litellm-rate-limiter-version]
       upstream_headers: [authorization, content-type]
       ignore: []

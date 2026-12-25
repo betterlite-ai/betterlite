@@ -84,7 +84,11 @@ steps:
         - x-ratelimit-limit-requests
         - x-ratelimit-remaining-tokens
         - x-ratelimit-limit-tokens
-      headers_present: []
+      headers_present:
+        - x-ratelimit-remaining-requests
+        - x-ratelimit-limit-requests
+        - x-ratelimit-remaining-tokens
+        - x-ratelimit-limit-tokens
       upstream_headers: [authorization, content-type]
       ignore: []
   - request:
@@ -105,7 +109,11 @@ steps:
         - x-ratelimit-limit-requests
         - x-ratelimit-remaining-tokens
         - x-ratelimit-limit-tokens
-      headers_present: []
+      headers_present:
+        - x-ratelimit-remaining-requests
+        - x-ratelimit-limit-requests
+        - x-ratelimit-remaining-tokens
+        - x-ratelimit-limit-tokens
       upstream_headers: [authorization, content-type]
       ignore: []
   # the third call in the same minute is over rpm 2, so no provider request follows

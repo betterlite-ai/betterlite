@@ -119,9 +119,17 @@ steps:
         - content-type
         - x-ratelimit-model_saturation_check-remaining-requests
         - x-ratelimit-model_saturation_check-limit-requests
+        - x-ratelimit-priority_model-remaining-requests
+        - x-ratelimit-priority_model-limit-requests
         - x-litellm-priority
         - x-litellm-rate-limiter-version
-      headers_present: []
+      headers_present:
+        - x-ratelimit-model_saturation_check-remaining-requests
+        - x-ratelimit-model_saturation_check-limit-requests
+        - x-ratelimit-priority_model-remaining-requests
+        - x-ratelimit-priority_model-limit-requests
+        - x-litellm-priority
+        - x-litellm-rate-limiter-version
       upstream_headers: [authorization, content-type]
       ignore: []
   # saturation 1 of 4 is still under 0.50, so the low key borrows a second slot
@@ -141,9 +149,17 @@ steps:
         - content-type
         - x-ratelimit-model_saturation_check-remaining-requests
         - x-ratelimit-model_saturation_check-limit-requests
+        - x-ratelimit-priority_model-remaining-requests
+        - x-ratelimit-priority_model-limit-requests
         - x-litellm-priority
         - x-litellm-rate-limiter-version
-      headers_present: []
+      headers_present:
+        - x-ratelimit-model_saturation_check-remaining-requests
+        - x-ratelimit-model_saturation_check-limit-requests
+        - x-ratelimit-priority_model-remaining-requests
+        - x-ratelimit-priority_model-limit-requests
+        - x-litellm-priority
+        - x-litellm-rate-limiter-version
       upstream_headers: [authorization, content-type]
       ignore: []
   # saturation 2 of 4 meets the threshold: the low pool is enforced and refuses without counting the model slot
@@ -160,11 +176,13 @@ steps:
         stream: false
     compare:
       headers: [content-type, retry-after, rate_limit_type, x-litellm-priority, x-litellm-saturation]
-      headers_present: []
+      headers_present: [retry-after, rate_limit_type, x-litellm-priority, x-litellm-saturation]
       upstream_headers: []
       ignore:
         - pointer: /error/message
           why: betterlite writes its own message
+        - pointer: /error/provider_specific_fields/error
+          why: the dict detail repeats the message there
   # the high pool's limit is 3 of rpm 4 and the refused low call took no slot, so the high key passes
   - request:
       method: POST
@@ -182,8 +200,16 @@ steps:
         - content-type
         - x-ratelimit-model_saturation_check-remaining-requests
         - x-ratelimit-model_saturation_check-limit-requests
+        - x-ratelimit-priority_model-remaining-requests
+        - x-ratelimit-priority_model-limit-requests
         - x-litellm-priority
         - x-litellm-rate-limiter-version
-      headers_present: []
+      headers_present:
+        - x-ratelimit-model_saturation_check-remaining-requests
+        - x-ratelimit-model_saturation_check-limit-requests
+        - x-ratelimit-priority_model-remaining-requests
+        - x-ratelimit-priority_model-limit-requests
+        - x-litellm-priority
+        - x-litellm-rate-limiter-version
       upstream_headers: [authorization, content-type]
       ignore: []

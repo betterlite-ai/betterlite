@@ -84,7 +84,11 @@ steps:
         - x-ratelimit-model_saturation_check-limit-requests
         - x-litellm-priority
         - x-litellm-rate-limiter-version
-      headers_present: []
+      headers_present:
+        - x-ratelimit-model_saturation_check-remaining-requests
+        - x-ratelimit-model_saturation_check-limit-requests
+        - x-litellm-priority
+        - x-litellm-rate-limiter-version
       upstream_headers: [authorization, content-type]
       ignore: []
   - request:
@@ -105,7 +109,11 @@ steps:
         - x-ratelimit-model_saturation_check-limit-requests
         - x-litellm-priority
         - x-litellm-rate-limiter-version
-      headers_present: []
+      headers_present:
+        - x-ratelimit-model_saturation_check-remaining-requests
+        - x-ratelimit-model_saturation_check-limit-requests
+        - x-litellm-priority
+        - x-litellm-rate-limiter-version
       upstream_headers: [authorization, content-type]
       ignore: []
   # the model-wide counter is at rpm 2, so the hook answers 429 before the router picks a deployment
@@ -122,8 +130,10 @@ steps:
         stream: false
     compare:
       headers: [content-type, retry-after, rate_limit_type, x-litellm-priority, x-litellm-saturation]
-      headers_present: []
+      headers_present: [retry-after, rate_limit_type, x-litellm-priority]
       upstream_headers: []
       ignore:
         - pointer: /error/message
           why: betterlite writes its own message
+        - pointer: /error/provider_specific_fields/error
+          why: the dict detail repeats the message there
