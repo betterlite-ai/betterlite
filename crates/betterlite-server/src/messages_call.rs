@@ -10,10 +10,12 @@ use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use crate::route_read_through::{ModelNotFoundCause, ModelReadThrough};
 
 pub mod batch;
+pub(crate) mod cached;
 pub mod outcome;
 pub mod plan;
 pub mod standalone;
 pub mod steps;
+mod stream_cache;
 
 mod tests;
 
@@ -69,7 +71,12 @@ impl MessagesCallSteps {
     ) -> Result<MessagesOutcome, MessagesCallError> {
         // the steps and the route input read only the request, so a read-through retry reuses them
         let mut data = shared_steps(self.route_type, &source, self.mock.allowed)?;
-        let input = route_input(&data, is_proxy_admin, self.user_model.as_deref());
+        let input = route_input(
+            self.route_type,
+            &data,
+            is_proxy_admin,
+            self.user_model.as_deref(),
+        );
         if input.has_override.0 && !input.has_api_key_or_base.0 && !input.has_user_config.0 {
             merge_overrides(&mut data);
         }
