@@ -5,7 +5,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use betterlite_auth::session_token_codec::TypedValue;
 use betterlite_auth::session_token_codec::decode_session_token;
-use betterlite_config::loader::ConfigLoader;
+use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::key_digest::hashing::hash_token;
@@ -13,8 +13,10 @@ use betterlite_server_base::custom_url::CustomUrls;
 use betterlite_server_management::cli_login_flow::cache::{Local, Store as _, Stores};
 use betterlite_server_management::cli_login_flow::error::LoginError;
 use betterlite_server_management::cli_login_flow::{self, Login, decode_cli_flow};
+use betterlite_server_management::config_override_support::environment::EnvironmentBatch;
 use betterlite_server_management::sso_login_entry::state::SharedEntropy;
 use betterlite_server_management::sso_pkce::VerifierEntropy;
+use betterlite_server_management::sso_settings_routes::state::SsoEnvironment as _;
 use chrono::DateTime;
 use futures_util::future::join_all;
 use rstest::rstest;
@@ -298,6 +300,44 @@ async fn yaml_proxy_base_url() {
     );
 }
 
+#[tokio::test]
+async fn proxy_base_url_overlay_refreshes_urls() {
+    let loaded =
+        config("enable_claude_code_gateway: true\n  allow_cli_sso_verification_uri_complete: true");
+    let server = state_for(&loaded);
+    generation::load(&server).await.unwrap();
+    let app = router(Arc::clone(&server), Router::new(), Router::new());
+    let sso = server.shared.sso.get().unwrap();
+    sso.environment.apply(&EnvironmentBatch {
+        changes: BTreeMap::from([(
+            "PROXY_BASE_URL".to_owned(),
+            Some("https://refreshed.example/root/".to_owned()),
+        )]),
+    });
+    assert_eq!(
+        send(&app, DISCOVERY, "", 200).await,
+        r#"{"issuer":"https://refreshed.example/root/claude_code_gateway","device_authorization_endpoint":"https://refreshed.example/root/claude_code_gateway/oauth/device_authorization","token_endpoint":"https://refreshed.example/root/claude_code_gateway/oauth/token","grant_types_supported":["urn:ietf:params:oauth:grant-type:device_code","refresh_token"]}"#
+    );
+    let device: Device = serde_json::from_str(&send(&app, DEVICE, "", 200).await).unwrap();
+    let id = device
+        .device_code
+        .expose_secret()
+        .split_once('.')
+        .unwrap()
+        .0;
+    let base =
+        format!("https://refreshed.example/root/sso/key/generate?source=litellm-cli&key={id}");
+    assert_eq!(device.verification_uri, base);
+    let complete = format!("{base}&user_code={}", device.user_code.expose_secret());
+    assert_eq!(
+        device
+            .verification_uri_complete
+            .as_ref()
+            .map(|value| value.expose_secret()),
+        Some(complete.as_str())
+    );
+}
+
 #[rstest]
 #[case::missing(GRANT)]
 #[case::empty("grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code=")]
@@ -368,17 +408,16 @@ async fn fixture_with_entropy(
     record.session_data = serde_json::from_str(session).unwrap();
     (record.sso_complete, record.user_code_verified) = flags;
     stores.save(ID, &record).await.unwrap();
-    let urls = CustomUrls::default();
     let login = Login {
         stores: stores.clone(),
         settings: loaded.sections.cli_login_flow,
-        urls: urls.clone(),
+        urls: CustomUrls::default(),
         entropy: entropy.clone(),
     };
     let state = Arc::new(Gateway::new(
         &loaded,
         GatewayDependencies {
-            urls,
+            urls: Arc::new(|| Ok::<CustomUrls, ConfigError>(CustomUrls::default())),
             public: Some(cli_login_flow::routes(login)),
             stores: stores.clone(),
             entropy,
@@ -555,7 +594,7 @@ async fn mint_error_preserves_code() {
     let app = mount(Arc::new(Gateway::new(
         &no_key,
         GatewayDependencies {
-            urls: CustomUrls::default(),
+            urls: Arc::new(|| Ok::<CustomUrls, ConfigError>(CustomUrls::default())),
             public: None,
             stores: harness.stores.clone(),
             entropy: SharedEntropy::default(),
