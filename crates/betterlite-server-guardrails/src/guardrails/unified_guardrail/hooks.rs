@@ -10,6 +10,7 @@ use crate::guardrails::unified_chat::stamps::StampSource;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::catalog::RouteCatalog;
 use betterlite_core::routes::hook_call_type::HookCallType;
@@ -58,6 +59,7 @@ pub struct HookRequest<'call> {
     pub data: &'call mut BTreeMap<String, GuardrailValue>,
     pub user_api_key_dict: &'call BTreeMap<String, GuardrailValue>,
     pub principal: &'call Principal,
+    pub tool_calls: Arc<DualLocalCache>,
     pub logging_obj: Option<&'call mut GuardrailLogTarget>,
     pub logging_call_type: Option<CallType>,
 }
@@ -263,6 +265,7 @@ where
             }),
             guardrail_name,
             principal: request.principal.clone(),
+            tool_calls: Arc::clone(&request.tool_calls),
             skip_flags: applied.skip_flags,
             global_flags: GlobalSkipFlags {
                 skip_system_message: self.skip_defaults.system,
