@@ -6,6 +6,7 @@ pub mod metadata;
 mod sink;
 mod sync;
 mod tests;
+pub mod window_read;
 
 use std::time::Duration;
 

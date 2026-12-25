@@ -14,6 +14,7 @@ use serde_json::Number;
 
 use crate::cost_routing::service::{CostRouter, SuccessEvent as CostSuccess};
 use crate::cost_routing::window::WindowCounters;
+use crate::deployment_affinity::tests::support::shared_store;
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::latency_observations::LatencyObservations;
 use crate::latency_observations::event::{
@@ -30,6 +31,7 @@ use crate::router_core::tests::support::{
 use crate::routing_state::Settings as CounterSettings;
 use crate::routing_state::counter::RouterCounters;
 use crate::routing_state_store::RoutingStateStore;
+use crate::routing_state_store::test_support::FakeRedis;
 use crate::routing_value_store::RoutingValueStore;
 use crate::simple_shuffle::{pick, scoped};
 use crate::static_eligibility::request::RequestFacts;
@@ -200,14 +202,21 @@ fn stateful_pool() -> Vec<DeploymentSpec> {
     group_and_ids(&[("gpt-4o", "a"), ("gpt-4o", "b")])
 }
 
-// counters over one in-memory tier, with no shared store behind them
-fn local_counters(values: &Arc<RoutingValueStore>) -> Arc<RouterCounters<RoutingStateStore>> {
+// counters over one in-memory tier, and over the store every instance pushes to when there is one
+fn window_counters(
+    values: &Arc<RoutingValueStore>,
+    shared: Option<&Arc<RoutingStateStore>>,
+) -> Arc<RouterCounters<RoutingStateStore>> {
     let settings = CounterSettings {
         sync_interval: None,
         default_sync_interval: Duration::from_millis(100),
         should_batch_redis_writes: false,
     };
-    Arc::new(RouterCounters::new(settings, Arc::clone(values), None))
+    Arc::new(RouterCounters::new(
+        settings,
+        Arc::clone(values),
+        shared.map(Arc::clone),
+    ))
 }
 
 // The strategy's pick over the pool for one gpt-4o request, under each seed in turn
@@ -305,7 +314,7 @@ async fn stateful_usage_picks_the_lowest_minute_usage() {
 async fn stateful_usage_v2_picks_the_lowest_counted_usage() {
     let pool = stateful_pool();
     let accounting = UsageV2Accounting {
-        counters: local_counters(&Arc::new(in_flight_store())),
+        counters: window_counters(&Arc::new(in_flight_store()), None),
         ttl: Duration::from_secs(60),
     };
     let keys = CounterKeys::for_deployments(&pool, Utc::now()).unwrap();
@@ -326,12 +335,40 @@ async fn stateful_usage_v2_picks_the_lowest_counted_usage() {
     assert!(cold.contains(&0) && cold.contains(&1), "{cold:?}");
 }
 
+// a window another instance pushed through the shared store counts here, where memory never held it
+#[tokio::test]
+async fn stateful_usage_v2_counts_a_window_only_the_shared_store_holds() {
+    let server = FakeRedis::start().await;
+    let shared = Arc::new(shared_store(&server));
+    let pool = stateful_pool();
+    let keys = CounterKeys::for_deployments(&pool, Utc::now()).unwrap();
+    let busy = keys.tpm.first().unwrap();
+    let ttl = Duration::from_secs(60);
+    let elsewhere = window_counters(&Arc::new(in_flight_store()), Some(&shared));
+    elsewhere
+        .increment_window_value(busy.as_ref(), Decimal::from(100_i64), ttl)
+        .await
+        .unwrap();
+    assert!(elsewhere.sync_with_redis().await);
+    let here = UsageV2Accounting {
+        counters: window_counters(&Arc::new(in_flight_store()), Some(&shared)),
+        ttl,
+    };
+    let counted = seeded_picks(
+        RoutingStrategy::UsageBasedRoutingV2,
+        &CountedV2(here),
+        &pool,
+    )
+    .await;
+    assert_eq!(counted, every(1));
+}
+
 // equal mirrored prices rank in the cost map's first-observation order, which only a recorded success changes
 #[tokio::test]
 async fn stateful_cost_ranks_in_the_recorded_order() {
     let values = Arc::new(in_flight_store());
     let windows = WindowCounters {
-        counters: local_counters(&values),
+        counters: window_counters(&values, None),
         values,
     };
     let router = CostRouter::new(windows, Arc::new(SystemTime::now));
