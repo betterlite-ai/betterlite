@@ -1,0 +1,74 @@
+kind: http_scenario
+name: watsonx-rerank-aliases
+config: |-
+  model_list:
+    - model_name: cloud-rerank
+      litellm_params:
+        model: watsonx/cross-encoder/ms-marco-minilm-l-12-v2
+        api_base: "{{upstream}}"
+        api_key: sk-watsonx-fixture
+        project_id: project-fixture
+  environment_variables:
+    CLOUD_API_BASE: "{{upstream}}"
+  general_settings:
+    master_key: sk-cloud-test
+  router_settings:
+    num_retries: 0
+env:
+  WATSONX_TOKEN: watsonx-fixture-token
+setup: {}
+steps:
+  - name: v2-rerank-alias
+    request:
+      method: POST
+      path: /v2/rerank
+      headers:
+        authorization: Bearer sk-cloud-test
+        content-type: application/json
+        x-litellm-call-id: call-rerank-v2
+      body: &rerank_body
+        model: cloud-rerank
+        query: q
+        documents: [a, b]
+        top_n: 1
+        return_documents: true
+        max_tokens_per_doc: 16
+    upstream: &rerank_reply
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: rerank-fixed
+          model_id: cross-encoder/ms-marco-minilm-l-12-v2
+          results:
+            - {index: 1, score: 0.9, input: {text: b}}
+            - {index: 0, score: 0.1, input: {text: a}}
+          input_token_count: 7
+    compare: &rerank_compare
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, accept, content-type]
+      ignore: []
+  - name: v1-rerank-alias
+    request:
+      method: POST
+      path: /v1/rerank
+      headers:
+        authorization: Bearer sk-cloud-test
+        content-type: application/json
+        x-litellm-call-id: call-rerank-v1
+      body: *rerank_body
+    upstream: *rerank_reply
+    compare: *rerank_compare
+  - name: bare-rerank-alias
+    request:
+      method: POST
+      path: /rerank
+      headers:
+        authorization: Bearer sk-cloud-test
+        content-type: application/json
+        x-litellm-call-id: call-rerank-root
+      body: *rerank_body
+    upstream: *rerank_reply
+    compare: *rerank_compare
