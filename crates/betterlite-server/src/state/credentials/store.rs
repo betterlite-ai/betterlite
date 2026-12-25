@@ -6,7 +6,7 @@ use betterlite_config::credentials::CredentialItem as ConfigCredential;
 use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::stores::RoutedStores;
-use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::postgres_store::errors::is_unique_violation;
 use betterlite_db::resource_repository::credential::{CredentialError, CredentialsRepository};
 use betterlite_db::resource_repository::table::{KeyFilter, RowWrite};
 use betterlite_db::resource_rows::credential::CredentialItem;
@@ -37,9 +37,10 @@ impl Store {
     }
 }
 
-fn write(item: &CredentialItem, actor: Option<&str>) -> RowWrite {
+// create stamps created_by and updated_by with the caller, update only updated_by
+fn write(item: &CredentialItem, actor: Option<&str>, actor_columns: &[&str]) -> RowWrite {
     let fields = &item.fields;
-    RowWrite(BTreeMap::from([
+    let mut row = BTreeMap::from([
         (
             "credential_name".to_owned(),
             JsonData::String(fields.base.credential_name.clone()),
@@ -52,11 +53,14 @@ fn write(item: &CredentialItem, actor: Option<&str>) -> RowWrite {
             "credential_info".to_owned(),
             JsonData::Object(fields.base.credential_info.0.clone()),
         ),
-        (
-            "updated_by".to_owned(),
+    ]);
+    for column in actor_columns {
+        row.insert(
+            (*column).to_owned(),
             actor.map_or(JsonData::Null, |id| JsonData::String(id.to_owned())),
-        ),
-    ]))
+        );
+    }
+    RowWrite(row)
 }
 
 #[async_trait]
@@ -66,20 +70,17 @@ impl CredentialStore for Store {
         credential: &CredentialItem,
         actor: Option<&str>,
     ) -> Result<(), CredentialStoreError> {
-        let mut data = write(credential, actor);
-        data.0.insert(
-            "created_by".to_owned(),
-            actor.map_or(JsonData::Null, |id| JsonData::String(id.to_owned())),
-        );
+        let repository =
+            CredentialsRepository::new(Some(self.stores.client()), Arc::clone(&self.publish));
+        let data = write(credential, actor, &["created_by", "updated_by"]);
         // Let the unique index arbitrate concurrent creates before updating the registry.
-        match CredentialsRepository::new(Some(self.stores.client()), Arc::clone(&self.publish))
-            .create(data)
-            .await
-        {
+        match repository.create(data).await {
             Ok(_) => Ok(()),
-            Err(CredentialError::Table(TableError::Database(DbError::UniqueViolation {
-                ..
-            }))) => Err(CredentialStoreError::Duplicate),
+            Err(CredentialError::Table(TableError::Database(error)))
+                if is_unique_violation(&error) =>
+            {
+                Err(CredentialStoreError::Duplicate)
+            }
             Err(source) => Err(CredentialStoreError::Repository { source }),
         }
     }
@@ -100,7 +101,7 @@ impl CredentialStore for Store {
         credential: &CredentialItem,
         actor: Option<&str>,
     ) -> Result<(), CredentialStoreError> {
-        let changes = write(credential, actor);
+        let changes = write(credential, actor, &["updated_by"]);
         let saved =
             CredentialsRepository::new(Some(self.stores.client()), Arc::clone(&self.publish))
                 .update_by_name(credential_name, changes)
