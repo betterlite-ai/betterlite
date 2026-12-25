@@ -5,12 +5,9 @@ use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::message_content::Message;
 
 use crate::catalog_updates::catalog::DeploymentCatalog;
-use crate::context::{self, RouteStage};
 use crate::deployment_catalog::types::{AliasStep, Authority};
 use crate::deployment_clients::clients::{CachedClients, ClientKind};
-use crate::deployment_identity::spec::DeploymentSpec;
 use crate::responses_affinity::history::AffinityRequest;
-use crate::router_core::candidates::CandidateSet;
 use crate::router_core::error::RoutingError;
 use crate::router_core::no_deployment::NoDeployment;
 use crate::router_core::services::RouteServices;
@@ -78,21 +75,6 @@ pub(crate) struct ResolvedRoute {
     pub(crate) resolution: Resolution,
     pub(crate) override_pre_call: Option<SelectorId>,
     pub(crate) bindings: RequestBindings,
-}
-
-// One deployment through a stage that may drop it: what survived, or none, which the caller answers as no deployment.
-pub(crate) async fn stage_single(
-    route: &RouteContext<'_>,
-    stage: RouteStage,
-    deployment: DeploymentSpec,
-) -> Result<Option<DeploymentSpec>, RoutingError> {
-    let candidates = CandidateSet {
-        deployments: vec![deployment],
-    };
-    Ok(context::run(stage, candidates, route)
-        .await?
-        .deployments
-        .pop())
 }
 
 // async_raise_no_deployment_exception, in the fields the proxy and the caller read back
