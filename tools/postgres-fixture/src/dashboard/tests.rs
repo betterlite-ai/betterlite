@@ -148,6 +148,7 @@ fn dashboard_seed(logs: Vec<SpendLogSeed>) -> FixtureSeed {
         }),
         dashboard_governance: None,
         config_overrides: BTreeMap::new(),
+        ui_settings: BTreeMap::new(),
     }
 }
 

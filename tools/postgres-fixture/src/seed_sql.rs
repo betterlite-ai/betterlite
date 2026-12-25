@@ -151,10 +151,11 @@ async fn seed_pinned_columns(client: &Client, seed: &FixtureSeed) -> Result<(), 
 }
 
 pub(crate) async fn schema_statements(seed: &FixtureSeed) -> Result<Vec<String>, FixtureError> {
-    // the baseline schema has no jwt key mapping or config override table, so a seed with either rides the pinned migrations
+    // the baseline schema has no jwt key mapping, config override or UI settings table, so a seed with one rides the pinned migrations
     if seed.dashboard.is_some()
         || !seed.jwt_mappings.is_empty()
         || !seed.config_overrides.is_empty()
+        || !seed.ui_settings.is_empty()
     {
         return Ok(pinned_schema::statements().await?);
     }
@@ -181,7 +182,7 @@ async fn seed_extensions(client: &Client, seed: &FixtureSeed) -> Result<(), Fixt
         search_tools::seed(client, search).await?;
     }
     seed_dashboard(client, seed).await?;
-    config_overrides::seed(client, &seed.config_overrides).await
+    config_overrides::seed(client, seed).await
 }
 
 // the governance rows need the dashboard seed, so they go in after it

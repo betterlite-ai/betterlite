@@ -93,8 +93,8 @@ pub enum FixtureError {
         #[source]
         source: serde_json::Error,
     },
-    #[error("fixture config override value is not serializable: {source}")]
-    ConfigOverrideNotSerializable {
+    #[error("fixture JSON row value is not serializable: {source}")]
+    JsonRowNotSerializable {
         #[source]
         source: serde_json::Error,
     },

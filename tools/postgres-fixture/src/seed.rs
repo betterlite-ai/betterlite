@@ -45,6 +45,7 @@ pub struct FixtureSeed {
     pub dashboard: Option<DashboardSeed>,
     pub dashboard_governance: Option<DashboardGovernanceSeed>,
     pub config_overrides: BTreeMap<String, JsonPayload>,
+    pub ui_settings: BTreeMap<String, JsonPayload>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

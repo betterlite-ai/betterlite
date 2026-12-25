@@ -962,3 +962,18 @@ async fn config_overrides_store_a_json_null_value_on_the_pinned_schema() {
     );
     fixture.close_async().await.unwrap();
 }
+
+#[tokio::test]
+async fn ui_settings_rows_store_their_json_value_on_the_pinned_schema() {
+    let parsed: DatabaseFixture = serde_json::from_str(
+        r#"{"seed": {"ui_settings": {"user_banner": {"enabled": true, "message": "   "}}}}"#,
+    )
+    .unwrap();
+    let fixture = configured_fixture(&postgres_url(), &parsed.seed).await;
+    let rows = "SELECT string_agg(concat_ws('|', \"id\", jsonb_typeof(\"ui_settings\"), \"ui_settings\"->>'message'), ',') FROM \"LiteLLM_UISettings\"";
+    assert_eq!(
+        fixture_scalar::<String>(&fixture, rows).await,
+        "user_banner|object|   "
+    );
+    fixture.close_async().await.unwrap();
+}

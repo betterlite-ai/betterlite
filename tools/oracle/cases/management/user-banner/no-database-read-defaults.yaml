@@ -1,0 +1,24 @@
+# With no database GET /get/user_banner answers the model defaults (disabled, empty message, info, empty revision) to
+# any authenticated caller, a caller without a key gets the 401, and the admin's PATCH passes the role check and then
+# gets the 500 that asks for a database.
+name: user-banner-no-database-read-defaults
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+steps:
+  - request: {method: GET, path: /get/user_banner, headers: {authorization: Bearer oracle-master}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /get/user_banner, headers: {}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: the authentication diagnostic text is not part of the error contract}]
+  - request:
+      method: PATCH
+      path: /update/user_banner
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {enabled: true, message: "Maintenance tonight at 22:00 UTC.", severity: warning}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

@@ -1,0 +1,34 @@
+# The banner PATCH does not look at store_model_in_db, so with the switch off the admin's save is still stored. An
+# internal user gets the 403 before the database is read, and can still read the published banner.
+name: user-banner-admin-write-with-storage-switch-disabled
+config: |
+  general_settings:
+    master_key: oracle-master
+    store_model_in_db: false
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: banner-admin}, {user_id: banner-member}]
+    keys:
+      - {token: sk-banner-admin, user_id: banner-admin, role: proxy_admin}
+      - {token: sk-banner-member, user_id: banner-member, role: internal_user}
+steps:
+  - request:
+      method: PATCH
+      path: /update/user_banner
+      headers: &member {authorization: Bearer sk-banner-member, content-type: application/json}
+      body: &banner {enabled: true, message: "New models are live.", severity: info}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: PATCH, path: /update/user_banner, headers: {authorization: Bearer sk-banner-admin, content-type: application/json}, body: *banner}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /banner/revision, why: each gateway stamps its own random uuid hex on every save}]
+  - request: {method: GET, path: /get/user_banner, headers: *member, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /revision, why: the stored revision is the random value the save stamped}]

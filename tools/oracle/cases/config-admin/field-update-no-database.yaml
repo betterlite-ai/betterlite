@@ -1,0 +1,20 @@
+# POST /config/field/update checks prisma_client before the caller's role and the field name, so with no database the
+# admin gets the 400 db_not_connected_error.
+name: config-admin-field-update-no-database
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /config/field/update
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+  body: {"field_name": "max_parallel_requests", "field_value": 5, "config_type": "general_settings"}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

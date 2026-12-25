@@ -1,0 +1,26 @@
+# The plugin proxy is for proxy_admin callers only: an internal user's valid key gets the plain-text 403 before the
+# plugin is looked up, so nothing reaches the plugin backend.
+name: plugin-routes-proxy-not-admin-403
+config: |
+  general_settings:
+    master_key: oracle-master
+    plugins:
+      - name: docs
+        url: "http://plugin.test"
+env: {}
+database:
+  seed:
+    users: [{user_id: plugin-member}]
+    keys: [{token: sk-plugin-member, user_id: plugin-member, role: internal_user}]
+request:
+  method: GET
+  path: /plugin-proxy/docs/health
+  headers:
+    authorization: Bearer sk-plugin-member
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

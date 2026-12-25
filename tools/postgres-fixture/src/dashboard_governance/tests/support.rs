@@ -287,6 +287,7 @@ pub(super) fn seed_with(
         dashboard,
         dashboard_governance: governance,
         config_overrides: BTreeMap::new(),
+        ui_settings: BTreeMap::new(),
     }
 }
 
