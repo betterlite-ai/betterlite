@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 
 use betterlite_router::routing_groups::error::RoutingGroupError;
 use betterlite_router::routing_groups::group::{MAX_MODEL_PRIORITY, RawGroup};
-use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use super::SettingsMap;
@@ -25,7 +24,7 @@ pub struct RoutingGroupFields {
     model_priorities: Option<BTreeMap<String, ModelPriority>>,
     // the flattened map makes serde refuse an entry sent as an array, and pydantic drops undeclared keys from the dump
     #[serde(flatten, skip_serializing)]
-    _undeclared: BTreeMap<String, IgnoredAny>,
+    _undeclared: SettingsMap,
 }
 
 // pydantic's strict int with ge=1 and le=2**53-1, checked here so a bad value is refused at its model's key
