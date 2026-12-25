@@ -1,8 +1,10 @@
 #![cfg(test)]
 
+use crate::app::inference::router_calls::router_calls;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
+use crate::state::shared::Shared;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
@@ -12,6 +14,7 @@ use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
@@ -24,8 +27,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
-
-use super::router;
 
 #[must_use]
 pub(crate) fn empty_config() -> Config {
@@ -41,22 +42,35 @@ pub(crate) fn state_for(config: &Config) -> Arc<ServerState> {
     state_over(config, None)
 }
 
+// routes::router over the RouterCalls application() builds from the same state once at startup
+pub(crate) fn router(state: Arc<ServerState>, chat: Router, embeddings: Router) -> Router {
+    let calls = router_calls(&state).unwrap();
+    super::router(state, chat, embeddings, &calls)
+}
+
 // a server whose startup handed over routed stores, as a lifespan with a read replica does
 #[must_use]
 pub(crate) fn state_over(config: &Config, routed_db: Option<RoutedStores>) -> Arc<ServerState> {
-    let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let mut memory = shared(
-        Arc::clone(&executor.bundled_catalog),
-        executor.client.clone(),
-        BTreeMap::new(),
-    )
-    .unwrap();
+    let (executor, mut memory) = executor_and_shared(config);
     memory.routed_db = routed_db;
     Arc::new(ServerState::new(
         config,
         Arc::new(executor),
         Arc::new(memory),
     ))
+}
+
+// the executor and the in-memory Shared state_over builds, so a test can set a Shared field before the state exists
+#[must_use]
+pub(crate) fn executor_and_shared(config: &Config) -> (ChatExecutor, Shared) {
+    let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let values = shared(
+        Arc::clone(&executor.bundled_catalog),
+        executor.client.clone(),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    (executor, values)
 }
 
 #[derive(Parser)]

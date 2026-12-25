@@ -1,0 +1,37 @@
+# CreateVectorStore uploads its files one at a time through ragIngestCall: a multipart body with the file and a
+# request field holding {ingest_options: {vector_store: {custom_llm_provider, ...providerParams},
+# litellm_vector_store_params}}, with only the authorization header, so the browser sets the boundary. The second
+# file would carry the vector_store_id the first answer returned, but with OpenAI picked the form requires its
+# api_key field and spreads it into ingest_options.vector_store, and LiteLLM refuses that key before any upload
+# (rag_endpoints/endpoints.py parse_rag_ingest_request, the server-side credentials check). The page stops on the
+# first error, so the first file's refusal is the whole transcript and the second file is never sent.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/vector-stores/_components/CreateVectorStore.tsx#L175-L207
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/rag_endpoints/endpoints.py#L490-L523
+name: ui-vector-stores-two-browser-file-uploads
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-vector-stores-two-browser-file-uploads, OPENAI_API_KEY: sk-server-openai}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  # the first of two picked files, OpenAI selected and its API key typed in, a name and a description given
+  - request:
+      method: POST
+      path: /rag/ingest
+      headers: {authorization: Bearer oracle-master}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: file, filename: refunds.md, content_type: text/markdown, text: "Refunds are issued within 14 days of delivery.\n"}
+          - name: request
+            text: '{"ingest_options":{"vector_store":{"custom_llm_provider":"openai","api_key":"sk-typed-in-the-form"},"litellm_vector_store_params":{"vector_store_name":"Support uploads","vector_store_description":"Two help center files"}}}'
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # nothing was saved: the table the page refetches on success has no row
+  - request:
+      method: GET
+      path: /vector_store/list
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

@@ -6,10 +6,7 @@ use secrecy::ExposeSecret as _;
 
 use crate::loader::{ConfigError, ConfigLoader};
 
-use super::{
-    AD_TOKEN_VARIABLE, API_BASE_VARIABLE, API_KEY_VARIABLE, API_TYPE_VARIABLE,
-    API_VERSION_VARIABLE, OPENAI_API_KEY_VARIABLE, Settings,
-};
+use super::Settings;
 
 fn load(source: &str, environment: &[(&str, &str)]) -> Result<Settings, ConfigError> {
     let lookup = environment
@@ -59,79 +56,20 @@ fn azure_provider_globals_come_from_litellm_settings() {
     );
 }
 
-// every Azure adapter variable is captured at config load, so no request reads the process environment
-#[test]
-fn azure_provider_environment_variables_are_read_at_load() {
-    let loaded = load(
-        "",
-        &[
-            (API_BASE_VARIABLE, "https://environment.example"),
-            (API_VERSION_VARIABLE, "2024-06-01"),
-            (API_KEY_VARIABLE, "environment-key"),
-            (OPENAI_API_KEY_VARIABLE, "openai-environment-key"),
-            (AD_TOKEN_VARIABLE, "ad-token"),
-            (API_TYPE_VARIABLE, "azure_ad"),
-        ],
-    )
-    .expect("the config should load");
-    let environment = &loaded.environment;
-    assert_eq!(
-        environment.api_base.as_deref(),
-        Some("https://environment.example")
-    );
-    assert_eq!(environment.api_version.as_deref(), Some("2024-06-01"));
-    let api_key = environment
-        .api_key
-        .as_ref()
-        .expect("the environment api key");
-    assert_eq!(api_key.expose_secret(), "environment-key");
-    let openai_key = environment
-        .openai_api_key
-        .as_ref()
-        .expect("the environment openai key");
-    assert_eq!(openai_key.expose_secret(), "openai-environment-key");
-    let ad_token = environment
-        .ad_token
-        .as_ref()
-        .expect("the environment ad token");
-    assert_eq!(ad_token.expose_secret(), "ad-token");
-    assert_eq!(environment.api_type.as_deref(), Some("azure_ad"));
-}
-
-#[test]
-fn an_empty_azure_environment_value_counts_as_unset() {
-    let loaded = load(
-        "",
-        &[
-            (API_BASE_VARIABLE, ""),
-            (API_KEY_VARIABLE, ""),
-            (API_TYPE_VARIABLE, ""),
-        ],
-    )
-    .expect("the config should load");
-    assert!(loaded.environment.api_base.is_none());
-    assert!(loaded.environment.api_key.is_none());
-    assert!(loaded.environment.api_type.is_none());
-}
-
-// the loaded config's Debug is what a dump or a panic prints, so the three environment secrets stay out of it
+// the loaded config's Debug is what a dump or a panic prints, so the two settings keys stay out of it
 #[test]
 fn the_section_debug_carries_no_azure_secret() {
     let loaded = load(
-        "",
-        &[
-            (API_BASE_VARIABLE, "https://debug.example"),
-            (API_KEY_VARIABLE, "debug-api-key"),
-            (OPENAI_API_KEY_VARIABLE, "debug-openai-key"),
-            (AD_TOKEN_VARIABLE, "debug-ad-token"),
-        ],
+        &settings(
+            "{api_base: 'https://debug.example', api_key: debug-api-key, azure_key: debug-azure-key}",
+        ),
+        &[],
     )
     .expect("the config should load");
     let rendered = format!("{loaded:?}");
     assert!(rendered.contains("https://debug.example"), "{rendered}");
     assert!(!rendered.contains("debug-api-key"), "{rendered}");
-    assert!(!rendered.contains("debug-openai-key"), "{rendered}");
-    assert!(!rendered.contains("debug-ad-token"), "{rendered}");
+    assert!(!rendered.contains("debug-azure-key"), "{rendered}");
 }
 
 #[test]
@@ -142,12 +80,6 @@ fn azure_provider_globals_default_to_none() {
     assert!(loaded.globals.api_key.is_none());
     assert!(loaded.globals.azure_key.is_none());
     assert!(loaded.globals.headers.is_none());
-    assert!(loaded.environment.api_base.is_none());
-    assert!(loaded.environment.api_version.is_none());
-    assert!(loaded.environment.api_key.is_none());
-    assert!(loaded.environment.openai_api_key.is_none());
-    assert!(loaded.environment.ad_token.is_none());
-    assert!(loaded.environment.api_type.is_none());
 }
 
 #[test]
