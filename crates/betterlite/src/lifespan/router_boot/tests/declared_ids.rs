@@ -43,15 +43,18 @@ fn installed(source: &str, pairs: &[(&str, &str)]) -> Vec<(String, Option<String
         .collect()
 }
 
-fn generated(name: &str, extra: &[(&str, &str)]) -> Option<String> {
-    Some(generate_model_id(name, &openai_params(extra)))
+fn generated(name: &str, extra: &[(&str, &str)]) -> String {
+    generate_model_id(name, &openai_params(extra))
 }
 
 #[test]
 fn declared_id_missing_on_a_reservation_skips_it_with_attribution_on() {
     assert_eq!(
         installed(&two_models(""), &[ATTRIBUTION_ON]),
-        vec![("known-model".to_owned(), generated("known-model", &[]))]
+        vec![(
+            "known-model".to_owned(),
+            Some(generated("known-model", &[]))
+        )]
     );
 }
 
@@ -60,10 +63,13 @@ fn declared_id_missing_on_a_reservation_only_warns_with_attribution_off() {
     assert_eq!(
         installed(&two_models(""), &[]),
         vec![
-            ("known-model".to_owned(), generated("known-model", &[])),
+            (
+                "known-model".to_owned(),
+                Some(generated("known-model", &[]))
+            ),
             (
                 "reserved-model".to_owned(),
-                generated("reserved-model", &[])
+                Some(generated("reserved-model", &[]))
             ),
         ]
     );
@@ -72,12 +78,12 @@ fn declared_id_missing_on_a_reservation_only_warns_with_attribution_off() {
 #[test]
 fn declared_id_equal_to_a_generated_one_leaves_the_reservation_registered() {
     let taken = generated("known-model", &[]);
-    let id_line = format!("      id: \"{}\"\n", taken.clone().unwrap_or_default());
+    let id_line = format!("      id: \"{taken}\"\n");
     assert_eq!(
         installed(&two_models(&id_line), &[ATTRIBUTION_ON]),
         vec![
-            ("known-model".to_owned(), taken.clone()),
-            ("reserved-model".to_owned(), taken),
+            ("known-model".to_owned(), Some(taken.clone())),
+            ("reserved-model".to_owned(), Some(taken)),
         ]
     );
 }
@@ -90,7 +96,7 @@ fn declared_id_absent_keeps_the_id_boot_generated_from_the_resolved_text() {
         installed(source, &[("TIMEOUT", "30")]),
         vec![(
             "timeout-model".to_owned(),
-            generated("timeout-model", &[("timeout", "30")])
+            Some(generated("timeout-model", &[("timeout", "30")]))
         )]
     );
 }
