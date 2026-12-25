@@ -8,7 +8,7 @@ use std::vec::IntoIter;
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Request};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode};
 use axum::response::Response;
 use betterlite_auth::auth_identity::records::{
     CredentialRef, NetworkContext, Principal, SourceKey, UserIdentity,
@@ -18,6 +18,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment, ModelInfo};
+use betterlite_core::api::request_destination::RequestData;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::error::HttpError;
@@ -36,9 +37,11 @@ use tower::ServiceExt as _;
 use crate::api::audio_routes::calls::{
     AudioCallType, AudioCalls, AudioFailure, AudioHooks, HttpFailure, ServedSpeech,
     ServedTranscription, SpeechCallInput, TranscriptionCallInput,
-    generic_failure as generic_exception,
+    generic_failure as generic_exception, text_field,
 };
 use crate::api::audio_routes::{AudioState, router as audio_router};
+use crate::api::request_intake::{IntakeCaller, IntakeFailure};
+use crate::api::request_setup::RoutePreparation;
 use crate::auth::auth_identity::AuthContext;
 use crate::routes::tests::router as server_router;
 use crate::routes::tests::state_for;
@@ -141,12 +144,15 @@ pub(super) fn audio_state(
     hooks: Option<&Arc<FakeHooks>>,
 ) -> AudioState {
     let owned_calls: Arc<FakeCalls> = Arc::clone(calls);
-    let erased_hooks: Option<Arc<dyn AudioHooks>> =
-        hooks.map(|shared| -> Arc<dyn AudioHooks> { Arc::<FakeHooks>::clone(shared) });
+    let erased_hooks: Arc<dyn AudioHooks> = match hooks {
+        Some(shared) => Arc::<FakeHooks>::clone(shared),
+        None => Arc::new(NoHooks),
+    };
     AudioState {
         config: Arc::new(config.clone()),
         user_model: user_model.map(str::to_owned),
         calls: owned_calls,
+        preparation: Arc::new(BodyPreparation),
         hooks: erased_hooks,
         upload_closes: Arc::new(AtomicUsize::new(0)),
     }
@@ -375,7 +381,7 @@ pub(super) struct SeenCall {
 
 pub(super) struct FakeHooks {
     pre_call_failure: Mutex<Option<AudioFailure>>,
-    answer: Mutex<Option<Result<HeaderMap, AudioFailure>>>,
+    answer: Mutex<Option<HeaderMap>>,
     seen: Mutex<Vec<SeenCall>>,
 }
 
@@ -393,7 +399,7 @@ impl FakeHooks {
     }
 
     pub(super) fn answer_headers(&self, headers: HeaderMap) {
-        *self.answer.lock().unwrap() = Some(Ok(headers));
+        *self.answer.lock().unwrap() = Some(headers);
     }
 
     pub(super) fn seen(&self) -> Vec<SeenCall> {
@@ -411,12 +417,13 @@ impl FakeHooks {
 
 #[async_trait]
 impl AudioHooks for FakeHooks {
-    async fn pre_call(
+    async fn pre_call_hook(
         &self,
         call_type: AudioCallType,
+        _key: &UserAPIKeyAuth,
         data: &mut JsonObject,
-        call_id: &str,
     ) -> Result<(), AudioFailure> {
+        let call_id = text_field(data, "litellm_call_id").unwrap_or_default();
         self.record(call_type, call_id.to_owned(), data);
         self.pre_call_failure
             .lock()
@@ -425,17 +432,80 @@ impl AudioHooks for FakeHooks {
             .map_or_else(|| Ok(()), Err)
     }
 
-    async fn response_headers(
+    fn request_succeeded(&self, _call_id: &str) {}
+
+    async fn response_headers_hook(
         &self,
-        call_type: AudioCallType,
+        _key: &UserAPIKeyAuth,
         data: &JsonObject,
-    ) -> Result<HeaderMap, AudioFailure> {
+        _response: &JsonValue,
+        _request_headers: &HeaderMap,
+    ) -> HeaderMap {
+        // the headers hook runs after the pre-call hook, so the call type is the one that hook saw
+        let call_type = self
+            .seen()
+            .first()
+            .expect("the pre-call hook ran first")
+            .call_type;
         self.record(call_type, String::new(), data);
-        self.answer
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap_or_else(|| Ok(HeaderMap::new()))
+        self.answer.lock().unwrap().clone().unwrap_or_default()
+    }
+
+    async fn post_call_failure_hook(
+        &self,
+        _key: &UserAPIKeyAuth,
+        _data: &JsonObject,
+        _failure: &AudioFailure,
+    ) {
+    }
+}
+
+// the hooks of a route built without ProxyLogging: every step passes the call through
+pub(crate) struct NoHooks;
+
+#[async_trait]
+impl AudioHooks for NoHooks {
+    async fn pre_call_hook(
+        &self,
+        _call_type: AudioCallType,
+        _key: &UserAPIKeyAuth,
+        _data: &mut JsonObject,
+    ) -> Result<(), AudioFailure> {
+        Ok(())
+    }
+
+    fn request_succeeded(&self, _call_id: &str) {}
+
+    async fn response_headers_hook(
+        &self,
+        _key: &UserAPIKeyAuth,
+        _data: &JsonObject,
+        _response: &JsonValue,
+        _request_headers: &HeaderMap,
+    ) -> HeaderMap {
+        HeaderMap::new()
+    }
+
+    async fn post_call_failure_hook(
+        &self,
+        _key: &UserAPIKeyAuth,
+        _data: &JsonObject,
+        _failure: &AudioFailure,
+    ) {
+    }
+}
+
+// a preparation with no server behind it: the route data is the body as decoded
+pub(crate) struct BodyPreparation;
+
+impl RoutePreparation for BodyPreparation {
+    fn prepare(&self, _caller: &IntakeCaller, body: &[u8]) -> Result<RequestData, IntakeFailure> {
+        serde_json::from_slice(body).map_err(|error| IntakeFailure {
+            status: StatusCode::BAD_REQUEST,
+            error_type: "invalid_request_error",
+            param: None,
+            message: error.to_string(),
+        })
     }
 }
 

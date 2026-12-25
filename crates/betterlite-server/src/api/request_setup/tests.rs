@@ -32,7 +32,7 @@ use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
 
-use super::prepare;
+use super::{RoutePreparation as _, ServerPreparation, prepare};
 
 const MODEL_LIST: &str = "model_list:\n  - {model_name: g, litellm_params: {model: openai/up, api_base: 'http://127.0.0.1:9/v1', api_key: deployment-key, timeout: 30}}\n";
 const CHAT: &str = r#"{"model":"g","messages":[]}"#;
@@ -386,6 +386,29 @@ fn enforced_param_missing_is_a_400() {
     assert_eq!(failure.status, StatusCode::BAD_REQUEST);
     assert_eq!(failure.error_type, "invalid_request_error");
     assert_eq!(failure.param.as_deref(), Some("api_key"));
+}
+
+const ROUTE_KEY: &str = r#"{"api_key":"hashed-route-key"}"#;
+const ROUTE_BODY: &str = r#"{"model":"g","input":"hello","voice":"alloy"}"#;
+
+// a handler-level route's preparation writes the key's facts into the metadata and keeps the body's own fields
+#[test]
+fn route_preparation_adds_the_key_hash_and_keeps_the_body() {
+    let server = state("");
+    let call = caller(&server, &auth_for(key(ROUTE_KEY)), &[], None);
+    let preparation = ServerPreparation {
+        server: Arc::clone(&server),
+    };
+    let data = preparation
+        .prepare(&call, ROUTE_BODY.as_bytes())
+        .expect("the route data prepares");
+    assert_eq!(text(&data, "input"), Some("hello"));
+    assert_eq!(text(&data, "voice"), Some("alloy"));
+    let metadata = object(&data, "metadata");
+    assert_eq!(
+        text(metadata, "user_api_key_hash"),
+        Some("hashed-route-key")
+    );
 }
 
 #[derive(Debug)]

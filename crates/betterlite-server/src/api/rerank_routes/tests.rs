@@ -33,12 +33,13 @@ use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::auth_context::testing::master_caller;
 use tower::ServiceExt as _;
 
-use crate::api::request_intake::IntakeCaller;
+use crate::api::request_intake::{IntakeCaller, IntakeFailure};
+use crate::api::request_setup::RoutePreparation;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 
 use super::failure::RerankFailure;
-use super::{RerankHooks, RerankPreparation, RerankRouteState, RerankRouter, decode, handler};
+use super::{RerankHooks, RerankRouteState, RerankRouter, decode, handler};
 
 pub(super) const BODY: &str =
     r#"{"model":"cohere/rerank-english-v3.0","query":"q","documents":["a","b"]}"#;
@@ -71,10 +72,15 @@ struct SpyPreparation {
     recorder: Arc<Recorder>,
 }
 
-impl RerankPreparation for SpyPreparation {
-    fn prepare(&self, _caller: &IntakeCaller, body: &[u8]) -> Result<RequestData, RerankFailure> {
+impl RoutePreparation for SpyPreparation {
+    fn prepare(&self, _caller: &IntakeCaller, body: &[u8]) -> Result<RequestData, IntakeFailure> {
         self.recorder.record(String::from("prepare"));
-        serde_json::from_slice(body).map_err(|error| RerankFailure::internal(&error))
+        serde_json::from_slice(body).map_err(|error| IntakeFailure {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            error_type: "internal_server_error",
+            param: None,
+            message: error.to_string(),
+        })
     }
 }
 

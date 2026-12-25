@@ -13,6 +13,7 @@ pub mod google_count_tokens;
 pub mod google_generation;
 pub mod google_interactions;
 pub mod google_sdk_call;
+pub mod handler_hooks;
 pub mod json_tail;
 pub mod limit_parity;
 pub mod native_compaction;

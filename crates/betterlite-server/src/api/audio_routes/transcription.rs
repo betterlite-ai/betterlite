@@ -3,141 +3,115 @@ use super::calls::{
     AudioCallType, AudioFailure, ServedTranscription, TranscriptionCallInput, generic_failure,
     text_field,
 };
-use super::headers::{ServedTarget, key_view, request_call_id, success_headers};
-use super::render;
+use super::headers::{ServedTarget, key_view, success_headers};
+use super::steps::{AudioCall, Failed};
 use super::transcription_form::{
-    FILE_FIELD, check_upload_size, file_upload, parse_form, transcription_data, validation_response,
+    FILE_FIELD, check_upload_size, file_upload, form_data, parse_form, resolve_model,
+    validation_response,
 };
 use super::upload::{NamedUpload, NoFiles};
-use crate::auth::auth_identity::AuthContext;
-use axum::Json;
+use crate::api::request_intake::IntakeCaller;
+use axum::Json as AxumJson;
 use axum::body::Bytes;
-use axum::extract::{Extension, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::State;
+use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::request_form::values::UploadFile;
+use betterlite_core::api::request_form::values::{UploadFile, get_form_data};
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::{AudioFile, ProcessedAudioFile, process_audio_file};
 use std::sync::Arc;
 pub(super) async fn transcription(
     State(state): State<AudioState>,
-    caller: Option<Extension<AuthContext>>,
-    headers: HeaderMap,
+    caller: IntakeCaller,
     body: Bytes,
 ) -> Response {
-    let identity = caller.as_ref().map(|Extension(context)| context);
-    let include_call_id = state
-        .config
-        .sections
-        .error_body_call_id
-        .include_call_id_in_error_body;
-    let call_id = request_call_id(&headers);
-    let (mut data, upload) = match prepare_request(&state, &headers, &body, identity, &call_id) {
-        Ok(prepared) => prepared,
+    let call = match AudioCall::start(&state, &caller, AudioCallType::Transcription) {
+        Ok(call) => call,
         Err(response) => return *response,
     };
-    let (mut named, processed) = match open_upload(&state, &upload, &call_id, include_call_id) {
-        Ok(opened) => opened,
+    // FastAPI parses the form for File(...) before the handler runs, so its refusals never reach the failure hook
+    let parts = match parse_form(&caller.headers, &body, &call.call_id, call.include_call_id) {
+        Ok(parts) => parts,
         Err(response) => return *response,
     };
-    let outcome = provider_call(&state, &mut data, &processed, &call_id).await;
-    named.close();
-    let served = match outcome {
-        Ok(served) => served,
-        Err(failure) => {
-            return render::failure(
-                AudioCallType::Transcription,
-                failure,
-                &call_id,
-                include_call_id,
-            );
+    // the data LiteLLM's handler holds before get_form_data reads the fields
+    let mut data = JsonObject::new();
+    data.insert(
+        String::from("litellm_call_id"),
+        Json::Text(call.call_id.clone()),
+    );
+    let fields = match get_form_data(&parts) {
+        Ok(fields) => fields,
+        Err(error) => {
+            let failure = generic_failure(error.to_string(), None, None, None, None);
+            let failed = call.fail(AudioFailure::Other(failure));
+            return call.answer_failure(&data, *failed).await;
         }
     };
-    successful_response(served, &state, identity, &data, &call_id).await
-}
-fn prepare_request(
-    state: &AudioState,
-    headers: &HeaderMap,
-    body: &Bytes,
-    caller: Option<&AuthContext>,
-    call_id: &str,
-) -> Result<(JsonObject, UploadFile), Box<Response>> {
-    let include_call_id = state
-        .config
-        .sections
-        .error_body_call_id
-        .include_call_id_in_error_body;
-    let fields = parse_form(headers, body, call_id, include_call_id)?;
     let Some(upload) = file_upload(&fields) else {
-        return Err(Box::new(validation_response()));
+        return validation_response();
     };
-    if let Err(failure) = filename_check(Some(upload.filename.as_str())) {
-        return Err(Box::new(render::failure(
-            AudioCallType::Transcription,
-            failure,
-            call_id,
-            include_call_id,
-        )));
+    data = form_data(&fields, &call.call_id);
+    match served_transcription(&call, upload, &mut data).await {
+        Ok(served) => successful_response(served, &call, &data).await,
+        Err(failed) => call.answer_failure(&data, *failed).await,
     }
-    let mut data = transcription_data(
-        &fields,
-        &state.config,
-        state.user_model.as_deref(),
-        caller,
-        call_id,
-    );
-    check_upload_size(&mut data, upload, &state.config, call_id, include_call_id)?;
-    Ok((data, upload.clone()))
+}
+// the handler's try block in LiteLLM's order; data always holds what a failure hook would see at that point
+async fn served_transcription(
+    call: &AudioCall<'_>,
+    upload: &UploadFile,
+    data: &mut JsonObject,
+) -> Result<ServedTranscription, Box<Failed>> {
+    call.prepare(data)?;
+    let state = call.state;
+    resolve_model(data, &state.config, state.user_model.as_deref());
+    filename_check(Some(upload.filename.as_str())).map_err(|failure| call.fail(failure))?;
+    check_upload_size(data, upload, &state.config)
+        .map_err(|refusal| call.refuse(refusal.facts(), refusal.to_string()))?;
+    let (mut named, processed) = open_upload(call, upload)?;
+    let outcome = hooked_call(call, data, &processed).await;
+    named.close();
+    outcome
 }
 fn open_upload(
-    state: &AudioState,
+    call: &AudioCall<'_>,
     upload: &UploadFile,
-    call_id: &str,
-    include_call_id: bool,
-) -> Result<(NamedUpload, ProcessedAudioFile), Box<Response>> {
+) -> Result<(NamedUpload, ProcessedAudioFile), Box<Failed>> {
     let mut named = NamedUpload::new(
         upload.filename.clone(),
         upload.content.clone(),
-        Arc::clone(&state.upload_closes),
+        Arc::clone(&call.state.upload_closes),
     );
     match process_audio_file(AudioFile::Stream(&mut named), &NoFiles) {
         Ok(processed) => Ok((named, processed)),
         Err(error) => {
             named.close();
-            let failure =
-                AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None));
-            Err(Box::new(render::failure(
-                AudioCallType::Transcription,
-                failure,
-                call_id,
-                include_call_id,
-            )))
+            let failure = generic_failure(error.to_string(), None, None, None, None);
+            Err(call.fail(AudioFailure::Other(failure)))
         }
     }
 }
-async fn provider_call(
-    state: &AudioState,
+// pre_call_hook with call type transcription, then the provider call, while the upload stays open
+async fn hooked_call(
+    call: &AudioCall<'_>,
     data: &mut JsonObject,
     processed: &ProcessedAudioFile,
-    call_id: &str,
-) -> Result<ServedTranscription, AudioFailure> {
-    if let Some(hooks) = state.hooks.as_ref() {
-        hooks
-            .pre_call(AudioCallType::Transcription, data, call_id)
-            .await?;
-    }
+) -> Result<ServedTranscription, Box<Failed>> {
+    call.pre_call(data).await?;
     let Some(model) = text_field(data, "model") else {
-        return Err(AudioFailure::Other(generic_failure(
+        return Err(call.fail(AudioFailure::Other(generic_failure(
             String::from("the transcription request has no model"),
             None,
             None,
             None,
             None,
-        )));
+        ))));
     };
-    state
+    call.state
         .calls
         .transcription(TranscriptionCallInput {
             model,
@@ -145,38 +119,30 @@ async fn provider_call(
             upload: processed,
         })
         .await
+        .map_err(|failure| call.fail(failure))
 }
 async fn successful_response(
     served: ServedTranscription,
-    state: &AudioState,
-    caller: Option<&AuthContext>,
+    call: &AudioCall<'_>,
     data: &JsonObject,
-    call_id: &str,
 ) -> Response {
-    let sections = &state.config.sections;
-    let include_call_id = sections.error_body_call_id.include_call_id_in_error_body;
+    let sections = &call.state.config.sections;
     let target = ServedTarget {
-        call_id,
+        call_id: &call.call_id,
         model_id: &served.model_id,
         api_base: &served.api_base,
     };
     let additional = additional_headers(&served.additional_headers);
     let mut response_headers = success_headers(
         sections.detailed_timing,
-        key_view(caller),
+        key_view(call.caller.auth.as_ref()),
         &target,
         data,
         additional,
     );
-    if let Err(failure) = extend_callback_headers(&mut response_headers, state, data).await {
-        return render::failure(
-            AudioCallType::Transcription,
-            failure,
-            call_id,
-            include_call_id,
-        );
-    }
-    let mut response = (StatusCode::OK, Json(served.response)).into_response();
+    let answer = serde_json::to_value(&served.response).unwrap_or_default();
+    call.served(data, &answer, &mut response_headers).await;
+    let mut response = (StatusCode::OK, AxumJson(served.response)).into_response();
     response.headers_mut().extend(response_headers);
     response
 }
@@ -190,25 +156,6 @@ fn additional_headers(headers: &AdditionalHeaders) -> Vec<(String, JsonValue)> {
             )
         })
         .collect()
-}
-async fn extend_callback_headers(
-    response_headers: &mut HeaderMap,
-    state: &AudioState,
-    data: &JsonObject,
-) -> Result<(), AudioFailure> {
-    let Some(hooks) = state.hooks.as_ref() else {
-        return Ok(());
-    };
-    match hooks
-        .response_headers(AudioCallType::Transcription, data)
-        .await
-    {
-        Ok(callback) => {
-            response_headers.extend(callback);
-            Ok(())
-        }
-        Err(failure) => Err(failure),
-    }
 }
 pub(super) fn filename_check(filename: Option<&str>) -> Result<(), AudioFailure> {
     if filename.is_some() {

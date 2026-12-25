@@ -4,9 +4,10 @@ mod aliases;
 mod deviations;
 mod errors;
 mod formats;
+mod handler_hooks;
 mod media;
 mod models;
-mod support;
+pub(crate) mod support;
 
 use std::fs;
 use std::path::PathBuf;

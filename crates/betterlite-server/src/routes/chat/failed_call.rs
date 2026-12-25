@@ -14,7 +14,7 @@ use crate::api::llm_api_exception::convert::Raised;
 use crate::api::llm_api_exception::{
     FailureCall, LlmApiAnswer, LlmApiFailure, PlainFailure, handle_llm_api_exception,
 };
-use crate::app::inference::failure_logging::{HookStep, call_exception};
+use crate::app::inference::failure_logging::{HookStep, call_exception, hook_step};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::failure::PreCallError;
 use crate::state::ServerState;
@@ -99,8 +99,9 @@ pub(super) async fn hook_failed(
             key: &step.hooked.hooks.key,
             route: Some(step.parts.uri.path()),
         };
+        let logging = Some(step.failure.logging(&step.hooked.logging));
         // LiteLLM's guardrail branches drop what the hook answers
-        let _replacement = Box::pin(step.failure.hook(hook, &step.hooked.logging)).await;
+        let _replacement = Box::pin(hook_step(&step.failure.proxy_logging, hook, logging)).await;
         return hook_answer(error, request, call);
     }
     let failure = LlmApiFailure::from(error);

@@ -121,30 +121,30 @@ impl FailureExit {
         };
         self.log_call(state, report).await;
     }
+}
 
-    // post_call_failure_hook over a copy of the request data, which still holds the request's logging object
-    pub(crate) async fn hook(
-        &self,
-        step: HookStep<'_>,
-        state: &Arc<Mutex<LoggingState>>,
-    ) -> Option<HttpException> {
-        let mut data = step.data.clone();
-        let call = HookCall {
-            request_data: &mut data,
-            error: step.error,
-            auth: step.key,
-            key: FailureKey {
-                request_route: step.route.map(str::to_owned),
-                team_id: team_id(step.key).map(str::to_owned),
-                logged_key_metadata: JsonMap::new(),
-            },
-            error_type: None,
-            route: step.route,
-            traceback: None,
-            logging: Some(self.logging(state)),
-        };
-        Box::pin(post_call_failure_hook(&self.proxy_logging, call)).await
-    }
+// post_call_failure_hook over a copy of the request data; a call that never built a logging object hands None, and the hook builds one as LiteLLM's no-object branch does
+pub(crate) async fn hook_step(
+    proxy_logging: &ProxyLogging,
+    step: HookStep<'_>,
+    logging: Option<Arc<dyn FailureLogging>>,
+) -> Option<HttpException> {
+    let mut data = step.data.clone();
+    let call = HookCall {
+        request_data: &mut data,
+        error: step.error,
+        auth: step.key,
+        key: FailureKey {
+            request_route: step.route.map(str::to_owned),
+            team_id: team_id(step.key).map(str::to_owned),
+            logged_key_metadata: JsonMap::new(),
+        },
+        error_type: None,
+        route: step.route,
+        traceback: None,
+        logging,
+    };
+    Box::pin(post_call_failure_hook(proxy_logging, call)).await
 }
 
 // the LiteLLM class of the call's exception, which the failure payload, the metrics and the cooldown read
