@@ -10,7 +10,7 @@ pub const CLIENT_ID_VARIABLE: &str = "GENERIC_CLIENT_ID";
 pub const CLIENT_SECRET_VARIABLE: &str = "GENERIC_CLIENT_SECRET";
 pub const INCLUDE_CLIENT_ID_VARIABLE: &str = "GENERIC_INCLUDE_CLIENT_ID";
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct SsoClientConfig {
     pub token_endpoint: String,
     pub client_id: String,

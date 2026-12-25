@@ -9,7 +9,6 @@ use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_mcp::oauth_state::SealCipher as _;
 use betterlite_models::decisions::Json;
 use betterlite_secrets::secret_codec::{DecryptPolicy, FailureLog, FailureValue};
-use betterlite_server_mcp::mcp::outbound_credentials::PER_USER_TOKEN_KEY_PREFIX;
 use betterlite_server_mcp::mcp::outbound_credentials::cache_codec::OAuthTokenCacheCodec;
 use betterlite_server_mcp::mcp::outbound_credentials::dual_cache::AsyncCache;
 use betterlite_server_mcp::mcp::outbound_credentials::per_user_oauth_store::chain::{
@@ -18,6 +17,9 @@ use betterlite_server_mcp::mcp::outbound_credentials::per_user_oauth_store::chai
 use betterlite_server_mcp::mcp::outbound_credentials::per_user_oauth_store::lazy::RedisAvailability;
 use betterlite_server_mcp::mcp::outbound_credentials::refresh_coordinator::RedisTunables;
 use betterlite_server_mcp::mcp::outbound_credentials::refresh_coordinator_factory::runtime_refresh_coordinator;
+use betterlite_server_mcp::mcp::outbound_credentials::{
+    PER_USER_TOKEN_KEY_PREFIX, RefreshCoordinator,
+};
 
 use crate::app::mcp::oauth_flows::cipher::StoredSealCipher;
 
@@ -89,22 +91,31 @@ pub struct UserKeyRedis {
     pub cipher: Arc<StoredSealCipher>,
 }
 
+impl UserKeyRedis {
+    // runtime_refresh_coordinator: the token chain and the SSO renewal each elect over user_api_key_cache.redis_cache
+    #[must_use]
+    pub fn refresh_coordinator<Output, Error>(
+        &self,
+    ) -> Option<Arc<dyn RefreshCoordinator<Output = Output, Error = Error>>>
+    where
+        Output: Clone + Send + 'static,
+        Error: Clone + Send + 'static,
+    {
+        // the token keys live in the ordinary partition, whose Redis tier attach_redis_cache sets after startup
+        let redis = self.cache.cache.tier(PER_USER_TOKEN_KEY_PREFIX).redis()?;
+        let namespace = redis.namespace.clone();
+        runtime_refresh_coordinator(Some(redis), namespace.as_deref(), &RedisTunables::default())
+    }
+}
+
 impl RedisChain for UserKeyRedis {
     type Cache = UserKeyCache;
 
     fn parts(&self) -> Option<RedisParts<UserKeyCache>> {
-        // the token keys live in the ordinary partition, whose Redis tier attach_redis_cache sets after startup
-        let redis = self.cache.cache.tier(PER_USER_TOKEN_KEY_PREFIX).redis()?;
-        let namespace = redis.namespace.clone();
-        let coordinator = runtime_refresh_coordinator(
-            Some(redis),
-            namespace.as_deref(),
-            &RedisTunables::default(),
-        )?;
         Some(RedisParts {
+            coordinator: self.refresh_coordinator()?,
             cache: self.cache.clone(),
             codec: token_codec(&self.cipher),
-            coordinator,
         })
     }
 }

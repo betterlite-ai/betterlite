@@ -1,15 +1,18 @@
 pub mod per_user;
 pub mod redis;
+pub mod sso;
 mod tests;
 
 use std::sync::Arc;
 
+use betterlite_mcp::outbound_credentials::resolver::UpstreamCredentialProvider;
 use betterlite_server_mcp::mcp::oauth_caches::MCPPerUserTokenCache;
 use betterlite_server_mcp::mcp::outbound_credentials::PER_USER_TOKEN_KEY_PREFIX;
 use betterlite_server_mcp::mcp::outbound_credentials::dual_cache::DualCacheTokenCacheBackend;
 
 use self::per_user::{PerUserStore, ServerTokenCaches, per_user_store};
 use self::redis::{UserKeyCache, UserKeyRedis, token_codec};
+use self::sso::{SsoAssertions, credential_resolver, sso_assertions};
 use crate::app::mcp::core::McpCore;
 use crate::app::mcp::identity::McpIdentity;
 use crate::app::mcp::oauth_flows::cipher::StoredSealCipher;
@@ -20,6 +23,9 @@ pub struct McpTokens {
     pub redis: UserKeyRedis,
     pub per_user: Arc<PerUserStore>,
     pub caches: Arc<ServerTokenCaches>,
+    pub assertions: Arc<SsoAssertions>,
+    // the one resolver every upstream client reads, so its exchanged token cache spans the process
+    pub resolver: Arc<UpstreamCredentialProvider>,
 }
 
 impl McpTokens {
@@ -36,6 +42,7 @@ impl McpTokens {
             cipher: Arc::clone(&cipher),
         };
         let per_user = Arc::new(per_user_store(core, identity, shared, &redis));
+        let assertions = Arc::new(sso_assertions(core, shared, &redis));
         let legacy = MCPPerUserTokenCache {
             backend: DualCacheTokenCacheBackend {
                 cache,
@@ -46,11 +53,13 @@ impl McpTokens {
         Self {
             caches: Arc::new(ServerTokenCaches {
                 lists: Arc::clone(&core.registry.lists),
-                store: Arc::clone(&per_user),
-                legacy,
+                store: Arc::<PerUserStore>::clone(&per_user),
+                legacy: Arc::new(legacy),
             }),
+            resolver: Arc::new(credential_resolver(&per_user, &assertions)),
             redis,
             per_user,
+            assertions,
         }
     }
 }
