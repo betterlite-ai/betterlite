@@ -2,6 +2,8 @@ use std::future::{Future, ready};
 use std::pin::Pin;
 use std::sync::Arc;
 
+use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
+
 use crate::cooldown_state::filter::HealthInputs;
 use crate::deployment_affinity::DeploymentAffinity;
 use crate::deployment_identity::spec::DeploymentSpec;
@@ -10,6 +12,7 @@ use crate::least_busy::LeastBusy;
 use crate::model_rate_limits::service::ModelRateLimits;
 use crate::prompt_affinity::service::PromptAffinity;
 use crate::request_scheduler::service::RequestScheduler;
+use crate::responses_affinity::config::AffinitySettings;
 use crate::routing_budgets::BudgetStage;
 use crate::routing_groups::group::RoutingGroup;
 use crate::routing_plugins::RoutingPlugin;
@@ -69,6 +72,18 @@ pub trait RouteServices: Send + Sync {
     #[must_use]
     fn deployment_affinity(&self) -> Option<&DeploymentAffinity> {
         None
+    }
+
+    // _add_encrypted_content_affinity_check builds EncryptedContentAffinityCheck only when optional_pre_call_checks enables it
+    #[must_use]
+    fn responses_affinity(&self) -> Option<&AffinitySettings> {
+        None
+    }
+
+    // litellm.credential_list, which the encrypted content affinity check resolves a litellm_credential_name against
+    #[must_use]
+    fn credential_list(&self) -> CredentialSnapshot {
+        CredentialSnapshot::default()
     }
 
     // Router.add_optional_pre_call_checks leaves PromptCachingDeploymentCheck out unless the config names it
