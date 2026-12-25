@@ -12,6 +12,11 @@ use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::scan_vendor_error::ScanVendorError;
 use betterlite_guardrails::third_party_init_b::rubrik::RubrikArgs;
+use betterlite_guardrails::unified_dispatch::flags::{
+    // ast-grep-ignore: no-long-names
+    STREAMING_BUFFER_UNTIL_MODERATED,
+    STREAMING_END_OF_STREAM_ONLY,
+};
 use betterlite_logging::rubrik::tool_calls::ToolCallSource;
 use betterlite_logging::rubrik_delivery::clock::SystemClock;
 use betterlite_logging::rubrik_delivery::config::{RubrikEventHook, RubrikInit, RubrikSettings};
@@ -111,6 +116,21 @@ fn restored_inputs(
 }
 impl ApplyVendor for RubrikHook {
     const CLASS: &'static str = "RubrikLogger";
+
+    fn streaming_attributes(&self) -> BTreeMap<String, GuardrailValue> {
+        let stream = self.0.settings.stream;
+        BTreeMap::from([
+            (
+                STREAMING_END_OF_STREAM_ONLY.to_owned(),
+                GuardrailValue::Boolean(stream.end_of_stream_only),
+            ),
+            (
+                // ast-grep-ignore: no-long-names
+                STREAMING_BUFFER_UNTIL_MODERATED.to_owned(),
+                GuardrailValue::Boolean(stream.buffer_until_moderated),
+            ),
+        ])
+    }
 
     fn apply<'call>(
         &'call self,

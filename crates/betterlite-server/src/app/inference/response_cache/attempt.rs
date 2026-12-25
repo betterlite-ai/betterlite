@@ -8,7 +8,7 @@ use betterlite_cache::handler::call_types::call_type_supported;
 use betterlite_cache::handler::embedding::input_items;
 use betterlite_cache::handler::kwargs::request_stream;
 use betterlite_cache::handler::retrieve::{
-    AsyncSupport, CacheSource, Retrieval, retrieve_from_cache,
+    AsyncSupport, CacheSource, ReplacedRead, Retrieval, retrieve_from_cache,
 };
 use betterlite_cache::handler::state::CachingHandler;
 use betterlite_cache::replay::{CacheHit, ReplayRequest, Replayed, replay_cached_result};
@@ -69,6 +69,8 @@ pub(crate) struct CacheAttempt {
     pub(crate) writes: Arc<CacheWriteTracker>,
     pub(crate) counter: Arc<CollectedCounter>,
     pub(crate) logging: Option<Arc<Mutex<LoggingState>>>,
+    // the read a hook put on this cache object, which stands in for its own async read
+    pub(crate) replaced_read: Option<Arc<dyn ReplacedRead>>,
 }
 
 impl CacheAttempt {
@@ -97,6 +99,7 @@ impl CacheAttempt {
         let source = CacheSource {
             cache: self.facade.as_ref(),
             async_support: AsyncSupport::Supported,
+            replaced_read: self.replaced_read.as_deref(),
         };
         let read_started = Instant::now();
         let call_type = self.call_type;
