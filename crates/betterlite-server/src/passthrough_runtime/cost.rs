@@ -1,12 +1,14 @@
 mod charge_source;
+pub mod recorder;
 pub mod slot_costs;
 
-use self::charge_source::{ChargeSource, VideoUsageFields};
+use self::charge_source::{ChargeSource, StreamUsage, VideoUsageFields};
 use crate::cost_service::{Call, CostService};
 use crate::pass_through_logging::gemini_passthrough_logging::cost::{
     CostRequest, PassthroughCompletionCost, PassthroughCostError,
 };
 use crate::pass_through_logging::response_costing::{ResponseCostRequest, ResponseCostService};
+use crate::stream_usage_cost::StreamCostCalculator;
 use betterlite_core::cost::completion::args::{
     ChargeInputs, CompletionArgs, ResponseParts, ToolInputs,
 };
@@ -28,6 +30,7 @@ use betterlite_core::openai_pricing::{
 use betterlite_core::shadow_evidence::chat_text::field;
 use betterlite_core::shadow_evidence::cost::PriceMap;
 use betterlite_logging::cost_breakdown::{CostBreakdownInput, CostBreakdownTarget};
+use betterlite_logging::fields::usage::Usage;
 use betterlite_models::decisions::Json;
 use betterlite_models::token_cost::error::TokenCostError;
 use betterlite_models::tool_fees::billing::BuiltInToolParams;
@@ -113,7 +116,7 @@ fn billing_input<'input>(
         custom_pricing: None,
         base_model: None,
         optional_params: None,
-        service_tier: None,
+        service_tier: source.service_tier(),
         response: Some(view),
     }
 }
@@ -139,6 +142,22 @@ impl OpenAiCompletionCost for B068Costs {
 impl VertexCompletionCost for B068Costs {
     fn completion_cost(&self, request: &VertexCostRequest<'_>) -> Option<Decimal> {
         price(&self.service, self.counter.as_ref(), request).ok()
+    }
+}
+// _completion_cost_or_none: a frame the call's own recorder could not price, priced by its model name, a failure unpriced
+impl StreamCostCalculator for B068Costs {
+    fn completion_cost(
+        &self,
+        usage: &Usage,
+        model_name: &str,
+        service_tier: Option<&str>,
+    ) -> Option<Decimal> {
+        let source = StreamUsage {
+            usage,
+            model: model_name,
+            service_tier,
+        };
+        price(&self.service, self.counter.as_ref(), &source).ok()
     }
 }
 // LiteLLM's _price_map_cost for a shadow leg: the reply's model and stamped provider on the pass-through pricing path, a failure unpriced.

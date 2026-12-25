@@ -10,7 +10,7 @@ use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
 use crate::api::anthropic_messages_routes::errors::{FailureKind, MessagesFailure};
 use crate::api::anthropic_messages_routes::hooks::{DuringCall, MessagesHooks};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
-use crate::api::anthropic_messages_routes::state::MessagesSettings;
+use crate::api::anthropic_messages_routes::state::{MessagesSettings, MessagesStreams};
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
 use crate::keepalive_interval::{PingSetting, ttft_interval_for};
@@ -19,8 +19,6 @@ use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::router_views::RouterViews;
-use crate::shared_stream::generator::SharedStreamGenerator;
-use crate::shared_stream::passthrough::PassThroughHooks;
 use crate::sse_error_frames::SseFailure;
 
 mod answers;
@@ -37,7 +35,7 @@ const CLIENT_MODEL_KEY: &str = "_litellm_client_requested_model";
 // The route's half of base_process_llm_request: keepalive wrap, pre-call, call, and the two success tails
 pub(crate) struct MessagesPipeline {
     pub(crate) pre_call: Arc<dyn PreCall<MessagesKey>>,
-    pub(crate) generator: SharedStreamGenerator<MessagesKey, PassThroughHooks>,
+    pub(crate) streams: Arc<dyn MessagesStreams>,
     pub(crate) calls: MessagesCallParts,
     pub(crate) router_slot: Option<Arc<RouterViews>>,
     pub(crate) hooks: Arc<dyn MessagesHooks>,
