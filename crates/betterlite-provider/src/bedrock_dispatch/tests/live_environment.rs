@@ -176,7 +176,7 @@ async fn live_aws_the_reader_endpoint_routes_a_converse_call() {
 #[tokio::test]
 async fn live_aws_a_region_written_after_startup_reaches_the_next_call() {
     let hosted = [AWS_BEARER_TOKEN_BEDROCK];
-    let mut live = live_deployment("chat_completions/test", "", Some(&hosted), &[]);
+    let mut live = live_deployment("chat_completions/test", "", Some(hosted.as_slice()), &[]);
     live.answer(AWS_BEARER_TOKEN_BEDROCK, VAULT_BEARER);
     live.inputs.api_base = String::new();
     live.map

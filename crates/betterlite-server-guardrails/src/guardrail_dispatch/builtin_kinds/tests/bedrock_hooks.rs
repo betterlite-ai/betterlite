@@ -130,7 +130,7 @@ async fn bedrock_authorization(region_variable: &str, region: &str) -> String {
     let server = fixture_server(BEDROCK_BLOCK_RESPONSE).await;
     let mut class_ports = ports();
     class_ports.secrets = test_secrets(&[
-        ("AWS_BEDROCK_RUNTIME_ENDPOINT", &server.base),
+        ("AWS_BEDROCK_RUNTIME_ENDPOINT", server.base.as_str()),
         (region_variable, region),
     ]);
     let (held, store) = runtime(class_ports);
