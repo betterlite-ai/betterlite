@@ -48,14 +48,14 @@ use self::pump::{FrameSource, Pump, next_frame};
 use super::CompletionCalls;
 use super::bridge::{chat_call_failure, converted};
 
-// The route whose upstream rules a chat stream follows: only the chat route's provider adds stream usage
+// The route a chat stream serves: a text stream names its route to the self-hosted members
 #[derive(Clone, Copy)]
 pub(crate) enum StreamUsage {
     Chat,
     Text,
 }
 
-// what the stream's route adds to the provider call: its usage rules and the runtimes it reaches
+// what the stream's route adds to the provider call: its route and the runtimes it reaches
 #[derive(Clone, Copy)]
 pub(crate) struct StreamRoute<'runtime> {
     pub(crate) usage: StreamUsage,
