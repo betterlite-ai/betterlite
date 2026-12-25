@@ -1,0 +1,6 @@
+task: B8641
+deviations:
+  - what: When the key's model allowlists cannot be read (a failed team, user or project read in enforced_model_allowlists, or grant sources that could not be built), the OpenAI WebSocket route closes with 1011 and the text `The model allowlists of the key could not be read` before accepting, where LiteLLM lets the exception reach the ASGI server.
+    why: The socket still fails closed and never relays for a key whose restrictions are unknown; betterlite names the failure instead of an unhandled exception, as the 1011 close for a bad OPENAI_API_BASE does. The read error itself is logged.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3082-L3094
+kept_bugs: []
