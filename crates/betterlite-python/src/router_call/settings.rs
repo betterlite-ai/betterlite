@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
+use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::retry_policy::policy::RetryPolicy;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
@@ -11,11 +12,26 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 
-use super::convert::ConvertError;
+use super::convert::{ConvertError, FieldValue, NumberValue, field};
 
 pub(super) mod entries;
 pub(super) mod parse;
 mod retry;
+
+const TIMEOUT: &str = "timeout";
+
+struct TimeoutValue;
+
+impl FieldValue for TimeoutValue {
+    type Output = Json;
+    const EXPECTED: &'static str = "a number or a string";
+
+    fn parse(value: &Json) -> Option<Self::Output> {
+        // The SDK defaults retain the caller's representation even when config resolves a string.
+        (matches!(value, Json::Text(_)) || NumberValue::parse(value).is_some())
+            .then(|| value.clone())
+    }
+}
 
 pub(crate) struct RouterConfig {
     pub(crate) config: Config,
@@ -34,7 +50,7 @@ pub(crate) fn parse_with_environment(
     let entries = entries::model_entries(&fields)?;
     let strategy = parse::routing_strategy(&fields)?;
     let lists = parse::fallback_lists(&fields)?;
-    let timeout = parse::default_timeout(&fields)?;
+    let timeout = field::<TimeoutValue>(&fields, TIMEOUT)?.unwrap_or(Json::Null);
     let config = parse::load_config(&fields, &entries, strategy, &environment)?;
     let settings = parse::sdk_settings(&fields, &config, timeout, lists)?;
     let retry_policy = retry::retry_policy(&fields)?;

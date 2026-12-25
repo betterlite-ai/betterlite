@@ -619,6 +619,14 @@ fn settings_present_ignores_absent_and_null_but_keeps_false() {
 }
 
 #[test]
+fn settings_timeout_validates_before_applying_call_defaults() {
+    assert_eq!(
+        field_error(r#"{"timeout": false, "default_litellm_params": {"timeout": 9}}"#),
+        ("timeout", "a number or a string")
+    );
+}
+
+#[test]
 fn settings_timeout_rejects_non_finite_seconds_by_name() {
     assert_eq!(
         field_error(r#"{"timeout": 1e1000}"#),

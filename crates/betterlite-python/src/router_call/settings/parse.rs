@@ -11,14 +11,13 @@ use betterlite_sdk::router_completion::RouterSettings;
 use serde_json::Number;
 
 use super::super::convert::{
-    BooleanValue, ConvertError, FieldValue as _, ListValue, NumberValue, ObjectValue, TextValue,
-    field, object_text,
+    BooleanValue, ConvertError, ListValue, ObjectValue, TextValue, field, object_text,
 };
+use super::TIMEOUT;
 use super::entries::sanitized_entry;
 
 const DEFAULT_ROUTING_STRATEGY: &str = "simple-shuffle";
 const CACHING_GROUPS: &str = "caching_groups";
-const TIMEOUT: &str = "timeout";
 
 const KNOWN_SETTINGS: [&str; 14] = [
     "allowed_fails",
@@ -34,12 +33,12 @@ const KNOWN_SETTINGS: [&str; 14] = [
     "num_retries",
     "retry_policy",
     "routing_strategy",
-    "timeout",
+    TIMEOUT,
 ];
 
 const CONFIG_ROUTER_KEYS: [&str; 5] = [
     "num_retries",
-    "timeout",
+    TIMEOUT,
     "allowed_fails",
     "cooldown_time",
     "default_priority",
@@ -111,20 +110,6 @@ fn boolean_settings(fields: &JsonObject) -> Result<(bool, bool), ConvertError> {
     let expose_router_debug_in_errors =
         field::<BooleanValue>(fields, "expose_router_debug_in_errors")?.unwrap_or(false);
     Ok((cache_responses, expose_router_debug_in_errors))
-}
-
-pub(super) fn default_timeout(fields: &JsonObject) -> Result<Json, ConvertError> {
-    match fields.get(TIMEOUT) {
-        Some(given @ Json::Text(_)) => Ok(given.clone()),
-        Some(given @ Json::Number(_)) if NumberValue::parse(given).is_some() => Ok(given.clone()),
-        None | Some(Json::Null) => Ok(Json::Null),
-        Some(Json::Number(_) | Json::Bool(_) | Json::List(_) | Json::Object(_)) => {
-            Err(ConvertError::Field {
-                field: TIMEOUT,
-                expected: "a number or a string",
-            })
-        }
-    }
 }
 
 fn default_litellm_params(fields: &JsonObject, timeout: Json) -> Result<JsonObject, ConvertError> {
