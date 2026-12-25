@@ -29,6 +29,35 @@ pub(crate) struct LiveJudgeRouter {
 // litellm.acompletion: the SDK completion for a provider-qualified judge no deployment serves
 pub(crate) struct SdkJudge(pub(crate) Result<SdkAsyncTarget, Arc<SetupError>>);
 
+// judge_acompletion's two dispatchers, each still holding the setup it was built from
+enum JudgeArm<'arm> {
+    Router(&'arm Result<RouterCompletion, Arc<RouterPortError>>),
+    Sdk(&'arm Result<SdkAsyncTarget, Arc<SetupError>>),
+}
+
+// a repeated keyword fails before either dispatcher runs, as the Python call raises before it sends
+async fn judge_dispatch(arm: JudgeArm<'_>, call: JudgeCall) -> Result<Json, JudgeFault> {
+    let arguments = call.arguments().map_err(JudgeFault::Arguments)?;
+    match arm {
+        JudgeArm::Router(completion) => {
+            let service = completion
+                .as_ref()
+                .map_err(|error| JudgeFault::RouterSetup(Arc::clone(error)))?;
+            let answer = Box::pin(service.acompletion(arguments, None, None))
+                .await
+                .map_err(|error| JudgeFault::Router(Box::new(error)))?;
+            let body = answer_body(answer).await.ok_or(JudgeFault::Streamed)?;
+            Ok(*body)
+        }
+        JudgeArm::Sdk(setup) => {
+            let target = setup
+                .as_ref()
+                .map_err(|error| JudgeFault::SdkSetup(Arc::clone(error)))?;
+            outcome_body(target.call(arguments, None).await)
+        }
+    }
+}
+
 #[async_trait]
 impl JudgeRouter for LiveJudgeRouter {
     fn resolved_litellm_models(&self, model: &str, team_id: Option<&str>) -> Vec<String> {
@@ -44,16 +73,7 @@ impl JudgeRouter for LiveJudgeRouter {
     }
 
     async fn acompletion(&self, call: JudgeCall) -> Result<Json, JudgeDispatchError> {
-        let service = self
-            .completion
-            .as_ref()
-            .map_err(|error| JudgeFault::RouterSetup(Arc::clone(error)))?;
-        let arguments = call.arguments().map_err(JudgeFault::Arguments)?;
-        let answer = Box::pin(service.acompletion(arguments, None, None))
-            .await
-            .map_err(|error| JudgeFault::Router(Box::new(error)))?;
-        let body = answer_body(answer).await.ok_or(JudgeFault::Streamed)?;
-        Ok(*body)
+        Ok(judge_dispatch(JudgeArm::Router(&self.completion), call).await?)
     }
 }
 
@@ -71,11 +91,6 @@ fn outcome_body(outcome: Result<CallOutcome, CallError>) -> Result<Json, JudgeFa
 #[async_trait]
 impl JudgeSdk for SdkJudge {
     async fn acompletion(&self, call: JudgeCall) -> Result<Json, JudgeDispatchError> {
-        let target = self
-            .0
-            .as_ref()
-            .map_err(|error| JudgeFault::SdkSetup(Arc::clone(error)))?;
-        let arguments = call.arguments().map_err(JudgeFault::Arguments)?;
-        Ok(outcome_body(target.call(arguments, None).await)?)
+        Ok(judge_dispatch(JudgeArm::Sdk(&self.0), call).await?)
     }
 }
