@@ -7,7 +7,7 @@ use betterlite_core::api::file_routing_ids::ManagedResourceAccessChecker;
 
 use super::key::ContentKey;
 use super::ports::{CatalogSlot, ContentHooks, ContentOpener};
-use crate::pre_call_step::PreCall;
+use crate::pre_call::step_port::PreCall;
 
 pub(crate) struct FileContentState<Catalog, Grants> {
     pub(crate) catalog: Arc<dyn CatalogSlot<Catalog>>,
