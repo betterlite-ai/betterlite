@@ -1,11 +1,9 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::pointfive_params::PointFiveInitParams;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::error::PointFiveError;
@@ -32,8 +30,8 @@ pub struct PointFiveService {
     pub url_check: Arc<dyn UploadUrlCheck>,
     pub sleeper: Arc<dyn UploadSleeper>,
     pub request_timeout: Duration,
-    pub environment: Arc<dyn EnvironmentLookup + Send + Sync>,
-    pub secrets: SecretLookup,
+    // get_secret_str's reads: the configured manager when it is consulted, the live environment map otherwise
+    pub secrets: LiveSecrets,
 }
 
 impl PointFiveService {
@@ -41,19 +39,18 @@ impl PointFiveService {
     pub fn new(
         http: Arc<dyn UploadHttp>,
         url_check: Arc<dyn UploadUrlCheck>,
-        environment: Arc<dyn EnvironmentLookup + Send + Sync>,
+        secrets: LiveSecrets,
     ) -> Self {
         Self {
             http,
             url_check,
             sleeper: Arc::new(TokioSleeper),
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
-            environment,
-            secrets: SecretLookup::environment_only(),
+            secrets,
         }
     }
 
-    fn resolved_api_key(
+    async fn resolved_api_key(
         &self,
         params: &PointFiveInitParams,
     ) -> Result<Option<SecretString>, PointFiveError> {
@@ -63,55 +60,44 @@ impl PointFiveService {
                     .api_key
                     .as_ref()
                     .map(secrecy::ExposeSecret::expose_secret),
-            )?
+            )
+            .await?
             .filter(|key| !key.expose_secret().is_empty());
         if configured.is_some() {
             return Ok(configured);
         }
-        self.secret(POINTFIVE_API_KEY_VARIABLE)
+        Ok(self.secrets.secret_str(POINTFIVE_API_KEY_VARIABLE).await?)
     }
 
-    fn resolved_api_url(&self, params: &PointFiveInitParams) -> Result<String, PointFiveError> {
+    async fn resolved_api_url(
+        &self,
+        params: &PointFiveInitParams,
+    ) -> Result<String, PointFiveError> {
         let configured = self
-            .resolved_secret(params.api_url.as_deref())?
+            .resolved_secret(params.api_url.as_deref())
+            .await?
             .filter(|url| !url.expose_secret().is_empty());
         if let Some(url) = configured {
             return Ok(url.expose_secret().to_owned());
         }
-        if let Some(url) = self.secret(POINTFIVE_API_URL_VARIABLE)? {
+        if let Some(url) = self.secrets.secret_str(POINTFIVE_API_URL_VARIABLE).await? {
             return Ok(url.expose_secret().to_owned());
         }
         Ok(DEFAULT_API_URL.to_owned())
     }
 
-    // _resolved_secret: an os.environ/ reference that resolves to nothing stays unresolved
-    fn resolved_secret(&self, value: Option<&str>) -> Result<Option<SecretString>, PointFiveError> {
+    // _resolved_secret: an os.environ/ reference that reads unset stays unresolved, and a literal never reaches the reader
+    async fn resolved_secret(
+        &self,
+        value: Option<&str>,
+    ) -> Result<Option<SecretString>, PointFiveError> {
         let Some(text) = value else {
             return Ok(None);
         };
-        if let Some(resolved) = self.secret(text)? {
-            return Ok(Some(resolved));
-        }
         if text.starts_with(ENV_REFERENCE_PREFIX) {
-            return Ok(None);
+            return Ok(self.secrets.secret_str(text).await?);
         }
         Ok(Some(SecretString::from(text)))
-    }
-
-    // secret: an empty environment value counts as unset, as Python's truthiness test would
-    fn secret(&self, name: &str) -> Result<Option<SecretString>, PointFiveError> {
-        Ok(self
-            .secrets
-            .get_secret_str(&self.environment_variable(name), name, None)?
-            .filter(|value| !value.expose_secret().is_empty()))
-    }
-
-    fn environment_variable(&self, name: &str) -> BTreeMap<String, String> {
-        let variable = name.strip_prefix(ENV_REFERENCE_PREFIX).unwrap_or(name);
-        self.environment
-            .lookup(variable)
-            .map(|value| BTreeMap::from([(variable.to_owned(), value)]))
-            .unwrap_or_default()
     }
 }
 
@@ -122,11 +108,12 @@ impl UploadClientSource for PointFiveService {
         params: &PointFiveInitParams,
     ) -> Result<PointFiveUploadClient, PointFiveError> {
         let api_key = self
-            .resolved_api_key(params)?
+            .resolved_api_key(params)
+            .await?
             .ok_or(PointFiveError::MissingApiKey)?;
         Ok(PointFiveUploadClient {
             api_key,
-            api_url: self.resolved_api_url(params)?,
+            api_url: self.resolved_api_url(params).await?,
             http: Arc::clone(&self.http),
             url_check: Arc::clone(&self.url_check),
             sleeper: Arc::clone(&self.sleeper),

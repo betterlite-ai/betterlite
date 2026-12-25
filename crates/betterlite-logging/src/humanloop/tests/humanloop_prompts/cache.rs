@@ -14,7 +14,7 @@ use crate::humanloop::settings::{DEFAULT_CACHE_TTL_SECONDS, SettingsError};
 #[case::padded(Some(" 120 "), 120)]
 #[case::zero(Some("0"), 0)]
 fn cache_ttl_defaults_to_sixty_seconds(#[case] text: Option<&str>, #[case] expected: u64) {
-    let settings = resolve_settings(None, text).expect("settings");
+    let settings = resolve_settings(text).expect("settings");
     assert_eq!(settings.cache_ttl_seconds, expected);
     assert_eq!(DEFAULT_CACHE_TTL_SECONDS, 60);
 }
@@ -23,22 +23,12 @@ fn cache_ttl_defaults_to_sixty_seconds(#[case] text: Option<&str>, #[case] expec
 #[case::not_a_number("soon")]
 #[case::negative("-5")]
 fn cache_ttl_that_is_not_an_unsigned_number_is_a_settings_error(#[case] text: &str) {
-    let error = resolve_settings(None, Some(text)).expect_err("settings");
+    let error = resolve_settings(Some(text)).expect_err("settings");
     assert!(matches!(error, SettingsError::CacheTtl(_)));
     assert_eq!(
         error.to_string(),
         "environment variable HUMANLOOP_PROMPT_CACHE_TTL_SECONDS must be a number"
     );
-}
-
-#[rstest]
-#[case::missing(None, false)]
-#[case::empty(Some(""), false)]
-#[case::blank(Some("  "), false)]
-#[case::present(Some("hl-key"), true)]
-fn api_key_is_set_only_for_a_non_empty_value(#[case] text: Option<&str>, #[case] present: bool) {
-    let settings = resolve_settings(text, None).expect("settings");
-    assert_eq!(settings.api_key.is_some(), present);
 }
 
 #[tokio::test]

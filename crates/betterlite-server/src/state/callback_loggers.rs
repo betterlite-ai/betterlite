@@ -119,7 +119,8 @@ impl Slot {
                 shutdown: shutdown.clone(),
                 aws: Arc::new(shared.aws_credentials.clone()),
             })
-            .with_zerobus(shared.live_secrets.clone()),
+            .with_zerobus(shared.live_secrets.clone())
+            .with_pointfive(shared.live_secrets.clone()),
         );
         Self {
             management,

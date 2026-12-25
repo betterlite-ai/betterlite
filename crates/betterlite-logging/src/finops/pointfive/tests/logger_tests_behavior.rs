@@ -20,6 +20,8 @@ mod init;
 mod lazy;
 #[path = "logger_tests_behavior/lifecycle.rs"]
 mod lifecycle;
+#[path = "logger_tests_behavior/live_secrets.rs"]
+mod live_secrets;
 #[path = "logger_tests_behavior/overflow.rs"]
 mod overflow;
 #[path = "logger_tests_behavior/ping.rs"]

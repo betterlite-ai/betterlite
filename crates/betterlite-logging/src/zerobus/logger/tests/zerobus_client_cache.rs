@@ -98,7 +98,7 @@ async fn zerobus_client_cache_refuses_the_init_read_on_a_current_thread_runtime(
     let error = ZerobusLogger::new(configured)
         .err()
         .expect("block_in_place cannot run on a current-thread runtime");
-    assert!(matches!(error, InitError::Runtime));
+    assert!(matches!(error, InitError::Runtime(_)));
     assert!(error.to_string().contains("multi-thread"), "{error}");
 }
 
@@ -109,7 +109,7 @@ fn zerobus_client_cache_refuses_the_init_read_without_a_runtime() {
     let error = ZerobusLogger::new(configured)
         .err()
         .expect("no runtime runs the init read");
-    assert!(matches!(error, InitError::Runtime));
+    assert!(matches!(error, InitError::Runtime(_)));
 }
 
 #[tokio::test(flavor = "multi_thread")]

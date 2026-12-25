@@ -2,6 +2,7 @@ use thiserror::Error;
 
 use super::connection::ConnectionError;
 use crate::logging_failure::FailureError;
+use crate::registry::catalog::CatalogError;
 use crate::zerobus::row::error::TraceRowError;
 
 #[derive(Debug, Error)]
@@ -16,8 +17,6 @@ pub(super) enum EnqueueError {
 pub enum InitError {
     #[error(transparent)]
     Connection(#[from] ConnectionError),
-    #[error(
-        "zerobus reads its connection settings at init by blocking a worker of a multi-thread tokio runtime, and this code runs outside one"
-    )]
-    Runtime,
+    #[error(transparent)]
+    Runtime(#[from] CatalogError),
 }
