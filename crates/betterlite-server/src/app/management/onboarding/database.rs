@@ -82,18 +82,6 @@ impl Database {
 
     // the onboarding session and the SSO dashboard key both answer the minted token alone
     pub(crate) async fn issue(&self, input: &GenerateKeyInput) -> Result<SecretString, LoginError> {
-        let mut row = self.mint_row(input).await?;
-        let Some(JsonData::String(token)) = row.remove("token") else {
-            return Err(LoginError::from(rejection(
-                500,
-                "None",
-                "Missing UI session key",
-            )));
-        };
-        Ok(SecretString::from(token))
-    }
-
-    async fn mint_row(&self, input: &GenerateKeyInput) -> Result<Row, LoginError> {
         let store = self.sessions.store.as_ref();
         let jitter = self
             .jitter
@@ -124,9 +112,10 @@ impl Database {
                 database: &self.zones,
             },
         };
-        generate_key_helper_fn(&persistence, input, &self.cipher, &OsNonces)
+        let row = generate_key_helper_fn(&persistence, input, &self.cipher, &OsNonces)
             .await
-            .map_err(mint_error)
+            .map_err(mint_error)?;
+        session_token(row)
     }
 }
 
@@ -170,6 +159,17 @@ impl Backend for Database {
         };
         self.issue(&input).await
     }
+}
+
+fn session_token(mut row: Row) -> Result<SecretString, LoginError> {
+    let Some(JsonData::String(token)) = row.remove("token") else {
+        return Err(LoginError::from(rejection(
+            500,
+            "None",
+            "Missing UI session key",
+        )));
+    };
+    Ok(SecretString::from(token))
 }
 
 pub(super) fn mint_error(error: KeyPersistenceError) -> LoginError {
