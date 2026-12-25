@@ -1,0 +1,26 @@
+general_settings:
+  master_key: oracle-master
+  coordination_redis: {url: "{{redis}}"}
+model_list:
+  - model_name: budget-chat
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_base: "{{upstream}}"
+      api_key: oracle-key
+      input_cost_per_token: 0.0000152587890625
+      output_cost_per_token: 0.000030517578125
+router_settings: {num_retries: 0}
+agents:
+  # one completion costs 2^-9, so the first call of a session spends past this cap
+  - agent_name: budget-session-agent
+    agent_card_params:
+      name: budget-session-agent
+      description: An agent whose sessions may spend a tenth of a cent
+      url: http://agent.invalid/
+      version: 1.0.0
+      capabilities: {}
+      skills: []
+      default_input_modes: [text]
+      default_output_modes: [text]
+    litellm_params:
+      max_budget_per_session: 0.001
