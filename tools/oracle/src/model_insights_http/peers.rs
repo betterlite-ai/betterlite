@@ -4,13 +4,13 @@ use std::path::{Path, PathBuf};
 
 use betterlite_oracle_runner::case::BodyKind;
 use betterlite_postgres_fixture::connection::RandomDatabaseName;
-use betterlite_postgres_fixture::seed::{DatabaseFixture, FixtureSeed};
+use betterlite_postgres_fixture::seed::DatabaseFixture;
 use reqwest::blocking::Client;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Value;
 use tempfile::{TempDir, tempdir};
 
-use super::dataset::{DATASET, prepare, query};
+use super::dataset::{DATASET, HISTORY, prepare, query};
 use super::error::ModelInsightsHttpError;
 use crate::case::Request;
 use crate::http::{self, Response};
@@ -21,8 +21,11 @@ use crate::runner::config::database_document;
 use crate::runner::fixtures::{FixtureGuard, provision_pair};
 
 pub(crate) const MASTER_KEY: &str = "oracle-master";
+pub(crate) const VIEWER_KEY: &str = "sk-b075-insights-viewer";
+pub(crate) const MEMBER_KEY: &str = "sk-b075-insights-member";
 
-const BASE_CONFIG: &str = "general_settings:\n  master_key: oracle-master\nmodel_list: []\n";
+const BASE_CONFIG: &str = include_str!("../../fixtures/model-insights/config.yaml");
+const PRINCIPALS: &str = include_str!("../../fixtures/model-insights/principals.yaml");
 
 pub(crate) struct Exchange {
     pub(crate) litellm: Response,
@@ -41,9 +44,8 @@ pub(crate) fn seeded() -> Result<FixtureGuard, ModelInsightsHttpError> {
     let environment =
         <DatabaseEnvironment as clap::Parser>::try_parse_from([env!("CARGO_PKG_NAME")])
             .map_err(ModelInsightsHttpError::Environment)?;
-    let fixture = DatabaseFixture {
-        seed: FixtureSeed::default(),
-    };
+    let fixture: DatabaseFixture = serde_saphyr::from_str(PRINCIPALS)
+        .map_err(|source| ModelInsightsHttpError::Principals(Box::new(source)))?;
     let guard = provision_pair(
         environment.postgres_test_url.as_ref(),
         &fixture,
@@ -176,8 +178,13 @@ impl InsightsPeers {
             folder.join("betterlite.log"),
         )
         .map_err(ModelInsightsHttpError::Io)?;
-        fs::write(folder.join("daily-model-usage.sql"), DATASET)
-            .map_err(ModelInsightsHttpError::Io)?;
+        for (name, text) in [
+            ("daily-model-usage.sql", DATASET),
+            ("prompt-caching-requests.sql", HISTORY),
+            ("principals.yaml", PRINCIPALS),
+        ] {
+            fs::write(folder.join(name), text).map_err(ModelInsightsHttpError::Io)?;
+        }
         Ok(folder)
     }
 
