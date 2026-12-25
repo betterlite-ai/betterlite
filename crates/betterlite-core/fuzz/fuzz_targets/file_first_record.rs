@@ -1,4 +1,5 @@
 #![no_main]
+use std::hint::black_box;
 use std::io::Cursor;
 
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -11,7 +12,7 @@ fuzz_target!(|bytes: &[u8]| {
     if let Ok(Some(RecordJson::Object(members))) =
         decode_file_first_record(bytes, &ApiLimits::default())
     {
-        drop(record_model(&members));
+        black_box(record_model(&members));
     }
     drop(first_stream_record(&mut Cursor::new(bytes)));
 });
