@@ -54,7 +54,7 @@ fn encode(encoding: Encoding, text: &str) -> String {
     }
 }
 
-// A JSON body is interpolated leaf by leaf so a captured value can never break JSON syntax; a bytes body is decoded to UTF-8 first.
+// A JSON or multipart body is interpolated leaf by leaf so a captured value can never break its syntax; a bytes body is decoded to UTF-8 first.
 pub(crate) fn resolve_body(
     index: usize,
     step: &Step,
@@ -78,11 +78,10 @@ pub(crate) fn resolve_body(
                 bytes: interpolated.into_bytes(),
             })
         }
-        Json => {
+        Json | Multipart => {
             let resolved = resolve_value(index, &step.request.body, captures)?;
-            decode_request_body(&resolved, Json).map_err(multipart)
+            decode_request_body(&resolved, step.request.body_kind).map_err(multipart)
         }
-        Multipart => decode_request_body(&step.request.body, Multipart).map_err(multipart),
     }
 }
 
