@@ -4,7 +4,7 @@ pub mod email;
 pub mod failure_alerts;
 pub mod ports;
 mod provider_error;
-mod tests;
+pub(crate) mod tests;
 
 use std::sync::Arc;
 

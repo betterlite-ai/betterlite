@@ -124,7 +124,7 @@ fn server_state(source: &str, variables: &BTreeMap<String, String>) -> ServerSta
     state
 }
 
-fn state_from(source: &str, variables: &BTreeMap<String, String>) -> Arc<ServerState> {
+pub(crate) fn state_from(source: &str, variables: &BTreeMap<String, String>) -> Arc<ServerState> {
     Arc::new(server_state(source, variables))
 }
 
@@ -155,7 +155,7 @@ fn master_key_state() -> Arc<ServerState> {
     state_from(&source, &environment())
 }
 
-fn install_router(state: &Arc<ServerState>, cache_enabled: bool) -> bool {
+pub(crate) fn install_router(state: &Arc<ServerState>, cache_enabled: bool) -> bool {
     state
         .shared
         .router
@@ -218,6 +218,7 @@ impl CallTarget for StandIn {
                 model_response: Json::List(vec![self.chunk.clone()]),
                 json_mode: false,
                 converted_from_mock: false,
+                additional_headers: JsonObject::new(),
             }));
         }
         Ok(CallOutcome::Response(self.answer.clone()))
