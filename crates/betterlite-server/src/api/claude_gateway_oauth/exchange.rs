@@ -43,7 +43,7 @@ fn validate(data: Option<Extra>) -> Result<(LiteLLMUserTable, CliSsoTeamDetail),
         })?;
     let team_id = snapshot.teams.first().map(String::as_str);
     let grant = cached_grant(snapshot.team_details.as_ref(), team_id)
-        .ok_or_else(|| Rejection::UnknownTeam(team_id.unwrap_or_default().to_owned()))?;
+        .ok_or_else(|| Rejection::UnknownTeam(team_id.unwrap_or("None").to_owned()))?;
     let user = serde_json::from_value(serde_json::to_value(snapshot.user)?)?;
     Ok((user, grant))
 }
