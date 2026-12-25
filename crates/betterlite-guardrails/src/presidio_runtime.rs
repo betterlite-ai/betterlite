@@ -2,7 +2,7 @@ pub mod error;
 
 mod construction;
 mod contract;
-mod data;
+pub mod data;
 mod hooks;
 mod tests;
 

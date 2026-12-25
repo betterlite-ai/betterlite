@@ -1,6 +1,7 @@
 pub(super) mod config;
 mod streaming;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use super::super::vendor_hook::{HookFuture, VendorHook};
 use super::super::{live::LiveGuardrail, ports::ClassPorts};
@@ -21,6 +22,7 @@ use betterlite_guardrails::cisco_inspection::hooks::{
     HookArgs, PostCallArgs, async_moderation_hook, async_post_call_success_hook,
     async_pre_call_hook,
 };
+use betterlite_guardrails::cisco_mcp_tool_hook::CiscoMcpToolHook;
 use betterlite_guardrails::cisco_verdict_enforcement::api_error::{
     ApiErrorDetail, ApiErrorOutcome,
 };
@@ -33,6 +35,7 @@ use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::inspect_vendor_error::InspectVendorError;
 use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
 use betterlite_guardrails::third_party_init_a::cisco::CiscoArgs;
+use betterlite_logging::callback_logger::CallbackLogger;
 use indexmap::IndexMap;
 pub(crate) fn build(
     ports: &ClassPorts,
@@ -41,17 +44,25 @@ pub(crate) fn build(
 ) -> Result<LiveGuardrail, ClassBuildError> {
     let configured = config::resolve(args, &*ports.environment)?;
     let inspection_type = configured.inspection_type;
-    let guard = CiscoInspectionGuardrail::new(configured).map_err(InspectVendorError::from)?;
+    let guard =
+        Arc::new(CiscoInspectionGuardrail::new(configured).map_err(InspectVendorError::from)?);
+    // CiscoAIDefenseGuardrail mixes in the MCP tool hook, which the logging object's MCP walk reaches
+    let tool_hook = Arc::new(CiscoMcpToolHook {
+        guardrail: Arc::clone(&guard),
+        selection: base.clone(),
+    });
     Ok(LiveGuardrail::Vendor(Box::new(CiscoHook {
         guard,
         base: base.clone(),
         inspection_type,
+        tool_hook,
     })))
 }
 struct CiscoHook {
-    guard: CiscoInspectionGuardrail,
+    guard: Arc<CiscoInspectionGuardrail>,
     base: GuardrailBase,
     inspection_type: InspectionType,
+    tool_hook: Arc<dyn CallbackLogger>,
 }
 impl CiscoHook {
     fn should_run(
@@ -134,6 +145,10 @@ impl VendorHook for CiscoHook {
     hook_streaming_iterator!(this, stream, {
         streaming::stream(&this.guard, &this.base, this.inspection_type, stream).await
     });
+
+    fn callback_logger(&self) -> Option<Arc<dyn CallbackLogger>> {
+        Some(Arc::clone(&self.tool_hook))
+    }
 }
 fn outcome_failure(outcome: Option<FinalizeOutcome>) -> Result<(), GuardrailFailure> {
     match outcome {

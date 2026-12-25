@@ -59,6 +59,7 @@ async fn failed_target_is_cooled_after_its_failure_event() {
     let services = Services {
         access: None,
         budget: None,
+        caller: None,
         observers: &observers,
         cooldown: Some(&recording),
     };
@@ -98,6 +99,7 @@ async fn nested_walk_cools_each_level_with_the_error_it_caught() {
     let services = Services {
         access: None,
         budget: None,
+        caller: None,
         observers: &observers,
         cooldown: Some(&recording),
     };
@@ -137,6 +139,7 @@ async fn answering_target_is_not_cooled() {
     let services = Services {
         access: None,
         budget: None,
+        caller: None,
         observers: &observers,
         cooldown: Some(&recording),
     };
@@ -171,6 +174,7 @@ async fn skipped_target_is_not_cooled() {
     let services = Services {
         access: Some(&access),
         budget: None,
+        caller: None,
         observers: &observers,
         cooldown: Some(&recording),
     };
@@ -204,6 +208,7 @@ async fn failing_walk(cooldown: Option<&dyn FallbackCooldown>) -> Walked {
     let services = Services {
         access: None,
         budget: None,
+        caller: None,
         observers: &observers,
         cooldown,
     };
