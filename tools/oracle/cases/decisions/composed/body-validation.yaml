@@ -1,0 +1,68 @@
+kind: http_scenario
+name: decisions-composed-body-validation
+config: |-
+  model_list:
+    - model_name: jev
+      litellm_params:
+        model: typesafe/jev-latest
+        api_key: ts-oracle-key
+        api_base: "{{upstream}}"
+  general_settings:
+    master_key: oracle-master
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: an-empty-questions-map-fails-route-validation
+    request:
+      method: POST
+      path: /systemone
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: decisions-body-empty-map}
+      body:
+        model: jev
+        state: {text: "Where is my parcel?"}
+        questions: {}
+    compare: &rejected
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error wording}
+      body: whole
+  - name: an-empty-questions-list-fails-route-validation
+    request:
+      method: POST
+      path: /decisions
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: decisions-body-empty-list}
+      body:
+        model: jev
+        input: "Where is my parcel?"
+        questions: []
+    compare: *rejected
+  - name: a-systemone-body-with-input-is-sent-to-the-other-format
+    request:
+      method: POST
+      path: /v1/systemone
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: decisions-body-extra-input}
+      body:
+        model: jev
+        state: {text: "Where is my parcel?"}
+        questions:
+          is_tracking: {type: noul, instructions: "Is the customer asking about tracking?"}
+        input: "Where is my parcel?"
+    compare: *rejected
+  - name: an-image-part-is-refused-by-the-text-only-provider
+    request:
+      method: POST
+      path: /v1/decisions
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: decisions-body-typesafe-image}
+      body:
+        model: jev
+        input:
+          - role: user
+            content:
+              - {type: input_text, text: "Is the label in this photo damaged?"}
+              - {type: input_image, image_url: "data:image/png;base64,iVBORw0KGgo="}
+        questions:
+          - {type: predicate, name: is_damaged, instructions: "Is the label damaged?"}
+    compare: *rejected

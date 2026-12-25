@@ -1,0 +1,164 @@
+# PipelineFlowBuilder saves a mask-then-block chain, its test panel runs a quick chat, a masked pass and a masked-then-blocked prompt through POST /policies/test-pipeline, then the builder saves an edited pipeline onto a new draft; the master key keeps the echoed litellm_metadata free of key-row timestamps.
+name: ui-policy-workflows-save-and-test-pipeline
+config: |
+  general_settings:
+    master_key: oracle-b9752-pipeline
+  guardrails:
+    - guardrail_name: blocked-words
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        blocked_words:
+          - {keyword: forbidden, action: BLOCK}
+    - guardrail_name: secret-words
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        blocked_words:
+          - {keyword: classified, action: MASK}
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {}
+    dashboard_governance: {}
+    users:
+      - {user_id: policy-admin, user_email: admin@example.com}
+      - {user_id: policy-member, user_email: member@example.com}
+    teams:
+      - {team_id: team-care, team_alias: care-team}
+      - {team_id: team-billing, team_alias: billing-team}
+    keys:
+      - {token: sk-pw-member, user_id: policy-member, role: internal_user, team_id: team-care}
+      - {token: sk-pw-admin, user_id: policy-admin, role: proxy_admin}
+    finops:
+      key_metadata:
+        - {token: sk-pw-member, key_alias: care-agent}
+        - {token: sk-pw-admin, key_alias: admin-console}
+steps:
+  - request:
+      method: POST
+      path: /policies
+      headers: &admin_json {authorization: Bearer oracle-b9752-pipeline, content-type: application/json}
+      body:
+        policy_name: care-pipeline
+        description: Mask secrets, then block forbidden words
+        guardrails_add: [secret-words, blocked-words]
+        guardrails_remove: []
+        pipeline: &chain
+          mode: pre_call
+          steps:
+            - {guardrail: secret-words, on_pass: next, on_fail: block, pass_data: true, modify_response_message: null}
+            - {guardrail: blocked-words, on_pass: allow, on_fail: block, pass_data: false, modify_response_message: null}
+    captures:
+      - {name: policy-id, source: {body: {pointer: /policy_id}}}
+    compare: &created
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /policy_id, why: &uuid each gateway mints its own policy id}
+        - {pointer: /created_at, why: &clock each gateway stamps the row with its own clock}
+        - {pointer: /updated_at, why: *clock}
+        - {pointer: /production_at, why: *clock}
+  - request:
+      method: GET
+      path: /policies/{{capture:policy-id:query}}
+      headers: {authorization: Bearer oracle-b9752-pipeline}
+      body: null
+    compare: *created
+  - request:
+      method: POST
+      path: /policies/test-pipeline
+      headers: *admin_json
+      body:
+        pipeline: *chain
+        test_messages: [{role: user, content: "Hello, can you help me?"}]
+    compare: &tested
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /step_results/0/duration_seconds, why: &measured each gateway measures its own step time}
+        - {pointer: /step_results/1/duration_seconds, why: *measured}
+        - {pointer: /modified_data/metadata/_pre_call_executed_guardrails, why: &marker the pre-call marker starts with a random token each process draws at start}
+        - {pointer: /step_results/0/modified_data/metadata/_pre_call_executed_guardrails, why: *marker}
+        - {pointer: /step_results/1/modified_data/metadata/_pre_call_executed_guardrails, why: *marker}
+        - {pointer: /modified_data/litellm_metadata/standard_logging_guardrail_information/0/start_time, why: *clock}
+        - {pointer: /modified_data/litellm_metadata/standard_logging_guardrail_information/0/end_time, why: *clock}
+        - {pointer: /modified_data/litellm_metadata/standard_logging_guardrail_information/0/duration, why: *measured}
+        - {pointer: /modified_data/litellm_metadata/standard_logging_guardrail_information/1/start_time, why: *clock}
+        - {pointer: /modified_data/litellm_metadata/standard_logging_guardrail_information/1/end_time, why: *clock}
+        - {pointer: /modified_data/litellm_metadata/standard_logging_guardrail_information/1/duration, why: *measured}
+        - {pointer: /step_results/0/modified_data/litellm_metadata/standard_logging_guardrail_information/0/start_time, why: *clock}
+        - {pointer: /step_results/0/modified_data/litellm_metadata/standard_logging_guardrail_information/0/end_time, why: *clock}
+        - {pointer: /step_results/0/modified_data/litellm_metadata/standard_logging_guardrail_information/0/duration, why: *measured}
+        - {pointer: /step_results/0/modified_data/litellm_metadata/standard_logging_guardrail_information/1/start_time, why: *clock}
+        - {pointer: /step_results/0/modified_data/litellm_metadata/standard_logging_guardrail_information/1/end_time, why: *clock}
+        - {pointer: /step_results/0/modified_data/litellm_metadata/standard_logging_guardrail_information/1/duration, why: *measured}
+        - {pointer: /step_results/1/modified_data/litellm_metadata/standard_logging_guardrail_information/0/start_time, why: *clock}
+        - {pointer: /step_results/1/modified_data/litellm_metadata/standard_logging_guardrail_information/0/end_time, why: *clock}
+        - {pointer: /step_results/1/modified_data/litellm_metadata/standard_logging_guardrail_information/0/duration, why: *measured}
+        - {pointer: /step_results/1/modified_data/litellm_metadata/standard_logging_guardrail_information/1/start_time, why: *clock}
+        - {pointer: /step_results/1/modified_data/litellm_metadata/standard_logging_guardrail_information/1/end_time, why: *clock}
+        - {pointer: /step_results/1/modified_data/litellm_metadata/standard_logging_guardrail_information/1/duration, why: *measured}
+  - request:
+      method: POST
+      path: /policies/test-pipeline
+      headers: *admin_json
+      body:
+        pipeline: *chain
+        test_messages: [{role: user, content: Summarize the classified memo for the care team}]
+    compare: *tested
+  - request:
+      method: POST
+      path: /policies/test-pipeline
+      headers: *admin_json
+      body:
+        pipeline: *chain
+        test_messages: [{role: user, content: Send the classified file to the forbidden list}]
+    compare: *tested
+  - request:
+      method: POST
+      path: /policies/name/care-pipeline/versions
+      headers: *admin_json
+      body: {}
+    captures:
+      - {name: draft-id, source: {body: {pointer: /policy_id}}}
+    compare: &draft
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /policy_id, why: *uuid}
+        - {pointer: /parent_version_id, why: the source version id each gateway minted}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /updated_at, why: *clock}
+  - request:
+      method: PUT
+      path: /policies/{{capture:draft-id:query}}
+      headers: *admin_json
+      body:
+        policy_name: care-pipeline
+        description: Block forbidden words only
+        guardrails_add: [blocked-words]
+        guardrails_remove: []
+        pipeline: &edited
+          mode: pre_call
+          steps:
+            - {guardrail: blocked-words, on_fail: block, on_pass: allow, on_error: null, pass_data: false, modify_response_message: null}
+    compare: *draft
+  - request:
+      method: GET
+      path: /policies/{{capture:draft-id:query}}
+      headers: {authorization: Bearer oracle-b9752-pipeline}
+      body: null
+    compare: *draft
+  - request:
+      method: POST
+      path: /policies/test-pipeline
+      headers: *admin_json
+      body:
+        pipeline: *edited
+        test_messages: [{role: user, content: Send the classified file to the forbidden list}]
+    compare: *tested

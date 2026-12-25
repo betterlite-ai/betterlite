@@ -28,7 +28,6 @@ use url::Url;
 use crate::aiohttp_openai_dispatch::{AiohttpOpenAiPrepared, AiohttpOpenAiRequest};
 use crate::azure_dispatch::call::Composition;
 use crate::hosted_platform_dispatch::call::{EmbeddingCall, ResourceCall};
-use crate::hosted_platform_dispatch::context::DispatchSettings;
 use crate::hosted_platform_dispatch::embedding::dispatch;
 use crate::hosted_platform_dispatch::error::DispatchError;
 use crate::hosted_platform_dispatch::gateway::HostedPlatform;
@@ -147,7 +146,7 @@ fn resource_call<'call>(
 #[test]
 fn reaches_config_embedding_through_the_perplexity_arm() {
     let call = embedding_call();
-    let arm = dispatch(ProviderId::Perplexity, &call, DispatchSettings::default())
+    let arm = dispatch(ProviderId::Perplexity, &call)
         .expect("perplexity has an arm of its own")
         .unwrap();
     assert!(arm.litellm_params.is_empty());

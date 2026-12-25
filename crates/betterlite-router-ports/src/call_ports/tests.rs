@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod adapter_cases;
+mod applied;
 mod messages_cases;
 mod pure_cases;
 mod support;
@@ -23,7 +24,9 @@ use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::GenericRequest;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::RouterCompletion;
-use betterlite_sdk::router_completion::types::{PromptCalls, SyncAnswer, SyncAttempt};
+use betterlite_sdk::router_completion::types::{
+    AttemptScope, PromptCalls, SyncAnswer, SyncAttempt,
+};
 use betterlite_sdk::router_generic::ports::{
     EndpointModels as _, FallbackControls, GenericAttempt, GenericDeployments, GenericFallbacks,
     GenericProviders, MessagesAttempt, MessagesCall, MessagesCallAnswer, RefusalChecks as _,
@@ -916,10 +919,11 @@ async fn prompt_rejects_non_boolean_deployment_selector() {
     let mut request = chat_request("chat");
     request.insert(String::from("prompt_id"), json("\"greeting\""));
     request.insert(String::from("specific_deployment"), json("\"yes\""));
+    let scope = AttemptScope::default();
     let error = gateway
         .parts
         .prompts
-        .factory(PromptCalls(&gateway), request)
+        .factory(PromptCalls(&gateway, &scope), request)
         .await
         .err()
         .unwrap();

@@ -1,0 +1,38 @@
+kind: http_scenario
+name: azure-edit
+config: |-
+  model_list:
+    - model_name: azure-edit
+      litellm_params:
+        model: azure/my-edits
+        api_base: "{{upstream}}"
+        api_key: sk-azure
+        api_version: "2024-02-01"
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  # the deployment's key goes out as api-key, and the form leaves model out since the dated URL names the deployment
+  - name: deployment-url-with-the-api-key-header
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: azure-edit}
+          - {name: prompt, text: repaint the door}
+          - {name: image, filename: a.png, content_type: image/png, text: abc}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {created: 1, data: [{b64_json: YQ==}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [api-key]
+      body: whole
+      ignore: []

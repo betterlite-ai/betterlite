@@ -131,7 +131,7 @@ async fn inputs_shared_holds_the_startup_instances() {
 #[tokio::test]
 async fn inputs_environment_is_a_snapshot_at_handoff() {
     let outputs = StartupOutputs::in_memory().unwrap();
-    let overlay = Arc::clone(&outputs.environment);
+    let overlay = Arc::clone(&outputs.live_secrets.environment);
     overlay
         .lock()
         .await
@@ -226,7 +226,10 @@ async fn inputs_application_registers_the_limiter_first() {
     let listed = wiring
         .success
         .registry
-        .list_identities(CallbackList::Callbacks);
+        .read()
+        .unwrap()
+        .list_identities(CallbackList::Callbacks)
+        .to_vec();
     assert_eq!(
         listed.first().map(|entry| entry.class_name.as_str()),
         Some(LIMITER)

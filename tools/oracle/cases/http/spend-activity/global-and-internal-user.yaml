@@ -1,0 +1,90 @@
+name: b8662-activity-global-and-internal-user
+config: |
+  general_settings:
+    master_key: oracle-b8662-activity
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: u1}
+      - {user_id: u2}
+      - {user_id: u3}
+      - {user_id: u4}
+    keys:
+      - {token: sk-b8662-activity-u1, user_id: u1, role: internal_user}
+      - {token: sk-b8662-activity-u2, user_id: u2, role: internal_user}
+      - {token: sk-b8662-activity-u3, user_id: u3, role: proxy_admin_viewer}
+      - {token: sk-b8662-activity-u4, user_id: u4, role: internal_user_viewer}
+    dashboard:
+      logs:
+        - {request_id: act-before, call_type: acompletion, start_time: "2026-07-19 23:59:59", end_time: "2026-07-20 00:00:00", key_index: 0, user: u1, model_group: group-a, total_tokens: 1000}
+        - {request_id: act-1, call_type: acompletion, start_time: "2026-07-20 00:00:00", end_time: "2026-07-20 00:00:01", key_index: 0, user: u1, model_group: group-a, total_tokens: 10}
+        - {request_id: act-2, call_type: acompletion, start_time: "2026-07-20 23:59:59", end_time: "2026-07-21 00:00:00", key_index: 0, user: u1, model_group: group-a, total_tokens: 20}
+        - {request_id: act-3, call_type: acompletion, start_time: "2026-07-21 00:00:00", end_time: "2026-07-21 00:00:01", key_index: 1, user: u2, model_group: group-b, total_tokens: 30}
+        - {request_id: act-4, call_type: acompletion, start_time: "2026-07-21 12:00:00", end_time: "2026-07-21 12:00:01", key_index: 2, user: u3, model_group: group-a, total_tokens: 40}
+        - {request_id: act-5, call_type: acompletion, start_time: "2026-07-22 00:00:00", end_time: "2026-07-22 00:00:01", key_index: 1, user: u2, model_group: group-b, total_tokens: 50}
+        - {request_id: act-6, call_type: acompletion, start_time: "2026-07-22 06:00:00", end_time: "2026-07-22 06:00:01", key_index: 0, user: u1, model_group: group-c, total_tokens: 60}
+steps:
+  - request:
+      method: GET
+      path: /global/activity?start_date=2026-07-20&end_date=2026-07-21
+      headers: {authorization: Bearer oracle-b8662-activity}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity?start_date=2026-07-20&end_date=2026-07-22
+      headers: {authorization: Bearer sk-b8662-activity-u1}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity/model?start_date=2026-07-20&end_date=2026-07-22
+      headers: {authorization: Bearer sk-b8662-activity-u2}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity/model?start_date=2026-07-20&end_date=2026-07-22
+      headers: {authorization: Bearer sk-b8662-activity-u3}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity?start_date=2026-07-20&end_date=2026-07-22
+      headers: {authorization: Bearer sk-b8662-activity-u4}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "betterlite writes its own message for the route denial; the status, type, param and code are the contract"}
+  - request:
+      method: GET
+      path: /global/spend/provider?start_date=2026-07-20&end_date=2026-07-22
+      headers: {authorization: Bearer sk-b8662-activity-u1}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "betterlite writes its own message for the route denial; the status, type, param and code are the contract"}
