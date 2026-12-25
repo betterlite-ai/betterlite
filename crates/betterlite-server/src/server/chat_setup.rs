@@ -57,10 +57,8 @@ pub fn chat_executor(
     let catalog = BundledCatalog::default().get();
     let known_names = BTreeSet::new();
     // custom_llm_setup registers each custom_provider_map name, so my-provider/my-model resolves to that provider
-    let custom_providers = config
-        .sections
-        .proxy_custom_dispatch
-        .custom_provider_map
+    let custom_map = &config.sections.proxy_custom_dispatch.custom_provider_map;
+    let custom_providers = custom_map
         .iter()
         .map(|item| item.provider.clone())
         .collect();
