@@ -1,0 +1,138 @@
+# LEGACY_MULTI_INSTANCE_RATE_LIMITING=TrUe swaps in the legacy limiter: a key with rpm 2 answers two calls with its four limit headers and refuses the third.
+name: legacy-dynamic-limits-legacy-selection
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: limited-chat
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+env:
+  # the selection lowercases the value, so mixed case still picks the legacy handler
+  LEGACY_MULTI_INSTANCE_RATE_LIMITING: "TrUe"
+database:
+  seed:
+    users: [{user_id: limits-owner}]
+upstream:
+  # zero usage keeps the asynchronous token charge from moving the token headers between calls
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-legacy-first
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o-mini-2024-07-18
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 0, completion_tokens: 0, total_tokens: 0}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-legacy-second
+      object: chat.completion
+      created: 1700000001
+      model: gpt-4o-mini-2024-07-18
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello again!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 0, completion_tokens: 0, total_tokens: 0}
+steps:
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {user_id: limits-owner, rpm_limit: 2, tpm_limit: 1000}
+    captures:
+      - {name: legacy-key, source: {body: {pointer: /key}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer {{capture:legacy-key:raw}}
+      body:
+        model: limited-chat
+        messages:
+          - {role: user, content: Say hello.}
+        stream: false
+    compare:
+      headers:
+        - content-type
+        - x-ratelimit-remaining-requests
+        - x-ratelimit-limit-requests
+        - x-ratelimit-remaining-tokens
+        - x-ratelimit-limit-tokens
+      headers_present:
+        - x-ratelimit-remaining-requests
+        - x-ratelimit-limit-requests
+        - x-ratelimit-remaining-tokens
+        - x-ratelimit-limit-tokens
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer {{capture:legacy-key:raw}}
+      body:
+        model: limited-chat
+        messages:
+          - {role: user, content: Say hello again.}
+        stream: false
+    compare:
+      headers:
+        - content-type
+        - x-ratelimit-remaining-requests
+        - x-ratelimit-limit-requests
+        - x-ratelimit-remaining-tokens
+        - x-ratelimit-limit-tokens
+      headers_present:
+        - x-ratelimit-remaining-requests
+        - x-ratelimit-limit-requests
+        - x-ratelimit-remaining-tokens
+        - x-ratelimit-limit-tokens
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  # the third call in the same minute is over rpm 2, so no provider request follows
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer {{capture:legacy-key:raw}}
+      body:
+        model: limited-chat
+        messages:
+          - {role: user, content: One more.}
+        stream: false
+    compare:
+      headers: [content-type]
+      # retry-after counts the seconds to the next local minute, so only its presence compares here
+      headers_present: [retry-after]
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message

@@ -118,7 +118,7 @@ async fn listing_reads_authorized_models() {
         authorized,
         ["oracle-shared", "oracle-azure", "oracle-bare"].map(str::to_owned)
     );
-    let application = routes::router(Arc::clone(&state), Router::new(), Router::new());
+    let application = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
     let response = application
         .oneshot(
             Request::get("/v1/models")
