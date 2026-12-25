@@ -37,7 +37,7 @@ pub(super) async fn live_with(
             .unwrap()
     };
     let base = callback.base.clone();
-    let live = LiveGuardrail::build(&callback, &store.ports).unwrap();
+    let live = LiveGuardrail::build(&callback, &store.ports).await.unwrap();
     (live, base)
 }
 

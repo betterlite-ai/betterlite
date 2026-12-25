@@ -1,3 +1,4 @@
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -28,6 +29,8 @@ pub enum HookInitError {
         #[source]
         source: serde_json::Error,
     },
+    #[error("a guardrail secret could not be read")]
+    Secret(#[from] SecretLookupError),
 }
 
 mod tests;

@@ -1,7 +1,7 @@
 use betterlite_config::sections::guardrail_params::records::Guardrail;
 use tokio::sync::{Mutex, RwLock};
 
-use super::reconcile::GuardrailReconcile as _;
+use super::reconcile::sync_guardrail_from_db;
 use crate::guardrail_registry::error::RegistryError;
 use crate::guardrail_registry::handler::InMemoryGuardrailHandler;
 use crate::guardrail_registry::registry::GuardrailRegistry;
@@ -16,7 +16,6 @@ pub struct GuardrailRuntime<R: GuardrailRows> {
 
 impl<R: GuardrailRows> GuardrailRuntime<R> {
     #[must_use]
-    // ast-grep-ignore: no-one-line-functions
     pub fn new(handler: InMemoryGuardrailHandler, registry: GuardrailRegistry<R>) -> Self {
         Self {
             handler: RwLock::new(handler),
@@ -37,12 +36,12 @@ impl<R: GuardrailRows> GuardrailRuntime<R> {
         &self.registry
     }
 
-    // Mutex first, write lock second, and never hold the write lock across a database await
+    // Mutex first, then the sync step: the handler guard is never held across a database or secret await
     pub async fn sync_locked(
         &self,
         guardrail: Guardrail,
     ) -> Result<Option<Guardrail>, RegistryError> {
         let _serialised = self.reconcile_lock.lock().await;
-        self.handler.write().await.sync_guardrail_from_db(guardrail)
+        sync_guardrail_from_db(&self.handler, guardrail).await
     }
 }
