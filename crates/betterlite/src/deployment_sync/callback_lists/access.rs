@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::fmt::Debug;
 
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::{CallbackList as RegistryList, CallbackPhase};
@@ -12,26 +11,6 @@ pub(super) fn logger_names(registry: &CallbackRegistry) -> BTreeSet<String> {
         .flat_map(|phase| registry.loggers(*phase))
         .map(|logger| logger.callback_name().to_owned())
         .collect()
-}
-
-pub(super) fn try_guard<Guard, Error>(
-    result: Result<Guard, Error>,
-    operation: &str,
-) -> Option<Guard>
-where
-    Error: Debug,
-{
-    match result {
-        Ok(guard) => Some(guard),
-        Err(error) => {
-            tracing::error!(
-                error = ?error,
-                operation = %operation,
-                "the callback registry operation was skipped because its lock is busy"
-            );
-            None
-        }
-    }
 }
 
 pub(super) fn append_entries(
