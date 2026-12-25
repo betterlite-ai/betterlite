@@ -31,6 +31,7 @@ use tokio::sync::OnceCell;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::chat_stream::StreamCaller;
+use crate::app::inference::failure_logging::{FailureExit, FailureSlot};
 use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::success_logging::SuccessExit;
@@ -39,9 +40,9 @@ use crate::server::failure;
 use crate::state::ServerState;
 
 use self::answer::completion_response;
-use self::blocked::hook_answer;
 use self::cached::store_answer;
-use self::call_hooks::{CallFailure, Hooked, StepSlot, dispatch_call, request_data};
+use self::call_hooks::{Hooked, StepSlot, dispatch_call, request_data};
+use self::failed_call::call_failed;
 use self::failure::{dispatch_failure, not_found_failure};
 use self::intake::{bare_prepared, routed_deployment};
 use self::stepped::{StepRequest, stepped_chat};
@@ -68,6 +69,7 @@ pub(crate) fn chat_routes_with_call_id(
         errors,
         step: Arc::new(OnceCell::new()),
         cache: Arc::new(OnceCell::new()),
+        failure: Arc::new(OnceCell::new()),
     }))
 }
 
@@ -123,6 +125,7 @@ struct ChatRouteState {
     errors: Arc<ErrorLayer>,
     step: StepSlot,
     cache: CacheStepSlot,
+    failure: FailureSlot,
 }
 
 #[derive(Clone)]
@@ -204,6 +207,7 @@ pub(crate) struct PreparedChat {
 pub(crate) struct Stepped {
     pub(crate) hooked: Hooked,
     pub(crate) exit: SuccessExit,
+    pub(crate) failure: Arc<FailureExit>,
     pub(crate) server: Arc<ServerState>,
     pub(crate) parts: Parts,
     pub(crate) client_model: Option<String>,
@@ -248,13 +252,13 @@ async fn execute_chat(
             call,
             Some(deployment),
         ),
-        Err(CallFailure::Hook(error)) => hook_answer(error, &prepared.request, call),
-        Err(CallFailure::Call(error)) => dispatch_failure(error, call, Some(deployment)),
+        Err(failure) => Box::pin(call_failed(failure, &prepared, call, deployment)).await,
     }
 }
 
 mod answer;
 mod cached;
+mod failed_call;
 mod failure;
 mod intake;
 mod stepped;

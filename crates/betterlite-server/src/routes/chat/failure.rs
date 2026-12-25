@@ -33,29 +33,56 @@ pub(super) fn not_found_failure(
     )
 }
 
-pub(super) fn chat_failure(
-    chat_error: &ChatFailure,
-    call: &CallContext<'_>,
-    deployment: Option<&ChatDeployment>,
-) -> Response {
-    if let ChatFailure::Route(route) = chat_error {
-        return failure(route, call, deployment);
+// what a dispatch failure raised, before the route answers it: a route error, an exception with its own status, or an internal error
+pub(super) enum DispatchRaised {
+    Route(ChatError),
+    Status {
+        status: u16,
+        error_type: String,
+        param: Option<String>,
+        message: String,
+    },
+    Internal(String),
+}
+
+pub(super) fn raised(error: DispatchError) -> DispatchRaised {
+    match error {
+        DispatchError::Chat {
+            source: ChatFailure::Route(route),
+        } => DispatchRaised::Route(route),
+        DispatchError::Chat {
+            source: ChatFailure::InvalidControl { source },
+        } => DispatchRaised::Status {
+            status: StatusCode::BAD_REQUEST.as_u16(),
+            error_type: "invalid_request_error".to_owned(),
+            param: Some(source.param().to_owned()),
+            message: source.to_string(),
+        },
+        DispatchError::Chat { source } => DispatchRaised::Internal(source.to_string()),
+        DispatchError::Rules { source } => DispatchRaised::Internal(source.to_string()),
+        DispatchError::DeadlineExpired { .. } => DispatchRaised::Route(ChatError::Timeout),
+        DispatchError::MissingDeployment { model_id } => {
+            DispatchRaised::Route(ChatError::UnknownModel { model: model_id })
+        }
+        DispatchError::Rejected {
+            status,
+            error_type,
+            param,
+            message,
+            ..
+        } => DispatchRaised::Status {
+            status,
+            error_type,
+            param,
+            message,
+        },
+        DispatchError::Embedding { .. }
+        | DispatchError::NotBuilt { .. }
+        | DispatchError::UnknownOperation { .. }
+        | DispatchError::MismatchedOperation { .. } => {
+            DispatchRaised::Internal("the chat call could not be dispatched".to_owned())
+        }
     }
-    if let ChatFailure::InvalidControl { source } = chat_error {
-        let param = Some(source.param().to_owned());
-        return plain_failure(
-            call,
-            deployment,
-            FailureShape {
-                status: StatusCode::BAD_REQUEST,
-                error_type: "invalid_request_error",
-                param,
-                message: source.to_string(),
-                repeat_message: false,
-            },
-        );
-    }
-    internal_failure(&chat_error.to_string(), call, deployment)
 }
 
 pub(super) fn dispatch_failure(
@@ -63,21 +90,13 @@ pub(super) fn dispatch_failure(
     call: &CallContext<'_>,
     deployment: Option<&ChatDeployment>,
 ) -> Response {
-    match error {
-        DispatchError::Chat { source } => chat_failure(&source, call, deployment),
-        DispatchError::Rules { source } => internal_failure(&source.to_string(), call, deployment),
-        DispatchError::DeadlineExpired { .. } => failure(&ChatError::Timeout, call, deployment),
-        DispatchError::MissingDeployment { model_id } => failure(
-            &ChatError::UnknownModel { model: model_id },
-            call,
-            deployment,
-        ),
-        DispatchError::Rejected {
+    match raised(error) {
+        DispatchRaised::Route(route) => failure(&route, call, deployment),
+        DispatchRaised::Status {
             status,
             error_type,
             param,
             message,
-            ..
         } => plain_failure(
             call,
             deployment,
@@ -89,12 +108,7 @@ pub(super) fn dispatch_failure(
                 repeat_message: false,
             },
         ),
-        DispatchError::Embedding { .. }
-        | DispatchError::NotBuilt { .. }
-        | DispatchError::UnknownOperation { .. }
-        | DispatchError::MismatchedOperation { .. } => {
-            internal_failure("the chat call could not be dispatched", call, deployment)
-        }
+        DispatchRaised::Internal(message) => internal_failure(&message, call, deployment),
     }
 }
 

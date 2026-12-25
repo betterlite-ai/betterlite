@@ -41,12 +41,12 @@ const CHAT_ROUTE: &str = "/v1/chat/completions";
 
 // the call id of every failure event the registry handed this logger
 #[derive(Default)]
-struct SeenFailures {
+pub(crate) struct SeenFailures {
     call_ids: Mutex<Vec<Option<String>>>,
 }
 
 impl SeenFailures {
-    fn call_ids(&self) -> Vec<Option<String>> {
+    pub(crate) fn call_ids(&self) -> Vec<Option<String>> {
         self.call_ids
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -70,7 +70,7 @@ impl CallbackLogger for SeenFailures {
 }
 
 // a failure logger in the server's one registry, where B10376's startup puts the configured ones
-fn record_failures(state: &ServerState) -> Arc<SeenFailures> {
+pub(crate) fn record_failures(state: &ServerState) -> Arc<SeenFailures> {
     let seen = Arc::new(SeenFailures::default());
     let sink: Arc<dyn CallbackLogger> = Arc::<SeenFailures>::clone(&seen);
     let registered = state
