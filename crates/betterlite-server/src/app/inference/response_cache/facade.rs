@@ -76,10 +76,10 @@ fn stored_value(value: CachedValue) -> CacheValue {
     match value {
         CachedValue::Null => CacheValue::Null,
         CachedValue::Boolean(flag) => CacheValue::Boolean(flag),
-        CachedValue::Number(number) => match number.as_i64() {
-            Some(integer) => CacheValue::Integer(integer),
-            None => number.as_f64().map_or(CacheValue::Null, CacheValue::Float),
-        },
+        CachedValue::Number(number) => number.as_i64().map_or_else(
+            || number.as_f64().map_or(CacheValue::Null, CacheValue::Float),
+            CacheValue::Integer,
+        ),
         CachedValue::Text(text) => CacheValue::Text(text),
         CachedValue::Array(items) => {
             CacheValue::Array(items.into_iter().map(stored_value).collect())
