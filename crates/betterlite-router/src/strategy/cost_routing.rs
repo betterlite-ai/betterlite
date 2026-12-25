@@ -13,7 +13,7 @@ use crate::strategy::StrategyContext;
 
 mod tests;
 
-// A route carries no model cost map or stored windows, so this arm ranks each deployment by its own mirrored prices over a cold minute
+// A route carries no model cost map, so this arm ranks each deployment by its own mirrored prices, over the router's stored windows or a cold minute
 pub(super) fn select<R>(
     context: &StrategyContext<'_>,
     _random: &mut R,
@@ -22,7 +22,6 @@ where
     R: Rng,
 {
     let costs = DeploymentCosts::from_deployments(context.deployments);
-    let router = CostRouter::new(ColdWindows, Arc::new(SystemTime::now));
     let request = Selection {
         group: context.route.request.model,
         deployments: context.deployments,
@@ -34,10 +33,12 @@ where
             .input_token_count
             .map_or(0, |tokens| i64::try_from(tokens).unwrap_or(0)),
     };
+    let ranked = match context.route.services.cost() {
+        Some(router) => router.select(&costs, &request),
+        None => CostRouter::new(ColdWindows, Arc::new(SystemTime::now)).select(&costs, &request),
+    };
     // the pinned selector answers None when no deployment is left, and the pipeline turns an index past the pool into no deployment
-    let selected = router
-        .select(&costs, &request)
-        .map(|choice| choice.unwrap_or(context.deployments.len()));
+    let selected = ranked.map(|choice| choice.unwrap_or(context.deployments.len()));
     ready(selected.map_err(|error| RoutingError::Metric {
         field: error.field(),
     }))

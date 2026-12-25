@@ -17,7 +17,8 @@ use crate::deployment_catalog::lookup::CatalogResolver;
 use crate::deployment_catalog::types::{Authority, CandidateView};
 use crate::deployment_clients::clients::{CachedClients, ClientClock, ClientKind};
 use crate::deployment_identity::spec::DeploymentSpec;
-use crate::least_busy::LeastBusy;
+use crate::least_busy::identity::request_count_key;
+use crate::least_busy::{IN_FLIGHT_COUNT_TTL_SECONDS, LeastBusy};
 use crate::responses_affinity::history::AffinityRequest;
 use crate::router_core::attempt::AttemptResult;
 use crate::router_core::error::RoutingError;
@@ -32,7 +33,7 @@ use crate::router_core::route::{
 use crate::router_core::services::{Cancelled, CoolingDeploymentsFuture, RouteServices};
 use crate::router_predicates::params::{ParamSupport, ResolvedProvider};
 use crate::routing_groups::group::RoutingGroup;
-use crate::routing_value_store::{RoutingValueStore, StoreSettings};
+use crate::routing_value_store::{RouteValue, RoutingValueStore, StoreSettings};
 use crate::static_eligibility::request::RequestFacts;
 use crate::static_eligibility::rpm::{RpmCounts, RpmUsage};
 use crate::static_eligibility::tokens::TokenLimits;
@@ -87,6 +88,19 @@ pub(crate) fn in_flight_store() -> RoutingValueStore {
         Arc::new(|| 0.0_f64),
     )
     .unwrap()
+}
+
+// the given number of calls in flight on a gpt-4o deployment, in the service's own tier
+pub(crate) fn count_in_flight(service: &LeastBusy, deployment_id: &str, in_flight: i64) {
+    let key = request_count_key("gpt-4o", deployment_id).unwrap();
+    service
+        .local
+        .set(
+            &key,
+            &RouteValue::Counter(in_flight),
+            Some(IN_FLIGHT_COUNT_TTL_SECONDS),
+        )
+        .unwrap();
 }
 
 // A model registry that declares no context window.

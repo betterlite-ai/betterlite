@@ -6,13 +6,11 @@ use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 
 use crate::deployment_identity::spec::DeploymentSpec;
-use crate::least_busy::identity::request_count_key;
-use crate::least_busy::{IN_FLIGHT_COUNT_TTL_SECONDS, LeastBusy};
+use crate::least_busy::LeastBusy;
 use crate::router_core::tests::support::{
-    Counted, NoLimits, NoServices, Providers, group_and_ids, in_flight_store, route_context,
-    route_request, strategy_context,
+    Counted, NoLimits, NoServices, Providers, count_in_flight, group_and_ids, in_flight_store,
+    route_context, route_request, strategy_context,
 };
-use crate::routing_value_store::RouteValue;
 use crate::static_eligibility::request::RequestFacts;
 use crate::strategy_dispatch::service::StrategyDispatch;
 use crate::strategy_dispatch::strategy::RoutingStrategy;
@@ -30,18 +28,6 @@ fn resolution() -> Resolution {
     }
 }
 
-fn count(service: &LeastBusy, deployment_id: &str, in_flight: i64) {
-    let key = request_count_key("gpt-4o", deployment_id).unwrap();
-    service
-        .local
-        .set(
-            &key,
-            &RouteValue::Counter(in_flight),
-            Some(IN_FLIGHT_COUNT_TTL_SECONDS),
-        )
-        .unwrap();
-}
-
 #[tokio::test]
 async fn the_lowest_count_wins() {
     let deployments = group_and_ids(&[("gpt-4o", "a"), ("gpt-4o", "b")]);
@@ -49,8 +35,8 @@ async fn the_lowest_count_wins() {
         local: in_flight_store(),
         shared: None,
     });
-    count(&service, "a", 2);
-    count(&service, "b", 1);
+    count_in_flight(&service, "a", 2);
+    count_in_flight(&service, "b", 1);
     let counted = Counted(Arc::clone(&service));
     let facts = RequestFacts::default();
     let request = route_request("gpt-4o", &facts);
