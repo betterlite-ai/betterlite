@@ -12,6 +12,7 @@ use crate::cooldown_policy::service::CooldownCall;
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::model_catalog_lookup::error::LookupError;
 use crate::model_catalog_lookup::lookup::CatalogLookup;
+use crate::router_predicates::JsonMap;
 use crate::router_predicates::params::{ParamSupport, ResolvedProvider};
 use crate::static_eligibility::optional::{DeploymentPreCallCheck, PreCallError};
 use crate::static_eligibility::request::RequestFacts;
@@ -139,11 +140,15 @@ pub(crate) struct Check {
 
 #[async_trait]
 impl DeploymentPreCallCheck for Check {
-    fn check(&self, _deployment: &DeploymentSpec) -> Result<(), PreCallError> {
+    fn check(&self, _deployment: &DeploymentSpec, _request: &JsonMap) -> Result<(), PreCallError> {
         self.outcome.clone()
     }
 
-    async fn async_check(&self, _deployment: &DeploymentSpec) -> Result<(), PreCallError> {
+    async fn async_check(
+        &self,
+        _deployment: &DeploymentSpec,
+        _request: &JsonMap,
+    ) -> Result<(), PreCallError> {
         self.outcome.clone()
     }
 }

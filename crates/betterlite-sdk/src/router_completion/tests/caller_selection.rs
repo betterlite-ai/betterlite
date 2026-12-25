@@ -5,7 +5,7 @@ use super::support::{
     Harness, chat_request, chat_stream, chunk, deployment, lock, settings, settle, text,
 };
 
-fn team_caller() -> UserAPIKeyAuth {
+pub(super) fn team_caller() -> UserAPIKeyAuth {
     let fields = serde_json::from_str(r#"{"team_id":"team-a"}"#).expect("the key fields parse");
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).expect("the caller builds")
 }
