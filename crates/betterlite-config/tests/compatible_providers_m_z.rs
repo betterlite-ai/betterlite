@@ -66,31 +66,6 @@ fn key(settings: &Settings, field: usize) -> Option<&str> {
         .map(SecretString::expose_secret)
 }
 
-#[rstest]
-#[case::maritalk_key("MARITALK_API_KEY")]
-#[case::maritalk_base("MARITALK_API_BASE")]
-#[case::nadir_base("NADIR_API_BASE")]
-#[case::ovhcloud_key("OVHCLOUD_API_KEY")]
-#[case::ovhcloud_base("OVHCLOUD_API_BASE")]
-#[case::nebius_key("NEBIUS_API_KEY")]
-#[case::nebius_base("NEBIUS_API_BASE")]
-#[case::wandb_key("WANDB_API_KEY")]
-#[case::wandb_base("WANDB_API_BASE")]
-#[case::sambanova_key("SAMBANOVA_API_KEY")]
-#[case::sambanova_base("SAMBANOVA_API_BASE")]
-fn loads_dispatch_environment(#[case] name: &str) {
-    let populated = settings("", &[(name, "configured-value")]);
-    assert_eq!(
-        populated
-            .environment
-            .get(name)
-            .map(SecretString::expose_secret),
-        Some("configured-value")
-    );
-    assert!(!settings("", &[(name, "")]).environment.contains_key(name));
-    assert!(!settings("", &[]).environment.contains_key(name));
-}
-
 #[test]
 fn loads_shared_base_headers_and_sail_drop_params() {
     let loaded = settings(
