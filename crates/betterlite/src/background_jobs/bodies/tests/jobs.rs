@@ -92,21 +92,14 @@ impl Fakes {
     fn inputs(
         &self,
         handle: DatabaseHandle,
-        spend_runtime: Option<Arc<SpendRuntime>>,
+        installed: Option<Arc<SpendRuntime>>,
     ) -> JobBodyInputs {
-        let slot = SpendRuntimeSlot::default();
-        if let Some(installed) = spend_runtime {
-            slot.set(installed)
+        let spend_runtime = SpendRuntimeSlot::default();
+        if let Some(running) = installed {
+            spend_runtime
+                .set(running)
                 .unwrap_or_else(|_| panic!("the runtime slot was already set"));
         }
-        self.slot_inputs(handle, slot)
-    }
-
-    fn slot_inputs(
-        &self,
-        handle: DatabaseHandle,
-        spend_runtime: SpendRuntimeSlot,
-    ) -> JobBodyInputs {
         let cleanup = cleanup_job(self.cleanup_inputs(&handle));
         JobBodyInputs {
             budget_reset_settings: reset_settings(),
@@ -219,8 +212,9 @@ async fn handles_update_spend_failure_stops_before_logs() {
 #[tokio::test]
 async fn update_spend_reads_the_runtime_on_each_tick() {
     let fakes = Fakes::new(None);
-    let slot = SpendRuntimeSlot::default();
-    let handles = job_handles(fakes.slot_inputs(handle_without_database(), Arc::clone(&slot)));
+    let inputs = fakes.inputs(handle_without_database(), None);
+    let slot = Arc::clone(&inputs.spend_runtime);
+    let handles = job_handles(inputs);
     (handles.update_spend)().await;
     assert_eq!(fakes.memory_pass.calls.load(Ordering::SeqCst), 1);
     assert_eq!(fakes.redis_pass.calls.load(Ordering::SeqCst), 0);
@@ -236,8 +230,9 @@ async fn update_spend_reads_the_runtime_on_each_tick() {
 #[tokio::test]
 async fn daily_tag_spend_reads_the_runtime_on_each_tick() {
     let fakes = Fakes::new(None);
-    let slot = SpendRuntimeSlot::default();
-    let handles = job_handles(fakes.slot_inputs(handle_without_database(), Arc::clone(&slot)));
+    let inputs = fakes.inputs(handle_without_database(), None);
+    let slot = Arc::clone(&inputs.spend_runtime);
+    let handles = job_handles(inputs);
     (handles.update_daily_tag_spend)().await;
     assert_eq!(fakes.memory_tags.calls.load(Ordering::SeqCst), 1);
     assert_eq!(fakes.redis_tags.calls.load(Ordering::SeqCst), 0);
@@ -317,8 +312,9 @@ async fn handles_monitor_stays_off_when_disabled() {
 #[tokio::test]
 async fn handles_monitor_reads_the_runtime_when_it_starts() {
     let fakes = Fakes::new(None);
-    let slot = SpendRuntimeSlot::default();
-    let handles = job_handles(fakes.slot_inputs(handle_without_database(), Arc::clone(&slot)));
+    let inputs = fakes.inputs(handle_without_database(), None);
+    let slot = Arc::clone(&inputs.spend_runtime);
+    let handles = job_handles(inputs);
     let start = handles.spend_logs_monitor.unwrap();
     start();
     let spend_runtime = runtime(false, Some(false));
