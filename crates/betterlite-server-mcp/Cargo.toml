@@ -30,6 +30,7 @@ betterlite-models = { path = "../betterlite-models" }
 betterlite-openai = { path = "../betterlite-openai" }
 betterlite-policy = { path = "../betterlite-policy" }
 betterlite-prompts = { path = "../betterlite-prompts" }
+betterlite-proxy = { path = "../betterlite-proxy" }
 betterlite-pyhost = { path = "../betterlite-pyhost" }
 betterlite-redact = { path = "../betterlite-redact" }
 betterlite-redis = { path = "../betterlite-redis" }
@@ -85,6 +86,7 @@ base64 = "0.23.1"
 betterlite-auth = { path = "../betterlite-auth", features = ["mcp-test-fixtures"] }
 betterlite-db = { path = "../betterlite-db", features = ["fixtures"] }
 betterlite-error = { path = "../betterlite-error" }
+betterlite-http-fixture = { path = "../../tools/http-fixture" }
 betterlite-models = { path = "../betterlite-models" }
 betterlite-openai = { path = "../betterlite-openai" }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
