@@ -62,8 +62,7 @@ async fn dispatch(
         registry: runtime.registry.as_ref(),
         dynamic: Some(&dynamic),
     };
-    // a stream failure names no deployment, so no deployment listener runs
-    let deps = failure_deps(runtime, &[]);
+    let deps = failure_deps(runtime);
     let mut record = FailureRecord::default();
     let mut call = FailureCall {
         state: &mut held.logging,

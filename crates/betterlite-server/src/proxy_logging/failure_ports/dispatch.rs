@@ -3,7 +3,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use betterlite_logging::dynamic_callbacks::DynamicCallbackLists;
 use betterlite_logging::exporter_options::redaction::ResponseStamp;
 use betterlite_logging::logging_failure::callbacks::FailureCallbacks;
-use betterlite_logging::logging_failure::deployment::DeploymentFailureListener;
 use betterlite_logging::logging_failure::handlers;
 use betterlite_logging::logging_failure::{
     FailureCall, FailureClock as _, FailureDeps, FailureRecord, FailureReport,
@@ -15,8 +14,6 @@ use tokio::runtime::Handle;
 use uuid::Uuid;
 
 use super::runtime::FailureRuntime;
-
-pub type FailureListeners = Arc<Vec<Arc<dyn DeploymentFailureListener>>>;
 
 // which of Logging's failure entries a blocking thread runs on the request's state
 #[derive(Clone, Copy)]
@@ -30,16 +27,11 @@ pub enum FailureEntry {
 // the request's state and what its failure handlers run over
 pub struct StateRun {
     pub runtime: Arc<FailureRuntime>,
-    // Router.deployment_callback_on_failure; a proxy-only failure names no deployment, so it has none
-    pub listeners: FailureListeners,
     pub state: Arc<Mutex<LoggingState>>,
 }
 
 // the response stamp is minted per dispatch, as LiteLLM builds one per redacted payload
-pub(crate) fn failure_deps<'deps>(
-    runtime: &'deps FailureRuntime,
-    listeners: &'deps [Arc<dyn DeploymentFailureListener>],
-) -> FailureDeps<'deps> {
+pub(crate) fn failure_deps(runtime: &FailureRuntime) -> FailureDeps<'_> {
     FailureDeps {
         redactor: runtime.redactor.as_ref(),
         payloads: &runtime.payloads,
@@ -48,7 +40,7 @@ pub(crate) fn failure_deps<'deps>(
         baseline: runtime.baseline.as_deref(),
         flush: None,
         special_listeners: &[],
-        deployment_listeners: listeners,
+        deployment_listeners: &runtime.listeners,
         counters: Vec::new(),
         excluded_fields: &runtime.excluded_fields,
         stamp: ResponseStamp {
@@ -62,7 +54,6 @@ pub(crate) fn failure_deps<'deps>(
 // Logging.failure_handler and async_failure_handler share this frame: the request's dynamic lists and the one registry
 pub fn run_failure(
     runtime: &FailureRuntime,
-    listeners: &[Arc<dyn DeploymentFailureListener>],
     state: &mut LoggingState,
     report: &FailureReport,
     handle: Option<&Handle>,
@@ -72,7 +63,7 @@ pub fn run_failure(
         registry: runtime.registry.as_ref(),
         dynamic: Some(&dynamic),
     };
-    let deps = failure_deps(runtime, listeners);
+    let deps = failure_deps(runtime);
     let mut record = FailureRecord::default();
     let mut context = CorrelationContext::default();
     let mut call = FailureCall {
@@ -102,15 +93,9 @@ pub async fn dispatch_on_state(run: StateRun, report: FailureReport, entry: Fail
         let mut locked = run.state.lock().unwrap_or_else(PoisonError::into_inner);
         if matches!(entry, FailureEntry::Wrapper) {
             stamp_callback_bound(&mut locked.litellm_params, false);
-            run_failure(&run.runtime, &run.listeners, &mut locked, &report, None);
+            run_failure(&run.runtime, &mut locked, &report, None);
         }
-        run_failure(
-            &run.runtime,
-            &run.listeners,
-            &mut locked,
-            &report,
-            Some(&handle),
-        );
+        run_failure(&run.runtime, &mut locked, &report, Some(&handle));
     });
     if let Err(stopped) = dispatched.await {
         tracing::error!(error = %stopped, "the async failure handlers stopped before they finished");
