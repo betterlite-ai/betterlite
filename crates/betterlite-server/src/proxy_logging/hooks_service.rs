@@ -32,6 +32,7 @@ use crate::proxy_logging::hook_ports::a2a_text::A2aResponseText;
 use crate::proxy_logging::hook_ports::deferral::PolicyDeferral;
 use crate::proxy_logging::hook_ports::deployments::RouterGuardrails;
 use crate::proxy_logging::hook_ports::live::LiveGuardrails;
+use crate::proxy_logging::session_hooks::fields::CallerToolCallStore;
 use crate::proxy_logging::state::callbacks::callbacks;
 use crate::proxy_logging::state::install_hook_parts;
 use crate::proxy_logging::stream_guardrails::error::StreamPartsError;
@@ -141,6 +142,7 @@ fn pipeline_execution(
     Arc::new(PipelineExecution {
         executor: Arc::new(executor),
         hooks,
+        tool_calls: Arc::new(CallerToolCallStore::of_server(state)),
     })
 }
 

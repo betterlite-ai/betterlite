@@ -14,8 +14,7 @@ use rstest::rstest;
 use secrecy::SecretString;
 use tower::ServiceExt as _;
 
-use crate::routes::router;
-use crate::routes::tests::executor_and_shared;
+use crate::routes::tests::{executor_and_shared, router};
 use crate::state::ServerState;
 use crate::tracing_routes::access::{AccessError, Tenant};
 use crate::tracing_routes::query::{QueryRunError, QueryScope, TraceQueryStore};
