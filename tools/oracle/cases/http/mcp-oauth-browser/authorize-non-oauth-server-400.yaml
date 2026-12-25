@@ -1,0 +1,23 @@
+# B7971 through B8702's mount: a server found by name whose auth_type is not an OAuth type is the 400 server_not_oauth2 body
+name: mcp-oauth-browser-authorize-non-oauth-server-400
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-browser-master
+  mcp_servers:
+    plain:
+      url: https://mcp.example.test/mcp
+      transport: http
+      auth_type: none
+env: {}
+request:
+  method: GET
+  path: /plain/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A3000%2Fcallback
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

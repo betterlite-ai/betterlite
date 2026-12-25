@@ -2,17 +2,17 @@
 
 use std::time::Duration;
 
+use betterlite_config::sections::proxy_custom_dispatch::CustomProviderItem;
 use betterlite_pyhost::call_error::CallError;
-use betterlite_pyhost::hook_object::HookObject;
 use betterlite_pyhost::json_values::{JsonObject, JsonValue};
 use pyo3::types::PyAnyMethods as _;
 use serde_json::json;
 
-use super::{CustomProviderItem, StartupFailure};
+use super::StartupFailure;
 use crate::python_hooks::HooksError;
 use crate::python_hooks::HooksRuntime;
 use crate::python_hooks::PythonHooks;
-use crate::python_hooks::slots::HookSlot;
+use crate::python_hooks::slots::{HookSlot, LoadedHook};
 use crate::python_hooks::test_support;
 
 const CALLS: &str = "def sync_auth(key):\n    return {\"key\": key}\n\n\
@@ -43,8 +43,8 @@ fn recorded(service: &PythonHooks, module: &str) -> Vec<String> {
     })
 }
 
-async fn call_provider(runtime: &HooksRuntime, provider: &(String, HookObject)) -> JsonValue {
-    let handle = provider.1.loaded.handle(&runtime.host).unwrap();
+async fn call_provider(runtime: &HooksRuntime, provider: &(String, LoadedHook)) -> JsonValue {
+    let handle = provider.1.object.loaded.handle(&runtime.host).unwrap();
     handle
         .call(
             &runtime.host,

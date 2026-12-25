@@ -1,8 +1,10 @@
+pub(crate) mod applied;
 #[cfg(any(test, feature = "testing"))]
 pub mod fixtures;
 mod later;
 mod limits;
 pub mod logger;
+mod providers;
 mod shared;
 pub mod slot;
 mod start;
@@ -10,31 +12,22 @@ pub(crate) mod tests;
 mod view;
 
 use betterlite_config::provider_budget_view::ProviderBudgetConfig;
-use betterlite_models::json_provider_registry::JSONProviderRegistry;
-use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
-use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
-use betterlite_provider::identity::spend_proxy::{
-    DeploymentIdentity, ProxySelection, deployment_provider,
-};
+use betterlite_config::sections::budget_windows::Settings as BudgetSettings;
+use betterlite_provider::identity::spend_proxy::ProxySelection;
 use betterlite_router::budget_increment::redis_cache_window::RedisCacheWindow;
 use betterlite_router::budget_windows::service::{BudgetWindows, should_init_budget_limiter};
-use betterlite_router::catalog_updates::catalog::{CatalogHandle, DeploymentCatalog};
-use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::provider_budget_view::cache::SpendCache;
 use betterlite_router::provider_budget_view::view::{ProviderBudgetReads, ProviderBudgetView};
 use betterlite_router::routing_budget_state::service::RoutingBudgetState;
-use betterlite_router::routing_budgets::{BudgetObserver, Filter, ProviderLookup};
+use betterlite_router::routing_budgets::{BudgetObserver, Filter};
 use betterlite_router::routing_value_store::Clock;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
-use std::collections::BTreeSet;
 use std::sync::{Arc, PoisonError};
 use tokio_util::task::TaskTracker;
 
 use super::budget_windows::{PeriodParser, budget_windows};
-use crate::spend::activity::deployments::{
-    DeploymentProviders as _, LiveDeployments, ProviderResolution,
-};
+use crate::spend::activity::deployments::ProviderResolution;
 use crate::state::ServerState;
 use limits::catalog_limits;
 use slot::Context;
@@ -104,7 +97,7 @@ pub fn provider_reads(state: &ServerState) -> Option<Arc<dyn ProviderBudgetReads
     }))
 }
 
-// Router.__init__ over the config's budgets; it records what a deployment added later needs to start the limiter
+// Router.__init__ over the config's budgets; it records what a later list or deployment needs to start the limiter
 pub(crate) async fn install(
     state: &Arc<ServerState>,
     tasks: &TaskTracker,
@@ -133,10 +126,13 @@ pub(crate) async fn install(
     let _stored = finish(slot, built);
 }
 
-// the startup model sync adds the database deployments before the server state exists, so their budgets join the config's as add_deployment would add them
+// Router.__init__ appends router_budget_limiting when the config lists it or a provider, tag or deployment budget exists; the startup model sync adds the database deployments before the server state exists, so their budgets join the config's as add_deployment would add them
 fn startup_windows(state: &ServerState, parser: PeriodParser<'_>) -> Option<BudgetWindows> {
     let catalog = catalog_limits(state, parser);
-    let Some(mut windows) = configured(state, parser) else {
+    let sections = &state.config.sections;
+    let gated = !sections.routing_budgets.enabled;
+    let ids = config_ids(state);
+    let Some(mut windows) = read_windows(&sections.budget_windows, &ids, parser, gated) else {
         let budgeted = catalog
             .iter()
             .any(|limits| limits.max_budget.is_some() && limits.period.is_some());
@@ -148,83 +144,30 @@ fn startup_windows(state: &ServerState, parser: PeriodParser<'_>) -> Option<Budg
     Some(windows)
 }
 
-fn providers(state: &ServerState) -> Providers {
-    let config = &state.config;
-    let proxy = &config.sections.proxy_provider_options;
-    Providers {
-        selection: ProxySelection {
-            environment: proxy.environment_use_litellm_proxy,
-            global: proxy.global_use_litellm_proxy,
-        },
-        resolution: ProviderResolution {
-            catalog: Arc::clone(&state.shared.bundled_catalog),
-            known_model_names: config
-                .model_list
-                .iter()
-                .map(|row| row.model_name.clone())
-                .collect(),
-            // Only custom_provider_map registers prefixes. B10006 owns that setting.
-            custom_providers: BTreeSet::new(),
-            registry: JSONProviderRegistry::load(),
-            environment: state.shared.environment.clone(),
-            globals: GlobalCredentials::from(config),
-            policies: ProviderPolicies::default(),
-        },
-    }
-}
-
-impl ProviderLookup for Providers {
-    fn lookup(&self, deployments: &[DeploymentSpec]) -> Vec<Option<String>> {
-        if !deployments
-            .iter()
-            .any(|row| row.litellm_params.contains_key("api_base"))
-        {
-            let context = self.resolution.context();
-            return deployments
-                .iter()
-                .map(|row| {
-                    let identity = DeploymentIdentity::from_litellm_params(&row.litellm_params);
-                    deployment_provider(&identity, self.selection, &context)
-                })
-                .collect();
-        }
-        // Live spend attribution reads by ID, but budget candidates can have missing or duplicate IDs.
-        let mut catalog = DeploymentCatalog::default();
-        for (index, row) in deployments.iter().enumerate() {
-            catalog.id_index.insert(index.to_string(), index);
-            catalog.models.push(row.clone());
-        }
-        let live = LiveDeployments {
-            catalog: CatalogHandle::from_pointee(catalog),
-            resolution: self.resolution.clone(),
-            selection: self.selection,
-        };
-        live.catalog
-            .load_full()
-            .id_index
-            .keys()
-            .map(|key| live.provider_for(key).ok().flatten())
-            .collect()
-    }
-}
-
-fn configured(state: &ServerState, parser: PeriodParser<'_>) -> Option<BudgetWindows> {
-    let config = &state.config.sections;
-    let ids: Vec<_> = state
+// the ids of the config's model_list rows, in the order the budget section lists their limits
+fn config_ids(state: &ServerState) -> Vec<Option<&str>> {
+    state
         .executor
         .deployments
         .iter()
         .map(|deployment| Some(deployment.model_id.as_str()))
-        .collect();
-    let settings = budget_windows(&config.budget_windows, &ids, parser)
+        .collect()
+}
+
+// _init_provider_budgets, _init_deployment_budgets and _init_tag_budgets over one model_list; a gated read builds nothing without a budget
+fn read_windows(
+    section: &BudgetSettings,
+    ids: &[Option<&str>],
+    parser: PeriodParser<'_>,
+    gated: bool,
+) -> Option<BudgetWindows> {
+    let settings = budget_windows(section, ids, parser)
         .inspect_err(|error| tracing::warn!(%error, "budget configuration unavailable"))
         .ok()?;
     let limits = &settings.deployments;
     let providers = settings.provider_budget_config;
     let tags = settings.tag_budget_config;
-    if !config.routing_budgets.enabled
-        && !should_init_budget_limiter(providers.as_ref(), tags.as_ref(), Some(limits))
-    {
+    if gated && !should_init_budget_limiter(providers.as_ref(), tags.as_ref(), Some(limits)) {
         return None;
     }
     Some(BudgetWindows::new(providers, tags, limits))

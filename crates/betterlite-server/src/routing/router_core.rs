@@ -69,7 +69,8 @@ pub struct RouterServices {
     cooldowns: Option<HandleCooldowns>,
     health: Option<HealthReads>,
     rpm: RpmReads,
-    budgets: Option<RouterBudgets>,
+    // the routing port reads the slot through it, and asks it whether a later list adds the limiter
+    pub(crate) budgets: Option<RouterBudgets>,
     // litellm.credential_list, which the encrypted content affinity check resolves a litellm_credential_name against
     credentials: Option<Arc<CredentialRegistry>>,
 }
@@ -108,7 +109,7 @@ impl RouterServices {
         self
     }
 
-    // Router.__init__ appends RouterBudgetLimiting over the router's slot, and while no runtime is installed the pool passes unchanged
+    // Router.__init__ appends RouterBudgetLimiting over the router's slot, and every call reads the slot startup, a later list or the first budgeted deployment may fill
     #[must_use]
     pub fn with_routing_budgets(mut self, slot: Arc<Slot>, config: &Config) -> Self {
         let settings = config.sections.routing_budgets;
@@ -180,7 +181,7 @@ impl RouteServices for RouterServices {
     }
 
     fn model_rate_limits(&self) -> Option<&ModelRateLimits> {
-        self.optional.model_rate_limits()
+        self.optional.model_rate_limit_check()
     }
 
     fn routing_budgets(&self) -> Option<BudgetStage<'_>> {

@@ -108,6 +108,20 @@ impl Hook {
             }
         }
     }
+
+    // A local settle completes synchronously. A Redis write outlives a cancelled transport.
+    fn finish_now(&self, request: &mut RequestBody, outcome: Outcome) {
+        clear_reservation(request);
+        let mut finishing = Box::pin(self.finish(outcome));
+        if finishing.as_mut().now_or_never().is_none() {
+            match Handle::try_current() {
+                Ok(runtime) => {
+                    self.tasks.spawn_on(finishing, &runtime);
+                }
+                Err(error) => tracing::warn!(%error, "no runtime to finish the token refund"),
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -131,18 +145,17 @@ impl IoTokenReservationHook for Hook {
         Ok(reservation)
     }
 
-    fn refund(&self, request: &mut RequestBody) {
+    fn reconcile(&self, request: &mut RequestBody, usage: ReconcileUsage) {
+        self.finish_now(request, Outcome::Success(usage));
+    }
+
+    async fn async_reconcile(&self, request: &mut RequestBody, usage: ReconcileUsage) {
         clear_reservation(request);
-        let mut refund = Box::pin(self.finish(Outcome::Failure));
-        // A local refund completes synchronously. A Redis write outlives a cancelled transport.
-        if refund.as_mut().now_or_never().is_none() {
-            match Handle::try_current() {
-                Ok(runtime) => {
-                    self.tasks.spawn_on(refund, &runtime);
-                }
-                Err(error) => tracing::warn!(%error, "no runtime to finish the token refund"),
-            }
-        }
+        self.finish(Outcome::Success(usage)).await;
+    }
+
+    fn refund(&self, request: &mut RequestBody) {
+        self.finish_now(request, Outcome::Failure);
     }
 
     async fn async_refund(&self, request: &mut RequestBody) {

@@ -115,6 +115,7 @@ struct ClientServices {
 
 impl StartupOutputs {
     // what start makes, built without a database, Redis or config, so a test builds a ServerState without the lifespan
+    #[expect(clippy::too_many_lines, reason = "one line per StartupOutputs field")]
     pub fn in_memory() -> Result<Self, InMemoryError> {
         memory_values().map(|values| Self {
             db: None,
@@ -126,6 +127,7 @@ impl StartupOutputs {
             auth_cache: values.auth_cache,
             cache: values.cache,
             cache_writes: values.cache_writes,
+            legacy_providers: Arc::default(),
             plugins: Arc::default(),
             jwt_signer: values.services.jwt_signer,
             guardrails: values.services.guards,

@@ -272,6 +272,7 @@ impl ServerState {
             self_hosted: self.self_hosted_runtime.runtime.as_ref().ok(),
             subscription: Some(&self.subscription_runtime),
             azure: &self.azure_runtime.composition,
+            legacy: Some(&self.shared.legacy_providers),
         }
     }
 }

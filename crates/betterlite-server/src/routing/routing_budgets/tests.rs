@@ -2,6 +2,7 @@
 
 mod logger;
 mod registration;
+mod runtime_install;
 mod view;
 
 use std::collections::BTreeMap;

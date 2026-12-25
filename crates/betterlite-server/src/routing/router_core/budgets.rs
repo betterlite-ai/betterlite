@@ -1,39 +1,66 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use betterlite_config::sections::routing_budgets::Settings;
 use betterlite_router::routing_budgets::{BudgetPosition, BudgetStage};
+use betterlite_router::static_eligibility::optional::OptionalPreCallCheck;
 
 use crate::routing::routing_budgets::slot::Slot;
 
-// RouterBudgetLimiting as Router.__init__ registered it: the router's budget slot and its place in litellm.callbacks
-pub(super) struct RouterBudgets {
+// RouterBudgetLimiting as the router holds it: the slot startup, a later list or the first budgeted deployment fills, and its place in litellm.callbacks
+pub(crate) struct RouterBudgets {
     slot: Arc<Slot>,
-    position: BudgetPosition,
+    affinity_after_listed: bool,
+    // add_optional_pre_call_checks registers in list order, so the list that adds the check says whether it filters ahead of prompt caching
+    before_prompt_caching: AtomicBool,
 }
 
 impl RouterBudgets {
-    // the check is appended after the listed ones unless listed ahead of prompt_caching, and a group-only affinity check lands after it
+    // Router.__init__ reads the config's list, and the slot is the one the router owns
     pub(super) const fn new(
         slot: Arc<Slot>,
         settings: Settings,
         affinity_after_listed: bool,
     ) -> Self {
-        let position = if affinity_after_listed {
+        Self {
+            slot,
+            affinity_after_listed,
+            before_prompt_caching: AtomicBool::new(settings.before_prompt_caching),
+        }
+    }
+
+    // each selection loads the slot, so a limiter started later is seen at once; the check is appended after the listed ones unless listed ahead of prompt_caching, and a group-only affinity check lands after it
+    pub(super) fn stage(&self) -> Option<BudgetStage<'_>> {
+        let installed = self.slot.current.load_full()?;
+        let position = if self.affinity_after_listed {
             BudgetPosition::BeforeAffinity
-        } else if settings.before_prompt_caching {
+        } else if self.before_prompt_caching.load(Ordering::Relaxed) {
             BudgetPosition::BeforePromptAffinity
         } else {
             BudgetPosition::AfterAffinity
         };
-        Self { slot, position }
-    }
-
-    // each selection loads the slot, so a limiter the first budgeted deployment starts later is seen at once
-    pub(super) fn stage(&self) -> Option<BudgetStage<'_>> {
-        let installed = self.slot.current.load_full()?;
         Some(BudgetStage {
             filter: installed.filter(None),
-            position: self.position,
+            position,
         })
+    }
+
+    // set_optional_pre_call_checks: a list naming router_budget_limiting adds the limiter only while the router has none
+    pub(crate) fn wants_install(&self, requested: &[OptionalPreCallCheck]) -> bool {
+        let Some(budget) = requested
+            .iter()
+            .position(|check| *check == OptionalPreCallCheck::RouterBudgetLimiting)
+        else {
+            return false;
+        };
+        if self.slot.current.load().is_some() {
+            return false;
+        }
+        let caching = requested
+            .iter()
+            .position(|check| *check == OptionalPreCallCheck::PromptCaching);
+        let ahead = caching.is_some_and(|second| budget < second);
+        self.before_prompt_caching.store(ahead, Ordering::Relaxed);
+        true
     }
 }
