@@ -1,0 +1,41 @@
+name: vault-held-elevenlabs-speech-key
+native_feature_eligibility: true
+# Load the Vault configuration at lifespan after the eligibility hook runs.
+config: |
+  model_list: []
+  general_settings: {}
+files:
+  vault-config.yaml: |
+    model_list:
+      - model_name: voice
+        litellm_params:
+          model: elevenlabs/eleven_multilingual_v2
+          api_base: "{{upstream}}"
+    router_settings: {num_retries: 0}
+    general_settings:
+      master_key: sk-test
+      key_management_system: hashicorp_vault
+      key_management_settings:
+        hosted_keys: [ELEVENLABS_API_KEY]
+env:
+  CONFIG_FILE_PATH: "{{files}}/vault-config.yaml"
+  HCP_VAULT_ADDR: "{{upstream}}"
+  HCP_VAULT_TOKEN: oracle-vault-token
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {data: {data: {key: vault-elevenlabs-key}}}
+  - status: 200
+    headers: {content-type: audio/mpeg}
+    body: audio-bytes
+request:
+  method: POST
+  path: /v1/audio/speech
+  headers: {authorization: Bearer sk-test, content-type: application/json}
+  body: {model: voice, input: hello, voice: Rachel}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [xi-api-key]
+  body: whole
+  ignore: []
