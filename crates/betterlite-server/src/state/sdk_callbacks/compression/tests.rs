@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
-use betterlite_context::agentic_callback::{AgenticCall, AgenticLoopCall, AgenticOverrides};
+use betterlite_context::agentic_callback::{
+    AgenticCall, AgenticGate, AgenticLoopCall, AgenticOverrides,
+};
 use betterlite_context::agentic_loop_plan::{FollowupMessage, JsonMap};
 use betterlite_core::routes::CallType;
 use betterlite_models::decisions::Json;
@@ -72,6 +74,46 @@ async fn compressed_request(list: &SdkCallbackList) -> RequestMap {
         .unwrap();
     assert!(replaced.is_none());
     request
+}
+
+struct OpenedGate {
+    response: Box<RawValue>,
+    kwargs: JsonMap,
+    gate: AgenticGate,
+}
+
+async fn retrieval_gate(list: &SdkCallbackList) -> OpenedGate {
+    let request = compressed_request(list).await;
+    let Some(Json::List(request_tools)) = request.get("tools") else {
+        panic!("the retrieval tool was not added");
+    };
+    let tools: Vec<FollowupMessage> = request_tools
+        .iter()
+        .map(|tool| FollowupMessage(to_raw_value(tool).unwrap()))
+        .collect();
+    let mut kwargs = JsonMap::new();
+    kwargs.insert(
+        String::from("litellm_call_id"),
+        to_raw_value(request.get("litellm_call_id").unwrap()).unwrap(),
+    );
+    let response = retrieval_response();
+    let gate = list.agentic_callbacks()[0]
+        .should_run_agentic_loop(&AgenticCall {
+            response: &response,
+            model: MODEL,
+            messages: &[],
+            tools: Some(&tools),
+            stream: false,
+            custom_llm_provider: "anthropic",
+            kwargs: &kwargs,
+        })
+        .await
+        .unwrap();
+    OpenedGate {
+        response,
+        kwargs,
+        gate,
+    }
 }
 
 #[tokio::test]
@@ -181,44 +223,18 @@ async fn a_short_history_goes_upstream_untouched() {
 #[tokio::test]
 async fn a_retrieval_call_runs_the_loop_and_answers_from_the_cache() {
     let list = installed(LISTED);
-    let request = compressed_request(&list).await;
-    let Some(Json::List(request_tools)) = request.get("tools") else {
-        panic!("the retrieval tool was not added");
-    };
-    let tools: Vec<FollowupMessage> = request_tools
-        .iter()
-        .map(|tool| FollowupMessage(to_raw_value(tool).unwrap()))
-        .collect();
-    let mut kwargs = JsonMap::new();
-    kwargs.insert(
-        String::from("litellm_call_id"),
-        to_raw_value(request.get("litellm_call_id").unwrap()).unwrap(),
-    );
-    let response = retrieval_response();
-    let agentic = &list.agentic_callbacks()[0];
-    let gate = agentic
-        .should_run_agentic_loop(&AgenticCall {
-            response: &response,
-            model: MODEL,
-            messages: &[],
-            tools: Some(&tools),
-            stream: false,
-            custom_llm_provider: "anthropic",
-            kwargs: &kwargs,
-        })
-        .await
-        .unwrap();
-    assert!(gate.run);
-    let plan = agentic
+    let opened = retrieval_gate(&list).await;
+    assert!(opened.gate.run);
+    let plan = list.agentic_callbacks()[0]
         .build_agentic_loop_plan(&AgenticLoopCall {
-            tools: &gate.tools,
+            tools: &opened.gate.tools,
             model: MODEL,
             messages: &[],
-            response: &response,
+            response: &opened.response,
             optional_params: &JsonMap::new(),
             logging: None,
             stream: false,
-            kwargs: &kwargs,
+            kwargs: &opened.kwargs,
         })
         .await
         .unwrap();
