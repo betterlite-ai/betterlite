@@ -88,13 +88,14 @@ async fn open_stream(
     }
     let call = SharedCall {
         source,
-        key,
+        key: key.auth,
         request_data: decision_object(&inputs.data),
         request: Some(parts),
     };
     let body = pipeline
-        .generator
-        .messages_stream(call, inputs.client_model.as_deref());
+        .streams
+        .serve(call, inputs.client_model.as_deref())
+        .await;
     first_chunk_answer(
         body,
         headers,

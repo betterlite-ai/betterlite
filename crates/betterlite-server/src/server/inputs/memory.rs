@@ -141,6 +141,7 @@ impl StartupOutputs {
             gateway_requests: Arc::default(),
             vantage_loggers: Arc::default(),
             spend_producer: Arc::default(),
+            spend_runtime: Arc::default(),
             failure_alerts: Arc::default(),
             spend_counter_cache: values.spend_counter_cache,
             proxy_config: Arc::new(ProxyConfigState::new(PathBuf::new(), false)),
@@ -154,6 +155,7 @@ impl StartupOutputs {
             shutdown: values.shutdown,
             live_secrets: values.services.live_secrets,
             tool_calls: values.services.tool_calls,
+            spend_logs_row_count: Arc::new(|| 0_i64),
         })
     }
 }

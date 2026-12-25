@@ -1,14 +1,16 @@
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::types::Config;
 use betterlite_core::operation::embedding::EmbeddingCall;
 use betterlite_logging::logging_service_events::middleware::ServiceEventState;
+use betterlite_logging::registry::live::set_live_loggers;
 use betterlite_openai::chat::execution::ChatExecutor;
 use tokio_util::task::TaskTracker;
 
 use super::ServerError;
 use super::chat_setup::vertex_embedding::{vertex_chat_runtime, vertex_embedding_calls};
+use super::held_guardrail_loggers;
 use super::logging_start::{fill_registry, start_logging};
 use crate::api::request_intake::IntakeServiceEventRecorder;
 use crate::pre_call::rewrites::resolve_call_id;
@@ -52,6 +54,15 @@ pub(super) fn build_logging(
     let logging = &state.shared.proxy_logging;
     logging.install_builtin_hooks(builtin_hooks(builtin_inputs(config, state)))?;
     fill_registry(config, state)?;
+    let held = held_guardrail_loggers(config, state)?;
+    set_live_loggers(
+        &mut state
+            .shared
+            .callbacks
+            .write()
+            .unwrap_or_else(PoisonError::into_inner),
+        held,
+    );
     let built_logging = start_logging(
         state,
         Arc::clone(&state.shared.callbacks),

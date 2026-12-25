@@ -1,0 +1,114 @@
+# ROISettingsPanel's full form: both secrets saved, then omitted (they survive), then sent as null (they clear),
+# and only then a repository, so no GitHub or estimator job can start. The identity map takes a mixed-case login
+# and drops it on a null email, and the bodyless setup reset empties repos and the report but keeps every other
+# saved setting. The admin viewer's identical form meets the write check.
+name: ui-lens-roi-roi-settings-presence-and-reset
+config: |
+  model_list: [{model_name: ui-review, litellm_params: {model: openai/gpt-4o}}]
+  general_settings: {master_key: sk-test}
+env: {ORACLE_CASE_GROUP: ui-lens-roi-roi-settings-presence-and-reset}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: roi-viewer}]
+    keys: [{token: sk-roi-viewer, user_id: roi-viewer, role: proxy_admin_viewer}]
+steps:
+  - request:
+      method: GET
+      path: /roi-calculator/settings
+      headers: &session {authorization: Bearer sk-test, content-type: application/json}
+      body: null
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # github_api_url must be HTTPS, so it names a host no step reaches: repos stay empty while a secret is stored
+  - request:
+      method: PUT
+      path: /roi-calculator/settings
+      headers: {authorization: Bearer sk-roi-viewer, content-type: application/json}
+      body: &secrets
+        github_api_url: https://github.invalid/api/v3
+        repos: []
+        estimator_model: ui-review
+        estimator_prompt: Estimate the engineering hours from the pull request metadata.
+        backfill_days: 30
+        update_interval_minutes: 360
+        estimator_key: fixture-estimator-key
+        github_token: fixture-github-token
+    compare: *plain
+  - request: {method: PUT, path: /roi-calculator/settings, headers: *session, body: *secrets}
+    compare: *plain
+  # the read reports both secrets as present and never returns them
+  - request: {method: GET, path: /roi-calculator/settings, headers: *session, body: null}
+    compare: *plain
+  # the panel leaves out a secret field the user did not type into, so the stored values stay
+  - request:
+      method: PUT
+      path: /roi-calculator/settings
+      headers: *session
+      body:
+        github_api_url: https://github.invalid/api/v3
+        repos: []
+        estimator_model: ui-review
+        estimator_prompt: Estimate the engineering hours from the pull request metadata.
+        backfill_days: 30
+        update_interval_minutes: 360
+    compare: *plain
+  - request: {method: GET, path: /roi-calculator/settings, headers: *session, body: null}
+    compare: *plain
+  # the two clear checkboxes send explicit nulls
+  - request:
+      method: PUT
+      path: /roi-calculator/settings
+      headers: *session
+      body:
+        github_api_url: https://github.invalid/api/v3
+        repos: []
+        estimator_model: ui-review
+        estimator_prompt: Estimate the engineering hours from the pull request metadata.
+        backfill_days: 30
+        update_interval_minutes: 360
+        estimator_key: null
+        github_token: null
+    compare: *plain
+  - request: {method: GET, path: /roi-calculator/settings, headers: *session, body: null}
+    compare: *plain
+  # with no token a ready selection still starts nothing, and reset gets a repository to clear
+  - request:
+      method: PUT
+      path: /roi-calculator/settings
+      headers: *session
+      body:
+        github_api_url: https://github.invalid/api/v3
+        repos: [example/gateway]
+        estimator_model: ui-review
+        estimator_prompt: Estimate the engineering hours from the pull request metadata.
+        backfill_days: 30
+        update_interval_minutes: 360
+    compare: *plain
+  - request:
+      method: PUT
+      path: /roi-calculator/identity-map
+      headers: *session
+      body: {github_login: Alex-Rivera, email: alex.rivera@example.com}
+    compare: *plain
+  - request: {method: GET, path: /roi-calculator/settings, headers: *session, body: null}
+    compare: *plain
+  - request: {method: GET, path: /roi-calculator/report, headers: *session, body: null}
+    compare: *plain
+  # a null email removes the mapping that the casefolded login keys
+  - request:
+      method: PUT
+      path: /roi-calculator/identity-map
+      headers: *session
+      body: {github_login: Alex-Rivera, email: null}
+    compare: *plain
+  - request: {method: GET, path: /roi-calculator/settings, headers: *session, body: null}
+    compare: *plain
+  - request: {method: POST, path: /roi-calculator/setup/reset, headers: *session, body: null}
+    compare: *plain
+  - request: {method: GET, path: /roi-calculator/settings, headers: *session, body: null}
+    compare: *plain
+  - request: {method: GET, path: /roi-calculator/report, headers: *session, body: null}
+    compare: *plain
+  - request: {method: GET, path: /roi-calculator/sync, headers: *session, body: null}
+    compare: *plain

@@ -444,7 +444,7 @@ fn a_registry_only_provider_falls_back_to_the_anthropic_counter() {
 #[test]
 fn the_counter_table_separates_counterless_from_unlisted_providers() {
     let state = state_for(&empty_config());
-    let metadata = MetadataState::build(&state.config, &state.executor.model_cost.load());
+    let metadata = MetadataState::build(&state.config, &state.executor.model_cost.load(), None);
     assert!(matches!(
         counter_for(&state, &metadata, "xai", 0),
         CounterLookup::WithoutCounter
@@ -458,7 +458,7 @@ fn the_counter_table_separates_counterless_from_unlisted_providers() {
 #[test]
 fn the_studio_and_vertex_providers_get_their_counters() {
     let state = state_for(&empty_config());
-    let metadata = MetadataState::build(&state.config, &state.executor.model_cost.load());
+    let metadata = MetadataState::build(&state.config, &state.executor.model_cost.load(), None);
     assert!(matches!(
         counter_for(&state, &metadata, "gemini", 0),
         CounterLookup::Counter(_)

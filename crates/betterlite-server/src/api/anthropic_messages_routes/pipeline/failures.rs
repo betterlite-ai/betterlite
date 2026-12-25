@@ -82,11 +82,11 @@ async fn blocked(
         let source = blocked_source(blocked_message(&block));
         let call = SharedCall {
             source,
-            key,
+            key: key.auth,
             request_data: guardrail_object(&block.request_data),
             request: None,
         };
-        let body = pipeline.generator.messages_stream(call, None);
+        let body = pipeline.streams.serve(call, None).await;
         return first_chunk_answer(body, HeaderMap::new(), None, false).await;
     }
     ProducedResponse::Plain((StatusCode::OK, AxumJson(blocked_message(&block))).into_response())
