@@ -12,8 +12,10 @@ use crate::router_predicates::JsonMap;
 use crate::semantic_router::service::RouteEmbedder;
 use crate::tag_routing::request::CONSUMED_REQUEST_TAGS_KEY;
 
+pub mod complexity;
 pub mod error;
 pub mod seams;
+mod session_pins;
 mod strategies;
 mod tests;
 
