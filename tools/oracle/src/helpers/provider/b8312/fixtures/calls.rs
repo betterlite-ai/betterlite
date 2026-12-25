@@ -19,11 +19,15 @@ use betterlite_oracle_helper_api::helper::HelperResult;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_provider::hosted_platform_dispatch::call::{CompletionCall, EmbeddingCall};
 use betterlite_provider::hosted_platform_dispatch::handler::{ChatCompletionHandler, HandlerError};
+use betterlite_provider::provider::Adapter as _;
+use betterlite_provider::provider::credentials::{Passed, Purpose, Resolved};
 use betterlite_provider::regional_host_dispatch::chat;
 use betterlite_provider::regional_host_dispatch::context::{
     CallLogging, DispatchContext, EmbeddingContext,
 };
+use betterlite_provider::regional_host_dispatch::credentials::resolve;
 use betterlite_provider::regional_host_dispatch::embedding;
+use betterlite_provider::regional_host_dispatch::gateway::Regional;
 use betterlite_provider::regional_host_dispatch::gigachat::completion_key;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -82,10 +86,9 @@ pub(crate) fn section_settings(case: &Case) -> SectionSettings {
             dashscope_api_key: read("DASHSCOPE_API_KEY").map(SecretString::from), dashscope_base: read("DASHSCOPE_API_BASE"),
             dashscope_rerank_base: None, dashscope_image_base: None, modelscope_api_base: None, modelscope_api_key: None,
             minimax_api_key: read("MINIMAX_API_KEY").map(SecretString::from), minimax_api_base: None,
-            nlp_cloud_api_key: read("NLP_CLOUD_API_KEY").map(SecretString::from), nlp_cloud_api_base: read("NLP_CLOUD_API_BASE"),
             qwen_ai_platform_key: None, qwen_ai_platform_base: None, qwen_ai_platform_rerank_base: None, qwen_ai_platform_image_base: None,
             qwencloud_key: None, qwencloud_base: None, qwencloud_rerank_base: None, qwencloud_image_base: None,
-            tencent_api_base: None, tencent_api_key: None, volcengine_api_base: None,
+            volcengine_api_base: None,
             volcengine_api_key: read("VOLCENGINE_API_KEY").map(SecretString::from),
         },
     }
@@ -99,10 +102,10 @@ pub(crate) fn chat_call(
     let settings = section_settings(case);
     let optional_params = Object::new();
     let litellm_params = Object::new();
-    let api_key = case.api_key.as_deref().map(SecretString::from);
+    let (api_key, api_base) = credentials(case, provider, Purpose::Chat, &settings)?;
     let context = DispatchContext {
         acompletion: false,
-        api_base: case.api_base.as_deref(),
+        api_base: api_base.as_deref(),
         api_key: api_key.as_ref(),
         custom_llm_provider: provider,
         headers: None,
@@ -135,10 +138,11 @@ pub(crate) fn embedding_call(
     let settings = section_settings(case);
     let input = EmbeddingInput::Text(case.input.clone());
     let optional_params = Object::new();
-    let api_key = case.api_key.as_deref().map(SecretString::from);
+    let slug = <&'static str>::from(provider);
+    let (api_key, api_base) = credentials(case, slug, Purpose::Embedding, &settings)?;
     let context = EmbeddingContext {
         aembedding: false,
-        api_base: case.api_base.as_deref(),
+        api_base: api_base.as_deref(),
         api_key: api_key.as_ref(),
         extra_headers: None,
         input: &input,
@@ -234,4 +238,35 @@ pub(crate) fn gigachat_credentials(case: &Case, passed: Option<&SecretString>) -
         .block_on(completion_key(&secrets, passed, &section_settings(case)))
         .or_value_error()?;
     Ok(json!({"credentials": key.map(|secret| secret.expose_secret().to_owned())}))
+}
+
+// the gateway's credential step over the case's passed values, with the case variables as the process environment; a value it left unset stays as the case passed it
+fn credentials(
+    case: &Case,
+    slug: &str,
+    purpose: Purpose,
+    settings: &SectionSettings,
+) -> Result<(Option<SecretString>, Option<String>), Box<HelperError>> {
+    let regional = Regional::from_slug(slug)
+        .ok_or_else(|| input_failure(format!("{slug} is no regional member")))?;
+    let passed_key = case.api_key.as_deref().map(SecretString::from);
+    let passed = Passed {
+        api_key: passed_key.as_ref(),
+        api_base: case.api_base.as_deref(),
+    };
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(case.env.clone())),
+    };
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .or_value_error()?;
+    let Resolved { api_key, api_base } = runtime
+        .block_on(resolve(regional, purpose, passed, settings, &secrets))
+        .map_err(|error| input_failure(error.to_string()))?;
+    Ok((
+        api_key.or(passed_key),
+        api_base.or_else(|| case.api_base.clone()),
+    ))
 }
