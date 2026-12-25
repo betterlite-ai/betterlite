@@ -1,0 +1,78 @@
+# The same zero-cap agent key reaches the provider when the call names no session, since the hook only counts sessions.
+name: budget-lifecycle-session-without-id
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: budget-chat
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  agents:
+    - agent_name: budget-session-agent
+      agent_card_params:
+        name: budget-session-agent
+        description: An agent whose sessions may spend nothing
+        url: http://agent.invalid/
+        version: 1.0.0
+        capabilities: {}
+        skills: []
+        default_input_modes: [text]
+        default_output_modes: [text]
+      litellm_params:
+        max_budget_per_session: 0
+env: {}
+database:
+  seed:
+    users: [{user_id: budget-owner}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-no-session
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o-mini-2024-07-18
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 9, completion_tokens: 2, total_tokens: 11}
+steps:
+  # a config agent's id is the sha256 of its agent_name
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {user_id: budget-owner, agent_id: de9c94bd0afa952471132fda66bf4ab817c8a4cb991bda4c01546dce1d236b1c}
+    captures:
+      - {name: agent-key, source: {body: {pointer: /key}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+  # the plain chat route, not an A2A invocation, since the hook reads the key's agent_id
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer {{capture:agent-key:raw}}
+      body:
+        model: budget-chat
+        messages:
+          - {role: user, content: Say hello.}
+        stream: false
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
