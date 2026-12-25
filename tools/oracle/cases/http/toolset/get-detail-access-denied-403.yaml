@@ -1,0 +1,50 @@
+# B4725's toolset_detail_access_denied_403: a key without a grant for the toolset gets the 403, the admin reads the row
+kind: http_scenario
+name: mcp-toolset-get-detail-access-denied-403
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test-master
+env: {}
+setup:
+  users:
+    - user_id: toolset-user
+  keys:
+    - token: sk-toolset-user
+      user_id: toolset-user
+      role: internal_user
+steps:
+  - name: admin-creates-a-toolset
+    request:
+      method: POST
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {toolset_name: private-toolset, tools: [{server_id: search-server, tool_name: search}]}
+    capture:
+      - name: toolset_id
+        pointer: /body/toolset_id
+  - name: ungranted-key-is-denied
+    request:
+      method: GET
+      path: /v1/mcp/toolset/${capture.toolset_id}
+      headers: {authorization: Bearer sk-toolset-user}
+    compare:
+      body: whole
+  - name: ungranted-key-is-denied-for-a-missing-id-too
+    request:
+      method: GET
+      path: /v1/mcp/toolset/missing-toolset
+      headers: {authorization: Bearer sk-toolset-user}
+    compare:
+      body: whole
+  - name: admin-reads-the-toolset
+    request:
+      method: GET
+      path: /v1/mcp/toolset/${capture.toolset_id}
+      headers: {authorization: Bearer sk-test-master}
+    compare:
+      body: whole
+      ignore:
+        - {pointer: /toolset_id, why: each proxy mints its own toolset uuid}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
