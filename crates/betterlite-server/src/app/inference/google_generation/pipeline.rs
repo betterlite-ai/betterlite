@@ -180,6 +180,7 @@ impl GoogleGeneration {
             redactor: &self.sdk_call.session.redactor,
             notices: &self.state.proxy_diagnostics.notices,
             timing: self.state.config.sections.detailed_timing,
+            logging: None,
         };
         handle_llm_api_exception(failure, call, &self.state.shared.proxy_logging).await
     }
