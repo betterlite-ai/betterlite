@@ -3,6 +3,8 @@ import { CHAT, MOCK_CREATED, MOCK_MODEL, answerJson, serveProvider, streamParts 
 import { member } from "../admin-pages/flows";
 
 const RESPONSES = "/v1/responses";
+const EMBEDDINGS = "/v1/embeddings";
+const IMAGES = "/v1/images/generations";
 
 // Every chat reply streams in these two parts, and every Responses turn answers this text.
 export const CHAT_REPLY = ["pong ", "from the mock"];
@@ -24,6 +26,23 @@ const completion = {
   model: MOCK_MODEL,
   choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: CHAT_REPLY.join("") } }],
   usage: { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 },
+};
+
+const embedding = {
+  object: "list",
+  data: [{ object: "embedding", index: 0, embedding: [0.25, -0.5, 0.75] }],
+  model: "text-embedding-3-small",
+  usage: { prompt_tokens: 2, total_tokens: 2 },
+};
+
+// One 1x1 PNG as the generated image.
+const image = {
+  created: MOCK_CREATED,
+  data: [
+    {
+      b64_json: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+    },
+  ],
 };
 
 const responseObject = (id: string, status: string, output: unknown[]) => ({
@@ -73,6 +92,14 @@ const streamTurn = (response: ServerResponse, id: string): void => {
 };
 
 const answer = (call: ProviderCall, id: string, response: ServerResponse): void => {
+  if (call.path === EMBEDDINGS) {
+    answerJson(response, embedding);
+    return;
+  }
+  if (call.path === IMAGES) {
+    answerJson(response, image);
+    return;
+  }
   if (call.path === RESPONSES) {
     if (call.stream) {
       streamTurn(response, id);
@@ -88,7 +115,7 @@ const answer = (call: ProviderCall, id: string, response: ServerResponse): void 
   answerJson(response, completion);
 };
 
-// Records every call and answers chat completions and Responses turns, plain or streamed, for any model.
+// Records every call and answers chat completions and Responses turns, plain or streamed, embeddings and image generations, for any model.
 export const startProvider = (calls: ProviderCall[]): Promise<Server> =>
   serveProvider(
     ({ path, body }, response) => {
@@ -97,5 +124,5 @@ export const startProvider = (calls: ProviderCall[]): Promise<Server> =>
       calls.push(call);
       answer(call, `resp_${String(calls.length)}`, response);
     },
-    [CHAT, RESPONSES],
+    [CHAT, RESPONSES, EMBEDDINGS, IMAGES],
   );
