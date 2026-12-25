@@ -52,26 +52,17 @@ async fn application(settings: &str) -> Router {
     router(server, Router::new(), Router::new())
 }
 
-async fn send(app: &Router, path: &str, body: &str, status: u16) -> String {
-    let builder = if path == DISCOVERY {
-        Request::get(path)
-    } else {
-        Request::post(path)
-    };
-    let request = builder
-        .header(header::HOST, "gateway.example")
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(Body::from(body.to_owned()))
-        .unwrap();
-    let response = app.clone().oneshot(request).await.unwrap();
-    assert_eq!(response.status().as_u16(), status);
-    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
-    String::from_utf8(bytes.to_vec()).unwrap()
-}
-
-async fn send_form_type(app: &Router, content_type: &str, body: &str, status: u16) -> String {
-    let request = Request::post(TOKEN)
+async fn send_request(
+    app: &Router,
+    method: &str,
+    path: &str,
+    content_type: &str,
+    body: &str,
+    status: u16,
+) -> String {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
         .header(header::HOST, "gateway.example")
         .header(header::CONTENT_TYPE, content_type)
         .body(Body::from(body.to_owned()))
@@ -81,6 +72,23 @@ async fn send_form_type(app: &Router, content_type: &str, body: &str, status: u1
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
     let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
     String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+async fn send(app: &Router, path: &str, body: &str, status: u16) -> String {
+    let method = if path == DISCOVERY { "GET" } else { "POST" };
+    send_request(
+        app,
+        method,
+        path,
+        "application/x-www-form-urlencoded",
+        body,
+        status,
+    )
+    .await
+}
+
+async fn send_form_type(app: &Router, content_type: &str, body: &str, status: u16) -> String {
+    send_request(app, "POST", TOKEN, content_type, body, status).await
 }
 
 #[rstest]
