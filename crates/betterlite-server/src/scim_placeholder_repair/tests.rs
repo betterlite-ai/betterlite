@@ -122,9 +122,15 @@ async fn mounted(address: &str, pool: Pool) -> Router {
         )
         .unwrap(),
     );
-    let shared = shared_from_startup(&executor, startup, &TaskTracker::new(), false)
-        .await
-        .unwrap();
+    let shared = shared_from_startup(
+        &executor,
+        startup,
+        Arc::default(),
+        &TaskTracker::new(),
+        false,
+    )
+    .await
+    .unwrap();
     let state = Arc::new(ServerState::new(&config, Arc::new(executor), shared));
     Slot::install(&state).await.unwrap();
     routes(&state)

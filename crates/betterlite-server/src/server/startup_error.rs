@@ -5,6 +5,7 @@ use betterlite_logging::logging_service_events::pipeline::PipelineError;
 use betterlite_logging::registry::error::RegistryError;
 use thiserror::Error;
 
+use super::chat_setup::legacy_providers::LegacyProvidersError;
 use super::chat_setup::vertex_embedding::VertexEmbeddingSetupError;
 use super::error::ChatCallsError;
 use super::logging_start::SuccessInputsError;
@@ -47,6 +48,8 @@ pub enum ServerError {
     VertexEmbedding(#[from] VertexEmbeddingSetupError),
     #[error(transparent)]
     SharedState(#[from] SharedStateError),
+    #[error("could not load the custom_provider_map handlers: {0}")]
+    LegacyProviders(#[source] Box<LegacyProvidersError>),
     #[error(transparent)]
     Logging(#[from] PipelineError),
     #[error(transparent)]

@@ -30,6 +30,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
+use super::legacy_providers::LegacyProviders;
+
 // the runtimes one provider call reaches: the Anthropic gateway and the startup Azure composition
 #[derive(Clone, Copy)]
 pub(crate) struct Runtimes<'runtime> {
@@ -38,6 +40,8 @@ pub(crate) struct Runtimes<'runtime> {
     pub(crate) self_hosted: Option<&'runtime Arc<SelfHostedRuntime>>,
     pub(crate) subscription: Option<&'runtime Arc<SubscriptionRuntime>>,
     pub(crate) azure: &'runtime Arc<Composition>,
+    // the custom_provider_map handlers and the legacy settings, None where a caller has no Shared
+    pub(crate) legacy: Option<&'runtime Arc<LegacyProviders>>,
 }
 
 pub(crate) fn control_options(
@@ -99,6 +103,7 @@ async fn provider_chat(
     inputs.regional = runtimes.regional.cloned();
     inputs.self_hosted = runtimes.self_hosted.cloned();
     inputs.subscription = runtimes.subscription.cloned();
+    inputs.legacy = runtimes.legacy.and_then(|all| all.inputs(deployment));
     let merged = merged_request(deployment, request);
     let operation = match vertex_operation(executor, deployment, &merged, inputs.model.clone()) {
         Some(vertex) => vertex,

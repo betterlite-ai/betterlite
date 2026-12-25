@@ -65,6 +65,7 @@ pub(crate) async fn provider_embedding(
             self_hosted: None,
             subscription: None,
             azure,
+            legacy: None,
         },
     )
     .await
@@ -85,6 +86,7 @@ pub(crate) async fn provider_embedding_with(
     inputs.regional = runtimes.regional.cloned();
     inputs.self_hosted = runtimes.self_hosted.cloned();
     inputs.subscription = runtimes.subscription.cloned();
+    inputs.legacy = runtimes.legacy.and_then(|all| all.inputs(deployment));
     let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
         model: inputs.model.clone(),
         request: request.clone(),

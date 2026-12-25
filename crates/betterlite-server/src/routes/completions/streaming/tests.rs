@@ -253,6 +253,7 @@ async fn provider_body(usage: StreamUsage, request: &str) -> Json {
             self_hosted: None,
             subscription: None,
             azure: &azure,
+            legacy: None,
         },
     )
     .await
@@ -345,6 +346,7 @@ async fn chat_stream_answer_decodes_the_chat_events() {
             self_hosted: None,
             subscription: None,
             azure: &Arc::new(Composition::default()),
+            legacy: None,
         },
     )
     .await

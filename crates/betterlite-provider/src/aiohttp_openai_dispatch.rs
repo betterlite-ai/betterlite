@@ -25,6 +25,8 @@ use crate::transform_retry::{TransformOnUnprocessable, TransformRetry, send_with
 
 // LiteLLM's aiohttp_openai transformation defaults the base to the bare OpenAI host, without its /v1 segment
 pub const DEFAULT_AIOHTTP_BASE: &str = "https://api.openai.com";
+// main.py's _complete_aiohttp_openai falls back to this base before the transformation sees one, so only it reaches a proxy request
+pub const DISPATCH_AIOHTTP_BASE: &str = "https://api.openai.com/v1";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AiohttpOpenAi;

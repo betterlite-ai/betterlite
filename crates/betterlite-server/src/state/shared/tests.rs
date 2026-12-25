@@ -253,7 +253,7 @@ async fn from_outputs(outputs: StartupOutputs) -> Arc<Shared> {
         StdRng::seed_from_u64(2),
     )
     .unwrap();
-    shared_from_startup(&chat, outputs, &TaskTracker::new(), false)
+    shared_from_startup(&chat, outputs, Arc::default(), &TaskTracker::new(), false)
         .await
         .unwrap()
 }

@@ -78,14 +78,6 @@ pub enum ChatSetupError {
         source: ParseError,
     },
     #[error(
-        "model_list entry {model_name} sets no {field}: LiteLLM's global key and base chain for {provider} is not built yet"
-    )]
-    UnbuiltChain {
-        model_name: String,
-        provider: &'static str,
-        field: &'static str,
-    },
-    #[error(
         "router_settings.routing_strategy {strategy:?} is not supported, only simple-shuffle is"
     )]
     RoutingStrategy { strategy: RoutingStrategy },

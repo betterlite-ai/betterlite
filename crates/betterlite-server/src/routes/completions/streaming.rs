@@ -41,6 +41,7 @@ use futures_util::stream::{self, BoxStream};
 use crate::routes::chat::call_hooks::RouteCall;
 use crate::routes::chat::headers::success_headers;
 use crate::routes::chat::streaming::recovery;
+use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::server::chat_setup::provider_call::{CallError, chat_error, vertex_operation};
 
 use self::chunks::{ChatChunks, Origin, first_answer, frames_answer};
@@ -65,6 +66,7 @@ pub(crate) struct StreamRoute<'runtime> {
     pub(crate) self_hosted: Option<&'runtime Arc<SelfHostedRuntime>>,
     pub(crate) subscription: Option<&'runtime Arc<SubscriptionRuntime>>,
     pub(crate) azure: &'runtime Arc<Composition>,
+    pub(crate) legacy: Option<&'runtime Arc<LegacyProviders>>,
 }
 
 // The chat endpoint reached for a chat-catalog deployment; routes/chat.rs keeps its streaming module private
@@ -81,6 +83,7 @@ pub(crate) async fn provider_stream(
     inputs.regional = route.regional.cloned();
     inputs.self_hosted = route.self_hosted.cloned();
     inputs.subscription = route.subscription.cloned();
+    inputs.legacy = route.legacy.and_then(|all| all.inputs(deployment));
     let mut chat = merged_request(deployment, request);
     // atext_completion names its route, so the self-hosted params never ask it for usage in the general case
     if matches!(route.usage, StreamUsage::Text) && matches!(&provider, Provider::SelfHosted(_)) {
