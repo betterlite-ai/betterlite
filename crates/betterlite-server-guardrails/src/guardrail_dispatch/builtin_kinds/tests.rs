@@ -17,6 +17,7 @@ use tokio::task::JoinSet;
 mod bedrock_hooks;
 mod convert_helpers;
 mod lakera_hooks;
+mod lakera_secrets;
 mod stream_hooks;
 
 const BEDROCK_BLOCK_RESPONSE: &str = r#"{"action":"GUARDRAIL_INTERVENED","outputs":[{"text":"blocked text"}],"assessments":[{"topicPolicy":{"topics":[{"name":"denied","type":"DENY","action":"BLOCKED"}]}}],"usage":{"textUnits":7}}"#;

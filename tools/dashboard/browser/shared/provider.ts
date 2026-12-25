@@ -3,12 +3,12 @@ import { createServer, type Server, type ServerResponse } from "http";
 import { text } from "stream/consumers";
 import { dashboard } from "./environment";
 
-const CHAT = "/v1/chat/completions";
+export const CHAT = "/v1/chat/completions";
 // The model and creation time every mock completion carries.
 export const MOCK_MODEL = "gpt-4o-mini";
 export const MOCK_CREATED = 1768435200;
 
-// One chat completion the gateway sent the mock provider: its path and its parsed JSON body.
+// One call the gateway sent the mock provider: its path and its parsed JSON body.
 export interface ProviderRequest {
   readonly path: string;
   readonly body: unknown;
@@ -38,9 +38,10 @@ export const answerJson = (response: ServerResponse, body: unknown): void => {
   response.end(JSON.stringify(body));
 };
 
-// Listens on the port the browser support gave every gateway as OPENAI_API_BASE, so no call reaches a real provider.
+// Listens on the port the browser support gave every gateway as OPENAI_API_BASE, so no call reaches a real provider; any other path answers 404.
 export const serveProvider = async (
   answer: (request: ProviderRequest, response: ServerResponse) => void,
+  paths: readonly string[] = [CHAT],
 ): Promise<Server> => {
   if (dashboard.providerPort === null) {
     throw new Error("DASHBOARD_PROVIDER_PORT is not set: run this spec through its tools/dashboard-browser test");
@@ -48,7 +49,7 @@ export const serveProvider = async (
   const server = createServer((request, response) => {
     void text(request).then((raw) => {
       const path = new URL(request.url ?? "/", "http://provider.invalid").pathname;
-      if (path !== CHAT) {
+      if (!paths.includes(path)) {
         response.writeHead(404, { "content-type": "application/json" });
         response.end(JSON.stringify({ error: { message: `no mock for ${path}` } }));
         return;
