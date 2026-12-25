@@ -205,7 +205,10 @@ async fn run_provider_page(
     transport::list(
         &state.server.shared.client,
         &state.provider_settings,
-        &state.xai_settings,
+        transport::XaiSources {
+            settings: &state.xai_settings,
+            secrets: &state.secrets,
+        },
         input,
     )
     .await

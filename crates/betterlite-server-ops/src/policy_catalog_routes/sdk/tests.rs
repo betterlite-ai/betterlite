@@ -159,6 +159,7 @@ async fn sdk_rejects_streaming() {
     let input = ChatCallInput {
         deployment: client.deployment(DEFAULT_MODEL).unwrap(),
         request: &request,
+        logging: None,
     };
     assert!(matches!(
         client.chat.stream(input, ControlOptions::default()).await,

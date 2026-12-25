@@ -2,6 +2,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::chat::ChatFailure;
+use betterlite_error::proxy_exception::openai_error_type_for;
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatError;
@@ -81,20 +82,39 @@ pub(super) fn dispatch_failure(
         } => plain_failure(
             call,
             deployment,
-            FailureShape {
-                status: StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                error_type: &error_type,
-                param,
-                message,
-                repeat_message: false,
-            },
+            rejection(status, &error_type, param, message),
         ),
+        DispatchError::Native { status, source } => {
+            let shape = rejection(
+                status,
+                openai_error_type_for(status),
+                None,
+                source.to_string(),
+            );
+            plain_failure(call, deployment, shape)
+        }
         DispatchError::Embedding { .. }
         | DispatchError::NotBuilt { .. }
         | DispatchError::UnknownOperation { .. }
         | DispatchError::MismatchedOperation { .. } => {
             internal_failure("the chat call could not be dispatched", call, deployment)
         }
+    }
+}
+
+// the answer a dispatch rejection names: its status, or the one a native failure carries, with that type and param
+fn rejection(
+    status: u16,
+    error_type: &str,
+    param: Option<String>,
+    message: String,
+) -> FailureShape<'_> {
+    FailureShape {
+        status: StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        error_type,
+        param,
+        message,
+        repeat_message: false,
     }
 }
 

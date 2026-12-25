@@ -66,7 +66,7 @@ impl ReasoningEffortSelector for Efforts<'_> {
 }
 
 pub mod fim;
-use fim::options;
+use fim::{FimSources, options};
 
 struct FimLog;
 impl CallLogger for FimLog {
@@ -88,14 +88,16 @@ pub async fn fim(
     model: &str,
     client: ProxiedClient,
     prompts: &PromptFactory,
-    settings: &Settings,
+    sources: FimSources<'_>,
 ) -> Result<ChatCallAnswer, Failure> {
     let target = &call.deployment;
     let input = call.request;
     let mut params = options(input)?;
     let base = Some(target.api_base.as_str()).filter(|url| !url.is_empty());
-    let (url, key) = fim::fim_target(base, target.api_key.as_ref(), &mut params, settings);
-    fim::validate_origin(&url, base, settings)?;
+    let url = fim::fim_target(base, &mut params, sources.settings);
+    fim::validate_origin(&url, base, sources.settings)?;
+    // main.py resolves the base before the key, so a base that fails the origin check asks the manager for nothing
+    let key = fim::fim_key(target.api_key.as_ref(), sources).await?;
     let messages: Vec<_> = transcode(&input.prompt.messages())
         .map_err(|error| Failure::new(400, None, error.to_string()))?;
     // main.py hands the handler no user headers, so the FIM call carries only its bearer credential

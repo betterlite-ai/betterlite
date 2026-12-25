@@ -16,6 +16,7 @@ const PYTHON_WHITESPACE: [char; 29] = [
 pub const MINIMUM_CUSTOM_KEY_LENGTH: usize = 16;
 
 // Holds the compiled patterns so callers inject one instance instead of a lazy global.
+#[derive(Clone)]
 pub struct Redactor {
     secret: SecretPatterns,
     internal_detail: InternalPatterns,

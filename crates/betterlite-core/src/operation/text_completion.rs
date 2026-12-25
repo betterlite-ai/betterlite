@@ -1,7 +1,8 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::text_completion_request::CompletionRequest;
@@ -18,11 +19,14 @@ pub struct TextCompletionRequest {
     // the dispatch arm B014 registered takes no Dispatch, so the request hands its entry the pipeline it belongs to
     pub dispatch: Arc<Dispatch>,
     pub calls: Arc<dyn TextCompletionCall>,
+    // the route's pre-call LoggingState, shared so a provider failure posts on it; None where no route state exists
+    pub logging: Option<Arc<Mutex<LoggingState>>>,
 }
 
 pub struct TextCompletionCallInput<'call> {
     pub deployment: ChatDeployment,
     pub request: &'call CompletionRequest,
+    pub logging: Option<&'call Mutex<LoggingState>>,
 }
 
 // the provider call sits behind this seam, so the pipeline stays in betterlite-core

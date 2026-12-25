@@ -36,7 +36,7 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::edenai_common::EdenAiEnv;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::host::AnthropicMessagesHost;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use betterlite_vertex::credential_sources::sdk::{CredentialClock, GoogleAuth};
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
@@ -185,7 +185,7 @@ fn anthropic_host(state: &ServerState) -> Result<AnthropicMessagesHost, GatewayS
     Ok(AnthropicMessagesHost {
         settings: anthropic_settings(config),
         client: state.executor.client.clone(),
-        redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(GatewaySetupError::Redactor)?,
+        redactor: Redactor::clone(&state.redactor),
         catalog: Arc::clone(&state.shared.bundled_catalog),
         map,
         source,

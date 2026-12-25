@@ -20,6 +20,7 @@ use betterlite_core::operation::text_completion::{
 use betterlite_core::operation::text_stream::TextStreamAnswer;
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_core::xai_mistral::fim;
+use betterlite_core::xai_mistral::fim::FimSources;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::text_completion_execution::CompletionExecutor;
@@ -51,13 +52,17 @@ pub(crate) mod streaming;
 mod tests;
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let executor = Arc::clone(&state.executor);
     let mut router = Router::new();
     router = router.route("/completions", post(completions));
     router = router.route("/v1/completions", post(completions));
     router = router.route("/engines/{model}/completions", post(completions));
     router = router.route("/openai/deployments/{model}/completions", post(completions));
-    router.with_state(CompletionState {
+    router.with_state(completion_state(state))
+}
+
+fn completion_state(state: &Arc<ServerState>) -> CompletionState {
+    let executor = Arc::clone(&state.executor);
+    CompletionState {
         state: Arc::clone(state),
         execution: Arc::new(CompletionExecutor {
             client: executor.client.clone(),
@@ -77,7 +82,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         counter: None,
         anthropic: state.anthropic_runtime.runtime.clone(),
         step: pre_call_step(state),
-    })
+    }
 }
 
 #[derive(Clone)]
@@ -144,9 +149,12 @@ impl TextCompletionCall for CompletionCalls {
             return chat_bridge(self, &call, mode).await;
         };
         let prompts = &self.anthropic()?.prompt_factory;
-        let settings = &self.state.config.sections.codestral_credentials;
+        let sources = FimSources {
+            settings: &self.state.config.sections.codestral_credentials,
+            secrets: &self.state.shared.live_secrets,
+        };
         let client = self.execution.client.clone();
-        fim(&call, model, client, prompts, settings).await
+        fim(&call, model, client, prompts, sources).await
     }
 }
 
@@ -204,7 +212,7 @@ async fn execute(
     let asked_model = request.model.clone();
     let streaming = request.stream == Some(true);
     let endpoint = state.execution.endpoint(deployment).await;
-    let operation = dispatch_operation(state, request, deployment, call.id);
+    let operation = dispatch_operation(state, request, deployment, &call);
     let outcome = dispatch_call(&state.dispatch, operation, call.id, call.stepped.as_mut()).await;
     let mut result = match outcome {
         Ok(CallResult::TextCompletion(completion)) => completion,
@@ -231,12 +239,12 @@ async fn execute(
     Box::pin(completion_answer(result, endpoint, deployment, call)).await
 }
 
-// the operation a completion request dispatches to, with the provider calls behind it
+// the operation a completion request dispatches to, with the provider calls behind it and the step's state an xAI failure posts on
 fn dispatch_operation(
     state: &CompletionState,
     request: CompletionRequest,
     deployment: &ChatDeployment,
-    call_id: &str,
+    call: &RouteCall<'_>,
 ) -> Operation {
     let calls = Arc::new(CompletionCalls {
         state: Arc::clone(&state.state),
@@ -245,16 +253,17 @@ fn dispatch_operation(
         anthropic: state.anthropic.clone(),
     });
     let streaming = request.stream == Some(true);
-    let call = TextCompletionRequest {
-        call_id: call_id.to_owned(),
+    let operation = TextCompletionRequest {
+        call_id: call.id.to_owned(),
         model_id: deployment.model_id.clone(),
         request: Box::new(request),
         dispatch: Arc::clone(&state.dispatch),
         calls,
+        logging: call.stepped.as_ref().map(|step| Arc::clone(&step.logging)),
     };
     if streaming {
-        Operation::TextStream(call)
+        Operation::TextStream(operation)
     } else {
-        Operation::TextCompletion(call)
+        Operation::TextCompletion(operation)
     }
 }

@@ -3,6 +3,8 @@ use betterlite_openai::codestral_records::options::map_params;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::text_completion_request::{CUSTOM_PROMPT_PARAMS, CompletionRequest};
 use betterlite_prompts::factory::custom::{CustomPromptTemplate, RoleTemplate};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use secrecy::ExposeSecret as _;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
 
@@ -19,21 +21,42 @@ pub fn options(input: &CompletionRequest) -> Result<Object, Failure> {
 }
 
 const DEFAULT_ENDPOINT: &str = "https://codestral.mistral.ai/v1/fim/completions";
+const CODESTRAL_API_KEY: &str = "CODESTRAL_API_KEY";
 
-pub fn fim_target(
-    explicit: Option<&str>,
-    key: Option<&SecretString>,
-    options: &mut Object,
-    settings: &Settings,
-) -> (String, Option<SecretString>) {
+// what the FIM leaf reads beside the call: litellm's module settings and the live reader for CODESTRAL_API_KEY
+#[derive(Clone, Copy)]
+pub struct FimSources<'call> {
+    pub settings: &'call Settings,
+    pub secrets: &'call LiveSecrets,
+}
+
+pub fn fim_target(explicit: Option<&str>, options: &mut Object, settings: &Settings) -> String {
     let mut take = |name: &str| options.remove(name)?.as_str().map(str::to_owned);
-    let url = explicit
+    explicit
         .map(str::to_owned)
         .or_else(|| take("api_base"))
         .or_else(|| take("base_url"))
         .or_else(|| settings.global_base.clone())
-        .unwrap_or_else(|| DEFAULT_ENDPOINT.to_owned());
-    (url, key.or(settings.fim_key.as_ref()).cloned())
+        .unwrap_or_else(|| DEFAULT_ENDPOINT.to_owned())
+}
+
+// main.py's key chain: the passed key, litellm.api_key, then get_secret("CODESTRAL_API_KEY"), asked only when both are unset or empty
+pub async fn fim_key(
+    passed: Option<&SecretString>,
+    sources: FimSources<'_>,
+) -> Result<Option<SecretString>, Failure> {
+    let held = [passed, sources.settings.api_key.as_ref()]
+        .into_iter()
+        .flatten()
+        .find(|key| !key.expose_secret().is_empty());
+    if let Some(key) = held {
+        return Ok(Some(key.clone()));
+    }
+    sources
+        .secrets
+        .secret_text(CODESTRAL_API_KEY)
+        .await
+        .map_err(|error| Failure::internal(&error.to_string()))
 }
 
 use url::Url;

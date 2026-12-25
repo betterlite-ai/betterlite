@@ -10,6 +10,7 @@ use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
+use betterlite_openai::chat::provider_error::ErrorBodyKind;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use http::HeaderMap;
 use rstest::rstest;
@@ -229,6 +230,19 @@ fn a_custom_deployment_strips_its_prefix() {
         Provider::Legacy(Legacy::Custom)
     );
     assert_eq!(Deployment::from_chat(&chat).model, "my-model");
+}
+
+// get_error_class makes the native xAI and Mistral error from text and status, so only those slugs drop the provider body
+#[rstest]
+#[case::xai("xai/grok-4", true)]
+#[case::mistral("mistral/mistral-large", true)]
+#[case::codestral("codestral/codestral-latest", true)]
+#[case::openai("openai/gpt-4o", false)]
+#[case::anthropic("anthropic/claude", false)]
+fn native_bindings_build_message_only_errors(#[case] model: &str, #[case] message_only: bool) {
+    let deployment = listed(model, "http://127.0.0.1:9/v1");
+    let kind = Provider::error_body(&deployment);
+    assert_eq!(matches!(kind, ErrorBodyKind::MessageOnly), message_only);
 }
 
 mod credentials;

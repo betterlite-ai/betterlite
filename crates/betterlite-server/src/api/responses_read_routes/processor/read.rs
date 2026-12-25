@@ -17,7 +17,7 @@ use betterlite_redact::secret::Redactor;
 
 use super::{
     ProviderBody, ProviderFailure, ProviderOperation, ProviderOutcome, ProviderRequest,
-    ProxiedSource, ServerProcessor, answered, extra_headers, new_redactor, provider_label, text,
+    ProxiedSource, ServerProcessor, answered, extra_headers, provider_label, text,
 };
 
 type ReadLifecycle =
@@ -50,7 +50,7 @@ pub(super) async fn read(
             )));
         }
     };
-    let lifecycle = read_lifecycle(processor, deployment, new_redactor()?);
+    let lifecycle = read_lifecycle(processor, deployment);
     run_read_call(lifecycle, call, request.logging, deployment).await
 }
 
@@ -86,11 +86,7 @@ async fn run_read_call(
     }
 }
 
-fn read_lifecycle(
-    processor: &ServerProcessor,
-    deployment: &ChatDeployment,
-    redactor: Redactor,
-) -> ReadLifecycle {
+fn read_lifecycle(processor: &ServerProcessor, deployment: &ChatDeployment) -> ReadLifecycle {
     let config = OpenAiReadConfig::new(
         LiteLlmGlobals::default(),
         ReadEnvironment {
@@ -107,7 +103,7 @@ fn read_lifecycle(
         },
         default_timeout: processor.default_timeout,
         facts: ResponsesModelFacts::default(),
-        redactor,
+        redactor: Redactor::clone(&processor.state.redactor),
     }
 }
 

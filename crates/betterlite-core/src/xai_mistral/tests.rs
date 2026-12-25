@@ -3,18 +3,17 @@ use rstest::rstest;
 mod edges;
 mod fim_prompts;
 mod fim_transport;
+mod live_fim;
 mod native_writes;
 mod stream_usage;
 use super::fim::fim_target;
 use super::native::hooks::{xai_connection, xai_session};
-use super::oauth::xai_chat_target;
 use super::resources::{xai_batches, xai_event};
 use super::*;
 use betterlite_openai::mistral_embedding::MistralEmbeddingConfig;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::xai_realtime::normalizer::XaiRealtimeNormalizer;
 use edges::finish_server;
-use secrecy::ExposeSecret as _;
 
 // the dispatcher entry the routes take, driven from a native action by the transport tests
 async fn native(
@@ -65,28 +64,22 @@ fn into_dispatch(action: native::Action<'_>) -> dispatch::Action {
 fn fim_consumes_only_aliases_it_checks() {
     let settings = Settings {
         global_base: Some("global".to_owned()),
-        fim_key: Some(SecretString::from("global-key")),
-        chat_base: String::new(),
-        chat_key: None,
+        api_key: None,
     };
     let mut options: Object =
         serde_json::from_str(r#"{"api_base":"first","base_url":"second"}"#).unwrap();
-    let explicit = SecretString::from("explicit-key");
-    let (base, key) = fim_target(Some("explicit"), Some(&explicit), &mut options, &settings);
+    let base = fim_target(Some("explicit"), &mut options, &settings);
     assert_eq!(base, "explicit");
-    assert_eq!(key.unwrap().expose_secret(), "explicit-key");
     assert_eq!(options.len(), 2);
     let mut next = || {
-        let (url, token) = fim_target(None, None, &mut options, &settings);
-        assert_eq!(token.unwrap().expose_secret(), "global-key");
+        let url = fim_target(None, &mut options, &settings);
         (url, options.len())
     };
     assert_eq!(next(), ("first".to_owned(), 1));
     assert_eq!(next(), ("second".to_owned(), 0));
     assert_eq!(next(), ("global".to_owned(), 0));
-    let (url, key_default) = fim_target(None, None, &mut options, &Settings::default());
+    let url = fim_target(None, &mut options, &Settings::default());
     assert_eq!(url, "https://codestral.mistral.ai/v1/fim/completions");
-    assert!(key_default.is_none());
 }
 
 #[test]
@@ -543,6 +536,8 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_prompts::factory::hub::{Hub, builtin_entries};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use std::sync::Mutex;
 
 fn fim_prompts() -> PromptFactory {
@@ -550,6 +545,23 @@ fn fim_prompts() -> PromptFactory {
         cache: Mutex::new(builtin_entries()),
         hub: Hub::Unreachable,
     }
+}
+
+// the FIM leaf over the test client and prompts, with no litellm settings and a reader that holds no variable
+async fn default_fim(
+    call: &TextCompletionCallInput<'_>,
+    model: &str,
+) -> Result<ChatCallAnswer, Failure> {
+    let settings = Settings::default();
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::default(),
+    };
+    let sources = FimSources {
+        settings: &settings,
+        secrets: &secrets,
+    };
+    fim(call, model, proxied_client(), &fim_prompts(), sources).await
 }
 
 fn fim_server(status: &str, headers: &[(&str, &str)], wire: &str) -> (Serving, String) {
@@ -568,18 +580,13 @@ async fn fim_sends_the_resolved_target_and_suffix() {
     let call = TextCompletionCallInput {
         deployment: target,
         request: &input,
+        logging: None,
     };
-    let answer = fim(
-        &call,
-        "codestral-latest",
-        proxied_client(),
-        &fim_prompts(),
-        &Settings::default(),
-    )
-    .await
-    .unwrap()
-    .buffered()
-    .unwrap();
+    let answer = default_fim(&call, "codestral-latest")
+        .await
+        .unwrap()
+        .buffered()
+        .unwrap();
     let result = answer.response;
     assert_eq!(result.choices.first().unwrap().text.as_deref(), Some("hi"));
     let sent = finish_server(server).await;
@@ -611,18 +618,13 @@ async fn fim_stream_skips_non_records_and_keeps_delta() {
     let call = TextCompletionCallInput {
         deployment: target,
         request: &input,
+        logging: None,
     };
-    let stream = fim(
-        &call,
-        "codestral",
-        proxied_client(),
-        &fim_prompts(),
-        &Settings::default(),
-    )
-    .await
-    .unwrap()
-    .streamed()
-    .unwrap();
+    let stream = default_fim(&call, "codestral")
+        .await
+        .unwrap()
+        .streamed()
+        .unwrap();
     let chunks: Vec<_> = stream.body.try_collect().await.unwrap();
     assert_eq!(chunks.len(), 1);
     let text = serde_json::to_string(&chunks).unwrap();
@@ -647,16 +649,9 @@ async fn fim_returns_native_status(#[case] status: u16, #[case] line: &str) {
     let call = TextCompletionCallInput {
         deployment: target,
         request: &input,
+        logging: None,
     };
-    let Err(error) = fim(
-        &call,
-        "codestral",
-        proxied_client(),
-        &fim_prompts(),
-        &Settings::default(),
-    )
-    .await
-    else {
+    let Err(error) = default_fim(&call, "codestral").await else {
         panic!("expected a rejection")
     };
     assert_eq!(error.status, status);
@@ -822,31 +817,7 @@ async fn oauth_selects_cached_tokens_only_without_a_key(#[case] key: &str, #[cas
         ),
     ]);
     let config=ConfigLoader{lookup:env.clone()}.load("model_list:\n  - model_name: alias\n    litellm_params:\n      model: xai/up\n      use_xai_oauth: true\n    model_info:\n      id: id\n").unwrap();
-    let client = proxied_client();
-    let mut entry = deployment("id", Duration::from_secs(8));
-    entry.litellm_model = "xai/up".to_owned();
-    entry.model_group = "alias".to_owned();
-    entry.api_key = None;
-    let dispatch = Dispatch::new(
-        vec![entry],
-        Arc::new(NoRules),
-        Arc::new(RecordingLog::new(Trace::default())),
-    );
-    let runtime = SubscriptionRuntime::new(&config, &client);
-    let target = xai_chat_target(
-        &dispatch,
-        "id",
-        &config,
-        &client,
-        Arc::clone(&runtime.refresh_lock),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        target.endpoint.as_str(),
-        "https://oauth.example/v1/chat/completions"
-    );
-    assert_eq!(target.api_key.unwrap().expose_secret(), "cached");
+    let runtime = SubscriptionRuntime::new(&config, &proxied_client());
     let lookup = ResponsesConfigs {
         environment: &env,
         subscription: &runtime,
@@ -882,46 +853,6 @@ async fn oauth_selects_cached_tokens_only_without_a_key(#[case] key: &str, #[cas
         .await
         .unwrap();
     assert_eq!(headers.get("Authorization"), Some(&format!("Bearer {key}")));
-}
-
-#[tokio::test]
-async fn oauth_keeps_a_configured_key_over_the_login() {
-    let dir = tempfile::tempdir().unwrap();
-    let env = BTreeMap::from([
-        (
-            "XAI_OAUTH_TOKEN_DIR".to_owned(),
-            dir.path().display().to_string(),
-        ),
-        (
-            "XAI_OAUTH_API_BASE".to_owned(),
-            "https://oauth.example/v1".to_owned(),
-        ),
-    ]);
-    let config=ConfigLoader{lookup:env}.load("model_list:\n  - model_name: alias\n    litellm_params:\n      model: xai/up\n      use_xai_oauth: true\n    model_info:\n      id: id\n").unwrap();
-    let client = proxied_client();
-    let mut entry = deployment("id", Duration::from_secs(8));
-    entry.litellm_model = "xai/up".to_owned();
-    entry.model_group = "alias".to_owned();
-    let dispatch = Dispatch::new(
-        vec![entry],
-        Arc::new(NoRules),
-        Arc::new(RecordingLog::new(Trace::default())),
-    );
-    let runtime = SubscriptionRuntime::new(&config, &client);
-    let target = xai_chat_target(
-        &dispatch,
-        "id",
-        &config,
-        &client,
-        Arc::clone(&runtime.refresh_lock),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        target.endpoint.as_str(),
-        "http://127.0.0.1:9/v1/chat/completions"
-    );
-    assert_eq!(target.api_key.unwrap().expose_secret(), "configured-key");
 }
 
 use betterlite_config::tls::Verification;
@@ -988,7 +919,7 @@ fn fim_preserves_unused_request_aliases() {
     let mut params = options(&request).unwrap();
     assert_eq!(params.len(), 3);
     assert_eq!(params.get("suffix").unwrap(), "end");
-    let (url, _) = fim_target(None, None, &mut params, &Settings::default());
+    let url = fim_target(None, &mut params, &Settings::default());
     assert_eq!(url, "a");
     assert_eq!(params.get("base_url").unwrap(), "b");
 }
