@@ -20,10 +20,11 @@ use crate::router_batch_retrieve::{
 };
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::executors::{DuplicateCallType, GenericExecutors};
-use crate::router_call_contract::{GenericCallExecutor, GenericOutcome};
+use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use crate::router_completion::CountKind;
 use crate::router_completion::types::RouterError;
-use crate::router_generic::RouterGenericParts;
+use crate::router_generic::{CUSTOM_LLM_PROVIDER, RouterGenericParts};
+use crate::router_single_calls::CLIENT;
 use crate::router_single_calls::support::generic_from_router;
 
 const RETRIEVE: &str = "aretrieve_batch";
@@ -110,16 +111,30 @@ impl RouterBatchCalls {
         retrieve.aretrieve_batch(model, request).await
     }
 
-    // Router.avector_store_create with a model: one pick and one call, with no fallback walk and no retry skip stamp.
+    // Router.avector_store_create: with a model, one pick and one call, with no fallback walk and no retry skip stamp.
     pub async fn avector_store_create(
         &self,
-        model: &str,
+        model: Option<&str>,
         mut request: RequestMap,
     ) -> Result<GenericOutcome, GenericError> {
+        let Some(group) = model else {
+            // the call type table's vector store branch sees no model in kwargs, so it is the SDK call itself without client or a null custom_llm_provider
+            let call_type = OneDeploymentCall::VectorCreate.names().call_type;
+            let executor = self.executors.executor(call_type)?;
+            request.shift_remove(CLIENT);
+            if matches!(request.get(CUSTOM_LLM_PROVIDER), Some(Json::Null)) {
+                request.shift_remove(CUSTOM_LLM_PROVIDER);
+            }
+            let direct = GenericRequest {
+                call_type: call_type.to_owned(),
+                args: request,
+            };
+            return executor.call(direct).await;
+        };
         let attempt = self.attempt(OneDeploymentCall::VectorCreate)?;
-        let result = attempt.create(model, &mut request).await;
+        let result = attempt.create(group, &mut request).await;
         if result.is_err() {
-            attempt.completion.record_count(model, CountKind::Fail);
+            attempt.completion.record_count(group, CountKind::Fail);
         }
         result
     }

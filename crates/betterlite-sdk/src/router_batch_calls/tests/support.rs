@@ -205,8 +205,15 @@ impl DeploymentClients for Fakes {
 impl GenericCallExecutor for Fakes {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
         let GenericRequest { call_type, args } = request;
-        let Some(Json::Text(model)) = args.get("model").cloned() else {
-            panic!("the call has no deployment model");
+        // a vector store create without a model reaches its executor with no deployment model, so it goes under the empty name
+        let model = match args.get("model") {
+            None => String::new(),
+            Some(Json::Text(model)) => model.clone(),
+            Some(
+                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_),
+            ) => {
+                panic!("the deployment model is not a string")
+            }
         };
         self.calls
             .lock()

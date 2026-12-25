@@ -409,7 +409,10 @@ async fn batch_forward_without_an_executor_answers_unknown_call_type(#[case] mis
             .batch_call(BatchCall::File, "jobs", given)
             .await
             .map(|_| ()),
-        _ => calls.avector_store_create("jobs", given).await.map(|_| ()),
+        _ => calls
+            .avector_store_create(Some("jobs"), given)
+            .await
+            .map(|_| ()),
     };
     let Err(GenericError::UnknownCallType(name)) = answer else {
         panic!("expected an unknown call type");
@@ -434,7 +437,7 @@ async fn vector_create_routes_by_model() {
     let scenario = Arc::new(fakes(&[(PLAIN_PARAMS, r#"{"id":"dep-1"}"#)], None));
     let calls = scenario.calls(&ALL_CALLS);
     let given = request(r#"{"name":"docs","specific_deployment":true}"#);
-    let answer = calls.avector_store_create("jobs", given).await;
+    let answer = calls.avector_store_create(Some("jobs"), given).await;
     assert_eq!(answer_id(answer), json(r#""batch-1""#));
     let sent = scenario.sent();
     let (call_type, args) = only_call(&sent);
@@ -461,7 +464,9 @@ async fn vector_create_failure_counts_the_group_without_a_stamp() {
     setup.failing.insert(String::from("openai/store"));
     let scenario = Arc::new(setup);
     let calls = scenario.calls(&ALL_CALLS);
-    let answer = calls.avector_store_create("jobs", request("{}")).await;
+    let answer = calls
+        .avector_store_create(Some("jobs"), request("{}"))
+        .await;
     let Err(GenericError::Failed(failure)) = answer else {
         panic!("expected a failed vector store create");
     };
@@ -477,8 +482,50 @@ async fn vector_create_failure_counts_the_group_without_a_stamp() {
 async fn vector_create_without_a_deployment_counts_the_group() {
     let scenario = Arc::new(fakes(&[], None));
     let calls = scenario.calls(&ALL_CALLS);
-    let answer = calls.avector_store_create("jobs", request("{}")).await;
+    let answer = calls
+        .avector_store_create(Some("jobs"), request("{}"))
+        .await;
     assert!(matches!(answer, Err(GenericError::Failed(_))));
     assert!(scenario.sent().is_empty());
     assert_eq!(scenario.counts(), tallies(&[("jobs", 0_u64, 0_u64, 1_u64)]));
+}
+
+#[rstest]
+#[case::given_provider(
+    r#"{"name":"docs","custom_llm_provider":"openai","client":{"base_url":"http://client"}}"#,
+    r#"{"name":"docs","custom_llm_provider":"openai"}"#
+)]
+#[case::null_provider(
+    r#"{"name":"docs","custom_llm_provider":null,"client":null}"#,
+    r#"{"name":"docs"}"#
+)]
+#[tokio::test]
+async fn vector_create_without_a_model_calls_the_executor_directly(
+    #[case] given: &str,
+    #[case] wanted: &str,
+) {
+    let scenario = Arc::new(fakes(&[(PLAIN_PARAMS, r#"{"id":"dep-1"}"#)], None));
+    let calls = scenario.calls(&ALL_CALLS);
+    let answer = calls.avector_store_create(None, request(given)).await;
+    assert_eq!(answer_id(answer), json(r#""batch-1""#));
+    let sent = scenario.sent();
+    let (call_type, args) = only_call(&sent);
+    assert_eq!(call_type, "avector_store_create");
+    assert_eq!(args, &request(wanted));
+    assert!(scenario.probes.lock().unwrap().is_empty());
+    assert!(scenario.updates.lock().unwrap().is_empty());
+    assert!(scenario.prepared.lock().unwrap().is_empty());
+    assert!(scenario.counts().is_empty());
+}
+
+#[tokio::test]
+async fn vector_create_without_a_model_failure_counts_nothing() {
+    let mut setup = fakes(&[(PLAIN_PARAMS, r#"{"id":"dep-1"}"#)], None);
+    setup.failing.insert(String::new());
+    let scenario = Arc::new(setup);
+    let calls = scenario.calls(&ALL_CALLS);
+    let answer = calls.avector_store_create(None, request("{}")).await;
+    assert!(matches!(answer, Err(GenericError::Failed(_))));
+    assert_eq!(scenario.sent().len(), 1);
+    assert!(scenario.counts().is_empty());
 }
