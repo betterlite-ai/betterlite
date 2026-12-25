@@ -91,10 +91,6 @@ fn configured(input: &Input) -> BudgetWindows {
     windows
 }
 
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "The probe dispatch hands every operation a Result, and since B10417 the budget filter's only refusal is a crossed budget, which the probe answers as selected: null."
-)]
 pub(crate) fn run(
     input: &Input,
     _random: &mut InjectedRandom<'_>,
@@ -102,19 +98,25 @@ pub(crate) fn run(
     let deployments = input
         .deployments
         .iter()
-        .map(|entry| DeploymentSpec {
-            model_name: "gpt".to_owned(),
-            litellm_params: IndexMap::from([
-                ("model".to_owned(), Json::Text(entry.model.clone())),
-                (
-                    "use_litellm_proxy".to_owned(),
-                    Json::Bool(entry.use_litellm_proxy),
-                ),
-            ]),
-            model_info: IndexMap::from([("id".to_owned(), Json::Text(entry.id.clone()))]),
-            extra: IndexMap::new(),
+        .map(|entry| {
+            DeploymentSpec::new(
+                "gpt".to_owned(),
+                IndexMap::from([
+                    ("model".to_owned(), Json::Text(entry.model.clone())),
+                    (
+                        "use_litellm_proxy".to_owned(),
+                        Json::Bool(entry.use_litellm_proxy),
+                    ),
+                ]),
+                IndexMap::from([("id".to_owned(), Json::Text(entry.id.clone()))]),
+                IndexMap::new(),
+                String::new,
+            )
         })
-        .collect();
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| OperationError::InvalidRequest {
+            message: error.to_string(),
+        })?;
     let providers = Providers::default();
     let policy = Filter {
         windows: &configured(input),

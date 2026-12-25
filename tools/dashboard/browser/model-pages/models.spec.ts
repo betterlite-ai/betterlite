@@ -103,9 +103,12 @@ test("sets and clears a price, tests the connection, then pauses and resumes the
   expect(member(await (await succeeded(tested)).json(), "status")).toBe("success");
 
   await page.getByRole("button", { name: "Back to Models" }).click();
+  const pause = page.getByTestId(`model-pause-toggle-${created.model}`);
   for (const blocked of [true, false]) {
+    // the switch only flips once the list refetch brings the stored state back
+    await expect(pause).toHaveAttribute("aria-label", blocked ? "Pause model" : "Resume model");
     const toggled = nextCall(page, "PATCH", `/model/${created.model}/update`);
-    await page.getByTestId(`model-pause-toggle-${created.model}`).click();
+    await pause.click();
     expect((await succeeded(toggled)).request().postDataJSON()).toEqual({ blocked });
   }
 });

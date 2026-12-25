@@ -3,7 +3,7 @@ use betterlite_secret_managers::secret_lookup::live::error::SecretTextError;
 use http::HeaderMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use crate::operation::OperationError;
+use crate::operation::{OperationError, OperationRequest, RequestKind};
 use crate::prepared::deployment::Deployment;
 
 // the main.py arm a credential stage answers for, since one host reads other names for chat and for embeddings
@@ -11,6 +11,17 @@ use crate::prepared::deployment::Deployment;
 pub enum Purpose {
     Chat,
     Embedding,
+}
+
+impl Purpose {
+    // the arm a request runs; a request kind no stage reads for has none
+    pub(crate) fn of(request: &OperationRequest) -> Option<Self> {
+        match request.kind() {
+            RequestKind::Chat(_) | RequestKind::Stream(_) => Some(Self::Chat),
+            RequestKind::Embedding(_) => Some(Self::Embedding),
+            RequestKind::Other => None,
+        }
+    }
 }
 
 // the key and base the call already carries; Python's `or` skips "", so an empty value reads as unset
