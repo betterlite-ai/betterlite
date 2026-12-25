@@ -252,7 +252,9 @@ fn assembled(state: &Arc<ServerState>, target: &Arc<StandIn>) -> RouterCompletio
     let sync_stand_in = Arc::clone(target);
     let async_target: Arc<dyn CallTarget> = async_stand_in;
     let sync_target: Arc<dyn CallTarget> = sync_stand_in;
-    assemble_with_targets(state, runtime, async_target, sync_target).unwrap()
+    assemble_with_targets(state, runtime, async_target, sync_target)
+        .unwrap()
+        .completion
 }
 
 fn response_body(answer: AsyncAnswer) -> Json {
@@ -536,10 +538,10 @@ async fn router_completion_builds_once_and_keeps_no_state() {
     yield_now().await;
     let state = base_state();
     assert!(install_router(&state, false));
-    let first = router_completion(&state).unwrap();
+    let first = router_completion(&state).unwrap().completion;
     assert_eq!(Arc::strong_count(&state), 1);
     assert!(Arc::weak_count(&state) >= 2);
-    let second = router_completion(&state).unwrap();
+    let second = router_completion(&state).unwrap().completion;
     assert!(Arc::ptr_eq(&first.parts, &second.parts));
     assert!(Arc::ptr_eq(&first.settings, &second.settings));
     assert!(Arc::ptr_eq(&first.counters, &second.counters));
@@ -550,7 +552,7 @@ async fn base_router_settings_take_the_defaults() {
     yield_now().await;
     let state = base_state();
     assert!(install_router(&state, false));
-    let completion = router_completion(&state).unwrap();
+    let completion = router_completion(&state).unwrap().completion;
     let settings = completion.settings.as_ref();
     assert!(!settings.cache_responses);
     assert_eq!(settings.default_priority, None);
@@ -587,7 +589,7 @@ async fn rich_router_settings_reach_the_completion() {
     yield_now().await;
     let state = rich_state();
     assert!(install_router(&state, true));
-    let completion = router_completion(&state).unwrap();
+    let completion = router_completion(&state).unwrap().completion;
     let settings = completion.settings.as_ref();
     assert!(settings.cache_responses);
     assert_eq!(settings.default_priority, Some(7));

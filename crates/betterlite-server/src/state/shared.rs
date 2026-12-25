@@ -18,7 +18,6 @@ use betterlite_redis::redis_client_reuse::store::RedisClientStore;
 use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::redis_failure_policy::Settings as FailureSettings;
-use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
 use betterlite_server_ops::redis_cache_wiring::build::{
     RedisCacheRequest, RedisCacheWiring, RedisCacheWiringError,
@@ -75,6 +74,7 @@ use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use tokio::sync::RwLock as AsyncRwLock;
 
 use crate::admission_control::in_flight::InFlightRequests;
+use crate::app::inference::router_completion::AssembledCompletion;
 use crate::app::mcp::state::McpState;
 use crate::app::spend::cli_writer_store;
 use crate::budget_services::BudgetServices;
@@ -192,7 +192,7 @@ pub struct Shared {
     pub trace_receiver: Option<Arc<dyn TraceRuntime>>,
     pub pass_through_logging: OnceLock<Arc<PassThroughRuntime>>,
     pub mcp_area: OnceLock<Arc<McpState>>,
-    pub router_completion: OnceLock<RouterCompletion>,
+    pub router_completion: OnceLock<AssembledCompletion>,
 }
 
 pub(crate) struct CacheEvents(pub(crate) &'static str);
