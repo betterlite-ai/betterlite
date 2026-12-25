@@ -113,6 +113,17 @@ fn installed(source: &str) -> Arc<ServerState> {
     state
 }
 
+fn sdk_call(state: &Arc<ServerState>) -> Arc<GoogleSdkCall> {
+    Arc::new(
+        GoogleSdkCall::new(
+            state,
+            &state.shared.environment,
+            Arc::clone(&state.executor),
+        )
+        .unwrap(),
+    )
+}
+
 // Two groups, the second the fallback of the first, each deployment at its own mock upstream.
 fn fallback_config(models: [&str; 2], primary: SocketAddr, backup: SocketAddr) -> String {
     let [primary_model, backup_model] = models;
@@ -267,14 +278,7 @@ async fn embed_with(script: Script, failure: Option<ErrorClass>) -> EmbedRun {
         &proxy_seam(&state).unwrap(),
         completion_parts(&state).unwrap(),
         vec![(String::from("aembedding"), registered)],
-        Arc::new(
-            GoogleSdkCall::new(
-                &state,
-                &state.shared.environment,
-                Arc::clone(&state.executor),
-            )
-            .unwrap(),
-        ),
+        sdk_call(&state),
     )
     .unwrap();
     let embedder = RouterEmbedder {
@@ -396,14 +400,7 @@ async fn duplicate_call_type_fails_the_assembly(#[case] names: &[&str], #[case] 
         &proxy_seam(&state).unwrap(),
         completion_parts(&state).unwrap(),
         executors,
-        Arc::new(
-            GoogleSdkCall::new(
-                &state,
-                &state.shared.environment,
-                Arc::clone(&state.executor),
-            )
-            .unwrap(),
-        ),
+        sdk_call(&state),
     ) else {
         panic!("the duplicate {duplicate} executor was registered");
     };
