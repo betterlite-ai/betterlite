@@ -23,7 +23,6 @@ use betterlite_server_mcp::mcp::outbound_credentials::{
 };
 use betterlite_server_mcp::mcp::upstream_discovery::Lists;
 use betterlite_server_ops::server_registries::mcp::McpRegistry;
-use secrecy::SecretString;
 
 use super::redis::{UserKeyCache, UserKeyRedis};
 use crate::app::mcp::core::McpCore;
@@ -159,11 +158,7 @@ impl ResolverTokenStore for ResolverTokens {
     ) -> BoxFuture<'store, Result<Option<ResolverToken>, ResolverStoreUnavailable>> {
         Box::pin(async move {
             match self.store.fetch(user_id, server_id).await {
-                Ok(stored) => Ok(stored.map(|token| ResolverToken {
-                    access_token: SecretString::from(token.access_token),
-                    expires_at: token.expires_at,
-                    scopes: token.scopes,
-                })),
+                Ok(stored) => Ok(stored.map(ResolverToken::from)),
                 Err(unavailable) => {
                     tracing::warn!(
                         "the MCP per-user OAuth token store is unavailable: {unavailable}"

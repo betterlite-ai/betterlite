@@ -1,7 +1,6 @@
 use std::sync::{Arc, Mutex};
 
 use betterlite_db::sso_assertion_rows::PostgresAssertionRows;
-use betterlite_mcp::outbound_credentials::resolver::{Collaborators, UpstreamCredentialProvider};
 use betterlite_mcp::sso_assertions::assertion::SsoIdentityAssertion;
 use betterlite_mcp::sso_assertions::read::{AssertionStoreUnavailable, SsoAssertionStore};
 use betterlite_mcp::sso_assertions::store::DbSsoAssertionStore;
@@ -21,7 +20,6 @@ use betterlite_server_mcp::mcp::outbound_credentials::sso_assertion_refresher::t
     GrantPostTransport, HttpGrantFormPost,
 };
 
-use super::per_user::{PerUserStore, ResolverTokens};
 use super::redis::UserKeyRedis;
 use crate::app::mcp::core::McpCore;
 use crate::app::mcp::core::settings::McpSettings;
@@ -109,18 +107,4 @@ pub fn sso_assertions(core: &McpCore, shared: &Shared, redis: &UserKeyRedis) -> 
         skew: DEFAULT_EXPIRY_SKEW,
         clock: Arc::new(SystemWallClock),
     }
-}
-
-// MCPServerManager's cred_provider: the lazy per-user store and the refreshing assertion store as its defaults
-#[must_use]
-pub fn credential_resolver(
-    per_user: &Arc<PerUserStore>,
-    assertions: &Arc<SsoAssertions>,
-) -> UpstreamCredentialProvider {
-    let collaborators = Collaborators::default()
-        .with_oauth_token_store(Arc::new(ResolverTokens {
-            store: Arc::clone(per_user),
-        }))
-        .with_sso_assertion_store(Arc::<SsoAssertions>::clone(assertions));
-    UpstreamCredentialProvider { collaborators }
 }

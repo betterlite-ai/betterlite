@@ -41,15 +41,13 @@ pub struct UserKeyCache {
 impl AsyncCache for UserKeyCache {
     type Error = AuthCacheError;
 
+    // the codec only writes text, so any other value under a token key reads as a miss
     async fn async_get_cache(&self, key: &str) -> Result<Option<CacheValue>, AuthCacheError> {
-        // the codec only writes text, so any other value under a token key reads as a miss
-        Ok(match self.cache.async_get(key, false).await {
-            Some(Json::Text(blob)) => Some(CacheValue::Text(blob)),
-            Some(
-                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_),
-            )
-            | None => None,
-        })
+        let cached = self.cache.async_get(key, false).await;
+        Ok(cached.and_then(|value| match value {
+            Json::Text(blob) => Some(CacheValue::Text(blob)),
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
+        }))
     }
 
     async fn async_set_cache(

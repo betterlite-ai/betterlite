@@ -1,5 +1,6 @@
 pub mod per_user;
 pub mod redis;
+pub mod resolver;
 pub mod sso;
 mod tests;
 
@@ -12,7 +13,8 @@ use betterlite_server_mcp::mcp::outbound_credentials::dual_cache::DualCacheToken
 
 use self::per_user::{PerUserStore, ServerTokenCaches, per_user_store};
 use self::redis::{UserKeyCache, UserKeyRedis, token_codec};
-use self::sso::{SsoAssertions, credential_resolver, sso_assertions};
+use self::resolver::credential_resolver;
+use self::sso::{SsoAssertions, sso_assertions};
 use crate::app::mcp::core::McpCore;
 use crate::app::mcp::identity::McpIdentity;
 use crate::app::mcp::oauth_flows::cipher::StoredSealCipher;
@@ -56,7 +58,7 @@ impl McpTokens {
                 store: Arc::<PerUserStore>::clone(&per_user),
                 legacy: Arc::new(legacy),
             }),
-            resolver: Arc::new(credential_resolver(&per_user, &assertions)),
+            resolver: Arc::new(credential_resolver(core, shared, &per_user, &assertions)),
             redis,
             per_user,
             assertions,
