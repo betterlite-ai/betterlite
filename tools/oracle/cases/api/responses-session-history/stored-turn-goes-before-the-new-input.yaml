@@ -1,0 +1,68 @@
+# The bridge reads the previous turn's session from LiteLLM_SpendLogs and sends its stored input and answer before the new input.
+name: responses-session-history-stored-turn-goes-before-the-new-input
+config: |
+  model_list:
+    - model_name: claude-bridge
+      litellm_params:
+        model: anthropic/claude-3-haiku-20240307
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  general_settings:
+    master_key: oracle-master
+env: {}
+database:
+  seed:
+    users:
+      - {user_id: session-owner}
+    keys:
+      - {token: sk-session-history, user_id: session-owner}
+    dashboard:
+      logs:
+        - request_id: resp_turn_1
+          call_type: aresponses
+          start_time: "2026-06-01T10:00:00"
+          end_time: "2026-06-01T10:00:01"
+          key_index: 0
+          model: claude-bridge
+          session_id: sess-1
+          proxy_server_request: {model: claude-bridge, input: "What is 2+2?"}
+          response:
+            id: chatcmpl-turn-1
+            object: chat.completion
+            created: 1780308001
+            model: claude-3-haiku-20240307
+            choices:
+              - {index: 0, message: {role: assistant, content: "4"}, finish_reason: stop}
+            usage: {prompt_tokens: 5, completion_tokens: 1, total_tokens: 6}
+request:
+  method: POST
+  path: /v1/responses
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+  body:
+    model: claude-bridge
+    input: And 3+3?
+    previous_response_id: resp_turn_1
+    max_output_tokens: 16
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: msg_turn_2
+      type: message
+      role: assistant
+      model: claude-3-haiku-20240307
+      content:
+        - {type: text, text: "6"}
+      stop_reason: end_turn
+      stop_sequence: null
+      usage: {input_tokens: 14, output_tokens: 1}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /id, why: the proxy encodes its own response id per gateway}
+    - {pointer: /created_at, why: LiteLLM's Anthropic transform stamps the chat answer with its own clock}
+    - {pointer: /output/0/id, why: the bridge mints one message item id per gateway}
