@@ -5558,6 +5558,7 @@ dependencies = [
  "betterlite-policy",
  "betterlite-postgres-fixture",
  "betterlite-prometheus",
+ "betterlite-prompts",
  "betterlite-provider",
  "betterlite-pyhost",
  "betterlite-rate-limit",
