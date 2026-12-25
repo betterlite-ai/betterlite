@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
-use betterlite_http::user_url::validate::UserUrlPolicySource as _;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_prompts::media_fetch::error::ImageFetchError;
@@ -44,8 +43,8 @@ async fn db_override_user_url_allowed_hosts() {
     let localhost = format!("http://localhost:{}/cat.png", upstream.address.port());
     let still_refused = fetcher.convert(&localhost).await.unwrap_err();
     assert!(matches!(still_refused, ImageFetchError::Rejected { .. }));
-    let fetched = fetcher.convert(&url).await.unwrap();
-    assert!(fetched.starts_with("data:image/png;base64,"));
+    let inlined = fetcher.convert(&url).await.unwrap();
+    assert!(inlined.starts_with("data:image/png;base64,"));
     assert!(
         live_policy(&state.shared, &state.config)
             .current()
@@ -72,8 +71,8 @@ async fn db_override_user_url_validation() {
         .config_sync
         .runtime_overrides
         .set_user_url_validation(false);
-    let fetched = fetcher.convert(&url).await.unwrap();
-    assert!(fetched.starts_with("data:image/png;base64,"));
+    let inlined = fetcher.convert(&url).await.unwrap();
+    assert!(inlined.starts_with("data:image/png;base64,"));
     let policy = live_policy(&state.shared, &state.config).current();
     assert_eq!(policy.user_url_allowed_hosts, ["kept.test"]);
 }

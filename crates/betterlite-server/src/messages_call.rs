@@ -6,21 +6,22 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 
-use crate::route_read_through::{ModelNotFoundCause as _, ModelReadThrough};
+use crate::route_read_through::{ModelNotFoundCause, ModelReadThrough};
 
-mod error;
 pub mod outcome;
 pub mod plan;
+mod router_call;
 pub mod standalone;
 pub mod steps;
 
 mod tests;
 
-pub use error::{CallFailure, Context, MessagesCallError};
 use outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use plan::{MessagesRoute, MessagesRouteInput, plan_messages_route, route_input};
-use steps::{mock_params_disallowed, required_param_missing};
+use router_call::{call_router, routing_missing};
+use steps::{CallStepError, mock_params_disallowed, required_param_missing};
 
 const OVERRIDE_KEYS: [&str; 8] = [
     "fallbacks",
@@ -159,25 +160,6 @@ impl MessagesCallSteps {
     }
 }
 
-async fn call_router(
-    routing: &dyn MessagesRouting,
-    mut data: JsonMap,
-    input: &MessagesRouteInput,
-    specific_deployment: bool,
-    logging: Option<&Arc<Mutex<LoggingState>>>,
-) -> Result<MessagesOutcome, MessagesCallError> {
-    if !input.has_api_key_or_base.0
-        && !input.has_override.0
-        && let Some(team_id) = input.team_id.as_deref()
-        && let Some(mapped) = routing.map_team_model(input.model.as_deref(), team_id)
-    {
-        data.insert("model".to_owned(), JsonValue::String(mapped));
-    }
-    routing
-        .route_call(data, specific_deployment, logging.cloned())
-        .await
-}
-
 pub fn merge_overrides(data: &mut JsonMap) {
     let Some(JsonValue::Object(settings)) = data.remove("router_settings_override") else {
         return;
@@ -191,15 +173,93 @@ pub fn merge_overrides(data: &mut JsonMap) {
     }
 }
 
-fn routing_missing() -> MessagesCallError {
-    MessagesCallError::Call(Box::new(CallFailure {
-        status: None,
-        message: "the route chose the router, but the request carries no routing port".to_owned(),
-        error_type: None,
-        param: None,
-        headers: BTreeMap::new(),
-        timeout: None,
-        cooldown: None,
-        provider_headers: None,
-    }))
+#[derive(Debug, Clone, PartialEq)]
+pub struct CallFailure {
+    pub status: Option<u16>,
+    pub message: String,
+    pub error_type: Option<String>,
+    pub param: Option<String>,
+    pub headers: BTreeMap<String, String>,
+    pub timeout: Option<f64>,
+    pub cooldown: Option<f64>,
+    // the provider's response headers, which the answer falls back to when the failure has no headers of its own
+    pub provider_headers: Option<Box<ResponseHeaders>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
+pub struct Context {
+    pub status: u16,
+    pub message: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum MessagesCallError {
+    #[error(transparent)]
+    Steps(#[from] CallStepError),
+    #[error("{}", .0.message)]
+    Call(Box<CallFailure>),
+    #[error(transparent)]
+    Context(#[from] Context),
+    #[error("litellm.PermissionDeniedError: Model is blocked")]
+    Blocked,
+    #[error("model is a required field")]
+    MissingModel,
+    #[error(transparent)]
+    NotFound(#[from] ProxyModelNotFoundError),
+    #[error("user_config is not supported on /v1/messages")]
+    UserConfig,
+}
+
+impl MessagesCallError {
+    #[must_use]
+    pub fn status(&self) -> u16 {
+        match self {
+            Self::Steps(
+                CallStepError::MissingParam { .. } | CallStepError::MockParamsDisabled { .. },
+            )
+            | Self::MissingModel
+            | Self::NotFound(_)
+            | Self::UserConfig => 400,
+            Self::Call(failure) => failure.status.unwrap_or(500),
+            Self::Context(context) => context.status,
+            Self::Blocked => 403,
+        }
+    }
+
+    #[must_use]
+    pub fn http_detail(&self) -> Option<JsonValue> {
+        match self {
+            Self::Steps(CallStepError::MockParamsDisabled { .. }) => {
+                Some(error_body(self.to_string().as_str()))
+            }
+            Self::NotFound(not_found) => Some(error_body(not_found.detail.error.as_str())),
+            Self::Steps(CallStepError::MissingParam { .. })
+            | Self::Call(_)
+            | Self::Context(_)
+            | Self::Blocked
+            | Self::MissingModel
+            | Self::UserConfig => None,
+        }
+    }
+}
+
+fn error_body(message: &str) -> JsonValue {
+    let mut detail = JsonMap::new();
+    detail.insert("error".to_owned(), JsonValue::String(message.to_owned()));
+    JsonValue::Object(detail)
+}
+
+impl ModelNotFoundCause for MessagesCallError {
+    fn model_not_found(&self) -> Option<&ProxyModelNotFoundError> {
+        match self {
+            Self::NotFound(error) => Some(error),
+            Self::Steps(_)
+            | Self::Call(_)
+            | Self::Context(_)
+            | Self::Blocked
+            | Self::MissingModel
+            | Self::UserConfig => None,
+        }
+    }
 }

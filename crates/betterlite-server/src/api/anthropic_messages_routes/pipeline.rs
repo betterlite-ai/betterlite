@@ -22,7 +22,7 @@ use crate::keepalive_interval::{PingSetting, ttft_interval_for};
 use crate::messages_call::MessagesCallSteps;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput};
+use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::server::ServerError;
 use crate::shared_stream::generator::SharedStreamGenerator;
 use crate::shared_stream::passthrough::PassThroughHooks;
@@ -121,7 +121,7 @@ impl MessagesPipeline {
         let call_id = output.logging.litellm_call_id.clone();
         let data = output.data;
         let (outcome, log) = match self.call(&caller, &data, output.logging).await {
-            Ok(called) => called,
+            Ok(answered) => answered,
             Err(failure) => return fail(self, caller, failure, request_parts).await,
         };
         self.hooks.update_request_status(&call_id, "success");

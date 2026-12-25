@@ -1,0 +1,18 @@
+task: B8589
+deviations:
+  - what: "A body that is not valid JSON answers -32603 with 500 and the message Internal error: followed by betterlite's parse error text."
+    why: LiteLLM puts Python's JSONDecodeError text there; the code, status and prefix match.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L1020-L1031
+  - what: "A body that is a JSON value but not an object, or metadata that is not an object, also answers -32603 with 500, with betterlite's own text after Internal error: in place of Python's AttributeError or TypeError text."
+    why: The message names the broken field instead of a Python type; the code, status and prefix match.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L761-L763
+  - what: A list or object method answers -32603 with 500 right after the jsonrpc check, with a message that names the method field. LiteLLM fails there with Python's unhashable type TypeError for a non-empty one, and an empty one gets past the method table and fails after the agent lookup, so an unknown agent answers 404 first.
+    why: The method is a string by the JSON-RPC spec, so a call with any other method is malformed; one check in one place names the field instead of copying Python's type names.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L690-L691
+  - what: When the first supportedInterfaces entry of a card is not an object, the card and extended card routes leave it as it is. LiteLLM's item assignment raises a TypeError there, and the route answers 500.
+    why: There is no URL to rewrite in such an entry, and a card the agent owner wrote badly still serves.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L619-L621
+  - what: A card name or trace id that is not a string, and a true or false method, go into the model name, the X-LiteLLM-Trace-Id header or the -32601 message as their JSON text, so a null name reads null and true and false read true and false. LiteLLM formats them with Python's str and gets None, True and False. A missing or null method still reads None, as in LiteLLM.
+    why: Python's str of a JSON value is a Python habit betterlite does not copy, and all three fields are strings in a well-formed card and call.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L188-L189
+kept_bugs: []
