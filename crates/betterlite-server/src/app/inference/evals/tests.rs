@@ -39,6 +39,7 @@ use tower::ServiceExt as _;
 
 use super::exceptions::sdk_error;
 use crate::app::inference;
+use crate::app::inference::router_calls::router_calls;
 use crate::auth::route_match::admit;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::guardrails::callback_caps::caps::CallbackCache;
@@ -133,7 +134,10 @@ async fn guarded(mock: &Serving) -> Router {
         Arc::new(CallbackCache::default()),
     );
     *server.shared.proxy_logging.pre_call.write().unwrap() = Some(Arc::new(hook));
-    with_key_auth(inference::mount(Router::new(), &server), &server)
+    with_key_auth(
+        inference::mount(Router::new(), &server, &router_calls(&server).unwrap()),
+        &server,
+    )
 }
 
 // The in-memory server has no hook runner. Use the registry's live callback for the actual decision.
@@ -302,7 +306,10 @@ fn deployed(address: &str) -> Router {
             .install_from_config(&server.config, false, RouterConstruction::default())
             .unwrap()
     );
-    with_key_auth(inference::mount(Router::new(), &server), &server)
+    with_key_auth(
+        inference::mount(Router::new(), &server, &router_calls(&server).unwrap()),
+        &server,
+    )
 }
 
 #[tokio::test]
@@ -476,7 +483,10 @@ async fn missing_deployment(#[case] replace: bool, #[case] status: StatusCode) {
     if replace {
         install_hooks_service(&server.shared.proxy_logging, Arc::new(ReplaceFailure));
     }
-    let app = with_key_auth(inference::mount(Router::new(), &server), &server);
+    let app = with_key_auth(
+        inference::mount(Router::new(), &server, &router_calls(&server).unwrap()),
+        &server,
+    );
     let request = Request::delete(ITEM)
         .header(AUTHORIZATION, "Bearer sk-master")
         .header("x-litellm-model", "absent")
@@ -560,7 +570,10 @@ async fn run_lifecycle_no_alias(#[case] path: &str) {
 async fn run_lifecycle_no_router(#[case] method: Method, #[case] endpoint: &str) {
     // The oracle boots with --config, which installs a router even without a model list.
     let server = state("");
-    let app = with_key_auth(inference::mount(Router::new(), &server), &server);
+    let app = with_key_auth(
+        inference::mount(Router::new(), &server, &router_calls(&server).unwrap()),
+        &server,
+    );
     let request = Request::builder()
         .method(method)
         .uri("/v1/evals/e/runs/r")

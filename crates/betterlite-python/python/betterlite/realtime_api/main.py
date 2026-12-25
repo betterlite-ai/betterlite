@@ -99,8 +99,8 @@ def raise_realtime_error(error: NativeRealtimeError) -> NoReturn:
             raise_native_error(error)
 
 
-# the session prices its success log over the cost engine's settings as they stand at the call
-def realtime_session() -> NativeRealtimeSession:
+# the call's cost settings; Rust reads the six callback lists, _async_success_callback too
+def realtime_session(dynamic_callbacks: CallValue = None) -> NativeRealtimeSession:
     settings = {
         "litellm_settings": read_settings(SETTINGS),
         "cost": {
@@ -109,7 +109,7 @@ def realtime_session() -> NativeRealtimeSession:
             "cost_margin_config": cost_margin_config,
         },
     }
-    return NativeRealtimeSession(json.dumps(settings))
+    return NativeRealtimeSession(json.dumps(settings), dynamic_callbacks)
 
 
 # Python objects cannot cross into Rust, so they are refused; the rest travel under "arguments"
@@ -241,6 +241,7 @@ async def _arealtime(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/li
         case RealtimeWebSocket():
             if client is not None:
                 raise UnsupportedCallArgument("client")
+            dynamic_callbacks = kwargs.pop("callbacks", None)
             values: dict[str, CallValue] = {
                 "model": model,
                 "api_base": api_base,
@@ -252,7 +253,7 @@ async def _arealtime(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/li
                 **kwargs,
             }
             try:
-                await realtime_session().arealtime(
+                await realtime_session(dynamic_callbacks).arealtime(
                     realtime_payload(values).text,
                     websocket.receive_text,
                     websocket.send_text,

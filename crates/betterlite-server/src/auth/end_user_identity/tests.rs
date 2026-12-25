@@ -391,7 +391,7 @@ async fn run_request(
         .body(Body::empty())
         .expect("the request builds");
     request.extensions_mut().insert(seen.clone());
-    let mut application = routes::router(
+    let mut application = routes::tests::router(
         state_for(config),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),

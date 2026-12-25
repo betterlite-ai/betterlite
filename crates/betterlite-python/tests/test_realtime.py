@@ -3,15 +3,17 @@ import importlib
 import inspect
 import json
 import threading
-from collections.abc import Coroutine
+from collections.abc import Coroutine, Mapping
 from contextlib import closing
+from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import ClassVar, Final, Protocol, runtime_checkable
+from typing import ClassVar, Final, Protocol, TypeAlias, runtime_checkable
 
 import litellm
 import pytest
 from batch_server import parameter_rows
+from litellm.integrations.custom_logger import CustomLogger as ReferenceLogger
 from pydantic import JsonValue, TypeAdapter
 from typing_extensions import TypedDict, override
 from websockets.asyncio.server import Server, ServerConnection, serve
@@ -21,6 +23,7 @@ import betterlite
 from betterlite._completion.errors import UnsupportedCallArgument
 from betterlite._endpoints.payload import CallValue
 from betterlite._native import NativeRealtimeError
+from betterlite.integrations.custom_logger import CustomLogger
 from betterlite.realtime_api import (
     BaseLLMException,
     MaskedHTTPStatusError,
@@ -354,6 +357,15 @@ def test_calls_read_module_globals() -> None:
         theirs.json()
     )
     assert DUMP.validate_json(ours.model_dump_json()) == CLIENT_SECRET_BODY
+
+
+# opik's catalog arm starts its flush loop while each call's session is built on this thread
+def test_named_callback_session() -> None:
+    betterlite.callbacks.append("opik")
+    try:
+        test_http_calls()
+    finally:
+        betterlite.callbacks.remove("opik")
 
 
 def test_realtime_calls() -> None:
@@ -751,3 +763,162 @@ def test_realtime_websocket_cost(
     ours, theirs = asyncio.run(session_costs(capfd, monkeypatch))
     assert theirs["response_cost"] > 0
     assert ours["response_cost"] == pytest.approx(theirs["response_cost"])
+
+
+class LoggedPayload(TypedDict):
+    call_type: str
+    response_cost: float
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+
+
+class LoggedEvent(TypedDict):
+    type: str
+
+
+class LoggedSuccess(TypedDict):
+    call_type: str
+    tokens: tuple[int, int, int]
+    response_class: str
+    events: list[str]
+
+
+LOGGED_PAYLOAD: Final[TypeAdapter[LoggedPayload]] = TypeAdapter(LoggedPayload)
+LOGGED_EVENTS: Final[TypeAdapter[list[LoggedEvent]]] = TypeAdapter(list[LoggedEvent])
+
+
+# what a session's CustomLogger and its success function saw, with an event for each
+class SuccessLog:
+    def __init__(self) -> None:
+        self.logged: list[LoggedSuccess] = []
+        self.called: list[LoggedSuccess] = []
+        self.costs: list[float] = []
+        self.logger_done: asyncio.Event = asyncio.Event()
+        self.function_done: asyncio.Event = asyncio.Event()
+
+    def record(self, kwargs: Mapping[str, JsonValue], response_obj: JsonValue) -> LoggedSuccess:
+        payload = LOGGED_PAYLOAD.validate_python(kwargs["standard_logging_object"])
+        self.costs.append(payload["response_cost"])
+        events = LOGGED_EVENTS.validate_python(response_obj)
+        tokens = (payload["prompt_tokens"], payload["completion_tokens"], payload["total_tokens"])
+        return LoggedSuccess(
+            call_type=payload["call_type"],
+            tokens=tokens,
+            response_class=type(response_obj).__name__,
+            events=[event["type"] for event in events],
+        )
+
+    def logger_success(self, kwargs: Mapping[str, JsonValue], response_obj: JsonValue) -> None:
+        self.logged.append(self.record(kwargs, response_obj))
+        self.logger_done.set()
+
+    # LiteLLM's function shape, which CustomLogger.async_log_event calls positionally
+    async def __call__(
+        self,
+        kwargs: dict[str, JsonValue],
+        response_obj: JsonValue,
+        _start_time: datetime,
+        _end_time: datetime,
+    ) -> None:
+        self.called.append(self.record(kwargs, response_obj))
+        self.function_done.set()
+
+
+class OurLogger(CustomLogger):
+    log: SuccessLog
+
+    @override
+    async def async_log_success_event(
+        self,
+        kwargs: Mapping[str, JsonValue],
+        response_obj: JsonValue,
+        start_time: datetime,
+        end_time: datetime,
+    ) -> None:
+        self.log.logger_success(kwargs, response_obj)
+
+
+class TheirLogger(ReferenceLogger):
+    log: SuccessLog
+
+    @override
+    async def async_log_success_event(
+        self,
+        kwargs: Mapping[str, JsonValue],
+        response_obj: JsonValue,
+        start_time: datetime,
+        end_time: datetime,
+    ) -> None:
+        self.log.logger_success(kwargs, response_obj)
+
+
+Registered: TypeAlias = OurLogger | TheirLogger | SuccessLog
+
+
+class CallbackLists(Protocol):
+    def __getattr__(self, name: str) -> list[Registered]: ...
+
+
+# function_setup copies litellm.callbacks into every list, so cleanup goes through its manager
+class CallbackManager(Protocol):
+    def remove_callback_from_all_lists(self, obj: Registered) -> None: ...
+    # ast-grep-ignore: no-long-names
+    def remove_callback_from_list_by_object(
+        self, callback_list: list[Registered], obj: Registered, *, require_self: bool
+    ) -> None: ...
+
+
+class ManagerModule(Protocol):
+    def __getattr__(self, name: str) -> CallbackManager: ...
+
+
+OUR_LISTS: Final[CallbackLists] = importlib.import_module("betterlite")
+THEIR_LISTS: Final[CallbackLists] = importlib.import_module("litellm")
+THEIR_MANAGER: Final[ManagerModule] = importlib.import_module("litellm")
+
+
+async def logged_session(call: RealtimeCall, log: SuccessLog) -> None:
+    await websocket_session(FakeSocket(), PricedStandIn(), COST_ROUTE, call=call)
+    await asyncio.wait_for(log.logger_done.wait(), TIMEOUT)
+    await asyncio.wait_for(log.function_done.wait(), TIMEOUT)
+
+
+# Rust reads betterlite's lists at the call and changes none of them
+def our_run(log: SuccessLog) -> None:
+    logger = OurLogger()
+    logger.log = log
+    OUR_LISTS.callbacks.append(logger)
+    OUR_LISTS.success_callback.append(log)
+    try:
+        asyncio.run(logged_session(_arealtime, log))
+    finally:
+        OUR_LISTS.callbacks.remove(logger)
+        OUR_LISTS.success_callback.remove(log)
+
+
+def their_run(log: SuccessLog) -> None:
+    logger = TheirLogger()
+    logger.log = log
+    THEIR_LISTS.callbacks.append(logger)
+    THEIR_LISTS.success_callback.append(log)
+    manager = THEIR_MANAGER.logging_callback_manager
+    try:
+        asyncio.run(logged_session(REFERENCE_AREALTIME, log))
+    finally:
+        manager.remove_callback_from_all_lists(logger)
+        manager.remove_callback_from_all_lists(log)
+        manager.remove_callback_from_list_by_object(
+            THEIR_LISTS.input_callback, logger, require_self=False
+        )
+
+
+# ast-grep-ignore: no-long-names
+def test_realtime_custom_logger_callbacks() -> None:
+    ours, theirs = SuccessLog(), SuccessLog()
+    our_run(ours)
+    their_run(theirs)
+    assert theirs.costs[0] > 0
+    assert ours.costs == pytest.approx(theirs.costs)
+    assert ours.logged == theirs.logged
+    assert ours.called == theirs.called
