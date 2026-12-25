@@ -208,21 +208,21 @@ async fn grace_hits_survive_the_deprecated_row() {
 async fn key_source_reads_the_replica_and_check_db_only_reads_the_writer() {
     let writer = database().await;
     let reader = database().await;
-    let stored = hash_token(LIVE_KEY);
-    writer.execute(INSERT_KEY, &[&stored, &"writer-user"]).await;
-    reader.execute(INSERT_KEY, &[&stored, &"reader-user"]).await;
+    let hashed = hash_token(LIVE_KEY);
+    writer.execute(INSERT_KEY, &[&hashed, &"writer-user"]).await;
+    reader.execute(INSERT_KEY, &[&hashed, &"reader-user"]).await;
     let stores = RoutedStores {
         writer: store_of(&writer),
         reader: store_of(&reader),
         availability: Arc::new(Availability::default()),
     };
     let source = source_over(stores.clone(), cache());
-    let routed = source.read_key(&stored, false, None).await.unwrap();
+    let routed = source.read_key(&hashed, false, None).await.unwrap();
     assert_eq!(
         routed.unwrap().token.user_id.as_deref(),
         Some("reader-user")
     );
-    let pinned = source.read_key(&stored, true, None).await.unwrap();
+    let pinned = source.read_key(&hashed, true, None).await.unwrap();
     assert_eq!(
         pinned.unwrap().token.user_id.as_deref(),
         Some("writer-user")
@@ -231,7 +231,7 @@ async fn key_source_reads_the_replica_and_check_db_only_reads_the_writer() {
         .availability
         .reader_unavailable
         .store(true, Ordering::SeqCst);
-    let degraded = source.read_key(&stored, false, None).await.unwrap();
+    let degraded = source.read_key(&hashed, false, None).await.unwrap();
     assert_eq!(
         degraded.unwrap().token.user_id.as_deref(),
         Some("writer-user")
