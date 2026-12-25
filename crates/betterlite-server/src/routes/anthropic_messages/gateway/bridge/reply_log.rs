@@ -48,6 +48,8 @@ impl ChatCallContext {
             log: chunk_log(&data, model),
             request_data: data,
             tracker: exit.tracker.clone(),
+            // the messages route runs no response cache step, so the bridged stream stores no answer
+            cache: None,
         })
     }
 }

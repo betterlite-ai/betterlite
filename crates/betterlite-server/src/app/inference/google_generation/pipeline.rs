@@ -23,7 +23,7 @@ use crate::custom_headers::input::CustomHeadersError;
 use crate::failure_hook::ports::RequestStatus;
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
-use crate::pre_call_step::{PreCallInput, PreCallOutput};
+use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 use crate::proxy_logging::state::route_hooks::{during_call_hook, update_request_status};
 use crate::server::ServerError;
 
@@ -172,7 +172,7 @@ impl GoogleGeneration {
             },
         );
         let routed = steps
-            .call(held.data.clone(), auth_is_proxy_admin(key))
+            .call(held.data.clone(), auth_is_proxy_admin(key), None)
             .map_err(|error| LlmApiFailure::from(RouteCallError { route_type, error }));
         let call_type = HookCallType::Known(kind.call_type);
         let during = during_call_hook(&shared.proxy_logging, &mut held.data, key, call_type)

@@ -19,7 +19,7 @@ use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::stream_generator::stream_generator;
 use crate::auth::auth_identity::AuthContext;
 use crate::model_list::model_routes;
-use crate::pre_call_step::PreCall;
+use crate::pre_call::step_port::PreCall;
 use crate::routes::chat::{chat_routes_with_call_id, streaming::ChatCalls};
 use crate::server::ServerError;
 use crate::state::ServerState;

@@ -1,11 +1,15 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant as WallInstant};
 
 use super::ports::{Deadline, Runtime};
-use super::{SdkSuggestModel, SuggestModelRequest, arguments};
+use super::{CompletionError, SdkSuggestModel, SuggestModelRequest, arguments};
+use crate::policy_catalog_routes::tests::{client as proxied_client, environment, start};
+use axum::Router;
+use axum::http::header;
+use axum::routing::post;
 use betterlite_config::{proxy::ProxyPolicy, types::ProxyTrust};
 use betterlite_core::api::chat_agentic_loop::{
     ChatLoopResult, LoggingHandle, fake_stream::FakeStreamPort as _,
@@ -17,6 +21,8 @@ use betterlite_models::decisions::Json;
 use betterlite_models::params::{ChatParameters, ParameterPolicy};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_policy::policy_suggester::{DEFAULT_MODEL, SUGGEST_TEMPERATURE, suggest_tool};
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::ports::{IdSource as _, WrapperClock as _};
 use betterlite_sdk::completion_call::ports::{ModelFacts as _, Sleeper as _};
 use betterlite_sdk::completion_request::args::JsonObject;
@@ -26,6 +32,7 @@ use betterlite_sdk::completion_request::ports::{
     PromptRequest, TimeoutRequest,
 };
 use chrono::Local;
+use rstest::rstest;
 use serde_json::value::RawValue;
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -158,4 +165,61 @@ async fn sdk_rejects_streaming() {
         client.chat.stream(input, ControlOptions::default()).await,
         Err(ChatFailure::Mismatched)
     ));
+}
+
+const JUDGE_ANSWER: &str = r#"{"id":"chatcmpl-judge","object":"chat.completion","created":1,"model":"gpt-suggest-upstream","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"judged"}}]}"#;
+
+fn json(text: &str) -> Json {
+    serde_json::from_str(text).unwrap()
+}
+
+#[tokio::test]
+async fn sdk_acompletion_sends_the_given_arguments() {
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let recorded = Arc::clone(&seen);
+    let handler = move |body: String| async move {
+        recorded.lock().unwrap().push(body);
+        ([(header::CONTENT_TYPE, "application/json")], JUDGE_ANSWER)
+    };
+    let app = Router::new().route("/chat/completions", post(handler));
+    let (url, mut server) = start(app).await;
+    let suggester = SdkSuggestModel::new(proxied_client(), environment(url));
+    let arguments: RequestMap = serde_json::from_str(
+        r#"{"model":"openai/gpt-suggest-upstream","messages":[{"role":"user","content":"judge this"}],"num_retries":0,"drop_params":true,"temperature":0.2}"#,
+    )
+    .unwrap();
+    let outcome = Box::pin(suggester.acompletion(arguments)).await.unwrap();
+    server.shutdown().await;
+    let CallOutcome::Response(Json::Object(answer)) = outcome else {
+        panic!("the call answered no completion object");
+    };
+    assert_eq!(
+        answer.get("id"),
+        Some(&Json::Text(String::from("chatcmpl-judge")))
+    );
+    let bodies = seen.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 1);
+    let sent: RequestMap = serde_json::from_str(&bodies[0]).unwrap();
+    assert_eq!(
+        sent.get("model"),
+        Some(&Json::Text(String::from("gpt-suggest-upstream")))
+    );
+    assert_eq!(
+        sent.get("messages"),
+        Some(&json(r#"[{"role":"user","content":"judge this"}]"#))
+    );
+    assert_eq!(sent.get("temperature"), Some(&json("0.2")));
+    assert!(!sent.contains_key("tools"));
+    assert!(!sent.contains_key("drop_params"));
+}
+
+#[rstest]
+#[case::absent(r#"{"messages":[{"role":"user","content":"hi"}]}"#)]
+#[case::null(r#"{"model":null,"messages":[{"role":"user","content":"hi"}]}"#)]
+#[case::number(r#"{"model":7,"messages":[{"role":"user","content":"hi"}]}"#)]
+#[tokio::test]
+async fn sdk_acompletion_refuses_arguments_without_a_text_model(#[case] text: &'static str) {
+    let arguments: RequestMap = serde_json::from_str(text).unwrap();
+    let refused = Box::pin(model().acompletion(arguments)).await;
+    assert!(matches!(refused, Err(CompletionError::MissingModel)));
 }

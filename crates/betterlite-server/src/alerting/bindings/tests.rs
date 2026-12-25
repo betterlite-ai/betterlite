@@ -5,4 +5,4 @@ mod failure_alerts;
 mod install;
 mod loggers;
 mod ports;
-mod support;
+pub(crate) mod support;

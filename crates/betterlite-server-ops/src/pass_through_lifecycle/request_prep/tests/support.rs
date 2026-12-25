@@ -486,6 +486,7 @@ pub(super) struct Harness {
     pub(super) hooks: Arc<RecordingHooks>,
     pub(super) factory: Arc<RecordingFactory>,
     pub(super) pool: Arc<RecordingPool>,
+    redactor: Arc<Redactor>,
 }
 
 impl Harness {
@@ -499,6 +500,7 @@ impl Harness {
             hooks,
             factory,
             pool,
+            redactor: Arc::new(Redactor::new(16).unwrap()),
         }
     }
 
@@ -524,7 +526,7 @@ impl Harness {
             client_pool,
             config: Settings::default(),
             logs,
-            redactor: Arc::new(Redactor::new(16).unwrap()),
+            redactor: Arc::clone(&self.redactor),
             destinations: LiveProviderHosts::default(),
         })
         .prepare(args, req, auth)

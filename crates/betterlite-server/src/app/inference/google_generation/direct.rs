@@ -39,7 +39,12 @@ impl Drop for Lent<'_> {
 
 #[async_trait]
 impl MessagesDispatch for DirectCall {
-    async fn dispatch(&self, data: JsonMap) -> Result<MessagesOutcome, MessagesCallError> {
+    // this call lends its own logging state from the slot, so the route passes it no pre-call state
+    async fn dispatch(
+        &self,
+        data: JsonMap,
+        _logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
         let taken = self
             .logging
             .lock()
