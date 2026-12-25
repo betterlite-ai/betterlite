@@ -24,9 +24,9 @@ struct StandaloneRouting {
     cache: Option<MessagesCache>,
 }
 
-// What B081's routes(state) builds until the production router replaces it
+// B081's stand-in, replaced by B8804's router routing; B125's messages cache runs only here until it moves into the router's per-deployment messages call
 #[must_use]
-pub(crate) fn standalone_routing(
+pub fn standalone_routing(
     route_type: &'static str,
     executor: Arc<ChatExecutor>,
     dispatch: Arc<dyn MessagesDispatch>,
