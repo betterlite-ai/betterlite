@@ -1,6 +1,6 @@
 #![cfg(test)]
 use crate::allowed_union::tests::support::{permissions, registry, strings, tool_rows, union};
-use crate::allowed_union::toolsets::ToolsetPermissions as _;
+use crate::allowed_union::toolsets::{ToolsetPermissions as _, ToolsetResolver};
 use crate::allowed_union::{CacheValue, UnionSettings};
 use rstest::rstest;
 use std::collections::BTreeMap;
@@ -178,5 +178,31 @@ async fn cache_fault_is_warned() {
         buffer
             .text()
             .contains("Failed to resolve toolset permissions")
+    );
+}
+
+// the object permission reads resolve toolsets over the same rows and cache, with no grant source
+#[tokio::test]
+async fn the_resolver_alone_reads_the_rows_and_caches_them() {
+    let registry = registry();
+    let mut fakes = union(&registry);
+    fakes.reads.tools = tool_rows();
+    let resolver = ToolsetResolver {
+        reads: &fakes.reads,
+        cache: &fakes.cache,
+        ttl_secs: 41,
+    };
+    let actual = resolver
+        .resolve_toolset_permissions(&strings(&["test-z", "test-a"]), false)
+        .await
+        .unwrap();
+    assert_eq!(actual, permissions());
+    assert_eq!(
+        *fakes.cache.writes.lock().unwrap(),
+        [(
+            "toolset_perms:test-a,test-z".to_owned(),
+            CacheValue::Permissions(permissions()),
+            41
+        )]
     );
 }
