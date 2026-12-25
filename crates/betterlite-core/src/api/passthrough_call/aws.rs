@@ -127,7 +127,7 @@ fn resolve_with(
             known_model_names: &known_model_names,
             custom_providers: &custom_providers,
             environment,
-            registry: JSONProviderRegistry::default(),
+            registry: JSONProviderRegistry::load(),
             policies,
             globals: GlobalCredentials::default(),
         },

@@ -152,6 +152,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         cache_settings: values.startup.cache_settings,
         cache_writes: values.startup.cache_writes,
         secrets: values.startup.secrets,
+        live_secrets: values.startup.live_secrets,
         plugins: values.startup.plugins,
         jwt_signer: values.startup.jwt_signer,
         proxy_logging: values.startup.proxy_logging,
@@ -179,6 +180,8 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         agents: derived.agents,
         vector_stores: values.startup.vector_stores,
         budget: derived.budget,
+        // no lifespan step starts a trace receiver yet, so the trace routes answer 501
+        trace_receiver: None,
         pass_through_logging: OnceLock::new(),
         mcp_area: OnceLock::new(),
         router_completion: OnceLock::new(),
@@ -191,7 +194,7 @@ pub(crate) async fn shared_from_startup(
     tasks: &TaskTracker,
     reservations_enabled: bool,
 ) -> Result<Arc<Shared>, SharedStateError> {
-    let environment = startup.environment.lock().await.clone();
+    let environment = startup.live_secrets.environment.lock().await.clone();
     let values = SharedValues {
         catalog: Arc::clone(&executor.bundled_catalog),
         client: executor.client.clone(),

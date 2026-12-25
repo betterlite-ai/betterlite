@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod adapter_cases;
+mod applied;
 mod messages_cases;
 mod pure_cases;
 mod support;

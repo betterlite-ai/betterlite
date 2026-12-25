@@ -14,6 +14,7 @@ use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::chat::{ChatRequest, RequestError, client_mock};
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use betterlite_provider::azure_dispatch::call::Composition;
+use betterlite_provider::azure_dispatch::call_environment::PrepareWithSecrets as _;
 use betterlite_provider::bedrock_dispatch::gateway::service_failure;
 use betterlite_provider::operation::{
     ChatCompletion, ChatOperation, OperationError, OperationRequest, OperationResult,
@@ -108,7 +109,8 @@ async fn provider_chat(
         })),
     };
     let prepared = provider
-        .prepare(&operation, &inputs, &executor.catalog)
+        .prepare_with_secrets(&operation, &inputs, &executor.catalog)
+        .await
         .map_err(chat_error)?;
     let started = Instant::now();
     let client = executor

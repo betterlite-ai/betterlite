@@ -1,0 +1,35 @@
+name: passthrough-relays-nvidia-infer-forwards
+# /nvidia_nim/<group>/v1/infer relays the body unchanged to the group's nvidia_nim deployment at <api_base>/v1/infer with its key as a Bearer header.
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: oracle-nim-ocr
+      litellm_params:
+        model: nvidia_nim/nvidia/nemoretriever-ocr-v1
+        api_base: "{{upstream}}"
+        api_key: oracle-nim-deployment-key
+env: {}
+request:
+  method: POST
+  path: /nvidia_nim/oracle-nim-ocr/v1/infer
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    input:
+      - type: image_url
+        url: data:image/png;base64,iVBORw0KGgo=
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      data:
+        - index: 0
+          text_detections:
+            - text_prediction: {text: hello, confidence: 0.98}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore: []

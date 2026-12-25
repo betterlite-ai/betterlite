@@ -1,0 +1,18 @@
+kind: http_scenario
+name: genai-count-tokens-none-response
+config: |-
+  model_list:
+    - model_name: local-mistral
+      litellm_params:
+        model: ollama/mistral
+        api_base: "{{upstream}}"
+env: {}
+steps:
+  - name: a-body-without-contents-counts-no-messages
+    request:
+      method: POST
+      path: /v1beta/models/local-mistral:countTokens
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {}
+    compare:
+      body: whole
