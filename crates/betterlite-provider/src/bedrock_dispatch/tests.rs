@@ -1,6 +1,7 @@
 #![cfg(test)]
 
-use super::gateway::{classified, service_failure, stream_error};
+use super::gateway::stream_failure::stream_error;
+use super::gateway::{classified, service_failure};
 use super::wire::{auth_failure, mantle_failure};
 use super::{BedrockChat, BedrockChatRequest, Call, Globals, compose, legacy, messages};
 use crate::azure_dispatch::call::Composition;

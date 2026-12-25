@@ -1,5 +1,5 @@
 use self::failure::mapped_failure;
-pub use self::stream_failure::{StreamFailure, stream_error};
+use self::stream_failure::stream_error;
 use super::transform::Inputs;
 use super::{BedrockChat, BedrockChatPrepared, BedrockChatResult, Completion, Frames};
 use super::{credentials, environment, frames, nova, platform, reply, request, simulation, wire};
@@ -267,4 +267,4 @@ pub fn frame_bytes(frames: Frames) -> BoxStream<'static, Result<Vec<u8>, HttpErr
 }
 
 pub(crate) mod failure;
-mod stream_failure;
+pub mod stream_failure;

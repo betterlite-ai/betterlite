@@ -15,10 +15,6 @@ use super::super::{
 use super::{answering, reads_of, shared_map};
 use crate::mantle_inputs::records::MantleGlobals;
 
-fn exposed(secret: Option<&SecretString>) -> Option<&str> {
-    secret.map(ExposeSecret::expose_secret)
-}
-
 #[tokio::test]
 async fn mantle_region_reads_down_the_chain_to_aws_region() {
     let reader = answering(&[(AWS_REGION, "ap-south-1")]);
@@ -78,7 +74,10 @@ async fn mantle_bearer_with_a_mantle_key_reads_no_aws_bearer() {
         .expect("the bearer chain reads");
     assert_eq!(reads_of(&reader), [BEDROCK_MANTLE_API_KEY]);
     assert_eq!(
-        exposed(environment.mantle_api_key.as_ref()),
+        environment
+            .mantle_api_key
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
         Some("mantle-key")
     );
     assert!(environment.bearer_token.is_none());
@@ -97,7 +96,10 @@ async fn mantle_bearer_without_a_mantle_key_fills_the_aws_bearer() {
     );
     assert!(environment.mantle_api_key.is_none());
     assert_eq!(
-        exposed(environment.bearer_token.as_ref()),
+        environment
+            .bearer_token
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
         Some("aws-bearer")
     );
 }
@@ -116,7 +118,10 @@ async fn mantle_a_boolean_mantle_key_reads_as_unset() {
         .expect("the bearer chain reads");
     assert!(environment.mantle_api_key.is_none());
     assert_eq!(
-        exposed(environment.bearer_token.as_ref()),
+        environment
+            .bearer_token
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
         Some("aws-bearer")
     );
 }
@@ -147,14 +152,23 @@ fn mantle_globals_take_all_six_answers() {
         mantle_api_key: Some(SecretString::from("mantle-key")),
     };
     let globals = MantleGlobals::from(&environment);
-    assert_eq!(exposed(globals.mantle_api_key.as_ref()), Some("mantle-key"));
+    assert_eq!(
+        globals
+            .mantle_api_key
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("mantle-key")
+    );
     assert_eq!(
         globals.mantle_api_base.as_deref(),
         Some("https://mantle.example/v1")
     );
     assert_eq!(globals.mantle_region.as_deref(), Some("eu-west-1"));
     assert_eq!(
-        exposed(globals.aws_bearer_token.as_ref()),
+        globals
+            .aws_bearer_token
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
         Some("aws-bearer")
     );
     assert_eq!(globals.aws_region_name.as_deref(), Some("us-east-2"));

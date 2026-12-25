@@ -1,6 +1,6 @@
 use super::converse::Identity;
 use super::gateway::{provider_error, rejected, unavailable};
-use super::runtime::{call_values, regions, signing_options, staged_mantle_globals};
+use super::runtime::{call_values, mantle_globals, regions, signing_options};
 use super::transform::{Body, Inputs, Payload};
 use super::urls;
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
@@ -13,6 +13,7 @@ use crate::transform_retry::TransformRetry;
 use betterlite_bedrock::claude_platform::resolve_api_key;
 use betterlite_bedrock::claude_platform_inputs::body::PlatformWarning;
 use betterlite_bedrock::credentials::CredentialSource as _;
+use betterlite_bedrock::mantle_inputs::records::MantleGlobals;
 use betterlite_bedrock::mantle_settings::error::MantleSettingsError;
 use betterlite_bedrock::openai_invoke::Surface;
 use betterlite_bedrock::signing::request::AwsSignedRequest;
@@ -126,7 +127,7 @@ async fn sign( inputs: &Inputs<'_>, settings: &AwsSettings, region_inputs: Regio
     let request_data = &payload.data;
     let stream = Some(call.stream.0);
     if let Some(api_base) = mantle_url {
-        let mut globals = staged_mantle_globals(inputs.deployment.aws_environment.as_ref(), &runtime.globals.mantle, region_inputs);
+        let mut globals = inputs.deployment.aws_environment.as_ref().map_or_else(|| mantle_globals(&runtime.globals.mantle, region_inputs), MantleGlobals::from);
         if values.bearer.is_some() {
             globals.aws_bearer_token = values.bearer.cloned();
         }

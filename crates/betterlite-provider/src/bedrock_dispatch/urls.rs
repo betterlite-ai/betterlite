@@ -1,5 +1,5 @@
 use super::gateway::{classified, rejected};
-use super::runtime::{CallValues, staged_mantle_globals};
+use super::runtime::{CallValues, mantle_globals};
 use super::transform::Inputs;
 use super::wire::signing;
 use super::{Call, Globals};
@@ -14,6 +14,7 @@ use betterlite_bedrock::invoke_primitives::url::{
 use betterlite_bedrock::mantle_chat;
 use betterlite_bedrock::mantle_inputs::chat_endpoint::{ChatEndpointParams, chat_endpoint_inputs};
 use betterlite_bedrock::mantle_inputs::error::MantleInputError;
+use betterlite_bedrock::mantle_inputs::records::MantleGlobals;
 use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_bedrock::openai_invoke::{
     Surface,
@@ -76,8 +77,9 @@ fn special_url( inputs: &Inputs<'_>, values: CallValues<'_>, regions: RegionInpu
                 classified(error.status_code(), error)
             });
     }
+    // the credential stage's per-call answers when it ran, else the names the sections read at load
     let staged = inputs.deployment.aws_environment.as_ref();
-    let globals = staged_mantle_globals(staged, &runtime.globals.mantle, regions);
+    let globals = staged.map_or_else(|| mantle_globals(&runtime.globals.mantle, regions), MantleGlobals::from);
     mantle_chat::url::complete_url(api_base, &call.model, options, &globals).map_err(rejected)
 }
 
@@ -95,7 +97,11 @@ pub(super) fn mantle_endpoint(input: &mut Call, globals: &Globals) -> Result<(),
         api_key: input.api_key.as_ref(),
         aws_region_name: plan.aws_region_name.as_deref(),
     };
-    let mantle = staged_mantle_globals(input.aws_environment.as_ref(), &globals.mantle, regions);
+    let staged = input.aws_environment.as_ref();
+    let mantle = staged.map_or_else(
+        || mantle_globals(&globals.mantle, regions),
+        MantleGlobals::from,
+    );
     let endpoint = chat_endpoint_inputs(params, &mantle, &plan.price_map)?;
     plan.api_base = Some(endpoint.api_base);
     input.api_key = endpoint.api_key;

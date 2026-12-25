@@ -50,7 +50,7 @@ pub struct Deployment {
     pub subscription: Option<Arc<SubscriptionRuntime>>,
     // The model_list entry id, so the regional gateway keeps one uploader per deployment.
     pub model_id: Option<String>,
-    // the AWS names a Bedrock runtime chat read in its credentials stage; None keeps the load-time section values
+    // the get_secret answers a Bedrock chat read in its credentials stage (a Nova call keeps an empty one as its mark); None keeps the load-time section values
     pub aws_environment: Option<AwsEnvironment>,
 }
 

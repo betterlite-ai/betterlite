@@ -47,7 +47,7 @@ use std::fmt;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BedrockChatRequest;
-pub type Frames = BoxStream<'static, Result<Vec<u8>, Box<gateway::StreamFailure>>>;
+pub type Frames = BoxStream<'static, Result<Vec<u8>, Box<gateway::stream_failure::StreamFailure>>>;
 
 pub enum BedrockChatResult {
     Stream(Frames),
@@ -233,9 +233,10 @@ fn nova(input: &mut Call, globals: &Globals) {
         .or_else(|| globals.nova.api_base_environment.clone())
         .or_else(|| Some(DEFAULT_API_BASE.to_owned()));
     // a staged call read AMAZON_NOVA_API_KEY live, so the copy taken at load never stands in for it
-    let loaded = match input.aws_environment {
-        Some(_) => None,
-        None => globals.nova.api_key_environment.clone(),
+    let loaded = if input.aws_environment.is_some() {
+        None
+    } else {
+        globals.nova.api_key_environment.clone()
     };
     input.api_key = input
         .api_key

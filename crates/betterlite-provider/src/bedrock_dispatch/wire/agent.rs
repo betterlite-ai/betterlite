@@ -84,15 +84,14 @@ where
 {
     let values = call_values(inputs.runtime, settings, inputs.deployment);
     let body = agent_body(inputs, region_inputs, values.runtime_endpoint)?;
-    let call = inputs.call;
-    if call.tag == Tag::AgentCore {
+    if inputs.call.tag == Tag::AgentCore {
         let request = agentcore_signing::SignRequest {
             headers: &body.headers,
             optional_params: &body.options,
             request_data: &body.data,
             api_base: &body.url,
-            model: Some(&call.model),
-            api_key: call.api_key.as_ref(),
+            model: Some(&inputs.call.model),
+            api_key: inputs.call.api_key.as_ref(),
             configured_bearer: values.bearer,
             region_inputs,
             now: (inputs.runtime.sources.now)(),
@@ -108,12 +107,12 @@ where
         optional_params: &body.options,
         request_data: &body.data,
         api_base: &body.url,
-        model: Some(&call.model),
-        api_key: call.api_key.as_ref(),
+        model: Some(&inputs.call.model),
+        api_key: inputs.call.api_key.as_ref(),
         configured_bearer: values.bearer,
         region_inputs,
         now: (inputs.runtime.sources.now)(),
-        stream: Some(call.stream.0),
+        stream: Some(inputs.call.stream.0),
         fake_stream: Some(SHOULD_FAKE_STREAM),
     };
     match agent_signing::sign_request(request, resolve).await {

@@ -1,4 +1,3 @@
-use betterlite_bedrock::aws_endpoints::live_reads::AwsEnvironment;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_bedrock::{mantle_inputs::records::MantleGlobals, signing::target::RegionInputs};
 use betterlite_config::sections::bedrock_settings::AwsSettings;
@@ -147,22 +146,23 @@ pub(super) fn call_values<'aws>(
 ) -> CallValues<'aws> {
     let endpoints = &runtime.endpoints;
     let session_region = endpoints.session_region.as_deref();
-    match &deployment.aws_environment {
-        Some(read) => CallValues {
+    let loaded = CallValues {
+        region_name: endpoints.aws_region_name.as_deref(),
+        region: endpoints.aws_region.as_deref(),
+        session_region,
+        runtime_endpoint: endpoints.aws_bedrock_runtime_endpoint.as_deref(),
+        bearer: settings.bearer_token.as_ref(),
+    };
+    deployment
+        .aws_environment
+        .as_ref()
+        .map_or(loaded, |read| CallValues {
             region_name: read.region_name.as_deref(),
             region: read.region.as_deref(),
             session_region,
             runtime_endpoint: read.runtime_endpoint.as_deref(),
             bearer: read.bearer_token.as_ref(),
-        },
-        None => CallValues {
-            region_name: endpoints.aws_region_name.as_deref(),
-            region: endpoints.aws_region.as_deref(),
-            session_region,
-            runtime_endpoint: endpoints.aws_bedrock_runtime_endpoint.as_deref(),
-            bearer: settings.bearer_token.as_ref(),
-        },
-    }
+        })
 }
 
 // the deployment's own region in AwsSettings ranks before the call's AWS_REGION_NAME, as _get_aws_region_name checks it first
@@ -189,18 +189,6 @@ pub fn mantle_globals(
         mantle_region: settings.region.clone(),
         mantle_api_key: settings.api_key.clone(),
         aws_bearer_token: settings.aws_bearer_token.clone(),
-    }
-}
-
-// the credential stage's per-call answers when it ran, else the names the sections read at load
-pub(super) fn staged_mantle_globals(
-    staged: Option<&AwsEnvironment>,
-    settings: &bedrock_mantle_inputs::Settings,
-    regions: RegionInputs<'_>,
-) -> MantleGlobals {
-    match staged {
-        Some(read) => MantleGlobals::from(read),
-        None => mantle_globals(settings, regions),
     }
 }
 
