@@ -75,7 +75,7 @@ steps:
       ignore: []
       expected_difference:
         - {pointer: /status, reference: success, rust: success, why: the null record replaces the stored one, link: &update "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1185-L1322"}
-        - {pointer: /settings/generic_scope, reference: null, rust: null, why: the answer echoes the validated body, where the omitted scope is null, link: *update}
+        - {pointer: /settings/generic_scope, reference: null, rust: null, why: "the answer echoes the validated body, where the omitted scope is null", link: *update}
         - {pointer: /settings/role_mappings, reference: null, rust: null, why: the role mapping is cleared, link: *update}
         - {pointer: /settings/ui_access_mode, reference: null, rust: null, why: the omitted access mode is null in the replacement too, link: *update}
   - request: *read
@@ -90,6 +90,6 @@ steps:
         - {pointer: /values/user_email, reference: null, rust: null, why: the admin email is cleared with the rest, link: *update}
         - {pointer: /values/proxy_base_url, reference: null, rust: null, why: the base URL is cleared with the rest, link: *update}
         - {pointer: /values/role_mappings, reference: null, rust: null, why: no role mapping is stored, link: *update}
-        - {pointer: /values/generic_scope, reference: openid email profile, rust: openid email profile, why: the modal does not send the scope, and with none stored the default shows, link: &descriptors "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/config_resolvers/sso.py#L26-L46"}
+        - {pointer: /values/generic_scope, reference: openid email profile, rust: openid email profile, why: "the modal does not send the scope, and with none stored the default shows", link: &descriptors "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/config_resolvers/sso.py#L26-L46"}
         - {pointer: /provenance/generic_client_id, reference: unset, rust: unset, why: the clear also dropped GENERIC_CLIENT_ID from the environment, link: *update}
         - {pointer: /provenance/generic_scope, reference: default, rust: default, why: the scope falls back to its descriptor default, link: *descriptors}

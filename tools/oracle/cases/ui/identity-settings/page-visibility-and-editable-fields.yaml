@@ -28,7 +28,7 @@ steps:
           why: the field's json_schema_extra lists every supported permission, sorted
           link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L232
         - {pointer: /values/enabled_ui_pages_internal_users, reference: null, rust: null, why: unset means every page is visible, link: &model "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L235-L339"}
-        - {pointer: /values/team_admin_editable_team_fields, reference: [], rust: [], why: the default is an empty sequence, not null, link: *model}
+        - {pointer: /values/team_admin_editable_team_fields, reference: [], rust: [], why: "the default is an empty sequence, not null", link: *model}
   # Save Page Visibility Settings with three internal-user pages checked
   - request:
       method: PATCH
@@ -59,7 +59,7 @@ steps:
       upstream_headers: []
       ignore: []
       expected_difference:
-        - {pointer: /settings, reference: {enabled_ui_pages_internal_users: null}, rust: {enabled_ui_pages_internal_users: null}, why: an explicit null is a sent key, so it replaces the list instead of being dropped, link: &merge "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1894-L1923"}
+        - {pointer: /settings, reference: {enabled_ui_pages_internal_users: null}, rust: {enabled_ui_pages_internal_users: null}, why: "an explicit null is a sent key, so it replaces the list instead of being dropped", link: &merge "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1894-L1923"}
   - request: *read
     compare:
       headers: [content-type]
@@ -108,4 +108,4 @@ steps:
       expected_difference:
         - {pointer: /values/team_admin_editable_team_fields, reference: [], rust: [], why: team admins can edit no team setting again, link: *get}
         - {pointer: /values/enabled_ui_pages_internal_users, reference: null, rust: null, why: the page setting stays null beside it, link: *get}
-        - {pointer: /source/team_admin_editable_team_fields, reference: db, rust: db, why: the empty list is a saved value, not the default, link: *source}
+        - {pointer: /source/team_admin_editable_team_fields, reference: db, rust: db, why: "the empty list is a saved value, not the default", link: *source}

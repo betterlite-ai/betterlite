@@ -22,8 +22,8 @@ steps:
       upstream_headers: []
       ignore: []
       expected_difference:
-        - {pointer: /values/disable_model_add_for_internal_users, reference: false, rust: false, why: no record is saved, so the field default shows, link: &model "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L235-L339"}
-        - {pointer: /values/enable_chat_ui, reference: false, rust: false, why: no record is saved, so the field default shows, link: *model}
+        - {pointer: /values/disable_model_add_for_internal_users, reference: false, rust: false, why: "no record is saved, so the field default shows", link: &model "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L235-L339"}
+        - {pointer: /values/enable_chat_ui, reference: false, rust: false, why: "no record is saved, so the field default shows", link: *model}
         - {pointer: /source/disable_model_add_for_internal_users, reference: default, rust: default, why: neither the record nor the config sets it, link: &source "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1806-L1820"}
         - {pointer: /field_schema/properties/disable_model_add_for_internal_users/type, reference: boolean, rust: boolean, why: the switch takes its description from this schema entry, link: &get "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1745-L1821"}
   - request:
@@ -37,7 +37,7 @@ steps:
       upstream_headers: []
       ignore: []
       expected_difference:
-        - {pointer: /settings, reference: {disable_model_add_for_internal_users: true}, rust: {disable_model_add_for_internal_users: true}, why: only the sent key is stored, not the model's other defaults, link: &merge "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1894-L1923"}
+        - {pointer: /settings, reference: {disable_model_add_for_internal_users: true}, rust: {disable_model_add_for_internal_users: true}, why: "only the sent key is stored, not the model's other defaults", link: &merge "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1894-L1923"}
   - request: {method: PATCH, path: /update/ui_settings, headers: *admin, body: {disable_team_admin_delete_team_user: true}}
     compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   - request: {method: PATCH, path: /update/ui_settings, headers: *admin, body: {require_auth_for_public_ai_hub: true}}
@@ -92,8 +92,8 @@ steps:
       upstream_headers: []
       ignore: []
       expected_difference:
-        - {pointer: /settings/disable_agents_for_internal_users, reference: false, rust: false, why: false is stored as a value, not dropped, link: *merge}
-        - {pointer: /settings/allow_agents_for_team_admins, reference: true, rust: true, why: the page only greys out the dependent switch, and the record keeps it, link: &page "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/Settings/AdminSettings/UISettings/UISettings.tsx#L185-L211"}
+        - {pointer: /settings/disable_agents_for_internal_users, reference: false, rust: false, why: "false is stored as a value, not dropped", link: *merge}
+        - {pointer: /settings/allow_agents_for_team_admins, reference: true, rust: true, why: "the page only greys out the dependent switch, and the record keeps it", link: &page "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/Settings/AdminSettings/UISettings/UISettings.tsx#L185-L211"}
   - request: {method: PATCH, path: /update/ui_settings, headers: *admin, body: {enable_chat_ui: false}}
     compare: *json
   - request: {method: PATCH, path: /update/ui_settings, headers: *admin, body: {disable_model_add_for_internal_users: false}}

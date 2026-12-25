@@ -33,7 +33,7 @@ steps:
       ignore: []
       expected_difference:
         - {pointer: /settings/ui_access_mode, reference: {type: restricted_sso_group, restricted_sso_group: ui-admins, sso_group_jwt_field: groups}, rust: {type: restricted_sso_group, restricted_sso_group: ui-admins, sso_group_jwt_field: groups}, why: the object validates as the restricted access mode, link: &update "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1185-L1322"}
-        - {pointer: /settings/google_client_id, reference: null, rust: null, why: the body names no provider field, so the validated record has none, link: *update}
+        - {pointer: /settings/google_client_id, reference: null, rust: null, why: "the body names no provider field, so the validated record has none", link: *update}
   - request: &read {method: GET, path: /get/sso_settings, headers: *admin, body: null}
     compare:
       headers: [content-type]

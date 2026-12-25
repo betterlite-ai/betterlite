@@ -69,7 +69,7 @@ steps:
       upstream_headers: []
       ignore: []
       expected_difference:
-        - {pointer: /enabled, reference: false, rust: false, why: any signed-in user reads the banner, and none is published, link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L660-L684"}
+        - {pointer: /enabled, reference: false, rust: false, why: "any signed-in user reads the banner, and none is published", link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L660-L684"}
   - request: {method: GET, path: /get/sso_settings, headers: *member, body: null}
     compare: *refused
   - request: {method: PATCH, path: /update/ui_settings, headers: *member, body: {disable_custom_api_keys: true}}
@@ -84,7 +84,7 @@ steps:
       upstream_headers: []
       ignore: []
       expected_difference:
-        - {pointer: /values/disable_custom_api_keys, reference: false, rust: false, why: the read has no auth dependency, and no refused write saved the flag, link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1745-L1821"}
+        - {pointer: /values/disable_custom_api_keys, reference: false, rust: false, why: "the read has no auth dependency, and no refused write saved the flag", link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1745-L1821"}
   - request: {method: PATCH, path: /update/ui_settings, headers: {content-type: application/json}, body: {disable_custom_api_keys: true}}
     compare: *refused
   - request: {method: GET, path: /get/sso_settings, headers: {}, body: null}

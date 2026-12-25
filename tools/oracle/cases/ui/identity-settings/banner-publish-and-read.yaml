@@ -19,7 +19,7 @@ steps:
       upstream_headers: []
       ignore: []
       expected_difference:
-        - {pointer: /enabled, reference: false, rust: false, why: no banner row is stored, so the model defaults answer, link: &model "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/user_banner_endpoints.py#L20-L54"}
+        - {pointer: /enabled, reference: false, rust: false, why: "no banner row is stored, so the model defaults answer", link: &model "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/user_banner_endpoints.py#L20-L54"}
         - {pointer: /message, reference: "", rust: "", why: the default message is empty, link: *model}
         - {pointer: /severity, reference: info, rust: info, why: the default severity is info, link: *model}
         - {pointer: /revision, reference: "", rust: "", why: no publish has stamped a revision yet, link: *model}

@@ -127,8 +127,8 @@ steps:
       expected_difference:
         - {pointer: /values/generic_client_id, reference: null, rust: null, why: the SAML save replaced the Okta record, link: *update}
         - {pointer: /values/generic_client_secret, reference: null, rust: null, why: the SAML save replaced the Okta record, link: *update}
-        - {pointer: /values/role_mappings, reference: null, rust: null, why: the SAML form sends no role mapping, so the stored one is gone, link: *update}
-        - {pointer: /values/team_mappings, reference: null, rust: null, why: the SAML form sends no team mapping, so the stored one is gone, link: *update}
+        - {pointer: /values/role_mappings, reference: null, rust: null, why: "the SAML form sends no role mapping, so the stored one is gone", link: *update}
+        - {pointer: /values/team_mappings, reference: null, rust: null, why: "the SAML form sends no team mapping, so the stored one is gone", link: *update}
         - {pointer: /values/generic_scope, reference: openid email profile, rust: openid email profile, why: with no stored scope the default shows again, link: *resolve}
         - {pointer: /provenance/generic_scope, reference: default, rust: default, why: the stored scope was cleared, link: *resolve}
         - {pointer: /values/saml_idp_metadata_url, reference: "https://idp.example.test/metadata", rust: "https://idp.example.test/metadata", why: the metadata URL is stored, link: *get}
