@@ -14,7 +14,6 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redis_fixture::server::RedisFixture;
 use redis::cmd;
-use serde_json::Value;
 
 use crate::app::callbacks::hooks::batch_redis::BatchRedisHook;
 use crate::app::inference::response_cache::Found;
@@ -76,12 +75,6 @@ fn answer(text: &str) -> CacheValue {
 fn remembered(state: &ServerState, key: &str) -> Option<CacheValue> {
     let memory = state.shared.auth_cache.in_memory_cache_for("");
     memory.get_cache(key).unwrap()
-}
-
-fn namespace(data: &JsonMap) -> Option<&str> {
-    data.get("metadata")
-        .and_then(|metadata| metadata.get("redis_namespace"))
-        .and_then(Value::as_str)
 }
 
 // how long each namespace key lives after `started`, since the memory tier stores absolute expiries
@@ -155,7 +148,7 @@ async fn pre_call_warms_the_namespace_keys_from_redis_and_names_the_namespace() 
     let two = remembered(&state, &format!("{NAMESPACE}:two"));
     assert_eq!(two, Some(answer("two")));
     assert_eq!(remembered(&state, "litellm:other:acompletion:three"), None);
-    assert_eq!(namespace(&data), Some(NAMESPACE));
+    assert_eq!(data["metadata"]["redis_namespace"], NAMESPACE);
     let lifetimes = warmed_lifetimes(&state, started);
     assert_eq!(lifetimes.len(), 2);
     let a_minute = 59.0_f64..=61.0_f64;
@@ -179,7 +172,7 @@ async fn a_remembered_namespace_key_skips_the_redis_scan() {
         .await
         .unwrap();
     assert_eq!(remembered(&state, &format!("{NAMESPACE}:one")), None);
-    assert_eq!(namespace(&data), Some(NAMESPACE));
+    assert_eq!(data["metadata"]["redis_namespace"], NAMESPACE);
 }
 
 #[tokio::test]
@@ -192,7 +185,7 @@ async fn a_memory_response_cache_is_not_scanned_and_still_names_the_namespace() 
     hook.pre_call(&caller(), &mut data, ACOMPLETION)
         .await
         .unwrap();
-    assert_eq!(namespace(&data), Some(NAMESPACE));
+    assert_eq!(data["metadata"]["redis_namespace"], NAMESPACE);
     assert!(warmed_lifetimes(&state, started).is_empty());
 }
 

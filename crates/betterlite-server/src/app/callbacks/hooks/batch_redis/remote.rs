@@ -70,12 +70,7 @@ impl BatchPrecallRemote for ResponseCacheRemote {
                 return Ok(Vec::new());
             };
             let listed: Vec<Option<&str>> = keys.iter().map(|key| Some(key.as_str())).collect();
-            let values = redis
-                .async_batch_get_cache(&listed)
-                .await
-                .map_err(|error| BatchCacheError::Failed {
-                    message: error.to_string(),
-                })?;
+            let values = redis.async_batch_get_cache(&listed).await?;
             Ok(values
                 .into_iter()
                 .filter_map(|(key, value)| value.map(|found| (key, json_from_cached(found))))
@@ -90,14 +85,7 @@ impl BatchPrecallRemote for ResponseCacheRemote {
             let Some(cache) = held else {
                 return Ok(None);
             };
-            let backend = SlotBackend { cache };
-            let found =
-                backend
-                    .async_get_cache(key)
-                    .await
-                    .map_err(|error| BatchCacheError::Failed {
-                        message: error.to_string(),
-                    })?;
+            let found = SlotBackend { cache }.async_get_cache(key).await?;
             Ok(found.as_ref().and_then(to_json))
         }
     }
