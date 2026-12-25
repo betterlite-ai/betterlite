@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
@@ -89,7 +89,7 @@ fn listening(harness: &mut Harness, journal: &Arc<Journal>) {
     harness.deployment_listeners.push(listener);
 }
 
-fn journal_registry(journal: &Arc<Journal>) -> CallbackRegistry {
+fn journal_registry(journal: &Arc<Journal>) -> RwLock<CallbackRegistry> {
     let mut registry = CallbackRegistry::new(10);
     let _registration = registry.register(
         CallbackIdentity {
@@ -101,7 +101,7 @@ fn journal_registry(journal: &Arc<Journal>) -> CallbackRegistry {
         })),
         CallbackList::Failure,
     );
-    registry
+    RwLock::new(registry)
 }
 
 fn async_init() -> LoggingInit {

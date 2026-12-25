@@ -634,15 +634,13 @@ async fn delete_removes_the_row_and_the_memory_entry() {
     harness
         .guardrails
         .insert(stored_row("g1", "old-name", BEDROCK_PARAMS, "active"));
-    {
-        let mut handler = harness.runtime.handler().write().await;
-        handler
-            .initialize_guardrail(
-                guardrail_from_row(&stored_row("g1", "old-name", BEDROCK_PARAMS, "active")),
-                GuardrailDefinitionLocation::Db,
-            )
-            .expect("the guardrail starts");
-    };
+    initialize_guardrail(
+        harness.runtime.handler(),
+        guardrail_from_row(&stored_row("g1", "old-name", BEDROCK_PARAMS, "active")),
+        GuardrailDefinitionLocation::Db,
+    )
+    .await
+    .expect("the guardrail starts");
     let (status, body) = send(
         harness.router,
         request("DELETE", "/guardrails/g1", Some(admin()), None),

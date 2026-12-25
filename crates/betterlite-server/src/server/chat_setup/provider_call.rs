@@ -109,7 +109,7 @@ async fn provider_chat(
         })),
     };
     let prepared = provider
-        .prepare_with_secrets(&operation, &inputs, &executor.catalog)
+        .prepare_with_secrets(&operation, &mut inputs, &executor.catalog)
         .await
         .map_err(chat_error)?;
     let started = Instant::now();

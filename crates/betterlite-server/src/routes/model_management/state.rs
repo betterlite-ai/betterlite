@@ -29,6 +29,7 @@ pub(crate) struct RouteState {
     pub(crate) internal_to_public: BTreeMap<String, String>,
     pub(crate) stores: Option<RoutedStores>,
     pub(crate) credentials: CredentialSnapshot,
+    pub(crate) user_model: Option<String>,
 }
 
 impl RouteState {
@@ -54,6 +55,7 @@ impl RouteState {
             internal_to_public,
             stores: routed_stores(state),
             credentials: CredentialSnapshot::new(Vec::new()),
+            user_model: state.shared.cli.user_model.clone(),
         }
     }
 }

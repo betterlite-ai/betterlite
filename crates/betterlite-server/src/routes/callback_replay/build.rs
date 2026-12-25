@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use betterlite_error::normalize::{NormalizeError, Normalizer};
 use betterlite_logging::exporter_options::failure_counter::CallbackFailureCounter;
@@ -56,14 +56,14 @@ pub(super) fn payload_config(state: &ServerState) -> Result<PayloadBuilderConfig
 
 // The B250/B251 lifecycle this route replays through, with the server's payload settings and the configured callback capacity.
 #[cfg_attr(test, mutants::skip)]
-pub(super) fn replayer(state: &ServerState) -> Result<CallbackReplayer, StateError> {
+pub(super) fn replayer(
+    state: &ServerState,
+    registry: Arc<RwLock<CallbackRegistry>>,
+) -> Result<CallbackReplayer, StateError> {
     let config = &state.config;
     let payload_parts = payload_config(state)?;
     let redactor = Arc::clone(&payload_parts.redactor);
     let payload = PayloadBuilder::new(payload_parts);
-    let registry = Arc::new(CallbackRegistry::new(
-        config.sections.callback_settings.max_callbacks,
-    ));
     let lifecycle = Arc::new(LoggingLifecycle::new(LoggingLifecycleConfig {
         registry: Arc::clone(&registry),
         payload,

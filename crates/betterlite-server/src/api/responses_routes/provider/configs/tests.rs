@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::regional_host_keys::Settings as RegionalKeys;
 use betterlite_context::non_default_params::Params;
 use betterlite_core::api::responses_create::deps::{
     ConfigRequest, CreateCapabilities as _, CreateConfigFactory as _,
@@ -23,9 +24,11 @@ use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::{RouteConfigs, RouteProvider};
 use crate::server::chat_setup::chat_executor;
@@ -34,6 +37,7 @@ struct Fixture {
     environment: BTreeMap<String, String>,
     executor: ChatExecutor,
     subscription: SubscriptionRuntime,
+    regional: RegionalKeys,
 }
 
 fn fixture() -> Fixture {
@@ -51,21 +55,27 @@ fn fixture() -> Fixture {
         environment,
         executor,
         subscription,
+        regional: RegionalKeys::default(),
     }
 }
 
 fn route_configs(fixture: &Fixture) -> RouteConfigs<'_> {
-    RouteConfigs::new(
-        ResponsesConfigs {
+    RouteConfigs {
+        core: ResponsesConfigs {
             environment: &fixture.environment,
             subscription: &fixture.subscription,
             copilot_native: false,
             normalize: |data| Ok(data),
         },
-        &fixture.environment,
-        fixture.executor.client.clone(),
-        SecretLookup::environment_only(),
-    )
+        environment: &fixture.environment,
+        client: fixture.executor.client.clone(),
+        secrets: SecretLookup::environment_only(),
+        live_secrets: LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+        },
+        regional: &fixture.regional,
+    }
 }
 
 #[rstest]

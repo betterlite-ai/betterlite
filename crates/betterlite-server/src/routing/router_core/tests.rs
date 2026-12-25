@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod budget_stage;
 mod health_filter;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -236,7 +237,7 @@ fn request(facts: &RequestFacts) -> RouteRequest<'_> {
         authority: Authority::default(),
         environment: None,
         specific_deployment: false,
-        affinity_pinned: false,
+        affinity: None,
         excluded_deployment_ids: &[],
         retry_skipped_deployment_ids: &[],
         scoped_weights: None,
@@ -254,6 +255,7 @@ fn inputs<'route>(
         params,
         policy: RoutePolicy::default(),
         clients: None,
+        catalog: None,
     }
 }
 
@@ -282,6 +284,7 @@ fn prepare_route<'route>(
         params: inputs.params,
         policy: inputs.policy,
         clients: inputs.clients,
+        catalog: None,
     };
     pipeline::prepare(resolver, &context, routing)
 }

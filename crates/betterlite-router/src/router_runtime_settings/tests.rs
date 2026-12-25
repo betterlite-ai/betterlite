@@ -739,7 +739,7 @@ fn update_strategy_args_step_runs_once_after_the_loop_when_the_args_changed(
 }
 
 #[test]
-fn update_strategy_pre_call_checks_run_in_place_and_are_not_stored() {
+fn update_strategy_pre_call_checks_run_in_place_and_stay_hidden() {
     let mut settings = router(full_values());
 
     let recorder = update(
@@ -756,7 +756,11 @@ fn update_strategy_pre_call_checks_run_in_place_and_are_not_stored() {
     );
     assert_eq!(recorder.calls.len(), 3);
     assert!(!shown(&settings).contains_key("optional_pre_call_checks"));
-    assert!(!settings.values.contains_key("optional_pre_call_checks"));
+    // the stored list is what the running router reconciles its checks from, and get_settings never shows it
+    assert_eq!(
+        settings.values.get("optional_pre_call_checks"),
+        Some(&json!(["prompt_caching"]))
+    );
 }
 
 #[test]

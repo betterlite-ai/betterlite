@@ -1,14 +1,17 @@
 use std::collections::BTreeMap;
 use std::net::TcpListener;
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_guardrails::openai_moderation::error::ModerationError;
 use betterlite_guardrails::openai_moderation::logging::{GuardrailLogRecord, GuardrailResponse};
 use betterlite_guardrails::openai_moderation::{
-    GlobalApiKeys, Inputs, ModerationModel, ModerationParams, OpenAiModerationGuardrail,
-    RequestData, SUPPORTED_EVENT_HOOKS,
+    GlobalApiKeys, Inputs, KeySources, ModerationModel, ModerationParams,
+    OpenAiModerationGuardrail, RequestData, SUPPORTED_EVENT_HOOKS,
 };
 use betterlite_http::proxy::base_builder;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::{Value, json};
 
@@ -20,7 +23,8 @@ use betterlite_oracle_runner::routing_mock_scripts::{
     MockScript, ProviderCall, redact_credentials,
 };
 use std::slice;
-use tokio::runtime::Builder;
+use tokio::runtime::{Builder, Runtime};
+use tokio::sync::Mutex as AsyncMutex;
 
 pub(crate) struct Op;
 
@@ -80,10 +84,12 @@ impl Helper for Op {
     fn run(input: &Self::Input) -> HelperResult {
         match input {
             Input::Construct(construct) => {
+                let runtime = Builder::new_current_thread().enable_all().build()?;
                 let moderation = build(
                     &construct.settings,
                     &construct.environment,
                     &construct.global_keys,
+                    &runtime,
                 )?;
                 Ok(json!({
                     "api_key": moderation.api_key.expose_secret(),
@@ -103,6 +109,7 @@ fn build(
     settings: &Settings,
     environment: &BTreeMap<String, String>,
     global_keys: &GlobalKeys,
+    runtime: &Runtime,
 ) -> Result<OpenAiModerationGuardrail, Box<HelperError>> {
     let params = ModerationParams {
         guardrail_name: "moderation".to_owned(),
@@ -113,21 +120,30 @@ fn build(
         streaming_sampling_rate: settings.streaming_sampling_rate,
         timeout: None,
     };
-    let keys = GlobalApiKeys {
-        api_key: global_keys.api_key.clone().map(SecretString::from),
-        openai_key: global_keys.openai_key.clone().map(SecretString::from),
+    // the case configures no manager, so get_secret_str reads the same environment the lookup does
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(environment.clone())),
     };
-    OpenAiModerationGuardrail::new(params, keys, environment, base_builder(), || Duration::ZERO)
-        .map_err(|error| {
-            Box::new(HelperError {
-                class: "ValueError".to_owned(),
-                status: None,
-                error_type: None,
-                param: None,
-                code: None,
-                message: error.to_string(),
-            })
+    let keys = KeySources {
+        environment,
+        global_keys: GlobalApiKeys {
+            api_key: global_keys.api_key.clone().map(SecretString::from),
+            openai_key: global_keys.openai_key.clone().map(SecretString::from),
+        },
+        secrets: &secrets,
+    };
+    let built = OpenAiModerationGuardrail::new(params, keys, base_builder(), || Duration::ZERO);
+    runtime.block_on(built).map_err(|error| {
+        Box::new(HelperError {
+            class: "ValueError".to_owned(),
+            status: None,
+            error_type: None,
+            param: None,
+            code: None,
+            message: error.to_string(),
         })
+    })
 }
 
 fn start_mock(
@@ -149,50 +165,22 @@ fn start_mock(
         })?;
     let base = match &mock {
         Some(provider) => provider.base_url.clone(),
-        None => format!(
-            "http://{}",
-            silent.local_addr().map_err(|error| {
-                Box::new(HelperError {
-                    class: "OSError".to_owned(),
-                    status: None,
-                    error_type: None,
-                    param: None,
-                    code: None,
-                    message: error.to_string(),
-                })
-            })?
-        ),
+        None => format!("http://{}", silent.local_addr()?),
     };
     Ok((mock, base))
 }
 
 fn apply_guardrail(apply: &Apply) -> HelperResult {
     // with no answer the listener stays bound and silent until the call ends, so the request is never refused
-    let silent = TcpListener::bind(("127.0.0.1", 0)).map_err(|error| {
-        Box::new(HelperError {
-            class: "OSError".to_owned(),
-            status: None,
-            error_type: None,
-            param: None,
-            code: None,
-            message: error.to_string(),
-        })
-    })?;
-    let runtime = Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| {
-            Box::new(HelperError {
-                class: "OSError".to_owned(),
-                status: None,
-                error_type: None,
-                param: None,
-                code: None,
-                message: error.to_string(),
-            })
-        })?;
+    let silent = TcpListener::bind(("127.0.0.1", 0))?;
+    let runtime = Builder::new_current_thread().enable_all().build()?;
     let (mock, base) = start_mock(apply.answer.as_ref(), &silent)?;
-    let mut moderation = build(&apply.settings, &apply.environment, &apply.global_keys)?;
+    let mut moderation = build(
+        &apply.settings,
+        &apply.environment,
+        &apply.global_keys,
+        &runtime,
+    )?;
     moderation.api_base = base;
     let mut request_data = apply.request_data.clone();
     let outcome =

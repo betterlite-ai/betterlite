@@ -1,0 +1,18 @@
+name: tavily
+# Tavily joins a query list, maps domains to include_domains and a lowercase country, and content becomes the snippet.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: parity-tavily, litellm_params: {search_provider: tavily, api_key: sk-tavily-fixture, api_base: "{{upstream}}"}}
+env: {}
+request:
+  method: POST
+  path: /v1/search/parity-tavily
+  headers: {authorization: Bearer search-parity, content-type: application/json}
+  body: {query: [tavily, joined query], max_results: 2, search_domain_filter: [tavily.example.test], country: US}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {query: tavily joined query, response_time: 0.4, results: [{title: Tavily fixture result, url: "https://tavily.example.test/joined", content: Tavily content snippet., score: 0.91}]}
+compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization, content-type], ignore: []}

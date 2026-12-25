@@ -153,7 +153,7 @@ async fn load_config(outputs: &StartupOutputs) {
     .load(CONFIG)
     .unwrap();
     start_from_config(
-        &outputs.guardrail_runtime,
+        &outputs.guardrails.runtime,
         &config.sections.guardrail_params,
     )
     .await

@@ -870,6 +870,7 @@ impl ChatBridge<()> for RecordingBridge {
             });
         handled("bridged").map_err(|error| BridgeError {
             message: error.to_string(),
+            class: None,
         })
     }
 }

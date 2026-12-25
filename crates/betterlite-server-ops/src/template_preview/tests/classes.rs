@@ -32,11 +32,10 @@ use betterlite_guardrails::{
         registry::GuardrailRegistry,
     },
     guardrail_startup::runtime::GuardrailRuntime,
-    hook_initializers::secret_lookup::SecretLookup,
     openai_moderation::GlobalApiKeys,
 };
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_secret_managers::secret_lookup::SecretLookup as AwsSecrets;
+use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use betterlite_server_guardrails::{
     guardrail_dispatch::{
         classes::{ClassStore, GuardrailClasses},
@@ -62,16 +61,11 @@ use betterlite_vertex::{
     },
 };
 use futures_util::future::BoxFuture;
-use secrecy::SecretString;
+use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 struct Offline;
 
-impl SecretLookup for Offline {
-    fn get_secret_str(&self, _name: &str) -> Option<SecretString> {
-        None
-    }
-}
 impl InvocationClock for Offline {
     fn now(&self) -> SystemTime {
         SystemTime::UNIX_EPOCH
@@ -130,7 +124,7 @@ fn usage_cache() -> Arc<DualCache<LocalMemoryOps>> {
 fn outbound() -> (ProxiedClient, AwsCredentialChain, TlsPolicy) {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    let secrets = Arc::new(AwsSecrets::environment_only());
+    let secrets = Arc::new(SecretLookup::environment_only());
     let aws = AwsCredentialChain::from_environment(BTreeMap::new(), &client, secrets).unwrap();
     let tls = TlsPolicy {
         verification: Verification::Enabled,
@@ -164,7 +158,10 @@ fn ports() -> ClassPorts {
         client,
         tls,
         token: PreCallToken("preview".to_owned()),
-        secrets: Arc::new(Offline),
+        secrets: LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+        },
         embedder: Arc::default(),
         tool_calls: tool_calls(),
         presidio: presidio_runtime::Settings::default(),

@@ -241,7 +241,7 @@ async fn image_call(
         .as_ref()
         .map_err(|error| CallFault::Setup(Arc::clone(error)))?;
     let arguments = image_arguments(request).map_err(CallFault::Body)?;
-    let answer = Box::pin(service.acompletion(arguments))
+    let answer = Box::pin(service.acompletion(arguments, None, None))
         .await
         .map_err(|error| CallFault::Router(Box::new(error)))?;
     let reply = answer_body(answer).await.ok_or(CallFault::Streamed)?;

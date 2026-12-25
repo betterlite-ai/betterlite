@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use async_trait::async_trait;
 use betterlite_config::sections::logging_privacy::Settings;
@@ -221,7 +221,7 @@ fn owned_handler(complete: Json, logger: &Arc<DetailLogger>) -> OwnedSuccessHand
         now: time("2024-01-01T00:00:02+00:00"),
     });
     OwnedSuccessHandler {
-        registry: Arc::new(registry),
+        registry: Arc::new(RwLock::new(registry)),
         payload_builder,
         stream_assembler,
         clock,

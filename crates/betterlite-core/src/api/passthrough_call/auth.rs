@@ -3,8 +3,6 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use betterlite_config::sections::Section as _;
-use betterlite_config::sections::gigachat_auth::Raw as GigachatRaw;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::resource_config_selection::passthrough::PassthroughConfigTag;
 use betterlite_http::gigachat_tokens::authenticator::GigachatAuthenticator;
@@ -26,8 +24,11 @@ use betterlite_openai::watsonx_auth::environment::WatsonxEnvironment;
 use betterlite_openai::watsonx_auth::error::WatsonxError;
 use betterlite_openai::watsonx_auth::types::WatsonxParams;
 use betterlite_openai::watsonx_passthrough::{WatsonxPassthroughConfig, WatsonxPassthroughError};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use http::header::HeaderMap;
 use secrecy::SecretString;
+use tokio::sync::Mutex as AsyncMutex;
 
 use self::providers::{AzureKind, azure_headers, gigachat_error};
 use super::config::{ConfigError, PassthroughCallConfig, status_error};
@@ -137,15 +138,15 @@ async fn gigachat_headers(
     environment: &BTreeMap<String, String>,
     http: &ProxiedClient,
 ) -> Result<Headers, ConfigError> {
-    let settings = GigachatRaw::default()
-        .convert(environment)
-        .map_err(|error| ConfigError::ValueError {
-            message: error.to_string(),
-        })?;
+    // the hop is handed its environment as a map and no secret reader, so the authenticator reads that map only
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(environment.clone())),
+    };
     // get_llm_provider already applied GIGACHAT_API_BASE and GIGACHAT_API_KEY, so the config's env fields stay empty
     let config: GigachatPassthroughConfig = GigachatPassthroughConfig::default();
     let bearer = GigachatTokenBearer {
-        authenticator: GigachatAuthenticator::new(settings, http.client.clone(), SystemRuntime),
+        authenticator: GigachatAuthenticator::new(secrets, http.client.clone(), SystemRuntime),
         request: GigachatTokenRequest {
             access_token: optional_text(params, ACCESS_TOKEN_PARAM)?.map(SecretString::from),
             credentials: None,

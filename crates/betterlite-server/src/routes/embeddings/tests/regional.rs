@@ -15,6 +15,7 @@ use rstest::rstest;
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tower::ServiceExt as _;
@@ -207,12 +208,13 @@ async fn run(scenario: Scenario) {
     let executor = Arc::new(
         chat_executor(&config, &inputs.environment, StdRng::seed_from_u64(5)).expect("executor"),
     );
-    let state_shared = shared(
+    let mut state_shared = shared(
         Arc::clone(&executor.model_cost),
         executor.client.clone(),
         inputs.environment.clone(),
     )
     .expect("shared");
+    state_shared.live_secrets.environment = Arc::new(AsyncMutex::new(inputs.environment.clone()));
     let regional = regional_runtime::Slot::new(&config, &state_shared);
     let served = embedding_router(&executor, &regional);
     let mut served_upstream = JoinSet::new();
