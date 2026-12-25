@@ -31,6 +31,7 @@ use serde::de::DeserializeOwned;
 
 use self::azure::AzureEdits;
 use self::bedrock::BedrockEdits;
+use self::bfl::BflEdits;
 use self::fal::FalEdits;
 use self::hosted_vllm::HostedVllmEdits;
 use self::openai::OpenAiEdits;
@@ -42,6 +43,7 @@ use super::{ImageCalls, error};
 
 mod azure;
 mod bedrock;
+mod bfl;
 mod fal;
 mod handler;
 mod hosted_vllm;
@@ -59,6 +61,7 @@ struct RouteEditProviders<'call> {
     hosted_vllm: HostedVllmEdits<'call>,
     recraft: RecraftEdits<'call>,
     fal: FalEdits<'call>,
+    bfl: BflEdits<'call>,
 }
 
 impl<'call> RouteEditProviders<'call> {
@@ -85,6 +88,7 @@ impl<'call> RouteEditProviders<'call> {
             hosted_vllm: HostedVllmEdits { calls, kept },
             recraft: RecraftEdits { calls },
             fal: FalEdits { calls, kept },
+            bfl: BflEdits { calls },
         }
     }
 }
@@ -99,9 +103,9 @@ impl ImageEditProviderSource for RouteEditProviders<'_> {
             ImageEditConfigTag::HostedVllm(_model) => Some(&self.hosted_vllm),
             ImageEditConfigTag::Recraft => Some(&self.recraft),
             ImageEditConfigTag::FalAi(_model) => Some(&self.fal),
-            // B046 adds the Black Forest Labs edits; the studio and Vertex ports serve theirs
-            ImageEditConfigTag::BlackForestLabs
-            | ImageEditConfigTag::AzureAi(_)
+            ImageEditConfigTag::BlackForestLabs => Some(&self.bfl),
+            // the studio and Vertex ports serve these edits
+            ImageEditConfigTag::AzureAi(_)
             | ImageEditConfigTag::Gemini(_)
             | ImageEditConfigTag::LiteLlmProxy
             | ImageEditConfigTag::VertexAi(_)

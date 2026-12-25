@@ -20,6 +20,9 @@ const OPENAI_REPLY: &str =
 const BEDROCK_REPLY: &str = r#"{"images": ["c3RhYg=="]}"#;
 const RECRAFT_REPLY: &str = r#"{"data":[{"url":"https://images.example/7.png"}]}"#;
 const FAL_REPLY: &str = r#"{"images":[{"url":"https://fal.media/1.png","width":1024,"height":768,"content_type":"image/png"}]}"#;
+// a submission whose polling URL is plain http on a host outside bfl.ai
+const BFL_SUBMITTED: &str =
+    r#"{"id":"task-1","polling_url":"http://127.0.0.1:9/v1/get_result?id=task-1"}"#;
 
 async fn edited(
     calls: &ImageCalls,
@@ -411,4 +414,50 @@ async fn edit_route_fal_edit_without_a_key_raises_before_the_base_read() {
         failure.message
     );
     assert_eq!(reads(&reader), ["FAL_AI_API_KEY"]);
+}
+
+// a BFL edit posts the first upload as base64 with the deployment's own key and base, and refuses a polling URL outside bfl.ai
+#[tokio::test]
+async fn edit_route_bfl_edit_submits_the_upload_and_refuses_an_untrusted_poll() {
+    let serving = answering(BFL_SUBMITTED);
+    let base = format!("http://{}", serving.address);
+    let config = loaded(
+        "black_forest_labs/flux-kontext-pro",
+        Some(&base),
+        Some("bfl-own"),
+    );
+    let (route, reader) = recorded(&config, &[]);
+    let Err(failure) = edited(&route, &ImageParams::new()).await else {
+        panic!("the polling URL is not trusted");
+    };
+    assert!(
+        failure.message.contains("Rejected polling URL"),
+        "{}",
+        failure.message
+    );
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /v1/flux-kontext-pro HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("x-key: bfl-own"), "{head}");
+    assert_eq!(
+        body(&sent.body),
+        body(r#"{"prompt":"repaint the door","input_image":"YWJj","output_format":"png"}"#)
+    );
+    assert!(reads(&reader).is_empty());
+}
+
+// without a key of its own the BFL edit reads BFL_API_KEY, then BLACK_FOREST_LABS_API_KEY, and raises before the base read or any send
+#[tokio::test]
+async fn edit_route_bfl_edit_without_a_key_raises_before_the_base_read() {
+    let config = loaded("black_forest_labs/flux-kontext-pro", None, None);
+    let (route, reader) = recorded(&config, &[]);
+    let Err(failure) = edited(&route, &ImageParams::new()).await else {
+        panic!("no key is set");
+    };
+    assert!(
+        failure.message.contains("BFL_API_KEY is not set"),
+        "{}",
+        failure.message
+    );
+    assert_eq!(reads(&reader), ["BFL_API_KEY", "BLACK_FOREST_LABS_API_KEY"]);
 }
