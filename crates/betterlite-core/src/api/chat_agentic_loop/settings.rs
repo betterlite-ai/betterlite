@@ -143,7 +143,7 @@ fn bounded_depth(number: i64, value: &str) -> Result<u32, SettingsError> {
 }
 
 // LiteLLM tests these flags with bool(...), so every JSON shape that Python calls truthy counts
-fn is_set(kwargs: &JsonMap, key: &str) -> bool {
+pub(crate) fn is_set(kwargs: &JsonMap, key: &str) -> bool {
     let Some(raw) = kwargs.get(key) else {
         return false;
     };
