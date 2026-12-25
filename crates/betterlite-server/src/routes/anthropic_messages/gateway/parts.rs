@@ -8,7 +8,7 @@ use betterlite_vertex::credential_sources::sdk::{CredentialClock, GoogleAuth};
 
 use super::chat::GatewayChatCompletion;
 use super::{
-    GatewayParts, GatewaySelector, GatewaySetupError, cache, call_settings, context, host,
+    GatewayParts, GatewaySetupError, cache, call_settings, context, gateway_selector, host,
 };
 use crate::state::ServerState;
 
@@ -43,7 +43,7 @@ pub(super) fn gateway_parts(
         polyfill: context::GatewayPolyfill::new(config, &rows.executor),
         executor: rows.executor,
         host,
-        selector: GatewaySelector::new(),
+        selector: gateway_selector(),
         chat: rows.chat,
         cache: cache::GatewayCache::new(config, &state.shared.environment),
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)

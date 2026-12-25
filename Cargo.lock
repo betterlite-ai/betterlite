@@ -4631,6 +4631,7 @@ version = "0.1.0"
 dependencies = [
  "betterlite-env",
  "betterlite-redact",
+ "betterlite-secret-managers",
  "betterlite-test-ports",
  "crc16",
  "futures-util",
@@ -5033,6 +5034,7 @@ dependencies = [
  "betterlite-tracing",
  "betterlite-transcribe",
  "betterlite-vertex",
+ "betterlite-websearch",
  "bytes",
  "chrono",
  "clap",
