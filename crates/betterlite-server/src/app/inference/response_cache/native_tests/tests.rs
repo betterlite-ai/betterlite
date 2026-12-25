@@ -16,6 +16,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::{Request as UpstreamRequest, read_request};
+use tokio::time::sleep;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
@@ -164,11 +165,11 @@ async fn assert_body(response: Response, expected: &str) {
 
 // B926's hook writes from a task the stream spawns on the server tracker, which also keeps the server's own waiters, so the test waits for its count to fall back
 async fn settle(routes: &Cached, idle: usize) {
-    for _ in 0..500 {
+    for _ in 0_u32..500 {
         if routes.hooks.len() <= idle {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        sleep(Duration::from_millis(10)).await;
     }
     routes.writes.wait_idle().await;
 }
@@ -176,7 +177,7 @@ async fn settle(routes: &Cached, idle: usize) {
 // the shuffle picks either deployment, so the group is called until two misses have reached the providers
 async fn miss_twice(routes: &Cached, body: &str) -> usize {
     let mut misses = 0_usize;
-    for _ in 0..64 {
+    for _ in 0_u32..64 {
         let answer = send(routes, "/v1/responses", body).await;
         assert_eq!(answer.status(), StatusCode::OK);
         routes.writes.wait_idle().await;
