@@ -13,6 +13,7 @@ use betterlite_prompts::bedrock_images::remote::RemoteImage;
 
 use super::{Completion, Globals, gateway::rejected};
 use crate::operation::OperationError;
+use crate::prepared::deployment::Deployment;
 use crate::provider::Provider;
 use betterlite_anthropic::stream_state::state;
 use betterlite_bedrock::invoke_primitives::config::Params;
@@ -23,7 +24,7 @@ use betterlite_config::sections::drop_params;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
-use secrecy::ExposeSecret;
+use secrecy::{ExposeSecret, SecretString};
 use serde_json::value::to_raw_value;
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
@@ -128,16 +129,50 @@ pub fn user_urls(config: &Config) -> UserUrlFetcher<SystemResolver> {
     }
 }
 
-#[rustfmt::skip]
-pub(super) fn regions<'aws>( runtime: &'aws BedrockRuntime, settings: &'aws AwsSettings, ) -> RegionInputs<'aws> {
+// the call's AWS names: what the credentials stage read when it ran, else the load-time section copy every caller without the stage keeps
+#[derive(Clone, Copy)]
+pub(super) struct CallValues<'aws> {
+    pub(super) region_name: Option<&'aws str>,
+    pub(super) region: Option<&'aws str>,
+    pub(super) session_region: Option<&'aws str>,
+    pub(super) runtime_endpoint: Option<&'aws str>,
+    pub(super) bearer: Option<&'aws SecretString>,
+}
+
+pub(super) fn call_values<'aws>(
+    runtime: &'aws BedrockRuntime,
+    settings: &'aws AwsSettings,
+    deployment: &'aws Deployment,
+) -> CallValues<'aws> {
     let endpoints = &runtime.endpoints;
+    let session_region = endpoints.session_region.as_deref();
+    match &deployment.aws_environment {
+        Some(read) => CallValues {
+            region_name: read.region_name.as_deref(),
+            region: read.region.as_deref(),
+            session_region,
+            runtime_endpoint: read.runtime_endpoint.as_deref(),
+            bearer: read.bearer_token.as_ref(),
+        },
+        None => CallValues {
+            region_name: endpoints.aws_region_name.as_deref(),
+            region: endpoints.aws_region.as_deref(),
+            session_region,
+            runtime_endpoint: endpoints.aws_bedrock_runtime_endpoint.as_deref(),
+            bearer: settings.bearer_token.as_ref(),
+        },
+    }
+}
+
+// the deployment's own region in AwsSettings ranks before the call's AWS_REGION_NAME, as _get_aws_region_name checks it first
+pub(super) fn regions<'aws>(
+    settings: &'aws AwsSettings,
+    values: CallValues<'aws>,
+) -> RegionInputs<'aws> {
     RegionInputs {
-        environment_region_name: settings
-            .region_name
-            .as_deref()
-            .or(endpoints.aws_region_name.as_deref()),
-        environment_region: endpoints.aws_region.as_deref(),
-        session_region: endpoints.session_region.as_deref(),
+        environment_region_name: settings.region_name.as_deref().or(values.region_name),
+        environment_region: values.region,
+        session_region: values.session_region,
     }
 }
 

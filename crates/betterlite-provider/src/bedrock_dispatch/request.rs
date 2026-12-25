@@ -1,5 +1,5 @@
 use super::gateway::{rejected, unavailable};
-use super::runtime::BedrockRuntime;
+use super::runtime::{BedrockRuntime, call_values};
 use super::{BedrockChat, Call, Completion, compose, runtime_route, selection};
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::bedrock_dispatch_contract::{BedrockAwsSettings, BedrockPlanRequest};
@@ -76,19 +76,17 @@ fn filter(optional: &mut ParamMap, plan: &BedrockPlanRequest, provider: BedrockC
 }
 
 #[rustfmt::skip]
-pub(super) fn configure( shared: &AnthropicRuntime, runtime: &BedrockRuntime, index: usize, input: &mut Call, ) -> Result<(), OperationError> {
+pub(super) fn configure( shared: &AnthropicRuntime, runtime: &BedrockRuntime, index: usize, deployment: &Deployment, input: &mut Call, ) -> Result<(), OperationError> {
     input.plan.request_metadata_owned = runtime.policy.is_some();
-    let endpoints = &runtime.endpoints;
+    let aws = runtime.settings.deployments.get(index).ok_or_else(unavailable)?;
+    let values = call_values(runtime, aws, deployment);
     input.plan.settings = BedrockAwsSettings {
-        aws_region_name: endpoints.aws_region_name.clone(),
-        aws_region: endpoints.aws_region.clone(),
-        session_region: endpoints.session_region.clone(),
-        aws_bedrock_runtime_endpoint: endpoints.aws_bedrock_runtime_endpoint.clone(),
+        aws_region_name: values.region_name.map(str::to_owned),
+        aws_region: values.region.map(str::to_owned),
+        session_region: values.session_region.map(str::to_owned),
+        aws_bedrock_runtime_endpoint: values.runtime_endpoint.map(str::to_owned),
     };
-    let deployments = &runtime.settings.deployments;
-    let deployment = deployments.get(index).ok_or_else(unavailable)?;
-    let region = &mut input.plan.aws_region_name;
-    region.clone_from(&deployment.region_name);
+    input.plan.aws_region_name.clone_from(&aws.region_name);
     if input.prompts.is_empty() {
         input.prompts = convert(runtime.invoke.resolve(index).custom_prompt_dict)?;
     }

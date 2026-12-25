@@ -1,4 +1,5 @@
 use super::{pairs, signing};
+use crate::bedrock_dispatch::runtime::call_values;
 use crate::bedrock_dispatch::{gateway::rejected, transform::Inputs, urls};
 use crate::operation::OperationError;
 use crate::prepared::body::convert;
@@ -28,7 +29,12 @@ struct AgentBody {
     data: IndexMap<String, Json>,
 }
 
-fn agent_body(inputs: &Inputs<'_>, region: RegionInputs<'_>) -> Result<AgentBody, OperationError> {
+// InvokeAgent builds its URL from the call's AWS_BEDROCK_RUNTIME_ENDPOINT read, which the credentials stage may have answered
+fn agent_body(
+    inputs: &Inputs<'_>,
+    region: RegionInputs<'_>,
+    runtime_endpoint: Option<&str>,
+) -> Result<AgentBody, OperationError> {
     let call = inputs.call;
     let mut headers = pairs(&call.headers);
     let mut options = call.optional.clone();
@@ -49,7 +55,7 @@ fn agent_body(inputs: &Inputs<'_>, region: RegionInputs<'_>) -> Result<AgentBody
         let url = agentcore_url(&call.model, &options).map_err(rejected)?;
         (url, data)
     } else {
-        let endpoint = urls::agent_endpoint(inputs, region)?;
+        let endpoint = urls::agent_endpoint(inputs, region, runtime_endpoint)?;
         let prompt = convert::<_, Vec<_>>(messages)?;
         let data = payload::transform_request(&prompt, &options).map_err(rejected)?;
         (endpoint, data)
@@ -76,7 +82,8 @@ where
     F: FnOnce(&AwsSettings, &str) -> Fut,
     Fut: Future<Output = Result<Credentials, CredentialError>>,
 {
-    let body = agent_body(inputs, region_inputs)?;
+    let values = call_values(inputs.runtime, settings, inputs.deployment);
+    let body = agent_body(inputs, region_inputs, values.runtime_endpoint)?;
     let call = inputs.call;
     if call.tag == Tag::AgentCore {
         let request = agentcore_signing::SignRequest {
@@ -86,7 +93,7 @@ where
             api_base: &body.url,
             model: Some(&call.model),
             api_key: call.api_key.as_ref(),
-            configured_bearer: settings.bearer_token.as_ref(),
+            configured_bearer: values.bearer,
             region_inputs,
             now: (inputs.runtime.sources.now)(),
         };
@@ -103,7 +110,7 @@ where
         api_base: &body.url,
         model: Some(&call.model),
         api_key: call.api_key.as_ref(),
-        configured_bearer: settings.bearer_token.as_ref(),
+        configured_bearer: values.bearer,
         region_inputs,
         now: (inputs.runtime.sources.now)(),
         stream: Some(call.stream.0),

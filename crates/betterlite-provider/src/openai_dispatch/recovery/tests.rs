@@ -242,6 +242,7 @@ fn deployment(base: &str, global_drop_params: bool) -> Deployment {
         self_hosted: None,
         subscription: None,
         model_id: None,
+        aws_environment: None,
     }
 }
 

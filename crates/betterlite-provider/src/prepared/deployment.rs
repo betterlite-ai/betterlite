@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, TryFromFloatSecsError};
 
+use betterlite_bedrock::aws_endpoints::live_reads::AwsEnvironment;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::controls::call_params::DropParams;
@@ -49,6 +50,8 @@ pub struct Deployment {
     pub subscription: Option<Arc<SubscriptionRuntime>>,
     // The model_list entry id, so the regional gateway keeps one uploader per deployment.
     pub model_id: Option<String>,
+    // the AWS names a Bedrock runtime chat read in its credentials stage; None keeps the load-time section values
+    pub aws_environment: Option<AwsEnvironment>,
 }
 
 impl Deployment {
@@ -87,6 +90,7 @@ impl Deployment {
             self_hosted: None,
             subscription: None,
             model_id: Some(deployment.model_id.clone()),
+            aws_environment: None,
         }
     }
 
@@ -129,6 +133,7 @@ impl Deployment {
             self_hosted: None,
             subscription: None,
             model_id: None,
+            aws_environment: None,
         })
     }
 

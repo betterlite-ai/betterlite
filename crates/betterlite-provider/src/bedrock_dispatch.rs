@@ -1,5 +1,6 @@
 pub(crate) mod config_params;
 mod converse;
+mod credentials;
 mod environment;
 pub mod frames;
 use futures_util::stream::BoxStream;

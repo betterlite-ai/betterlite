@@ -96,6 +96,7 @@ fn deployment(
         self_hosted: runtime.map(Arc::clone),
         subscription: None,
         model_id: Some(String::from("dep-1")),
+        aws_environment: None,
     }
 }
 

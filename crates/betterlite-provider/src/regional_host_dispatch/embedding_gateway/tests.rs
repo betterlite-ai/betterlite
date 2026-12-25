@@ -84,6 +84,7 @@ fn entry(model: &str) -> Deployment {
         self_hosted: None,
         subscription: None,
         model_id: Some(String::from("dep-embedding")),
+        aws_environment: None,
     }
 }
 
