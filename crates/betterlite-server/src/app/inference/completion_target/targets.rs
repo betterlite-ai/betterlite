@@ -24,7 +24,7 @@ pub struct SdkBlockingTarget {
 }
 
 #[derive(Clone, Copy)]
-enum Attempt {
+pub(crate) enum Attempt {
     Call,
     Retry,
 }
@@ -94,12 +94,12 @@ where
     };
     match kind {
         CallKind::AsyncCall | CallKind::AsyncRetry => {
-            let target = AsyncCompletionTarget {
+            let completion = AsyncCompletionTarget {
                 inner,
                 callbacks: &[],
                 fake_stream: client.runtime.as_ref(),
             };
-            dispatch(&target, request, logging, attempt).await
+            dispatch(&completion, request, logging, attempt).await
         }
         CallKind::BlockingCall | CallKind::BlockingRetry => {
             dispatch(&inner, request, logging, attempt).await
