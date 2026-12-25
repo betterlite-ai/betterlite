@@ -9,7 +9,8 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::Extension;
-use axum::http::Request;
+use axum::http::response::Parts;
+use axum::http::{HeaderValue, Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
@@ -105,11 +106,12 @@ struct RefusalFields {
 
 // one rerank call through the routes, as the master key
 async fn reranked(app: Router, body: &str) -> (u16, Bytes) {
-    called(app, "/v1/rerank", body).await
+    let (head, bytes) = called(app, "/v1/rerank", body).await;
+    (head.status.as_u16(), bytes)
 }
 
 // one JSON POST through the routes, as the master key
-async fn called(app: Router, path: &str, body: &str) -> (u16, Bytes) {
+async fn called(app: Router, path: &str, body: &str) -> (Parts, Bytes) {
     let request = Request::post(path)
         .header("host", "proxy.local")
         .header("content-type", "application/json")
@@ -120,9 +122,9 @@ async fn called(app: Router, path: &str, body: &str) -> (u16, Bytes) {
         .oneshot(request)
         .await
         .unwrap();
-    let status = response.status().as_u16();
-    let bytes = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
-    (status, bytes)
+    let (head, stream) = response.into_parts();
+    let bytes = to_bytes(stream, 0x0010_0000).await.unwrap();
+    (head, bytes)
 }
 
 // one hosted vLLM rerank deployment named primary, served at the given base, under the given top-level settings
@@ -350,10 +352,10 @@ async fn search_and_create(state: &Arc<ServerState>, fields: &str) {
     let app = vector_search_routes::routes(state, ProcessorSettings::default());
     let search = format!(r#"{{"query":"hello"{fields}}}"#);
     let (searched, search_bytes) = called(app.clone(), VECTOR_SEARCH, &search).await;
-    assert_eq!(searched, 200, "{search_bytes:?}");
+    assert_eq!(searched.status, 200, "{search_bytes:?}");
     let create = format!(r#"{{"name":"notes"{fields}}}"#);
     let (created, create_bytes) = called(app, "/v1/vector_stores", &create).await;
-    assert_eq!(created, 200, "{create_bytes:?}");
+    assert_eq!(created.status, 200, "{create_bytes:?}");
 }
 
 fn vector_upstream() -> Serving<Vec<CapturedRequest>> {
@@ -409,4 +411,39 @@ async fn vector_without_model_is_direct() {
     let state = vector_server(UNUSED_BASE, &format!("http://{}", direct.address));
     search_and_create(&state, "").await;
     assert_vector_calls(direct, "sk-direct");
+}
+
+// a search's status, the two provider headers the route projects, and its body
+async fn limited_search(state: &Arc<ServerState>) -> (StatusCode, [Option<HeaderValue>; 2], Bytes) {
+    let app = vector_search_routes::routes(state, ProcessorSettings::default());
+    let (head, bytes) = called(app, VECTOR_SEARCH, r#"{"query":"hello"}"#).await;
+    let kept =
+        ["retry-after", "llm_provider-x-request-id"].map(|name| head.headers.get(name).cloned());
+    (head.status, kept, bytes)
+}
+
+// the router's no-model branch is the SDK call itself, so an upstream limit answers as the route's own call does, the provider's headers included
+#[tokio::test]
+async fn vector_router_failure_answers_as_the_sdk_call() {
+    let limited = reply(
+        "429 Too Many Requests",
+        &[
+            ("content-type", "application/json"),
+            ("retry-after", "17"),
+            ("x-request-id", "req-1"),
+        ],
+        r#"{"error":{"message":"slow down"}}"#,
+    );
+    let upstream = serve_each(vec![limited.clone(), limited]).unwrap();
+    let routed = vector_server(UNUSED_BASE, &format!("http://{}", upstream.address));
+    let direct = state_for(&routed.config);
+    let routed_answer = limited_search(&routed).await;
+    assert_eq!(routed_answer, limited_search(&direct).await);
+    assert_eq!(routed_answer.0, StatusCode::TOO_MANY_REQUESTS);
+    let expected = [
+        HeaderValue::from_static("17"),
+        HeaderValue::from_static("req-1"),
+    ];
+    assert_eq!(routed_answer.1, expected.map(Some));
+    assert_eq!(upstream.finish().unwrap().len(), 2);
 }

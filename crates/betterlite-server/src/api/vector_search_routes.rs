@@ -48,6 +48,8 @@ use crate::state::shared::routed_stores;
 
 pub(crate) const INDEX_PATH: &str = "/v1/indexes";
 const NO_HOOK: &str = "Managed vector stores not configured. Please ensure the proxy is initialized with database support.";
+// the transport deadline the route answers 408, called directly or through the router
+const TIMED_OUT: &str = "request timed out";
 
 pub(super) struct Routes {
     pub(super) server: Arc<ServerState>,
@@ -97,7 +99,7 @@ impl Routes {
 pub(super) fn timeout_response() -> Response {
     json_error(
         StatusCode::REQUEST_TIMEOUT,
-        "request timed out",
+        TIMED_OUT,
         "invalid_request_error",
         "408",
     )

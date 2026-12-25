@@ -8,7 +8,7 @@ use crate::api::vector_store_routes::projection::{self, FailureReply, error_resp
 use crate::messages_call::steps::mock_params_disallowed;
 use crate::messages_call::{MessagesCallError, merge_overrides};
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
+use crate::pre_call::step_port::PreCallInput;
 use crate::sse_error_frames::{ErrorFields, exception_detail_parts};
 use crate::state::ServerState;
 use axum::http::request::Parts;
@@ -132,12 +132,27 @@ async fn routed(
     router.search(data).await
 }
 
-// a router failure answers through the provider error response, with the status its class carries
+// a router failure answers as the SDK's own failure does: the status and fields its class carries, and the provider headers it kept
 fn router_failure(reply: &FailureReply<'_>, request: &Parts, error: &GenericError) -> Response {
     let mut provider = ProviderFailure::from_class(&error.class());
     let redactor = &reply.state.server.executor.redactor;
     provider.message = redactor.redact_string(&provider.message);
-    error_response(reply, request, &provider, None, ErrorFields::new())
+    let headers: Option<HeaderMap> = match error {
+        GenericError::Failed(failure) => failure.response_headers.as_deref().map(|held| {
+            held.0
+                .iter()
+                .map(|(name, value)| (name.clone(), Field::Text(value.clone())))
+                .collect()
+        }),
+        GenericError::UnknownCallType(_) => None,
+    };
+    error_response(
+        reply,
+        request,
+        &provider,
+        headers.as_ref(),
+        ErrorFields::new(),
+    )
 }
 
 pub(super) async fn invoke(
@@ -208,7 +223,7 @@ fn sdk_failure(
     )
 }
 
-const fn provider_headers(error: &SdkError) -> Option<&HeaderMap> {
+pub(super) const fn provider_headers(error: &SdkError) -> Option<&HeaderMap> {
     match error {
         SdkError::Search {
             source: SearchError::Provider(exception),
