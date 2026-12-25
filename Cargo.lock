@@ -1327,6 +1327,7 @@ name = "betterlite-backend"
 version = "0.1.0"
 dependencies = [
  "betterlite",
+ "betterlite-config",
  "betterlite-routes",
  "betterlite-server",
  "clap",
@@ -2076,6 +2077,8 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "betterlite",
+ "betterlite-config",
+ "betterlite-db",
  "betterlite-routes",
  "betterlite-server",
  "clap",
@@ -2085,8 +2088,10 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror",
  "tokio",
  "tower",
+ "tracing",
 ]
 
 [[package]]
