@@ -1,16 +1,20 @@
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex as SyncMutex, PoisonError};
 
 use self::admin::AdminReaders;
+use crate::app::agents::auth_ports::jwt_agents::RegistryJwtAgents;
 use crate::state::auth_key_lookup::Slot as KeySlot;
 use crate::state::jwt_provisioning::build::build;
 use crate::state::jwt_team_authorization::backend::TeamBackend;
 use betterlite_auth::auth_backend_dispatch::errors;
-use betterlite_auth::auth_backend_dispatch::ports::{ClaimsVerification, JwtKeyMapping, Ports};
+use betterlite_auth::auth_backend_dispatch::ports::{
+    AuthBackend, ClaimsVerification, JwtKeyMapping, Ports,
+};
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::jwt_permissions::role::role_permissions;
 use betterlite_config::sections::jwt_settings::Settings;
 use betterlite_config::types::Config;
 use betterlite_server_management::jwt_auth::backend::Backend;
+use betterlite_server_management::jwt_auth::identity::{ClaimReaders, ObjectReaders};
 use betterlite_server_management::jwt_auth::mapping::Mapping;
 use betterlite_server_management::jwt_auth::settings::ClaimSettings;
 use betterlite_server_management::jwt_auth::verification::{
@@ -28,6 +32,8 @@ const KEYS_MISSING: &str =
 
 pub struct Slot {
     installed: Mutex<bool>,
+    // the builder itself, so the MCP credential reads can run authorize_jwt without provisioning
+    builder: SyncMutex<Option<Arc<Backend>>>,
 }
 
 impl Slot {
@@ -35,6 +41,7 @@ impl Slot {
     pub fn new(_config: &Config, _shared: &Shared) -> Self {
         Self {
             installed: Mutex::new(false),
+            builder: SyncMutex::new(None),
         }
     }
 
@@ -53,7 +60,7 @@ impl Slot {
             key_resolution::install(state).await?;
         }
         let server = Arc::clone(state);
-        let ports = state
+        let (ports, builder) = state
             .auth_key_lookup
             .tasks
             .spawn_blocking(move || compose(&server))
@@ -63,16 +70,61 @@ impl Slot {
             .auth_backend_dispatch
             .install(ports)
             .map_err(|error| errors::missing(&error.to_string()))?;
+        *self.builder.lock().unwrap_or_else(PoisonError::into_inner) = Some(builder);
         *installed = true;
         drop(installed);
         Ok(())
     }
+
+    #[must_use]
+    pub fn builder(&self) -> Option<Arc<Backend>> {
+        self.builder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
-fn compose(state: &Arc<ServerState>) -> Result<Ports, Box<AuthFailure>> {
+fn compose(state: &Arc<ServerState>) -> Result<(Ports, Arc<Backend>), Box<AuthFailure>> {
     let settings = Arc::new(state.jwt_permissions.settings.clone());
     let claims = ClaimSettings::from_config(&settings);
-    let authenticator: Arc<dyn Authenticator> = Arc::new(JwtAuthentication {
+    let authenticator = authenticator(state, &settings, &claims)?;
+    let mut installed = state.auth_backend_dispatch.ports();
+    dispatch::complete(state, &mut installed)?;
+    let backend = Arc::new(backend(
+        state,
+        &settings,
+        claims,
+        &authenticator,
+        &installed,
+    )?);
+    let mapping = mapping(state, &settings)?;
+    let verification = mapping
+        .as_ref()
+        .map(|_mapping| -> Arc<dyn ClaimsVerification> {
+            Arc::new(VerificationPort(authenticator))
+        });
+    let erased: Arc<dyn AuthBackend> = Arc::<Backend>::clone(&backend);
+    let ports = Ports {
+        backend: Some(erased),
+        mapping,
+        agents: installed.agents,
+        verification,
+        users: installed.users,
+        projects: installed.projects,
+        models: installed.models,
+        budgets: installed.budgets,
+    };
+    Ok((ports, backend))
+}
+
+// the verifier and the JWKS resolver the boot installed, over the claim settings
+fn authenticator(
+    state: &ServerState,
+    settings: &Settings,
+    claims: &ClaimSettings,
+) -> Result<Arc<dyn Authenticator>, Box<AuthFailure>> {
+    Ok(Arc::new(JwtAuthentication {
         verifier: state
             .jwt_verification
             .verifier
@@ -85,26 +137,7 @@ fn compose(state: &Arc<ServerState>) -> Result<Ports, Box<AuthFailure>> {
             .ok_or_else(|| errors::missing(KEYS_MISSING))?,
         settings: claims.clone(),
         oidc_userinfo_enabled: settings.userinfo.oidc_userinfo_enabled,
-    });
-    let mut installed = state.auth_backend_dispatch.ports();
-    dispatch::complete(state, &mut installed)?;
-    let backend = backend(state, &settings, claims, &authenticator, &installed)?;
-    let mapping = mapping(state, &settings)?;
-    let verification = mapping
-        .as_ref()
-        .map(|_mapping| -> Arc<dyn ClaimsVerification> {
-            Arc::new(VerificationPort(authenticator))
-        });
-    Ok(Ports {
-        backend: Some(Arc::new(backend)),
-        mapping,
-        agents: installed.agents,
-        verification,
-        users: installed.users,
-        projects: installed.projects,
-        models: installed.models,
-        budgets: installed.budgets,
-    })
+    }))
 }
 
 fn mapping(
@@ -146,19 +179,32 @@ fn backend(
         .map_err(|error| errors::missing(&error.to_string()))?;
     let built = build(state)?;
     let team = state.jwt_team_authorization.compose(state, &built);
-    Ok(Backend {
+    let mut backend = Backend {
         settings: Arc::clone(settings),
         claims,
         authentication: Arc::clone(authenticator),
         agents: installed.agents.clone(),
-        agent_lookup: None,
+        agent_lookup: Some(Arc::new(RegistryJwtAgents {
+            registry: Arc::clone(&state.shared.agents.registry),
+        })),
         team: Arc::<TeamBackend>::clone(&team),
         attach: Some(team),
         users: Some(Arc::new(AdminReaders(built.users))),
         admin_identity: None,
         permissions,
         database: state.auth_backend_dispatch.database,
-    })
+    };
+    // the MCP credential reads skip provisioning, so their admin path loads the claim identity with the same agent lookup
+    backend.admin_identity = Some(Arc::new(ClaimReaders {
+        settings: Arc::clone(settings),
+        readers: ObjectReaders {
+            orgs: Arc::clone(&built.services.orgs),
+            identity: Arc::clone(&built.services.identity),
+            end_users: Arc::clone(&built.services.end_users),
+        },
+        agents: backend.agent_lookup.clone(),
+    }));
+    Ok(backend)
 }
 
 mod admin;

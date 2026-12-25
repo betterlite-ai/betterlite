@@ -1,0 +1,25 @@
+# B4721 route 3 step b: the separator check runs after the database check and before the admin gate, so a non-admin gets the 400
+name: mcp-server-admin-update-bad-name-before-gate-400
+config: |
+  general_settings:
+    master_key: sk-mcp-admin-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-update-bad-name-before-gate-400}
+upstream: []
+database:
+  seed:
+    users: [{user_id: mcp-admin-internal}]
+    keys:
+      - {token: sk-mcp-admin-internal, user_id: mcp-admin-internal, role: internal_user}
+steps:
+  - request:
+      method: PUT
+      path: /v1/mcp/server
+      headers: &internal {authorization: Bearer sk-mcp-admin-internal, content-type: application/json}
+      body: {server_id: test-srv-1, server_name: test-weather}
+    compare: &compare {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: PUT
+      path: /v1/mcp/server
+      headers: *internal
+      body: {server_id: test-srv-1, alias: test-weather}
+    compare: *compare

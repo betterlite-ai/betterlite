@@ -1,0 +1,25 @@
+# B4721 route 2: in the mcp_servers list form an entry without a name is an error named by its url or its index, and the named entry still imports
+name: mcp-server-admin-import-list-form-missing-name
+config: |
+  general_settings:
+    master_key: sk-mcp-admin-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-import-list-form-missing-name}
+upstream: []
+database:
+  seed: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server/import
+      headers: {authorization: Bearer sk-mcp-admin-master, content-type: application/json}
+      body:
+        mcp_servers:
+          - {name: weather, type: url, url: "https://mcp.example.test/mcp"}
+          - {type: url, url: "https://mcp.example.test/unnamed"}
+          - {type: url}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /imported/0/server_id, why: each proxy generates its own server uuid}

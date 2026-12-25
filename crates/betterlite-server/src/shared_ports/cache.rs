@@ -138,6 +138,7 @@ pub struct ResponseCacheReinit {
 }
 
 // ProxyConfig._init_cache's startup caller publishes the resolved coordination Redis; the database reload leaves it alone
+#[derive(Clone)]
 pub struct CacheRuntime {
     pub slot: Arc<ResponseCacheSlot>,
     pub reinit: Arc<ResponseCacheReinit>,

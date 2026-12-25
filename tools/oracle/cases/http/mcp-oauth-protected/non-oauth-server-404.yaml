@@ -1,0 +1,22 @@
+# B7972 through B8624's mount: a server without OAuth is not a protected resource
+name: mcp-oauth-protected-non-oauth-server-404
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-protected-master
+  mcp_servers:
+    plain:
+      url: https://plain.example.test/mcp
+      transport: http
+env: {}
+request:
+  method: GET
+  path: /.well-known/oauth-protected-resource/mcp/plain
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

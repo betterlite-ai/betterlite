@@ -21,9 +21,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_mcp::outbound_credentials::collaborators::OAuthToken as ResolverToken;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeDelta, Utc};
 use futures_util::future::BoxFuture;
 use indexmap::IndexMap;
+use secrecy::SecretString;
 use thiserror::Error;
 
 pub const DEFAULT_MAX_SIZE: usize = 4096;
@@ -64,6 +66,17 @@ impl OAuthToken {
         expires_at
             .checked_sub_signed(skew)
             .is_none_or(|deadline| now >= deadline)
+    }
+}
+
+// the resolver sends only the bearer, so the refresh token and the binding proof stay with the store
+impl From<OAuthToken> for ResolverToken {
+    fn from(token: OAuthToken) -> Self {
+        Self {
+            access_token: SecretString::from(token.access_token),
+            expires_at: token.expires_at,
+            scopes: token.scopes,
+        }
     }
 }
 

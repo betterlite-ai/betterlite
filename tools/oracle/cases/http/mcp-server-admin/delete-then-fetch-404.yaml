@@ -1,0 +1,40 @@
+# B4721 route 4: once deleted the row is gone, so a second delete and an edit of the same id both answer the 404
+name: mcp-server-admin-delete-then-fetch-404
+config: |
+  general_settings:
+    master_key: sk-mcp-admin-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-delete-then-fetch-404}
+upstream: []
+database:
+  seed: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: &master {authorization: Bearer sk-mcp-admin-master, content-type: application/json}
+      body: {server_id: test-srv-1, server_name: test_weather, url: "https://mcp.example.test/sse", transport: sse, auth_type: none}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: each database stamps its own creation time}
+        - {pointer: /updated_at, why: each database stamps its own update time}
+  - request:
+      method: DELETE
+      path: /v1/mcp/server/test-srv-1
+      headers: &bare {authorization: Bearer sk-mcp-admin-master}
+      body: null
+    compare: &compare {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: DELETE
+      path: /v1/mcp/server/test-srv-1
+      headers: *bare
+      body: null
+    compare: *compare
+  - request:
+      method: PUT
+      path: /v1/mcp/server
+      headers: *master
+      body: {server_id: test-srv-1, description: the row is gone}
+    compare: *compare

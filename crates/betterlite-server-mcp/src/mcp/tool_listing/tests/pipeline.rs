@@ -78,7 +78,11 @@ async fn static_headers_and_stdio_gate() {
     );
     let mut stdio = server.clone();
     stdio.fields.transport = MCPTransport::Stdio;
-    service.clients.settings.stdio.enabled = false;
+    Arc::get_mut(&mut service.clients)
+        .unwrap()
+        .settings
+        .stdio
+        .enabled = false;
     assert!(
         service
             .server_tools(&stdio, &request, &mut McpContext::default())

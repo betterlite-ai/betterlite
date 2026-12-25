@@ -55,6 +55,7 @@ struct PostPolicy<'auth, 'parts> {
     headers: BTreeMap<String, String>,
     token: SecretString,
     managed: Option<ManagedAgentContext>,
+    provisioning: bool,
 }
 
 pub struct Backend {
@@ -78,6 +79,18 @@ impl AuthBackend for Backend {
         token: SecretString,
         request: RequestContext<'_>,
     ) -> Result<AuthenticatedKey, AuthError> {
+        self.authorize(token, request, true).await
+    }
+}
+
+impl Backend {
+    // authorize_jwt; only the normal admission provisions, so the MCP credential reads pass false
+    pub async fn authorize(
+        &self,
+        token: SecretString,
+        request: RequestContext<'_>,
+        provisioning: bool,
+    ) -> Result<AuthenticatedKey, AuthError> {
         let claims = self.authentication.authenticate(&token).await?;
         let managed = self.resolve_managed(&claims).await?;
         if let Some(agent) = managed.as_ref() {
@@ -95,6 +108,7 @@ impl AuthBackend for Backend {
             headers: btree_headers(request.headers),
             token,
             managed,
+            provisioning,
         };
         // authorize_jwt never checks admin access for a managed agent, so its admin scope cannot skip the team stage
         if stage.managed.is_none()
@@ -104,9 +118,7 @@ impl AuthBackend for Backend {
         }
         authenticated(&self.team_authorize(stage).await?)
     }
-}
 
-impl Backend {
     fn view<'auth>(&'auth self, claims: &'auth VerifiedClaims) -> JwtClaims<'auth> {
         JwtClaims {
             claims: claims.as_ref().clone(),
@@ -213,7 +225,9 @@ impl Backend {
             token: stage.token,
             agent_id: stage.context.agent_id.clone(),
             managed: stage.managed,
-            provisioning: Some(self.settings.claims.user_id_upsert),
+            provisioning: stage
+                .provisioning
+                .then_some(self.settings.claims.user_id_upsert),
         };
         self.team
             .authorize(input, &facts)
@@ -263,8 +277,8 @@ impl PostPolicy<'_, '_> {
             user_email: self.context.user_email.clone(),
             org_id: self.context.org_id.clone(),
             agent_id: self.context.agent_id.clone(),
-            team_id_upsert: Some(settings.teams.team_id_upsert),
-            provisioning: true,
+            team_id_upsert: Some(self.provisioning && settings.teams.team_id_upsert),
+            provisioning: self.provisioning,
         }
     }
 }

@@ -1,4 +1,4 @@
-use super::{CacheValue, GrantSource, ServerUnion, ToolsetCache, UnionError, UnionReads};
+use super::{CacheValue, ToolsetCache, UnionError, UnionReads};
 use std::collections::BTreeMap;
 use std::future::Future;
 mod tests;
@@ -11,9 +11,15 @@ pub trait ToolsetPermissions {
         requires_fresh_policy: bool,
     ) -> impl Future<Output = Result<BTreeMap<String, Vec<String>>, UnionError>> + Send;
 }
-impl<U: UnionReads, G: GrantSource, C: ToolsetCache> ToolsetPermissions
-    for ServerUnion<'_, U, G, C>
-{
+
+// the toolset rows and the cache alone, so the object permission reads resolve toolsets without the union's grant source
+pub struct ToolsetResolver<'deps, U: UnionReads, C: ToolsetCache> {
+    pub reads: &'deps U,
+    pub cache: &'deps C,
+    pub ttl_secs: u64,
+}
+
+impl<U: UnionReads, C: ToolsetCache> ToolsetPermissions for ToolsetResolver<'_, U, C> {
     async fn resolve_toolset_permissions(
         &self,
         ids: &[String],
@@ -33,27 +39,26 @@ impl<U: UnionReads, G: GrantSource, C: ToolsetCache> ToolsetPermissions
     }
 }
 
-async fn toolset_permissions<U, G, C>(
-    union: &ServerUnion<'_, U, G, C>,
+async fn toolset_permissions<U, C>(
+    resolver: &ToolsetResolver<'_, U, C>,
     ids: &[String],
     requires_fresh_policy: bool,
 ) -> Result<BTreeMap<String, Vec<String>>, UnionError>
 where
     U: UnionReads,
-    G: GrantSource,
     C: ToolsetCache,
 {
     let mut sorted = ids.to_vec();
     sorted.sort();
     let key = format!("toolset_perms:{}", sorted.join(","));
     if !requires_fresh_policy {
-        match union.cache.get(&key).await? {
+        match resolver.cache.get(&key).await? {
             Some(CacheValue::Permissions(permissions)) => return Ok(permissions),
             Some(CacheValue::Submitted(_)) => return Err(UnionError::CacheShape),
             None => {}
         }
     }
-    let rows = union.reads.toolsets(ids, requires_fresh_policy).await?;
+    let rows = resolver.reads.toolsets(ids, requires_fresh_policy).await?;
     let mut permissions: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for tool in rows.into_iter().flat_map(|row| row.tools) {
         let names = permissions.entry(tool.server_id).or_default();
@@ -61,12 +66,12 @@ where
             names.push(tool.tool_name);
         }
     }
-    union
+    resolver
         .cache
         .set(
             &key,
             CacheValue::Permissions(permissions.clone()),
-            union.settings.toolset_ttl_secs,
+            resolver.ttl_secs,
         )
         .await?;
     Ok(permissions)

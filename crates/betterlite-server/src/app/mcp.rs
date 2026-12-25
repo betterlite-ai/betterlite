@@ -26,15 +26,17 @@ use crate::routes::mcp_byok_consent;
 use crate::state::ServerState;
 
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
-    // the keyed MCP mounts merge here, over the one state this builds first
-    drop(McpState::shared(state));
-    router
+    let mcp = McpState::shared(state);
+    // each server write route takes a key, so the admin routes sit inside the auth layers
+    router.merge(server_admin::router(&mcp, state))
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
-    drop(McpState::shared(state));
+    let mcp = McpState::shared(state);
     // the consent page is unauthenticated on the GET and checks the UI cookie itself on the POST, so it sits outside the auth layers
-    router.merge(mcp_byok_consent::routes(state))
+    let consent = router.merge(mcp_byok_consent::routes(state, &mcp));
+    // MCP clients fetch the discovery documents and the token routes before they hold a key
+    consent.merge(oauth_routes::router(&mcp, state))
 }
 
 #[cfg_attr(test, mutants::skip)]

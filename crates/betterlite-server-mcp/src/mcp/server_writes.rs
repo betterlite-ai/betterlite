@@ -16,7 +16,9 @@ use betterlite_db::mcp::table_access::McpIdentifierConflict;
 use betterlite_db::mcp::table_access::rows::{RowFields, ServerUpdate};
 use betterlite_db::mcp::table_access::types::{LockedWrite, LockedWriteOutcome, McpTableError};
 use betterlite_db::mcp_server_encoding::McpEncodingError;
+use betterlite_db::mcp_server_encoding::request::McpServerRequest;
 use chrono::{DateTime, Utc};
+use serde::Serialize;
 
 // The approval_status that marks the transient rows backing the admin OAuth session flow.
 pub const DRAFT: &str = "draft";
@@ -148,4 +150,14 @@ pub trait ServerWriteStore: Send + Sync {
         table: ChildTable,
         server_id: &str,
     ) -> impl Future<Output = Result<(), McpTableError>> + Send;
+}
+
+// The admin and session payloads carry the row encoder's wire names, so one JSON round trip turns either into its request
+pub fn row_request<T>(payload: &T) -> Result<McpServerRequest, serde_json::Error>
+where
+    T: Serialize,
+{
+    let encoded = serde_json::to_string(payload)?;
+    let request = serde_json::from_str(&encoded)?;
+    Ok(request)
 }

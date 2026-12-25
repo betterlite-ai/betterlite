@@ -1,0 +1,19 @@
+# B4678 through B8624's mount: a form without grant_type, code and code_verifier is FastAPI's 422, one entry per field in order
+name: mcp-byok-oauth-token-missing-fields
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-byok-master
+env: {}
+request:
+  method: POST
+  path: /v1/mcp/oauth/token
+  headers: {}
+  body_kind: bytes
+  body: {fixture: mcp-byok-token/missing-fields.form, content_type: application/x-www-form-urlencoded}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

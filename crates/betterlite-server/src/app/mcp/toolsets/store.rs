@@ -23,7 +23,7 @@ pub struct ToolsetStore {
 }
 
 impl ToolsetStore {
-    fn repository(&self) -> MCPToolsetRepository<'_> {
+    pub(crate) fn repository(&self) -> MCPToolsetRepository<'_> {
         let client = self.db.as_deref().map(|store| PrismaClient {
             writer: store,
             reader: store,

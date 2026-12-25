@@ -190,11 +190,11 @@ pub(super) fn listing(servers: Vec<MCPServer>) -> ToolListing<Fetch, Instruction
         Vec::new(),
     );
     ToolListing {
-        clients: clients(),
+        clients: Arc::new(clients()),
         fetcher: Fetch::default(),
-        instructions: Instructions::default(),
+        instructions: Arc::new(Instructions::default()),
         registry: Arc::new(RwLock::new(registry)),
-        local_tools: ToolRegistry::default(),
+        local_tools: Arc::new(ToolRegistry::default()),
         owners: Mutex::new(ToolOwners::default()),
         prefix_policy: PrefixPolicy::default(),
         timeout: Duration::from_secs(30),

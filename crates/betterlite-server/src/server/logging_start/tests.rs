@@ -157,7 +157,7 @@ fn loaded(source: &str) -> Config {
 async fn boot(source: &str, outputs: StartupOutputs) -> Result<Booted, ServerError> {
     let config = loaded(source);
     let shared_chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let shared = shared_from_startup(&shared_chat, outputs, &TaskTracker::new(), false)
+    let shared = shared_from_startup(&config, &shared_chat, outputs, &TaskTracker::new(), false)
         .await
         .unwrap();
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();

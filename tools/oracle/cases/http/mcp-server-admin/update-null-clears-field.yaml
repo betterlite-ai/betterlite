@@ -1,0 +1,36 @@
+# B4721 route 3: a field sent as null is cleared, a null allowed_tools becomes the empty list, and the fields left out keep their values
+name: mcp-server-admin-update-null-clears-field
+config: |
+  general_settings:
+    master_key: sk-mcp-admin-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-update-null-clears-field}
+upstream: []
+database:
+  seed: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: &master {authorization: Bearer sk-mcp-admin-master, content-type: application/json}
+      body:
+        server_id: test-srv-1
+        server_name: test_weather
+        description: synthetic weather tools
+        instructions: answer in celsius
+        url: "https://mcp.example.test/sse"
+        transport: sse
+        auth_type: none
+        allowed_tools: [forecast]
+    compare: &row
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: each database stamps its own creation time}
+        - {pointer: /updated_at, why: each database stamps its own update time}
+  - request:
+      method: PUT
+      path: /v1/mcp/server
+      headers: *master
+      body: {server_id: test-srv-1, description: null, allowed_tools: null}
+    compare: *row

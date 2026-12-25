@@ -1,0 +1,41 @@
+# B4721 route 5: an admin saves litellm_settings.public_mcp_servers as given, repeated ids and the empty list included, and gets the 202 naming the list and the caller
+name: mcp-server-admin-make-public-saves-list
+config: |
+  general_settings:
+    master_key: sk-mcp-admin-master
+    store_model_in_db: true
+env: {ORACLE_CASE_GROUP: mcp-server-admin-make-public-saves-list}
+upstream: []
+database:
+  seed: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: &master {authorization: Bearer sk-mcp-admin-master, content-type: application/json}
+      body: {server_id: test-srv-1, server_name: test_weather, url: "https://mcp.example.test/sse", transport: sse, auth_type: none}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: each database stamps its own creation time}
+        - {pointer: /updated_at, why: each database stamps its own update time}
+  - request:
+      method: POST
+      path: /v1/mcp/make_public
+      headers: *master
+      body: {mcp_server_ids: [test-srv-1]}
+    compare: &compare {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /v1/mcp/make_public
+      headers: *master
+      body: {mcp_server_ids: [test-srv-1, test-srv-1]}
+    compare: *compare
+  - request:
+      method: POST
+      path: /v1/mcp/make_public
+      headers: *master
+      body: {mcp_server_ids: []}
+    compare: *compare

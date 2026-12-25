@@ -376,7 +376,7 @@ async fn shared_lists_the_semantic_filter_slot_the_lifespan_installed() {
     let startup = StartupOutputs::in_memory().unwrap();
     let slot = Arc::new(SemanticFilterSlot::default());
     install_semantic_filter(&startup.proxy_logging, Arc::clone(&slot)).unwrap();
-    let shared = shared_from_startup(&chat, startup, &TaskTracker::new(), false)
+    let shared = shared_from_startup(&config, &chat, startup, &TaskTracker::new(), false)
         .await
         .unwrap();
     assert!(Arc::ptr_eq(&shared.semantic_filter, &slot));
@@ -401,8 +401,9 @@ async fn shared_lists_the_semantic_filter_slot_the_lifespan_installed() {
 async fn shared_legacy_providers() {
     let startup = StartupOutputs::in_memory().unwrap();
     let loaded = Arc::clone(&startup.legacy_providers);
-    let chat = chat_executor(&empty_config(), &BTreeMap::new(), StdRng::seed_from_u64(2)).unwrap();
-    let shared = shared_from_startup(&chat, startup, &TaskTracker::new(), false)
+    let config = empty_config();
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(2)).unwrap();
+    let shared = shared_from_startup(&config, &chat, startup, &TaskTracker::new(), false)
         .await
         .unwrap();
     assert!(Arc::ptr_eq(&shared.legacy_providers, &loaded));

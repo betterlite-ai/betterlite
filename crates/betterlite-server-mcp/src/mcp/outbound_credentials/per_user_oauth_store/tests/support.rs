@@ -241,8 +241,8 @@ pub(super) struct FakeLookup {
 }
 
 impl ServerLookup for FakeLookup {
-    fn server(&self, _server_id: &str) -> Option<Arc<MCPServer>> {
-        self.server.clone()
+    fn server(&self, _server_id: &str) -> impl Future<Output = Option<Arc<MCPServer>>> + Send {
+        ready(self.server.clone())
     }
 }
 

@@ -6,6 +6,7 @@ use crate::mcp::request_admission::derived_keys::DerivedKeys;
 use secrecy::SecretString;
 use std::sync::Arc;
 
+#[derive(Clone)]
 pub struct BridgeMintSettings {
     pub master_key: Option<SecretString>,
     pub jwt_client_field_set: bool,

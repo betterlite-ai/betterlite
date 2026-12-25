@@ -98,6 +98,7 @@ impl Default for ActiveSubjectSettings {
 }
 
 // The secret, clock and random source B1223's token functions take, all injected by the struct literal.
+#[derive(Clone)]
 pub struct ActiveSubjects<S: SubjectStore> {
     pub store: S,
     pub settings: ActiveSubjectSettings,

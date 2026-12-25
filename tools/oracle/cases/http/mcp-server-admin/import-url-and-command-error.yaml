@@ -1,0 +1,21 @@
+# B4721 route 2 step b: an entry with both a url and a command, or with neither, is a per-entry error and never fails the request
+name: mcp-server-admin-import-url-and-command-error
+config: |
+  general_settings:
+    master_key: sk-mcp-admin-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-import-url-and-command-error}
+upstream: []
+database:
+  seed: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server/import
+      headers: {authorization: Bearer sk-mcp-admin-master, content-type: application/json}
+      body:
+        mcpServers:
+          both: {url: "https://mcp.example.test/both", command: npx, args: ["-y", "test-server"]}
+          neither: {description: no transport at all}
+          ftp: {type: ftp, url: "https://mcp.example.test/ftp"}
+          "---": {url: "https://mcp.example.test/empty-name"}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

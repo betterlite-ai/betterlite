@@ -228,7 +228,7 @@ where
         let Some(credential) = self.reader.read_credential(user_id, server_id).await? else {
             return Ok(None);
         };
-        let Some(server) = self.server_lookup.server(server_id) else {
+        let Some(server) = self.server_lookup.server(server_id).await else {
             return Ok(Some(credential));
         };
         let Some(binding) = &server.fields.oauth_identity_binding else {

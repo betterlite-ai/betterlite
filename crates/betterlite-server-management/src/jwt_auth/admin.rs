@@ -10,6 +10,7 @@ use betterlite_config::sections::jwt_settings::Settings;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use secrecy::{ExposeSecret as _, SecretString};
 
+use super::identity::ClaimIdentity;
 use super::result::BuilderResult;
 
 const USER_LOOKUP_MISSING: &str = "the JWT admin path needs a user lookup but none was installed";
@@ -37,10 +38,7 @@ pub trait AdminUsers: Send + Sync {
 
 #[async_trait]
 pub trait ClaimIdentitySource: Send + Sync {
-    async fn user_object(
-        &self,
-        claims: &VerifiedClaims,
-    ) -> Result<Option<LiteLLMUserTable>, Box<AuthFailure>>;
+    async fn identity(&self, claims: &VerifiedClaims) -> Result<ClaimIdentity, Box<AuthFailure>>;
 }
 
 pub struct AdminInput<'request> {
@@ -94,7 +92,7 @@ pub async fn identity_admin(
         let Some(source) = deps.identity else {
             return Err(errors::missing(IDENTITY_LOADER_MISSING));
         };
-        result.user_object = source.user_object(input.claims).await?;
+        result.user_object = source.identity(input.claims).await?.user_object;
         return Ok(Some(result));
     }
     if !deps.database {

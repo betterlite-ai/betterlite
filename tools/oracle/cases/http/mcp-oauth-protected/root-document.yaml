@@ -1,0 +1,18 @@
+# B7972 through B8624's mount: the root RFC 9728 document points at the aggregate authorization server
+name: mcp-oauth-protected-root-document
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-protected-master
+env: {}
+request:
+  method: GET
+  path: /.well-known/oauth-protected-resource
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

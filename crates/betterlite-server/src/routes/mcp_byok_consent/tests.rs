@@ -13,9 +13,12 @@ use betterlite_auth::auth_key_lookup::{KeyAuthenticator, KeyLookupOutcome};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_mcp::byok_consent::store::{AUTH_CODES_MAX_SIZE, AuthCodeStore};
 use betterlite_mcp::byok_token_exchange::ports::{AuthCodeLookup as _, AuthCodeRecord};
+use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry, SharedRegistry};
+use betterlite_mcp::server_record::MCPServer;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use secrecy::SecretString;
 use serde::Serialize;
+use tokio::sync::RwLock;
 use tower::ServiceExt as _;
 
 use super::{AUTHORIZE_PATH, ConsentState, router_with};
@@ -92,13 +95,27 @@ fn keyring(accepts: bool) -> Arc<dyn KeyAuthenticator> {
     Arc::new(Keys { accepts })
 }
 
+fn registry(servers: Vec<MCPServer>) -> SharedRegistry {
+    let settings = RegistrySettings {
+        public_mcp_servers: Vec::new(),
+        public_hub_strict: false,
+        internal_ip_ranges: None,
+    };
+    Arc::new(RwLock::new(ServerRegistry::new(
+        settings,
+        servers,
+        Vec::new(),
+    )))
+}
+
 fn app(
     codes: AuthCodeStore,
     master_key: Option<&str>,
     authenticator: Option<Arc<dyn KeyAuthenticator>>,
 ) -> Router {
     router_with(Arc::new(ConsentState {
-        codes,
+        codes: Arc::new(codes),
+        registry: registry(Vec::new()),
         master_key: master_key.map(SecretString::from),
         authenticator,
     }))
@@ -183,7 +200,7 @@ async fn the_get_page_needs_no_cookie_and_serves_html() {
 }
 
 #[tokio::test]
-async fn the_get_falls_back_until_the_registry_is_wired_into_the_state() {
+async fn the_get_falls_back_for_a_server_the_registry_lacks() {
     let base = valid_query();
     let query = format!("{base}&server_id=srv-1");
     let response = send(
@@ -193,6 +210,25 @@ async fn the_get_falls_back_until_the_registry_is_wired_into_the_state() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert!(text(response).await.contains("Connect MCP Server MCP"));
+}
+
+#[tokio::test]
+async fn the_get_names_the_server_the_registry_holds() {
+    let github: MCPServer = serde_json::from_str(
+        r#"{"server_id":"srv-1","name":"github","server_name":"GitHub","transport":"http"}"#,
+    )
+    .unwrap();
+    let consent = Arc::new(ConsentState {
+        codes: Arc::new(AuthCodeStore::new()),
+        registry: registry(vec![github]),
+        master_key: None,
+        authenticator: None,
+    });
+    let base = valid_query();
+    let query = format!("{base}&server_id=srv-1");
+    let response = send(router_with(consent), get(&authorize_uri(&query))).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(text(response).await.contains("Connect GitHub MCP"));
 }
 
 #[tokio::test]
@@ -320,7 +356,8 @@ async fn a_signed_in_form_redirects_to_the_callback_with_code_and_state() {
 #[tokio::test]
 async fn the_stored_code_belongs_to_the_cookie_user() {
     let consent = Arc::new(ConsentState {
-        codes: AuthCodeStore::new(),
+        codes: Arc::new(AuthCodeStore::new()),
+        registry: registry(Vec::new()),
         master_key: Some(SecretString::from(MASTER_KEY)),
         authenticator: Some(keyring(true)),
     });

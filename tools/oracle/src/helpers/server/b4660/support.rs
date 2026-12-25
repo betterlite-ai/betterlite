@@ -102,8 +102,8 @@ impl From<OAuthToken> for TokenOutput {
 pub(super) struct FixedLookup(pub(super) Option<Arc<MCPServer>>);
 
 impl ServerLookup for FixedLookup {
-    fn server(&self, _server_id: &str) -> Option<Arc<MCPServer>> {
-        self.0.clone()
+    fn server(&self, _server_id: &str) -> impl Future<Output = Option<Arc<MCPServer>>> + Send {
+        ready(self.0.clone())
     }
 }
 

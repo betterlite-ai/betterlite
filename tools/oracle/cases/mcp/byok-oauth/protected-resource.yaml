@@ -1,0 +1,19 @@
+# B4678 through B8624's mount: the BYOK protected-resource document drops the base path from resource and keeps it in the issuer
+name: mcp-byok-oauth-protected-resource
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-byok-master
+env:
+  PROXY_BASE_URL: https://gateway.example.test/base
+request:
+  method: GET
+  path: /v1/mcp/oauth/protected-resource
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

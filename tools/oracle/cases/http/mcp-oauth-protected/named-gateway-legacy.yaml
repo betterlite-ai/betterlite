@@ -1,0 +1,25 @@
+# B7972 through B8624's mount: the legacy path names the resource <base>/<name>/mcp
+name: mcp-oauth-protected-named-gateway-legacy
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-protected-master
+  mcp_servers:
+    github:
+      url: https://mcp.example.test/mcp
+      transport: http
+      auth_type: oauth2
+      oauth2_flow: authorization_code
+      scopes: [repo, "read:org"]
+env: {}
+request:
+  method: GET
+  path: /.well-known/oauth-protected-resource/github/mcp
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

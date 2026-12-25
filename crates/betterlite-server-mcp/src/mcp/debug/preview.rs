@@ -218,7 +218,7 @@ pub fn describe_upstream_http_failure(
         };
         visited = visited.saturating_add(1);
         if let Some(response) = node.response() {
-            descriptions.push(describe_upstream_response(response, redactor));
+            descriptions.push(describe_upstream_response(&response, redactor));
         }
         current = node.cause();
     }

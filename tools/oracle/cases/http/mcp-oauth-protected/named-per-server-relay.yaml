@@ -1,0 +1,25 @@
+# B7972 through B8624's mount: a per-server OAuth relay advertises <base>/<name> as its authorization server
+name: mcp-oauth-protected-named-per-server-relay
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-protected-master
+  mcp_servers:
+    relay:
+      url: https://relay.example.test/mcp
+      transport: http
+      auth_type: oauth2
+      oauth2_flow: authorization_code
+      per_server_oauth_discovery: true
+env: {}
+request:
+  method: GET
+  path: /.well-known/oauth-protected-resource/mcp/relay
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
