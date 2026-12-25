@@ -1,7 +1,8 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, RwLock};
 
 use axum::body::{Bytes, to_bytes};
 use axum::extract::{Extension, State};
@@ -12,6 +13,8 @@ use betterlite_auth::auth_identity::records::{
 use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::{CallbackRegistry, Registration};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -20,6 +23,7 @@ use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::auth::route_match::{CALLBACK_LOGS_PATH, admit};
 use crate::routes::tests::empty_config;
+use crate::server::logging_start::tests::SuccessCounter;
 use betterlite_server_ops::callback_replay::replayer::CallbackReplayer;
 
 #[derive(Debug, Deserialize)]
@@ -87,13 +91,22 @@ fn viewer_caller() -> AuthContext {
     }
 }
 
-fn state() -> Arc<CallbackReplayer> {
-    Arc::new(build::replayer(&empty_config()).unwrap())
+fn replayer(registry: CallbackRegistry) -> Arc<CallbackReplayer> {
+    let shared = Arc::new(RwLock::new(registry));
+    Arc::new(build::replayer(&empty_config(), shared).unwrap())
 }
 
 async fn reply(caller: Option<AuthContext>, body: &str) -> (StatusCode, Bytes) {
+    reply_through(replayer(CallbackRegistry::new(100)), caller, body).await
+}
+
+async fn reply_through(
+    target: Arc<CallbackReplayer>,
+    caller: Option<AuthContext>,
+    body: &str,
+) -> (StatusCode, Bytes) {
     let response = Box::pin(ingest(
-        State(Some(state())),
+        State(Some(target)),
         caller.map(Extension),
         Bytes::from(body.to_owned()),
     ))
@@ -223,4 +236,18 @@ async fn a_failing_middle_record_keeps_the_batch_going() {
     assert_eq!(body.failed, 1);
     assert_eq!(body.failures[0].index, 1);
     assert_eq!(body.failures[0].error, "year 10000 is out of range");
+}
+
+#[tokio::test]
+async fn replay_reaches_registered_callbacks() {
+    let counter = Arc::new(SuccessCounter::default());
+    let mut registry = CallbackRegistry::new(100);
+    let registration = SuccessCounter::register(&counter, &mut registry, CallbackList::Success);
+    assert_eq!(registration, Registration::Registered);
+    let request = r#"{"records":[{"status":"success","standard_logging_payload":{"id":"chatcmpl-1","model":"gpt-4","call_type":"acompletion","startTime":1700000000,"endTime":1700000001}}]}"#;
+    let (status, bytes) = reply_through(replayer(registry), Some(master_caller()), request).await;
+    assert_eq!(status, StatusCode::OK);
+    let body: Reply = decode(&bytes);
+    assert_eq!(body.processed, 1);
+    assert_eq!(counter.successes.load(Ordering::SeqCst), 1);
 }

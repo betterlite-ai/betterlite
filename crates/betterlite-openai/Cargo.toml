@@ -59,6 +59,7 @@ nix = { version = "0.31.3", default-features = false, features = ["feature"] }
 sysinfo = { version = "0.39.6", default-features = false, features = ["system"] }
 
 [dev-dependencies]
+betterlite-secret-managers = { path = "../betterlite-secret-managers", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 chrono.workspace = true
 mutants = "0.0.4"

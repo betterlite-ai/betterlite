@@ -35,8 +35,8 @@ pub fn dispatch(
         ProviderId::Oobabooga => Some(Ok(oobabooga(call))),
         ProviderId::Ollama => Some(ollama(call, context)),
         ProviderId::Xinference => Some(Ok(xinference(call, context))),
-        ProviderId::Llamafile => Some(EmbeddingProvider::Llamafile.shared(call, context)),
-        ProviderId::LmStudio => Some(EmbeddingProvider::LmStudio.shared(call, context)),
+        ProviderId::Llamafile => Some(EmbeddingProvider::Llamafile.shared(call)),
+        ProviderId::LmStudio => Some(EmbeddingProvider::LmStudio.shared(call)),
         ProviderId::Openai | ProviderId::Chatgpt | ProviderId::OpenaiLike | ProviderId::JinaAi | ProviderId::Xai | ProviderId::Zai | ProviderId::CustomOpenai | ProviderId::TextCompletionOpenai | ProviderId::Cohere | ProviderId::CohereChat | ProviderId::Clarifai | ProviderId::Anthropic
         | ProviderId::AnthropicText | ProviderId::Bytez | ProviderId::Replicate | ProviderId::Reducto | ProviderId::AwsTextract | ProviderId::Runwayml | ProviderId::AwsPolly | ProviderId::Transcribe | ProviderId::Huggingface | ProviderId::TogetherAi | ProviderId::Openrouter | ProviderId::Datarobot
         | ProviderId::VertexAi | ProviderId::VertexAiBeta | ProviderId::Gemini | ProviderId::Ai21 | ProviderId::Baseten | ProviderId::BlackForestLabs | ProviderId::Azure | ProviderId::AzureText | ProviderId::AzureAi | ProviderId::Sagemaker | ProviderId::SagemakerChat | ProviderId::SagemakerNova
@@ -202,10 +202,10 @@ impl SharedInputs {
 }
 
 impl EmbeddingProvider {
-    // llamafile and lm_studio hand their resolution and request to B1440's shared openai_like embedding call
-    fn shared(self, call: &EmbeddingCall, context: &EmbeddingContext<'_>) -> Request {
+    // llamafile and lm_studio hand the base and key their credential stage left to B1440's shared openai_like embedding call
+    fn shared(self, call: &EmbeddingCall) -> Request {
         let inputs = SharedInputs::convert(call)?;
-        let view = shared_view(call, context, &inputs.input, &inputs.optional_params);
+        let view = shared_view(call, &inputs.input, &inputs.optional_params);
         Ok(EmbeddingRequest::Shared {
             provider: self,
             call: Box::new(view.handler_call()),
@@ -215,7 +215,6 @@ impl EmbeddingProvider {
 
 fn shared_view<'source>(
     call: &'source EmbeddingCall,
-    context: &'source EmbeddingContext<'source>,
     input: &'source DecisionsJson,
     optional_params: &'source IndexMap<String, DecisionsJson>,
 ) -> SharedEmbedding<'source> {
@@ -233,7 +232,5 @@ fn shared_view<'source>(
         } else {
             Mode::Sync
         },
-        globals: context.globals,
-        settings: context.compatible,
     }
 }
