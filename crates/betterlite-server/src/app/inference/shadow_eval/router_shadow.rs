@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
@@ -7,6 +9,7 @@ use betterlite_server_inference::keyword_arguments::keyword_arguments;
 use betterlite_server_inference::shadow_calls::{ShadowCall, ShadowRouter, ShadowRouterError};
 use serde_json::Number;
 
+use super::leg_logging::LegLogging;
 use super::router_call::routed_body;
 
 const STREAM_ANSWER: &str = "the shadow router call answered a stream";
@@ -14,6 +17,7 @@ const REPEATED_KEYWORD_CLASS: &str = "TypeError";
 
 pub(crate) struct RouterShadow {
     pub(crate) completion: RouterCompletion,
+    pub(crate) logging: Arc<LegLogging>,
 }
 
 // _call_router_shadow's keywords: model, messages, metadata, num_retries, fallbacks, then **shadow_params
@@ -43,7 +47,7 @@ impl ShadowRouter for RouterShadow {
     // the router cannot write a routing decision back into the borrowed metadata, as a plain model group never does
     async fn acompletion(&self, call: ShadowCall<'_>) -> Result<Json, ShadowRouterError> {
         let request = shadow_arguments(call)?;
-        routed_body(&self.completion, request, STREAM_ANSWER)
+        routed_body(&self.completion, &self.logging, request, STREAM_ANSWER)
             .await
             .map_err(|failure| ShadowRouterError {
                 class: class_name(&failure.class).to_owned(),
