@@ -4,7 +4,7 @@ pub(crate) mod facade;
 pub(crate) mod kwargs;
 pub(crate) mod replay;
 pub(crate) mod step;
-mod tests;
+pub(crate) mod tests;
 
 use std::num::TryFromIntError;
 use std::sync::Arc;
