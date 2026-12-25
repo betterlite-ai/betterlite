@@ -29,3 +29,11 @@ steps:
       body: {model: cache-responses-alias, input: Say hello.}
     upstream: []
     compare: {body: whole, headers: [content-type, x-litellm-cache-key], headers_present: [], upstream_headers: [], ignore: [{pointer: /id, why: Response ID encryption uses a fresh random nonce.}]}
+  - name: bare-alias-shares-the-entry
+    request:
+      method: POST
+      path: /responses
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: cache-responses-alias, input: Say hello.}
+    upstream: []
+    compare: {body: whole, headers: [content-type, x-litellm-cache-key], headers_present: [], upstream_headers: [], ignore: [{pointer: /id, why: Response ID encryption uses a fresh random nonce.}]}
