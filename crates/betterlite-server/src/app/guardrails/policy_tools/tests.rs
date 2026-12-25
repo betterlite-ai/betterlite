@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::ptr::addr_eq;
 use std::sync::Arc;
 use std::time::Duration;
@@ -61,6 +62,17 @@ fn completion(state: &ServerState) -> Arc<dyn GuardCompletion> {
             .get()
             .unwrap(),
     )
+}
+
+// OPENAI_API_KEY and OPENAI_API_BASE for the SDK target, which until B9946 ignores the picked deployment's own key and base
+fn openai_environment(address: SocketAddr) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        (String::from("OPENAI_API_KEY"), String::from("judge-key")),
+        (
+            String::from("OPENAI_API_BASE"),
+            format!("http://{address}/v1"),
+        ),
+    ])
 }
 
 fn judge_request(model: &str) -> JudgeCompletionRequest {
@@ -130,7 +142,7 @@ async fn completion_judge_goes_through_the_router_deployment() {
     let source = format!(
         "model_list:\n  - model_name: judge\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://{address}/v1\n      api_key: judge-key\nrouter_settings:\n  num_retries: 0\n"
     );
-    let state = server(&source, BTreeMap::new());
+    let state = server(&source, openai_environment(address));
     install(&state);
     start(&state).await;
     let answer = completion(&state)
@@ -156,14 +168,7 @@ async fn completion_judge_goes_through_the_router_deployment() {
 #[tokio::test]
 async fn completion_judge_goes_through_the_sdk_without_a_deployment() {
     let upstream = serve(reply("200 OK", &JSON_HEADERS, ANSWER), Duration::ZERO).unwrap();
-    let lookup = BTreeMap::from([
-        (String::from("OPENAI_API_KEY"), String::from("judge-key")),
-        (
-            String::from("OPENAI_API_BASE"),
-            format!("http://{}/v1", upstream.address),
-        ),
-    ]);
-    let state = server("", lookup);
+    let state = server("", openai_environment(upstream.address));
     start(&state).await;
     let answer = completion(&state)
         .judge(&judge_request("openai/gpt-4o"))

@@ -16,6 +16,7 @@ use tokio_util::task::TaskTracker;
 use crate::aws_credentials::tests::NoAwsCredentials;
 use crate::callback_logger::event::LoggerEvent;
 use crate::fields::payload::StandardLoggingPayload;
+use crate::registry::catalog::connected::ConnectedArms as _;
 use crate::registry::catalog::otel::shared::SharedOtel;
 use crate::registry::catalog::{CatalogError, CatalogInputs, LoggerCatalog};
 use crate::registry::error::RegistryError;
