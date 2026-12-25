@@ -169,10 +169,6 @@ impl StartupSteps for ReportingStartup {
         self.inner.register_jobs(inputs)
     }
 
-    fn background_jobs(&self) -> StepFuture<'_, Option<RegisteredJobs>> {
-        self.inner.background_jobs()
-    }
-
     fn default_team_budgets<'run>(
         &'run self,
         db: &'run DatabaseHandle,

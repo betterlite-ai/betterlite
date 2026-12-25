@@ -32,7 +32,7 @@ const DATABASE_SEQUENCE: &[&str] = &[
     "startup_event",
     "jwt_auth memory=60.0 redis=None",
     "step PromptInjection",
-    "step BackgroundJobs",
+    "step RegisterJobs",
     "step DefaultTeamBudgets",
     "step UiSettings",
     "step BackgroundHealthChecks",
@@ -122,7 +122,7 @@ async fn a_database_that_fails_to_connect_uses_the_no_database_steps() {
         .insert("DATABASE_URL".to_owned(), "postgres://example".to_owned());
     let outcome = harness.run().await;
     assert!(called(&outcome, "database_setup"));
-    assert!(!called(&outcome, "step BackgroundJobs"));
+    assert!(!called(&outcome, "step RegisterJobs"));
     assert!(!called(&outcome, "step StopTokenRefresh"));
     outcome.result.unwrap();
 }

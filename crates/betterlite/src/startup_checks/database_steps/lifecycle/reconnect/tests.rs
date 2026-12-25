@@ -359,7 +359,6 @@ fn running_over(database: &ConfigDatabase) -> Running {
     Running {
         state: DatabaseState { configured: true },
         startup: None,
-        heartbeat: None,
         refresh: None,
         pool: Some(NativePools {
             writer: Arc::clone(&database.serving),

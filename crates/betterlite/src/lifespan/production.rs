@@ -23,12 +23,12 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tracing_subscriber::{Registry, filter::Targets, reload};
 
-use crate::background_jobs::BackgroundJobInputs;
 use crate::lifespan::error::StepError;
 
 use self::router::SharedModelListCache;
 
 mod budget;
+pub(crate) mod gateway_requests;
 mod health;
 mod redis;
 mod router;
@@ -80,7 +80,6 @@ impl PromptDetectors {
 pub struct StartupResources {
     pub cache_targets: Option<Arc<CacheAttachTargets>>,
     pub cache_usage: Option<Arc<RedisCache>>,
-    pub background_jobs: Option<BackgroundJobInputs>,
     pub router: Option<Arc<RouterHandle>>,
     pub credentials: Option<CredentialSource>,
     pub health_results: Option<Arc<HealthResultsCache>>,
@@ -91,7 +90,6 @@ pub struct StartupResources {
 struct InstalledResources {
     cache_targets: Option<Arc<CacheAttachTargets>>,
     cache_usage: Option<Arc<RedisCache>>,
-    background_jobs: Option<BackgroundJobInputs>,
     router: Arc<RouterHandle>,
     credentials: CredentialSource,
     health_results: Arc<HealthResultsCache>,
@@ -120,7 +118,6 @@ impl ProductionStartup {
         let resources = InstalledResources {
             cache_targets: None,
             cache_usage: None,
-            background_jobs: None,
             router: Arc::new(RouterHandle::default()),
             credentials: Arc::new(CredentialSnapshot::default),
             health_results: Arc::new(HealthResultsCache::default()),
@@ -152,9 +149,6 @@ impl ProductionStartup {
             .unwrap_or_else(PoisonError::into_inner);
         held.cache_targets = incoming.cache_targets.or_else(|| held.cache_targets.take());
         held.cache_usage = incoming.cache_usage.or_else(|| held.cache_usage.take());
-        held.background_jobs = incoming
-            .background_jobs
-            .or_else(|| held.background_jobs.take());
         if let Some(router) = incoming.router {
             held.router = router;
         }

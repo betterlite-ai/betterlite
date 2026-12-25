@@ -11,7 +11,8 @@ use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server_ops::database_startup::native::Running;
 
-use super::shutdown_ports::{BoundedGatewayRequests, drain_logs, flush_spend};
+use super::gateway_requests::{BoundedGatewayRequests, GATEWAY_FLUSH_DEADLINE};
+use super::shutdown_ports::{drain_logs, flush_spend};
 use crate::background_jobs::bodies::ports::{SpendFlushPassPort, SpendLogsPort};
 use crate::job_scheduler::env::ShutdownTimeouts;
 use crate::job_scheduler::shutdown::{
@@ -24,8 +25,6 @@ use crate::lifespan::ports::{
 };
 use crate::lifespan::production::LANGFUSE_FLUSH_MS;
 use crate::startup_checks::database_steps::lifecycle::DatabaseLifecycle;
-
-const GATEWAY_FLUSH_DEADLINE: Duration = Duration::from_secs(5);
 
 enum DeploymentSyncStop {
     Config,
@@ -175,12 +174,6 @@ impl ShutdownSteps for ProductionShutdown {
         Box::pin(async move {
             stop_deployment_sync(sync, DeploymentSyncStop::AuthInvalidation).await;
             Ok(())
-        })
-    }
-    fn deregister_heartbeat<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run> {
-        Box::pin(async move {
-            running.stop_heartbeat().await;
-            Ok::<(), StepError>(())
         })
     }
     fn flush_gateway_requests<'run>(

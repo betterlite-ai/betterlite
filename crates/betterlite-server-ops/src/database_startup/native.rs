@@ -14,7 +14,6 @@ use betterlite_db::migration_recovery::RecoveryError;
 use secrecy::SecretString;
 
 use super::credentials::MintedCredentials;
-use super::heartbeat::HeartbeatTask;
 use super::reader::{NativePools, PoolPlan, open_pools};
 use super::refresh::{CredentialRefresh, PoolCredentials};
 use super::serving::{ServingStartup, Startup, StartupDatabase, StartupError, StartupFuture};
@@ -76,7 +75,7 @@ impl DatabaseFailure for StartupError {
     fn is_connection_failure(&self) -> bool {
         match self {
             Self::Pool { source } => source.is_connection_failure(),
-            Self::Unrecoverable { .. } | Self::SetupFailed | Self::Heartbeat { .. } => false,
+            Self::Unrecoverable { .. } | Self::SetupFailed => false,
         }
     }
 }
@@ -133,7 +132,6 @@ where
             return Ok(Running {
                 state: self.state,
                 startup: Some(startup),
-                heartbeat: None,
                 refresh: None,
                 pool: None,
             });
@@ -148,7 +146,6 @@ where
         Ok(Running {
             state: self.state,
             startup: Some(startup),
-            heartbeat: Some(opened.heartbeat),
             refresh: Some(opened.refresh),
             pool: Some(opened.pools),
         })
@@ -161,25 +158,15 @@ where
     }
 }
 
-// What a finished startup owns. B4448 reads the state; shutdown deregisters, drains and closes.
+// What a finished startup owns. B4448 reads the state; shutdown drains and closes, and the scheduler owns the worker heartbeat.
 pub struct Running {
     pub state: DatabaseState,
     pub startup: Option<Startup>,
-    pub heartbeat: Option<HeartbeatTask>,
     pub refresh: Option<Arc<dyn CredentialRefresh>>,
     pub pool: Option<NativePools>,
 }
 
 impl Running {
-    pub async fn stop_heartbeat(&mut self) {
-        if let Some(heartbeat) = self.heartbeat.take()
-            && let Err(error) = heartbeat.stop().await
-            && error.is_panic()
-        {
-            tracing::error!("the proxy worker heartbeat task stopped with an error: {error}");
-        }
-    }
-
     // RoutingPrismaWrapper stops the writer's refresh task, then the reader's
     pub async fn stop_refresh(&mut self) {
         let writer = self.refresh.take().map(|refresh| (refresh, "database"));
@@ -209,9 +196,8 @@ impl Running {
         }
     }
 
-    // LiteLLM's shutdown order: deregister this worker, drain owned work, then close the pool
+    // LiteLLM's shutdown order after the heartbeat deregisters: drain owned work, then close the pool
     pub async fn shutdown(mut self) {
-        self.stop_heartbeat().await;
         self.stop_refresh().await;
         self.close().await;
     }

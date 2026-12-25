@@ -103,13 +103,10 @@ async fn the_stop_steps_close_the_pool_once() {
     shutdown.stop_health_watchdog(&lifecycle).await.unwrap();
     shutdown.stop_token_refresh(&mut running).await.unwrap();
     shutdown.stop_token_refresh(&mut running).await.unwrap();
-    shutdown.deregister_heartbeat(&mut running).await.unwrap();
-    shutdown.deregister_heartbeat(&mut running).await.unwrap();
     shutdown.disconnect_database(&mut running).await.unwrap();
     shutdown.disconnect_database(&mut running).await.unwrap();
     assert!(running.pool.is_none());
     assert!(running.startup.is_none());
-    assert!(running.heartbeat.is_none());
     assert!(running.refresh.is_none());
     let refused = handle
         .store

@@ -105,7 +105,6 @@ fn closed_pool_running(
             outcome: StartupOutcome::NoDatabase,
             tasks: JoinSet::new(),
         }),
-        heartbeat: None,
         refresh: Some(refresh),
         pool: Some(NativePools {
             writer: pool,
@@ -579,7 +578,6 @@ async fn startup_retains_the_reader_when_the_writer_is_refused() {
     .unwrap();
     assert!(availability.writer_unavailable.load(Ordering::SeqCst));
     assert!(!availability.reader_unavailable.load(Ordering::SeqCst));
-    assert!(opened.running.heartbeat.is_some());
     assert!(opened.handle.store.pool.is_some());
     opened.lifecycle.stop().await;
     opened.running.shutdown().await;
@@ -810,7 +808,7 @@ async fn open_while_writer_refuses(
 }
 
 #[tokio::test]
-async fn reader_only_start_registers_one_worker_after_recovery_and_deregisters_it() {
+async fn reader_only_start_registers_no_worker_of_its_own() {
     let writer = ConfigDatabase::open(vec![String::from(
         r#"CREATE TABLE "LiteLLM_ProxyWorkerHeartbeat" (worker_id TEXT PRIMARY KEY, hostname TEXT, last_heartbeat_at TIMESTAMP)"#,
     )]).await;
@@ -820,27 +818,14 @@ async fn reader_only_start_registers_one_worker_after_recovery_and_deregisters_i
     let opened = open_while_writer_refuses(&writer, &reader, &flags).await;
     assert!(flags.writer_unavailable.load(Ordering::SeqCst));
     let pool = &opened.running.pool.as_ref().unwrap().writer;
-    control.batch_execute(r#"INSERT INTO "LiteLLM_ProxyWorkerHeartbeat" VALUES ('stale', 'old', NOW() - INTERVAL '1 day')"#).await.unwrap();
+    // the scheduler's heartbeat job is the one worker row; the database startup writes none
     assert_eq!(
         pool.count_live_workers(180.0).await.unwrap(),
         vec![Some(0_i32)]
     );
-    timeout(Duration::from_secs(75), async {
-        while pool.count_live_workers(180.0).await.unwrap() == [Some(0_i32)]
-            || heartbeat_rows(&control).await != 1
-        {
-            sleep(Duration::from_secs(1)).await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(
-        pool.count_live_workers(180.0).await.unwrap(),
-        vec![Some(1_i32)]
-    );
+    assert_eq!(heartbeat_rows(&control).await, 0);
     opened.lifecycle.stop().await;
     opened.running.shutdown().await;
-    assert_eq!(heartbeat_rows(&control).await, 0);
     drop(control);
     reader.close().await;
     writer.close().await;

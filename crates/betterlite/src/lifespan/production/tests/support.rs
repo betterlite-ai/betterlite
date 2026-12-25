@@ -369,7 +369,6 @@ pub(super) fn empty_running() -> Running {
     Running {
         state: DatabaseState { configured: false },
         startup: None,
-        heartbeat: None,
         refresh: None,
         pool: None,
     }

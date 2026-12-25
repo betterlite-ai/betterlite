@@ -48,22 +48,6 @@ fn register_job_inputs(inputs: BackgroundJobInputs) -> StepFuture<'static, Regis
     })
 }
 
-fn take_background_job_inputs(
-    startup: &ProductionStartup,
-) -> StepFuture<'_, Option<RegisteredJobs>> {
-    Box::pin(async move {
-        let pending = {
-            let slot = &startup.resources;
-            let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
-            held.background_jobs.take()
-        };
-        match pending {
-            Some(inputs) => register_job_inputs(inputs).await.map(Some),
-            None => Ok(None),
-        }
-    })
-}
-
 impl StartupSteps for ProductionStartup {
     fn apply_verbose_levels(&self, plan: LevelPlan) {
         super::startup_helpers::apply_verbose_levels(self, plan);
@@ -180,9 +164,6 @@ impl StartupSteps for ProductionStartup {
     }
     fn register_jobs(&self, inputs: BackgroundJobInputs) -> StepFuture<'_, RegisteredJobs> {
         register_job_inputs(inputs)
-    }
-    fn background_jobs(&self) -> StepFuture<'_, Option<RegisteredJobs>> {
-        take_background_job_inputs(self)
     }
     fn default_team_budgets<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run> {
         super::budget::update_team_budgets(self, db, cfg)
