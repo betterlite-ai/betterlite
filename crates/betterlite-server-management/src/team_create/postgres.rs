@@ -34,8 +34,10 @@ use super::postgres_sql::{
     mcp_servers_of, read_back, string_field,
 };
 
+// the raw existence and insert statements run on the writer; the Prisma client reads prisma_client.db
 pub struct PostgresTeamCreate<'connect> {
     pub store: &'connect PostgresStore,
+    pub reader: &'connect PostgresStore,
     pub cache: Option<&'connect AuthInvalidation>,
     pub member_settings: &'connect Settings,
     pub member_params: Option<&'connect DefaultUserParams>,
@@ -48,7 +50,7 @@ impl PostgresTeamCreate<'_> {
     const fn client(&self) -> PrismaClient<'_> {
         PrismaClient {
             writer: self.store,
-            reader: self.store,
+            reader: self.reader,
             availability: self.availability,
         }
     }

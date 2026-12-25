@@ -205,3 +205,12 @@ pub(crate) fn routed_stores(state: &Arc<ServerState>) -> Option<RoutedStores> {
         .clone()
         .or_else(|| cli_writer_store(state).map(RoutedStores::writer_only))
 }
+
+// the same stores for wiring that holds only Shared: a database handed over without routing serves as the writer alone
+#[must_use]
+pub(crate) fn shared_stores(shared: &Shared) -> Option<RoutedStores> {
+    shared
+        .routed_db
+        .clone()
+        .or_else(|| shared.db.clone().map(RoutedStores::writer_only))
+}

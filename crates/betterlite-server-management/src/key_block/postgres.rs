@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_hash::KeyHash;
 use betterlite_db::key_repository::VerificationTokenRepository;
@@ -10,8 +11,6 @@ use betterlite_db::key_repository::decode::{TokenDecodeError, decode_mapping};
 use betterlite_db::key_repository::table::TOKEN_TABLE_ATTRIBUTE;
 use betterlite_db::key_user_writes::json_text::{SerdeJsonEncoder, jsonify_object};
 use betterlite_db::postgres_store::errors::backend;
-use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::postgres_store::table_client::StoreTableClient;
 use betterlite_server_base::key_fields::shared::with_settings_updated_at;
 use chrono::{DateTime, Utc};
 
@@ -20,21 +19,18 @@ use super::ports::{KeyBlockStore, UpdatedToken};
 use crate::key_patch_fields::transaction::update_statement;
 use crate::key_policy_fields::{microsecond_precision, zulu_datetime};
 
-// The source's update returns the row, and None when no row matched the filter.
+// The source's update returns the row, and None when no row matched the filter; its find_unique reads prisma_client.db.
 pub struct PostgresKeyBlock<'deps> {
-    pub store: &'deps PostgresStore,
+    pub stores: &'deps RoutedStores,
 }
 
 #[async_trait]
 impl KeyBlockStore for PostgresKeyBlock<'_> {
     // Prisma's find_unique(where={"token": ...}), through the shared VerificationTokenRepository
     async fn find(&self, hash: &str) -> Result<Option<LiteLLMVerificationToken>, KeyBlockError> {
-        let client = StoreTableClient {
-            store: self.store,
-            attributes: &[TOKEN_TABLE_ATTRIBUTE],
-        };
+        let routing = self.stores.client().routing(&[TOKEN_TABLE_ATTRIBUTE]);
         let repository = VerificationTokenRepository {
-            database: Some(WriterPinnedClient::Writer(&client)),
+            database: Some(WriterPinnedClient::Routed(&routing)),
         };
         let table = repository.table().map_err(KeyBlockError::Table)?;
         let found = table
@@ -71,7 +67,8 @@ impl KeyBlockStore for PostgresKeyBlock<'_> {
         let json =
             serde_json::to_string(&JsonData::Object(converted)).map_err(KeyBlockError::Encode)?;
         let client = self
-            .store
+            .stores
+            .writer
             .session()
             .await
             .map_err(KeyBlockError::Database)?;

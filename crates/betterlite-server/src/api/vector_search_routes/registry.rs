@@ -83,7 +83,7 @@ impl Stores {
         let users = user_lookup(db.as_ref(), &cache, settings, tasks).ok_or(RegistryError::Access)?;
         let mut teams = empty_team_lookup();
         if let Some(stores) = &db {
-            teams = team_lookup(&stores.writer, settings.deadline_seconds, tasks.clone());
+            teams = team_lookup(stores, settings.deadline_seconds, tasks.clone());
             if let Some(database) = &mut teams.database {
                 let reader: Arc<dyn ObjectPermissionStore> = Arc::new(permission_store(stores, settings, tasks, false));
                 let writer: Arc<dyn ObjectPermissionStore> = Arc::new(permission_store(stores, settings, tasks, true));

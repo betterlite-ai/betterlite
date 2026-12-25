@@ -220,10 +220,7 @@ pub(super) async fn update(
     let deps = route_deps(engine, "update")?;
     let wiring = UpdateWiring {
         engine,
-        info: PostgresTeamInfoStore {
-            store: stores.writer.as_ref(),
-            availability: stores.availability.as_ref(),
-        },
+        info: PostgresTeamInfoStore { stores },
         session: PostgresMemberUpdate {
             store: stores.writer.as_ref(),
             timeout: MEMBER_TX_TIMEOUT,

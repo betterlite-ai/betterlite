@@ -45,6 +45,7 @@ use crate::management_effects::wrapper::{
     management_endpoint_wrapper, no_effect_deps,
 };
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 pub(crate) const MEMBER_ADD: &str = "/organization/member_add";
 pub(crate) const MEMBER_UPDATE: &str = "/organization/member_update";
@@ -61,10 +62,8 @@ enum MemberEndpoint {
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let store = cli_writer_store(state);
-    let budget: Option<Arc<dyn BudgetStore>> =
-        store.as_ref().map(|writer| -> Arc<dyn BudgetStore> {
-            Arc::new(PostgresBudgetStore::new(Arc::clone(writer)))
-        });
+    let budget: Option<Arc<dyn BudgetStore>> = routed_stores(state)
+        .map(|stores| -> Arc<dyn BudgetStore> { Arc::new(PostgresBudgetStore { stores }) });
     let defaults = MemberDefaults {
         settings: state.config.sections.member_row_write.clone(),
         params: state

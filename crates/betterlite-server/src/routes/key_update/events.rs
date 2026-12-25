@@ -33,6 +33,7 @@ use crate::key_create::effects::GeneratedDelivery;
 use crate::routes::user_management::mailer::InviteMailer;
 use crate::state::ServerState;
 use crate::state::audit_sink;
+use crate::state::shared::routed_stores;
 
 pub(in crate::routes) struct KeyEventDispatch {
     pub(in crate::routes) audit: KeyEventAudit,
@@ -47,9 +48,11 @@ pub(in crate::routes) struct KeyEventDispatch {
 pub(in crate::routes) fn configured(state: &Arc<ServerState>) -> KeyEventDispatch {
     let database = cli_writer_store(state);
     let deadline = state.config.sections.database_failures.deadline_seconds;
-    let teams = database.as_deref().map_or_else(empty_team_lookup, |store| {
-        team_lookup(store, deadline, TaskTracker::new())
-    });
+    let teams = routed_stores(state)
+        .as_ref()
+        .map_or_else(empty_team_lookup, |stores| {
+            team_lookup(stores, deadline, TaskTracker::new())
+        });
     let mailer: Arc<dyn KeyCreatedMailer> = Arc::new(InviteMailer {
         server: Arc::clone(state),
         store: database,
