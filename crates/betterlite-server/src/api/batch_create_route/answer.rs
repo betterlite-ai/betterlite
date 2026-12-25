@@ -23,9 +23,10 @@ pub(in crate::api) fn hidden_params(
 }
 
 // a router answer is the deployment call's record with the _hidden_params the LiteLLM object carries beside it, as LiteLLMBatch does
-pub(crate) fn split_answer<Record: DeserializeOwned>(
-    answer: &Json,
-) -> Result<(Record, JsonMap), ResponseRewriteError> {
+pub(crate) fn split_answer<Record>(answer: &Json) -> Result<(Record, JsonMap), ResponseRewriteError>
+where
+    Record: DeserializeOwned,
+{
     let mut fields: JsonObject = transcode(answer)?;
     let hidden = match fields.shift_remove(HIDDEN) {
         Some(params) => transcode(&params)?,

@@ -38,7 +38,7 @@ use crate::app::inference::router_completion::{
 use crate::state::ServerState;
 
 // The call types a generic or single call can name, in lookup order; the container and video executors go in front when they land.
-type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
+pub(crate) type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
 
 // The router's calls every route reaches: chat and completion, the generic call types with their fallbacks, the single calls beside chat, and the batch calls.
 pub struct RouterCalls {

@@ -25,6 +25,7 @@ use super::services::TuningServices;
 use crate::api::fine_tuning_cancel::ports::{cancel_call, caught as cancel_caught};
 use crate::api::fine_tuning_routes::ports::{caught, create_call, list_call, retrieve_call};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
+use crate::app::inference::router_calls::CallExecutors;
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::router_completion::RouterPortError;
 use crate::app::inference::router_completion::assemble::attempt_mantle;
@@ -65,9 +66,7 @@ struct TuningExecutor {
 }
 
 // acreate_fine_tuning_job, aretrieve_fine_tuning_job, alist_fine_tuning_jobs and acancel_fine_tuning_job over one TuningServices
-pub(crate) fn executors(
-    state: &ServerState,
-) -> Result<Vec<(String, Arc<dyn GenericCallExecutor>)>, RouterCallsError> {
+pub(crate) fn executors(state: &ServerState) -> Result<CallExecutors, RouterCallsError> {
     let client = Arc::new(state.shared.client.clone());
     let counter = runtime_counter(&state.config, &client, &state.shared.bundled_catalog)
         .map_err(|source| RouterPortError::Counter(Box::new(source)))?;
