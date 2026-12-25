@@ -17,7 +17,6 @@ use betterlite_router::router_observations::usage::DeploymentUsage;
 use betterlite_router::routing_state::counter::RouterCounters;
 use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_router_ports::proxy_router::deployment_info::deployment_model_info;
-use betterlite_router_ports::proxy_router::deployment_info::deployment_model_info;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use chrono::{DateTime, Utc};
 
