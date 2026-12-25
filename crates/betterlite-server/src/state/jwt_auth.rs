@@ -69,9 +69,11 @@ impl Slot {
     }
 }
 
-fn compose(state: &Arc<ServerState>) -> Result<Ports, Box<AuthFailure>> {
-    let settings = Arc::new(state.jwt_permissions.settings.clone());
-    let claims = ClaimSettings::from_config(&settings);
+// JWTAuthManager.authenticate_jwt's verifier over the JWKS source, for the builder and the MCP identity reads alike
+pub(crate) fn authenticator(
+    state: &ServerState,
+    settings: &Settings,
+) -> Result<Arc<dyn Authenticator>, Box<AuthFailure>> {
     let authenticator: Arc<dyn Authenticator> = Arc::new(JwtAuthentication {
         verifier: state
             .jwt_verification
@@ -83,9 +85,16 @@ fn compose(state: &Arc<ServerState>) -> Result<Ports, Box<AuthFailure>> {
             .resolver
             .clone()
             .ok_or_else(|| errors::missing(KEYS_MISSING))?,
-        settings: claims.clone(),
+        settings: ClaimSettings::from_config(settings),
         oidc_userinfo_enabled: settings.userinfo.oidc_userinfo_enabled,
     });
+    Ok(authenticator)
+}
+
+fn compose(state: &Arc<ServerState>) -> Result<Ports, Box<AuthFailure>> {
+    let settings = Arc::new(state.jwt_permissions.settings.clone());
+    let claims = ClaimSettings::from_config(&settings);
+    let authenticator = authenticator(state, &settings)?;
     let mut installed = state.auth_backend_dispatch.ports();
     dispatch::complete(state, &mut installed)?;
     let backend = backend(state, &settings, claims, &authenticator, &installed)?;

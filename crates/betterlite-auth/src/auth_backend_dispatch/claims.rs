@@ -30,7 +30,8 @@ impl VerifiedClaims {
         }
     }
 
-    pub(super) fn view(&self) -> JwtClaims<'_> {
+    #[must_use]
+    pub fn view(&self) -> JwtClaims<'_> {
         JwtClaims {
             claims: self.claims.clone(),
             settings: &self.settings,
