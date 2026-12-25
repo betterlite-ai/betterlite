@@ -3,6 +3,7 @@ use crate::completion_ports::error_classes::pre_call_error;
 use crate::completion_ports::errors::deployment_spec;
 use crate::router_source::RouterSource;
 use betterlite_router::static_eligibility::optional::{DeploymentPreCallCheck, PreCallChecks};
+use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::{Deployment, RouterError};
 use betterlite_sdk::router_single_calls::ports::PreCallChecks as PreCallChecksPort;
 use std::sync::Arc;
@@ -15,7 +16,7 @@ pub struct PreCallChecksAdapter {
     pub config: Arc<PreCallConfig>,
 }
 impl PreCallChecksPort for PreCallChecksAdapter {
-    fn check(&self, deployment: &Deployment) -> Result<(), RouterError> {
+    fn check(&self, deployment: &Deployment, request: &RequestMap) -> Result<(), RouterError> {
         let _router = self.source.current()?;
         let spec = deployment_spec(deployment)?;
         let checks: Vec<&dyn DeploymentPreCallCheck> =
@@ -23,6 +24,7 @@ impl PreCallChecksPort for PreCallChecksAdapter {
         let model = text_of(&deployment.litellm_params, "model").unwrap_or_default();
         PreCallChecks {
             deployment: &spec,
+            request,
             checks: &checks,
         }
         .run()

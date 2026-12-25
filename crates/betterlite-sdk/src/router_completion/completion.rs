@@ -37,11 +37,11 @@ pub(crate) async fn run_sync_fallbacks(
     scope: AttemptScope,
     request: RequestMap,
 ) -> Result<SyncAnswer, RouterError> {
+    let run = router.fallback_run(request, scope.caller.clone());
     let attempt: Arc<dyn SyncAttempt> = Arc::new(RouterSyncAttempt {
         router: router.clone(),
         scope,
     });
-    let run = router.fallback_run(request);
     router
         .parts
         .fallbacks
