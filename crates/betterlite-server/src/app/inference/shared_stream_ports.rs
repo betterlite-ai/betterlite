@@ -23,6 +23,7 @@ use super::stream_generator::proxy_stream_hooks;
 use crate::api::anthropic_messages_routes::state::MessagesStreams;
 use crate::shared_stream::call::{SharedCall, StreamAbort};
 use crate::shared_stream::generator::{DEFAULT_LIMITS, SharedStreamGenerator};
+use crate::shared_stream::ports::CostInjection;
 use crate::shared_stream::sse::Emitted;
 use crate::sse_data_generator::types::StreamCleanup;
 use crate::state::ServerState;
@@ -35,7 +36,7 @@ pub(crate) async fn shared_stream_generator(
     cleanup: Arc<dyn StreamCleanup<UserAPIKeyAuth>>,
     reservation: Option<ReservationHandle>,
     redactor: Option<Arc<Redactor>>,
-    counter: Option<&Arc<Counter>>,
+    cost: Option<Arc<dyn CostInjection>>,
 ) -> SharedStreamGenerator<UserAPIKeyAuth, ProxyStreamHooks> {
     let hooks = proxy_stream_hooks(state, None).await;
     let release = ProxyReservationRelease {
@@ -47,7 +48,7 @@ pub(crate) async fn shared_stream_generator(
         hooks: Arc::new(hooks),
         reservation: Arc::new(release),
         cleanup,
-        cost: cost_injection(state, counter),
+        cost,
         redactor,
         limits: DEFAULT_LIMITS,
         anthropic_ping: Some(state.config.sections.anthropic_sse_ping.interval.clone()),
@@ -59,6 +60,8 @@ pub(crate) struct ProxyMessagesStreams {
     pub(crate) state: Arc<ServerState>,
     // the client redactor the route builds once, None when it could not be built
     pub(crate) redactor: Option<Arc<Redactor>>,
+    // read once where the route is built, since a secret manager read blocks and serve runs on the async path
+    pub(crate) ptu_cost_attribution: bool,
 }
 
 #[async_trait]
@@ -86,14 +89,10 @@ impl MessagesStreams for ProxyMessagesStreams {
             .request
             .as_ref()
             .and_then(|parts| parts.extensions.get::<Arc<Counter>>());
-        let generator = shared_stream_generator(
-            &self.state,
-            Arc::new(cleanup),
-            reservation,
-            redactor,
-            counter,
-        )
-        .await;
+        let cost = cost_injection(&self.state, counter, self.ptu_cost_attribution);
+        let generator =
+            shared_stream_generator(&self.state, Arc::new(cleanup), reservation, redactor, cost)
+                .await;
         generator.messages_stream(call, client_model)
     }
 }

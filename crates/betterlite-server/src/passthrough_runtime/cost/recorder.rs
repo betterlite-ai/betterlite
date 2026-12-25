@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use betterlite_bedrock::mantle_inputs::cost_region::MantleRegions;
 use betterlite_bedrock::mantle_inputs::records::MantleGlobals;
-use betterlite_config::ptu_pricing::load_ptu_cost_flag;
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_core::cost::prepare::BillingTokenCounter;
 use betterlite_core::cost::recording::{CostRecorder, RecordInput};
@@ -68,15 +67,15 @@ pub struct StreamCostPorts {
 pub fn server_stream_costs(
     state: &ServerState,
     counter: Arc<dyn BillingTokenCounter>,
+    ptu_cost_attribution: bool,
 ) -> Option<StreamCostPorts> {
     let service = state.cost_service.service.as_ref().ok()?;
-    let shared = &state.shared;
     let recorder = ServiceRecorder {
         service: Arc::clone(service),
         counter: Arc::clone(&counter),
         vertex: state.config.sections.vertex_credential_sources.clone(),
         mantle: attempt_mantle(state),
-        ptu_cost_attribution: load_ptu_cost_flag(&shared.secrets, &shared.environment),
+        ptu_cost_attribution,
     };
     let calculator = B068Costs {
         service: Arc::clone(service),

@@ -34,6 +34,7 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 use tracing::subscriber::set_default;
 
+use super::cost::cost_injection;
 use super::release::ProxyReservationRelease;
 use super::shared_stream_generator;
 use crate::app::inference::chat_stream::logging::{ChatRequestLogging, disconnect_cleanup};
@@ -208,17 +209,13 @@ async fn the_generator_pings_at_the_configured_interval(
 #[case::off("", false)]
 #[case::on("litellm_settings:\n  include_cost_in_streaming_usage: true\n", true)]
 #[tokio::test]
-async fn the_generator_injects_stream_cost_only_with_the_flag(
-    #[case] yaml: &str,
-    #[case] injects: bool,
-) {
+async fn stream_cost_is_injected_only_with_the_flag(#[case] yaml: &str, #[case] injects: bool) {
     let state = state_for(&config(yaml));
     let client = Arc::new(state.shared.client.clone());
     let counter =
         Arc::new(runtime_counter(&state.config, &client, &state.shared.bundled_catalog).unwrap());
-    let generator =
-        shared_stream_generator(&state, cleanup_for(&state), None, None, Some(&counter)).await;
-    assert_eq!(generator.cost.is_some(), injects);
+    let injection = cost_injection(&state, Some(&counter), false);
+    assert_eq!(injection.is_some(), injects);
 }
 
 // message_start, then a pause longer than the ping interval before the other events

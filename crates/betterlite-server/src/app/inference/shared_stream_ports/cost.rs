@@ -21,6 +21,7 @@ pub(crate) struct ProxyCostInjection {
 pub(crate) fn cost_injection(
     state: &ServerState,
     counter: Option<&Arc<Counter>>,
+    ptu_cost_attribution: bool,
 ) -> Option<Arc<dyn CostInjection>> {
     if !state.config.sections.stream_usage_cost.enabled {
         return None;
@@ -28,7 +29,7 @@ pub(crate) fn cost_injection(
     let billing = Arc::new(TokenizerCounter {
         counter: Arc::clone(counter?),
     });
-    let costs = server_stream_costs(state, billing)?;
+    let costs = server_stream_costs(state, billing, ptu_cost_attribution)?;
     Some(Arc::new(ProxyCostInjection { costs }))
 }
 
