@@ -137,13 +137,12 @@ impl ContentOpener for ProductionOpener {
             logger: None,
             logging: None,
         };
-        match service
+        let answer = service
             .run(ContentEntry::Async, &content_call, context)
-            .await
-        {
-            Ok(answer) => Ok(opened(&call.data, answer)),
-            Err(error) => Err(failure(error)),
-        }
+            .await;
+        answer
+            .map(|content| opened(&call.data, content))
+            .map_err(failure)
     }
 }
 
