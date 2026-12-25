@@ -256,6 +256,9 @@ async fn identity_without_a_database_is_unbound() {
         .await
         .unwrap();
     assert!(resolved.is_none());
+    // resolve_managed_agent returns before it reads the claims, so untyped ones are unbound too
+    let untyped = identity.resolve(&verified_claims("[1]")).await.unwrap();
+    assert!(untyped.is_none());
 }
 
 #[tokio::test]
@@ -328,7 +331,9 @@ async fn identity_records_the_revision_through_the_store() {
 
 #[tokio::test]
 async fn identity_untyped_claims_are_internal_errors() {
-    let identity = StoreAgentIdentity { store: None };
+    let identity = StoreAgentIdentity {
+        store: Some(unreachable_store()),
+    };
     let error = identity.resolve(&verified_claims("[1]")).await.unwrap_err();
     let AuthError::Failure(failure) = error else {
         panic!("untyped claims are an internal failure");

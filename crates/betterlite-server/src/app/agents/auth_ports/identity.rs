@@ -20,12 +20,12 @@ pub struct StoreAgentIdentity {
 #[async_trait]
 impl AgentIdentity for StoreAgentIdentity {
     async fn resolve(&self, claims: &VerifiedClaims) -> Result<Option<ManagedAgent>, AuthError> {
-        let payload = serde_json::from_value::<Payload>(claims.as_ref().json.clone())
-            .map_err(|error| AuthError::Failure(errors::missing(&error.to_string())))?;
-        // resolve_managed_agent answers None without a database client
+        // resolve_managed_agent answers None without a database client, before it reads the claims
         let Some(store) = self.store.as_ref() else {
             return Ok(None);
         };
+        let payload = serde_json::from_value::<Payload>(claims.as_ref().json.clone())
+            .map_err(|error| AuthError::Failure(errors::missing(&error.to_string())))?;
         resolve_verified_claims(store, &payload)
             .await
             .map_err(|failure| AuthError::Identity(AgentIdentityError::from(failure)))
