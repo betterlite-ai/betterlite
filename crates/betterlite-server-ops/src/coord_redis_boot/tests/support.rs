@@ -29,7 +29,6 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::fake::RecordingReader;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
-    OidcTokenCache,
 };
 use betterlite_test_ports::refused_port::RefusedPort;
 use secrecy::SecretString;
@@ -171,17 +170,6 @@ pub(crate) fn dual_cache(redis: Option<Arc<RedisCache>>) -> DualCache<LocalMemor
 // The real auth cache over two partition tiers, as the proxy builds it.
 pub(crate) fn auth_cache() -> AuthCache<DualCache<LocalMemoryOps>> {
     gateway_cache(memory(), memory(), None, dual_cache_settings(), 45.0_f64)
-}
-
-// A secret lookup with no manager and no OIDC provider reads the environment alone.
-pub(crate) fn secret_lookup() -> SecretLookup {
-    SecretLookup {
-        manager: Arc::default(),
-        oidc_http: Arc::new(NoopOidc),
-        azure_tokens: Arc::new(NoopOidc),
-        clock: Arc::new(NoopOidc),
-        oidc_cache: OidcTokenCache::default(),
-    }
 }
 
 pub(crate) struct NoopOidc;
