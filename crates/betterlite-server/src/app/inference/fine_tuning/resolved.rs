@@ -21,14 +21,28 @@ use crate::api::fine_tuning_cancel::ports::{
 use crate::api::fine_tuning_routes::ports::{
     ResolvedModelExecutor as TuningPort, TuningError, TuningJob,
 };
-use crate::app::inference::router_calls::RouterCalls;
+use crate::app::inference::router_calls::{RouterCalls, router_calls};
+use crate::state::ServerState;
 
 // a raise that is no typed class reaches the route as Python's bare Exception
 const EXCEPTION: &str = "Exception";
 
 // llm_router's four fine-tuning calls, which the routes' unified-id and target-model branches send their data through
 pub struct RouterTuning {
-    pub calls: Arc<RouterCalls>,
+    calls: Arc<RouterCalls>,
+}
+
+// LiteLLM's load_config builds a Router for every config, an empty model_list included, so the routes get Some; None only when the calls fail to build, which server startup refuses first
+pub fn executor(state: &Arc<ServerState>) -> Option<Arc<RouterTuning>> {
+    match router_calls(state) {
+        Ok(calls) => Some(Arc::new(RouterTuning {
+            calls: Arc::new(calls),
+        })),
+        Err(error) => {
+            tracing::error!(%error, "the fine-tuning router calls could not be built");
+            None
+        }
+    }
 }
 
 // what the router raised, as the route's caught mapping reads it
