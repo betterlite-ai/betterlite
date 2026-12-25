@@ -1,0 +1,128 @@
+kind: http_scenario
+name: video-unsupported-aliases
+config: |-
+  model_list:
+    - model_name: runway-video
+      litellm_params:
+        model: runwayml/gen4_turbo
+        api_base: "{{upstream}}"
+        api_key: sk-runway
+    - model_name: fal-video
+      litellm_params:
+        model: fal_ai/fal-ai/kling-video/v2.5-turbo/pro/text-to-video
+        api_base: "{{upstream}}"
+        api_key: sk-fal
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+    disable_cooldowns: true
+# list and character create name only a provider, so their keys come from the variables and the unsupported operation is what fails
+env:
+  RUNWAYML_API_SECRET: sk-runway-env
+  FAL_AI_API_KEY: sk-fal-env
+steps:
+  # neither provider lists videos, so both aliases answer the unsupported-operation error before any upstream call
+  - name: runway-list-v1
+    request:
+      method: GET
+      path: /v1/videos?custom_llm_provider=runwayml
+      headers: {authorization: Bearer sk-test}
+    upstream: []
+    compare: &unsupported
+      headers: [content-type]
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+  - name: fal-list-bare
+    request:
+      method: GET
+      path: /videos?custom_llm_provider=fal_ai
+      headers: {authorization: Bearer sk-test}
+    upstream: []
+    compare: *unsupported
+  # remix, edits and extensions find the deployment from the id, then the provider refuses the operation
+  - name: runway-remix-v1
+    request:
+      method: POST
+      path: /v1/videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOnJ1bndheW1sO21vZGVsX2lkOmdlbjRfdHVyYm87dmlkZW9faWQ6dGFzay1ydW53YXktMQ==/remix
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {prompt: a new ending}
+    upstream: []
+    compare: *unsupported
+  - name: fal-remix-bare
+    request:
+      method: POST
+      path: /videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOmZhbF9haTttb2RlbF9pZDpmYWwtYWkva2xpbmctdmlkZW8vdjIuNS10dXJiby9wcm8vdGV4dC10by12aWRlbzt2aWRlb19pZDpmYWwtcmVxLTE=/remix
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {prompt: a new ending}
+    upstream: []
+    compare: *unsupported
+  - name: runway-edit-v1
+    request:
+      method: POST
+      path: /v1/videos/edits
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {prompt: make it brighter, video: {id: video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOnJ1bndheW1sO21vZGVsX2lkOmdlbjRfdHVyYm87dmlkZW9faWQ6dGFzay1ydW53YXktMQ==}}
+    upstream: []
+    compare: *unsupported
+  - name: fal-edit-bare
+    request:
+      method: POST
+      path: /videos/edits
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {prompt: make it brighter, video: {id: video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOmZhbF9haTttb2RlbF9pZDpmYWwtYWkva2xpbmctdmlkZW8vdjIuNS10dXJiby9wcm8vdGV4dC10by12aWRlbzt2aWRlb19pZDpmYWwtcmVxLTE=}}
+    upstream: []
+    compare: *unsupported
+  - name: runway-extension-bare
+    request:
+      method: POST
+      path: /videos/extensions
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {prompt: continue the scene, seconds: "4", video: {id: video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOnJ1bndheW1sO21vZGVsX2lkOmdlbjRfdHVyYm87dmlkZW9faWQ6dGFzay1ydW53YXktMQ==}}
+    upstream: []
+    compare: *unsupported
+  - name: fal-extension-v1
+    request:
+      method: POST
+      path: /v1/videos/extensions
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {prompt: continue the scene, seconds: "4", video: {id: video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOmZhbF9haTttb2RlbF9pZDpmYWwtYWkva2xpbmctdmlkZW8vdjIuNS10dXJiby9wcm8vdGV4dC10by12aWRlbzt2aWRlb19pZDpmYWwtcmVxLTE=}}
+    upstream: []
+    compare: *unsupported
+  # characters are unsupported for both providers on both aliases
+  - name: runway-get-character-bare
+    request:
+      method: GET
+      path: /videos/characters/character_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOnJ1bndheW1sO21vZGVsX2lkOmdlbjRfdHVyYm87Y2hhcmFjdGVyX2lkOmNoYXJfYWJj
+      headers: {authorization: Bearer sk-test}
+    upstream: []
+    compare: *unsupported
+  - name: fal-create-character-v1
+    request:
+      method: POST
+      path: /v1/videos/characters?custom_llm_provider=fal_ai
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: name, text: hero}
+          - {name: video, filename: hero.mp4, content_type: video/mp4, text: abc}
+    upstream: []
+    compare: *unsupported
+  # no video delete route exists, so Runway's native task cancel is never reachable over HTTP
+  - name: runway-delete-v1
+    request:
+      method: DELETE
+      path: /v1/videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOnJ1bndheW1sO21vZGVsX2lkOmdlbjRfdHVyYm87dmlkZW9faWQ6dGFzay1ydW53YXktMQ==
+      headers: {authorization: Bearer sk-test}
+    upstream: []
+    compare: &no_route
+      upstream_headers: []
+  - name: fal-delete-bare
+    request:
+      method: DELETE
+      path: /videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOmZhbF9haTttb2RlbF9pZDpmYWwtYWkva2xpbmctdmlkZW8vdjIuNS10dXJiby9wcm8vdGV4dC10by12aWRlbzt2aWRlb19pZDpmYWwtcmVxLTE=
+      headers: {authorization: Bearer sk-test}
+    upstream: []
+    compare: *no_route

@@ -1,0 +1,167 @@
+kind: http_scenario
+name: runway-job-polling
+config: |-
+  model_list:
+    - model_name: runway-video
+      litellm_params:
+        model: runwayml/gen4_turbo
+        api_base: "{{upstream}}"
+        api_key: sk-runway
+    - model_name: runway-env
+      litellm_params:
+        model: runwayml/gen3a_turbo
+        api_base: "{{upstream}}"
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+    disable_cooldowns: true
+# the second deployment names no key, so Runway reads RUNWAYML_API_SECRET at the call
+env:
+  RUNWAYML_API_SECRET: sk-runway-env
+steps:
+  # an input reference sends the job to image_to_video as promptImage beside the prompt text
+  - name: image-to-video-create-bare
+    request:
+      method: POST
+      path: /videos
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: runway-video, prompt: the waves roll in, input_reference: "https://images.example/first-frame.png", seconds: "10", size: 1920x1080}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: task-runway-1, status: PENDING, createdAt: "2026-01-02T03:04:05.000Z"}
+    capture:
+      - {name: runway_id, pointer: /body/id}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, x-runway-version, content-type]
+  # PENDING and THROTTLED both read as queued, and the progress fraction becomes a percent
+  - name: pending-status-v1
+    request:
+      method: GET
+      path: /v1/videos/${capture.runway_id}
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: task-runway-1, status: PENDING, createdAt: "2026-01-02T03:04:05.000Z", progress: 0}
+    compare: &status
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, x-runway-version]
+  - name: throttled-status-bare
+    request:
+      method: GET
+      path: /videos/${capture.runway_id}
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: task-runway-1, status: THROTTLED, createdAt: "2026-01-02T03:04:05.000Z"}
+    compare: *status
+  - name: running-status-v1
+    request:
+      method: GET
+      path: /v1/videos/${capture.runway_id}
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: task-runway-1, status: RUNNING, createdAt: "2026-01-02T03:04:05.000Z", progress: 0.42}
+    compare: *status
+  # a task with no output yet answers the still-processing error and downloads nothing
+  - name: content-while-running-bare
+    request:
+      method: GET
+      path: /videos/${capture.runway_id}/content
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: task-runway-1, status: RUNNING, progress: 0.42}
+    compare: &failure
+      headers: [content-type]
+      upstream_headers: [authorization, x-runway-version]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+  - name: succeeded-status-bare
+    request:
+      method: GET
+      path: /videos/${capture.runway_id}
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: task-runway-1, status: SUCCEEDED, createdAt: "2026-01-02T03:04:05.000Z", completedAt: "2026-01-02T03:06:30.000Z", progress: 1, output: ["{{upstream}}/artifacts/runway-1.mp4", "{{upstream}}/artifacts/runway-1-alt.mp4"]}
+    compare: *status
+  # only the first output is downloaded, and the artifact request carries no Runway credential
+  - name: content-after-success-v1
+    request:
+      method: GET
+      path: /v1/videos/${capture.runway_id}/content
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: task-runway-1, status: SUCCEEDED, output: ["{{upstream}}/artifacts/runway-1.mp4", "{{upstream}}/artifacts/runway-1-alt.mp4"]}
+      - status: 200
+        headers: {content-type: video/mp4}
+        body: runway-movie
+    compare:
+      body: whole
+      headers: [content-type, content-disposition]
+      upstream_headers: [authorization, x-runway-version]
+  # the env-key deployment posts under RUNWAYML_API_SECRET, and its id names its own model
+  - name: env-key-create-v1
+    request:
+      method: POST
+      path: /v1/videos
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: runway-env, prompt: a storm over the bay, seconds: "4"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: task-runway-2, status: PENDING, createdAt: "2026-01-02T04:00:00.000Z"}
+    capture:
+      - {name: env_id, pointer: /body/id}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, x-runway-version, content-type]
+  # a failed task answers failed with Runway's failure code and reason as the error
+  - name: failed-status-v1
+    request:
+      method: GET
+      path: /v1/videos/${capture.env_id}
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: task-runway-2, status: FAILED, createdAt: "2026-01-02T04:00:00.000Z", failure: the prompt was refused, failureCode: SAFETY.INPUT.TEXT}
+    compare: *status
+  - name: failed-content-bare
+    request:
+      method: GET
+      path: /videos/${capture.env_id}/content
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: task-runway-2, status: FAILED, failure: the prompt was refused}
+    compare: *failure
+  # a cancelled task reads as failed too
+  - name: cancelled-status-bare
+    request:
+      method: GET
+      path: /videos/${capture.env_id}
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: task-runway-2, status: CANCELLED, createdAt: "2026-01-02T04:00:00.000Z"}
+    compare: *status

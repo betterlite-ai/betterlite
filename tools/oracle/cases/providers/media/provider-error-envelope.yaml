@@ -1,0 +1,162 @@
+kind: http_scenario
+name: provider-error-envelope
+config: |-
+  model_list:
+    - model_name: fal-image
+      litellm_params:
+        model: fal_ai/fal-ai/flux-pro/v1.1
+        api_base: "{{upstream}}"
+        api_key: sk-fal
+    - model_name: recraft-edit
+      litellm_params:
+        model: recraft/recraftv3
+        api_base: "{{upstream}}"
+        api_key: sk-recraft
+    - model_name: fal-vision
+      litellm_params:
+        model: fal_ai/fal-ai/moondream3-preview/query
+        api_base: "{{upstream}}"
+        api_key: sk-fal
+    - model_name: runway-video
+      litellm_params:
+        model: runwayml/gen4_turbo
+        api_base: "{{upstream}}"
+        api_key: sk-runway
+    - model_name: fal-video
+      litellm_params:
+        model: fal_ai/fal-ai/kling-video/v2.5-turbo/pro/text-to-video
+        api_base: "{{upstream}}"
+        api_key: sk-fal
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+    disable_cooldowns: true
+env: {}
+steps:
+  # a provider's 4xx keeps its status and maps to the same error type on every media alias
+  - name: fal-image-validation-v1
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: fal-image, prompt: a lighthouse, size: "1024x1024"}
+    upstream:
+      - status: 422
+        headers: {content-type: application/json}
+        body: {detail: [{loc: [body, image_size], msg: unsupported size, type: value_error}]}
+    compare: &envelope
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+  # a plain-text upstream failure still answers the error envelope, not the provider's text
+  - name: fal-image-bad-gateway-bare
+    request:
+      method: POST
+      path: /images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: fal-image, prompt: a lighthouse}
+    upstream:
+      - status: 502
+        headers: {content-type: text/plain}
+        body: upstream unavailable
+    compare: *envelope
+  - name: recraft-edit-unauthorized-deployment-path
+    request:
+      method: POST
+      path: /openai/deployments/recraft-edit/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: recraft-edit}
+          - {name: prompt, text: repaint the door}
+          - {name: image, filename: a.png, content_type: image/png, text: abc}
+    upstream:
+      - status: 401
+        headers: {content-type: application/json}
+        body: {code: invalid_token, message: the token is not valid}
+    compare: *envelope
+  - name: fal-chat-rejected-bare
+    request:
+      method: POST
+      path: /chat/completions
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: fal-vision, messages: [{role: user, content: [{type: text, text: What is in the picture?}, {type: image_url, image_url: {url: "https://images.example/cat.png"}}]}]}
+    upstream:
+      - status: 400
+        headers: {content-type: application/json}
+        body: {detail: the image could not be fetched}
+    compare: *envelope
+  - name: runway-create-rejected-v1
+    request:
+      method: POST
+      path: /v1/videos
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: runway-video, prompt: a lighthouse at dusk, seconds: "5"}
+    upstream:
+      - status: 400
+        headers: {content-type: application/json}
+        body: {error: promptText is too long, issues: [{path: [promptText], message: too long}]}
+    compare: &video_envelope
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, x-runway-version]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+  - name: fal-video-create-validation-bare
+    request:
+      method: POST
+      path: /videos
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: fal-video, prompt: a lighthouse at dusk, size: 1280x720}
+    upstream:
+      - status: 422
+        headers: {content-type: application/json}
+        body: {detail: [{loc: [body, duration], msg: field required, type: missing}]}
+    compare: *video_envelope
+  # a missing Fal result keeps its 404 on the content read, and nothing is downloaded
+  - name: fal-content-not-found-v1
+    request:
+      method: GET
+      path: /v1/videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOmZhbF9haTttb2RlbF9pZDpmYWwtYWkva2xpbmctdmlkZW8vdjIuNS10dXJiby9wcm8vdGV4dC10by12aWRlbzt2aWRlb19pZDpmYWwtcmVxLTE=/content
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 404
+        headers: {content-type: application/json}
+        body: {detail: Request not found}
+    compare: *video_envelope
+  # a completed Fal job whose result read answers 4xx reports failed with the result's detail as a fal_error
+  - name: fal-status-result-error-bare
+    request:
+      method: GET
+      path: /videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOmZhbF9haTttb2RlbF9pZDpmYWwtYWkva2xpbmctdmlkZW8vdjIuNS10dXJiby9wcm8vdGV4dC10by12aWRlbzt2aWRlb19pZDpmYWwtcmVxLTE=
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {request_id: fal-req-1, status: COMPLETED}
+      - status: 422
+        headers: {content-type: application/json}
+        body: {detail: [{loc: [body, prompt], msg: content flagged}]}
+    compare: &status
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+  # a 5xx result read is not terminal, so the completed status stands
+  - name: fal-status-result-outage-v1
+    request:
+      method: GET
+      path: /v1/videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOmZhbF9haTttb2RlbF9pZDpmYWwtYWkva2xpbmctdmlkZW8vdjIuNS10dXJiby9wcm8vdGV4dC10by12aWRlbzt2aWRlb19pZDpmYWwtcmVxLTE=
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {request_id: fal-req-1, status: COMPLETED}
+      - status: 503
+        headers: {content-type: application/json}
+        body: {detail: try again later}
+    compare: *status
