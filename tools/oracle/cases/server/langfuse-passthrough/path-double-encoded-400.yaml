@@ -1,0 +1,13 @@
+name: langfuse-passthrough-path-double-encoded-400
+# the decode loop turns %252e twice into a dot, so the dot-dot segment is refused
+config: |
+  model_list: []
+env: {}
+request:
+  method: GET
+  path: /langfuse/api/%252e%252e/secret
+  headers:
+    authorization: Basic cGstbGYtY2xpZW50Om9yYWNsZS1tYXN0ZXI=
+  body: null
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

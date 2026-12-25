@@ -28,6 +28,7 @@ fn call(body: &str, metadata: Option<IndexMap<String, JsonValue>>) -> ChatCall {
         extra_headers: None,
         timeout: None,
         metadata,
+        openai_system_messages_first: false,
     }
 }
 

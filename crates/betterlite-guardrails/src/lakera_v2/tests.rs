@@ -13,8 +13,11 @@ use axum::http::{HeaderMap as AxumHeaderMap, StatusCode as AxumStatusCode, Uri};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
 use betterlite_config::sections::guardrail_translation::LakeraOnFlagged;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use futures_util::FutureExt as _;
 use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tokio::time::sleep;
@@ -97,14 +100,41 @@ fn base(default_on: bool) -> GuardrailBase {
     }
 }
 
+// no manager and an empty map, so an unset api_base takes the default
+async fn constructed(
+    args: LakeraV2Args,
+    guardrail_base: GuardrailBase,
+) -> Result<LakeraV2Guardrail, LakeraV2Error> {
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::default(),
+    };
+    let env = BTreeMap::new();
+    construction::new(
+        args,
+        guardrail_base,
+        reqwest::Client::default(),
+        &secrets,
+        &env,
+    )
+    .await
+}
+
+// a set api_base reads no secret, so the build finishes on its first poll
+fn configured(args: LakeraV2Args) -> LakeraV2Guardrail {
+    constructed(args, base(true))
+        .now_or_never()
+        .expect("a set api_base reads no secret")
+        .expect("built")
+}
+
 fn build(base_url: &str, on_flagged: LakeraOnFlagged, template: Option<&str>) -> LakeraV2Guardrail {
     let mut args = args();
     args.api_base = Some(base_url.to_owned());
     args.api_key = Some(SecretString::from("k"));
     args.on_flagged = Some(on_flagged);
     args.advisory_system_message = template.map(str::to_owned);
-    let env = BTreeMap::new();
-    construction::new(args, base(true), reqwest::Client::default(), &env).expect("built")
+    configured(args)
 }
 
 fn message(role: &str, content: &str) -> GuardrailValue {
@@ -319,16 +349,14 @@ async fn run_hook(
     }
 }
 
-#[test]
-fn constructor_applies_the_declared_defaults() {
+#[tokio::test]
+async fn constructor_applies_the_declared_defaults() {
     let mut args = args();
     args.payload = None;
     args.breakdown = None;
     args.dev_info = None;
     args.on_flagged = None;
-    let env = BTreeMap::new();
-    let guardrail =
-        construction::new(args, base(true), reqwest::Client::default(), &env).expect("built");
+    let guardrail = constructed(args, base(true)).await.expect("built");
     assert_eq!(guardrail.api_base, DEFAULT_API_BASE);
     assert!(guardrail.flags.payload);
     assert!(guardrail.flags.breakdown);
@@ -336,51 +364,6 @@ fn constructor_applies_the_declared_defaults() {
     assert_eq!(guardrail.on_flagged, LakeraOnFlagged::Block);
     assert!(guardrail.advisory_system_message.is_none());
     assert_eq!(guardrail.timeout, Duration::from_secs(600));
-}
-
-#[test]
-fn constructor_reads_the_environment_fallbacks() {
-    let env = BTreeMap::from([
-        ("LAKERA_API_KEY".to_owned(), "env-key".to_owned()),
-        (
-            "LAKERA_API_BASE".to_owned(),
-            "https://env.example".to_owned(),
-        ),
-    ]);
-    let guardrail =
-        construction::new(args(), base(true), reqwest::Client::default(), &env).expect("built");
-    assert_eq!(guardrail.api_key.expose_secret(), "env-key");
-    assert_eq!(guardrail.api_base, "https://env.example");
-}
-
-#[test]
-fn constructor_leaves_an_empty_environment_value_unset() {
-    let env = BTreeMap::from([
-        ("LAKERA_API_KEY".to_owned(), String::new()),
-        ("LAKERA_API_BASE".to_owned(), String::new()),
-    ]);
-    let guardrail =
-        construction::new(args(), base(true), reqwest::Client::default(), &env).expect("built");
-    assert_eq!(guardrail.api_key.expose_secret(), "");
-    assert_eq!(guardrail.api_base, DEFAULT_API_BASE);
-}
-
-#[test]
-fn constructor_prefers_the_configured_connection() {
-    let mut args = args();
-    args.api_key = Some(SecretString::from("arg-key"));
-    args.api_base = Some("https://arg.example".to_owned());
-    let env = BTreeMap::from([
-        ("LAKERA_API_KEY".to_owned(), "env-key".to_owned()),
-        (
-            "LAKERA_API_BASE".to_owned(),
-            "https://env.example".to_owned(),
-        ),
-    ]);
-    let guardrail =
-        construction::new(args, base(true), reqwest::Client::default(), &env).expect("built");
-    assert_eq!(guardrail.api_key.expose_secret(), "arg-key");
-    assert_eq!(guardrail.api_base, "https://arg.example");
 }
 
 #[test]
@@ -407,25 +390,25 @@ fn constructor_refuses_the_escaped_reason_template() {
     assert_eq!(error.to_string(), ESCAPED_TEMPLATE_TEXT);
 }
 
-#[test]
-fn the_constructor_refuses_the_escaped_reason_template() {
+#[tokio::test]
+async fn the_constructor_refuses_the_escaped_reason_template() {
     let mut args = args();
     args.on_flagged = Some(LakeraOnFlagged::InjectSystemMessage);
     args.advisory_system_message = Some("Watch out for {{reason}}".to_owned());
     args.payload = Some(false);
-    let env = BTreeMap::new();
-    let error = construction::new(args, base(true), reqwest::Client::default(), &env)
+    let error = constructed(args, base(true))
+        .await
         .expect_err("the constructor validates the template");
     assert_eq!(error.to_string(), ESCAPED_TEMPLATE_TEXT);
 }
 
-#[test]
-fn the_constructor_refuses_advisory_mode_without_payload() {
+#[tokio::test]
+async fn the_constructor_refuses_advisory_mode_without_payload() {
     let mut args = args();
     args.on_flagged = Some(LakeraOnFlagged::InjectSystemMessage);
     args.payload = Some(false);
-    let env = BTreeMap::new();
-    let error = construction::new(args, base(true), reqwest::Client::default(), &env)
+    let error = constructed(args, base(true))
+        .await
         .expect_err("the constructor validates the flags");
     assert_eq!(error.to_string(), PAYLOAD_TEXT);
 }
@@ -494,11 +477,12 @@ fn constructor_refuses_a_conversion_the_format_engine_lacks() {
 #[case::negative(-1.0_f64)]
 #[case::nan(f64::NAN)]
 #[case::beyond_durations_range(1e300_f64)]
-fn constructor_refuses_a_timeout_without_a_duration(#[case] timeout: f64) {
+#[tokio::test]
+async fn constructor_refuses_a_timeout_without_a_duration(#[case] timeout: f64) {
     let mut args = args();
     args.timeout = Some(timeout);
-    let env = BTreeMap::new();
-    let error = construction::new(args, base(true), reqwest::Client::default(), &env)
+    let error = constructed(args, base(true))
+        .await
         .expect_err("the timeout has no duration");
     assert!(matches!(error, LakeraV2Error::Timeout { .. }), "{error}");
 }
@@ -728,8 +712,7 @@ fn documented_guardrail(base_url: &str) -> LakeraV2Guardrail {
     args.payload = Some(false);
     args.breakdown = Some(false);
     args.dev_info = Some(false);
-    let env = BTreeMap::new();
-    construction::new(args, base(true), reqwest::Client::default(), &env).expect("built")
+    configured(args)
 }
 
 fn assert_documented_body(body: &Data) {
@@ -980,3 +963,4 @@ async fn call_v2_guard_logs_no_request_or_answer_body() {
 
 mod coverage;
 mod hooks;
+mod live_base;

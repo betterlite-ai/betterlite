@@ -32,6 +32,7 @@ pub mod fixtures;
 pub mod headers;
 pub mod logging;
 pub mod metadata;
+mod system_first;
 mod tests;
 pub mod text;
 pub mod transport;
@@ -144,6 +145,7 @@ fn chat_request(
             .passthrough
             .contains_key(TEXT_COMPLETION_STREAM_ABSENT);
     let mut fields = chat_fields(&chat.request, &chat.model, catalog, deployment)?;
+    system_first::instructions_first(&mut fields, deployment)?;
     fields.shift_remove(TEXT_COMPLETION_STREAM_ABSENT);
     stream_fields(&mut fields, &chat.request, deployment, absent);
     let body = encode(fields)?;
