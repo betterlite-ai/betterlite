@@ -77,6 +77,7 @@ fn settings(
             aleph_alpha_api_key: environment_key.map(|key| SecretString::from(key.to_owned())),
             alephalpha_api_key: None,
             aleph_alpha_api_base: Some(String::from("https://aleph.example/complete")),
+            custom_provider_map: Vec::new(),
         },
         proxy: ProxyOptions::default(),
         api_base: global_base.map(str::to_owned),
