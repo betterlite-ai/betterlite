@@ -69,13 +69,13 @@ pub struct RouterBatchCalls {
 
 impl RouterBatchCalls {
     pub fn new(
-        parts: RouterGenericParts,
+        generic: RouterGenericParts,
         ports: BatchCallPorts,
         executors: Vec<(String, Arc<dyn GenericCallExecutor>)>,
     ) -> Result<Self, DuplicateCallType> {
         let registry = GenericExecutors::new(executors)?;
         Ok(Self {
-            parts,
+            parts: generic,
             ports,
             executors: registry,
         })

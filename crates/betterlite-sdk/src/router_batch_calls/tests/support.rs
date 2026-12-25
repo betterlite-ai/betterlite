@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
@@ -103,11 +103,14 @@ impl GenericFallbacks for Fakes {
             .get("original_function")
             .cloned()
             .unwrap_or(Json::Null);
-        self.prepared.lock().unwrap().push(Prepared {
-            model: model.to_owned(),
-            metadata_key: metadata_key.to_owned(),
-            original_function,
-        });
+        self.prepared
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Prepared {
+                model: model.to_owned(),
+                metadata_key: metadata_key.to_owned(),
+                original_function,
+            });
         Ok(())
     }
 
@@ -125,7 +128,10 @@ impl GenericFallbacks for Fakes {
 #[async_trait]
 impl Routing for Fakes {
     async fn select(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
-        self.probes.lock().unwrap().push(selection.1.clone());
+        self.probes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(selection.1.clone());
         self.deployments
             .first()
             .cloned()
@@ -158,7 +164,10 @@ impl GenericDeployments for Fakes {
         request: &mut RequestMap,
         function_name: &str,
     ) -> Result<(), RouterError> {
-        self.updates.lock().unwrap().push(function_name.to_owned());
+        self.updates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(function_name.to_owned());
         let info = Json::Object(deployment.model_info.clone());
         request.insert(String::from("model_info"), info);
         Ok(())
@@ -199,7 +208,10 @@ impl GenericCallExecutor for Fakes {
         let Some(Json::Text(model)) = args.get("model").cloned() else {
             panic!("the call has no deployment model");
         };
-        self.calls.lock().unwrap().push((call_type, args));
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((call_type, args));
         if self.failing.contains(&model) {
             return Err(GenericError::from(plain_error("provider refused the call")));
         }
@@ -212,7 +224,11 @@ impl GenericCallExecutor for Fakes {
 
 impl ModelDeploymentList for Fakes {
     fn model_list(&self, model_name: Option<&str>) -> Result<Vec<Deployment>, ModelListError> {
-        assert_eq!(model_name, Some("jobs"));
+        if model_name != Some("jobs") {
+            return Err(ModelListError(RouterError::from(
+                "the model list asked for another model",
+            )));
+        }
         Ok(self.deployments.clone())
     }
 }
@@ -228,7 +244,7 @@ impl HealthyDeploymentList for Fakes {
     ) -> Result<HealthyAnswer, HealthyListError> {
         self.probes
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .push(Json::List(messages.to_vec()));
         Ok(HealthyAnswer::Many(self.deployments.clone()))
     }
@@ -236,7 +252,10 @@ impl HealthyDeploymentList for Fakes {
 
 impl DeploymentCredentials for Fakes {
     fn credentials_with_provider(&self, model_id: &str) -> Result<Option<JsonObject>, RouterError> {
-        self.lookups.lock().unwrap().push(model_id.to_owned());
+        self.lookups
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(model_id.to_owned());
         Ok(self.credentials.clone())
     }
 }

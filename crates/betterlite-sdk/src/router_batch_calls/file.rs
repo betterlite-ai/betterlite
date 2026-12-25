@@ -115,8 +115,8 @@ impl FileUploads {
             .deployments
             .update(deployment, &mut copy, attempt.call.names().function_name)
             .map_err(router_error)?;
-        let data = deployment.litellm_params.clone();
-        let model = deployment_model(&data)?;
+        let data = &deployment.litellm_params;
+        let model = deployment_model(data)?;
         // GenericRequest cannot carry the cached transport, so the provider constructs its own.
         drop(
             attempt
@@ -126,15 +126,17 @@ impl FileUploads {
                 .async_client(deployment, &copy),
         );
         attempt.completion.record_count(model, CountKind::Total);
-        let declared = declared_provider(&data)?;
+        let declared = declared_provider(data)?;
         let resolved = self
             .llm_providers
             .get_llm_provider(model, declared)
             .map_err(router_error)?;
-        let provider = declared.unwrap_or(resolved.provider.slug()).to_owned();
+        let provider = declared
+            .unwrap_or_else(|| resolved.provider.slug())
+            .to_owned();
         self.place_file(request, &mut copy, &resolved.model)?;
-        add_targets(&mut copy, &data, &provider, &resolved.model)?;
-        attempt.held_call(deployment, &data, &copy, provider).await
+        add_targets(&mut copy, data, &provider, &resolved.model)?;
+        attempt.held_call(deployment, data, &copy, provider).await
     }
 
     // The file check after total_calls, then B1035's JSONL rewrite to the provider's model name when should_replace_model_in_jsonl says so.
@@ -163,9 +165,9 @@ impl FileUploads {
         let parsed: Option<FilesPurpose> = serde_json::to_value(purpose)
             .and_then(serde_json::from_value)
             .ok();
-        parsed.is_some_and(|purpose| {
+        parsed.is_some_and(|typed| {
             let decision = BatchRecordsInput::ShouldReplaceModel {
-                purpose,
+                purpose: typed,
                 passthrough,
             };
             matches!(

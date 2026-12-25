@@ -18,7 +18,7 @@ use crate::state::request_setup::snapshot;
 // B8353's batch, file and vector store create calls over the single calls' parts and executors; a cancel reads the server's credential list as it is at each call.
 pub(super) fn batch_calls(
     state: &Arc<ServerState>,
-    parts: RouterGenericParts,
+    generic: RouterGenericParts,
     executors: CallExecutors,
 ) -> Result<RouterBatchCalls, RouterCallsError> {
     let lists = batch_lists(state)?;
@@ -38,5 +38,5 @@ pub(super) fn batch_calls(
             limits: ApiLimits::default(),
         },
     };
-    RouterBatchCalls::new(parts, ports, executors).map_err(RouterCallsError::Executors)
+    RouterBatchCalls::new(generic, ports, executors).map_err(RouterCallsError::Executors)
 }
