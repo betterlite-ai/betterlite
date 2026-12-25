@@ -5,6 +5,7 @@ use betterlite_config::sections::member_row_write::Settings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::{DbSession, PostgresStore};
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
@@ -142,7 +143,11 @@ impl Harness {
         let identity = PostgresMemberIdentity {
             store: self.store.as_ref(),
         };
-        let resets = PostgresMemberResets::new(Arc::clone(&self.store), 5.0, TaskTracker::new());
+        let resets = PostgresMemberResets::new(
+            &RoutedStores::writer_only(Arc::clone(&self.store)),
+            5.0,
+            TaskTracker::new(),
+        );
         let add_session = PostgresMemberAdd {
             client: PrismaClient {
                 writer: self.store.as_ref(),

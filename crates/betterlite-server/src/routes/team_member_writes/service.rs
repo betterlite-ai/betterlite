@@ -104,11 +104,7 @@ impl<'deps> AddWiring<'deps> {
         stores: &'deps RoutedStores,
     ) -> Result<Self, MemberWriteError> {
         let deps = route_deps(engine, "add")?;
-        let lookup = PostgresMemberResets::new(
-            Arc::clone(&stores.writer),
-            engine.deadline_seconds,
-            TaskTracker::new(),
-        );
+        let lookup = PostgresMemberResets::new(stores, engine.deadline_seconds, TaskTracker::new());
         let eviction = membership_eviction(engine, &deps);
         Ok(Self {
             engine,

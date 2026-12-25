@@ -1,21 +1,20 @@
 use async_trait::async_trait;
 use betterlite_auth::auth_invalidation::AuthInvalidation;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
-use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_hash::KeyHash;
 use betterlite_db::key_repository::VerificationTokenRepository;
 use betterlite_db::key_repository::decode::decode_token_record;
+use betterlite_db::key_repository::table::TOKEN_TABLE_ATTRIBUTE;
 use betterlite_db::postgres_store::errors::backend;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::table_ops::deletes::TableDeletes as _;
 use betterlite_db::team_repository::repository::{TeamDatabase, TeamRepository};
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use secrecy::SecretString;
 
 use super::caller::DeleteCaller;
-use super::client::{PostgresKeyDeleteClient, TokenTableOps};
+use super::client::TokenTableOps;
 use super::error::KeyDeleteError;
 use super::ports::{KeyDeleteTables, KeyGroupSync, KeyInvalidation};
 use crate::access_group_sync::key::postgres::PostgresKeyMembership;
@@ -26,8 +25,9 @@ use crate::key_archive::persist_deleted_verification_tokens;
 
 const FIND_ALIASES_SQL: &str = r#"SELECT row_to_json(entry)::TEXT FROM "LiteLLM_VerificationToken" AS entry WHERE entry."key_alias" = ANY($1::TEXT[])"#;
 
+// the key and team reads go through prisma_client.db, the archive and the deletes through the writer
 pub struct PostgresKeyDelete<'deps> {
-    pub store: &'deps PostgresStore,
+    pub stores: &'deps RoutedStores,
     pub clock: &'deps dyn ArchiveClock,
 }
 
@@ -37,9 +37,9 @@ impl KeyDeleteTables for PostgresKeyDelete<'_> {
         &self,
         hashed_tokens: &[String],
     ) -> Result<Vec<LiteLLMVerificationToken>, KeyDeleteError> {
-        let client = PostgresKeyDeleteClient { store: self.store };
+        let routing = self.stores.client().routing(&[TOKEN_TABLE_ATTRIBUTE]);
         let repository = VerificationTokenRepository {
-            database: Some(WriterPinnedClient::Writer(&client)),
+            database: Some(WriterPinnedClient::Routed(&routing)),
         };
         let keys = hashed_tokens
             .iter()
@@ -57,7 +57,8 @@ impl KeyDeleteTables for PostgresKeyDelete<'_> {
     ) -> Result<Vec<LiteLLMVerificationToken>, KeyDeleteError> {
         // the typed token filters compare one value, so only the alias list keeps its statement
         let client = self
-            .store
+            .stores
+            .read_target()
             .session()
             .await
             .map_err(KeyDeleteError::Database)?;
@@ -80,8 +81,8 @@ impl KeyDeleteTables for PostgresKeyDelete<'_> {
     async fn find_team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, KeyDeleteError> {
         let repository = TeamRepository {
             database: TeamDatabase {
-                db: self.store,
-                writer_db: self.store,
+                db: self.stores.read_target(),
+                writer_db: &self.stores.writer,
             },
             use_writer: false,
         };
@@ -99,7 +100,8 @@ impl KeyDeleteTables for PostgresKeyDelete<'_> {
     ) -> Result<(), KeyDeleteError> {
         // LiteLLM passes a pooled client here, never a transaction
         let client = self
-            .store
+            .stores
+            .writer
             .session()
             .await
             .map_err(KeyDeleteError::Database)?;
@@ -116,7 +118,7 @@ impl KeyDeleteTables for PostgresKeyDelete<'_> {
     }
 
     async fn delete_tokens(&self, hashed_tokens: &[String]) -> Result<Option<u64>, KeyDeleteError> {
-        let tables = TokenTableOps::new(self.store);
+        let tables = TokenTableOps::new(&self.stores.writer);
         let tokens: Vec<SecretString> = hashed_tokens
             .iter()
             .map(|token| SecretString::from(token.as_str()))
@@ -133,7 +135,7 @@ impl KeyDeleteTables for PostgresKeyDelete<'_> {
         let Some(token) = hashed_token else {
             return Ok(());
         };
-        let tables = TokenTableOps::new(self.store);
+        let tables = TokenTableOps::new(&self.stores.writer);
         let tokens = [SecretString::from(token)];
         tables
             .operations()
@@ -171,8 +173,7 @@ impl KeyInvalidation for AuthStoreInvalidation<'_> {
 
 // B819's detach from previous access groups, over the writer-pinned membership table
 pub struct PostgresKeyGroups<'deps> {
-    pub store: &'deps PostgresStore,
-    pub availability: &'deps Availability,
+    pub stores: &'deps RoutedStores,
     pub cache: &'deps AuthInvalidation,
 }
 
@@ -185,11 +186,7 @@ impl KeyGroupSync for PostgresKeyGroups<'_> {
         previous_access_group_ids: &[String],
     ) -> Result<(), KeyDeleteError> {
         let membership = PostgresKeyMembership {
-            client: Some(PrismaClient {
-                writer: self.store,
-                reader: self.store,
-                availability: self.availability,
-            }),
+            client: Some(self.stores.client()),
         };
         sync_key_access_groups(
             &membership,

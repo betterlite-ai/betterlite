@@ -4,7 +4,6 @@ use crate::state::audit_sink;
 use crate::state::auth_key_lookup::Slot;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::key_user_writes::columns::UserWrite;
 use betterlite_logging::callback_config::FeatureFlags;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
@@ -25,10 +24,7 @@ pub(super) fn effects(state: &LoginState) -> Result<PostgresUserUpdates, LoginEr
     let hashing = Arc::clone(&state.hashing);
     let breach = Arc::clone(&state.breach);
     Ok(PostgresUserUpdates {
-        store: state
-            .database
-            .as_ref()
-            .map(|stores| Arc::clone(&stores.writer)),
+        stores: state.database.clone(),
         policy: state.server.config.sections.password_policy.clone(),
         hashing,
         breach,
@@ -40,7 +36,6 @@ pub(super) fn effects(state: &LoginState) -> Result<PostgresUserUpdates, LoginEr
             nonces: OsNonces,
             diagnostics: TracingDiagnostics,
         },
-        availability: Availability::default(),
         sessions: state.database.as_ref().map(|stores| {
             Arc::new(PostgresUiSessions {
                 store: Arc::clone(&stores.writer),
