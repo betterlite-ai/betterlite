@@ -1,6 +1,6 @@
 #![allow(
     clippy::disallowed_types,
-    reason = "the spend producer, pass-through logging, MCP area and router completion slots start empty and their owners fill each once"
+    reason = "the spend producer, pass-through logging, MCP area, router completion and SSO slots start empty and their owners fill each once"
 )]
 
 pub mod general_settings;
@@ -9,6 +9,7 @@ pub mod offline;
 mod tests;
 
 use super::ServerState;
+use axum::Router;
 use betterlite_logging::logging_success::ports::StreamAssembler;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_redis::redis_cache::RedisCache;
@@ -60,6 +61,8 @@ use betterlite_server_inference::router_preview_validation::catalog::AutoRouterC
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::model_team_assignment::types::ModelEviction;
 use betterlite_server_management::python_hooks::PythonHooks;
+use betterlite_server_management::sso::settings::Generation;
+use betterlite_server_management::sso_settings_routes::state::SharedRuntimeEnvironment;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
@@ -69,6 +72,7 @@ use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use tokio::sync::RwLock as AsyncRwLock;
+use tokio::sync::watch;
 
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::app::inference::router_completion::AssembledCompletion;
@@ -83,6 +87,7 @@ use crate::pre_call::rewrites::CliOverrides;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_router::handle::RouterHandle;
 use crate::router_views::RouterViews;
+use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::shared_ports::agents::SharedAgents;
 use crate::shared_ports::cache::{ResponseCacheReinit, ResponseCacheSlot};
 use crate::spend::runtime::SpendRuntimeSlot;
@@ -110,6 +115,14 @@ pub struct SharedModelSync {
     pub lock_events: Arc<OnceLock<Arc<ServicePipeline>>>,
 }
 
+// B063's SSO settings generation and its keyed and public routers, built once before the routes mount; the settings routes publish a new generation and edit the environment
+pub struct SharedSso {
+    pub settings: watch::Sender<Arc<Generation>>,
+    pub environment: Arc<SharedRuntimeEnvironment>,
+    pub keyed: Router,
+    pub public: Router,
+}
+
 // the --model quick start's values, which LiteLLM keeps in proxy_server's user_model and user_* globals
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SharedCli {
@@ -131,6 +144,8 @@ pub struct Shared {
     pub aws_credentials: AwsCredentialChain,
     pub environment: BTreeMap<String, String>,
     pub python_hooks: Arc<PythonHooks>,
+    // the custom_provider_map handlers and the legacy settings start loaded once
+    pub legacy_providers: Arc<LegacyProviders>,
     pub stream_assembler: Arc<dyn StreamAssembler>,
     pub prometheus_registry: Arc<CollectorRegistry>,
     pub in_flight: Arc<InFlightRequests>,
@@ -184,6 +199,9 @@ pub struct Shared {
     pub pass_through_logging: OnceLock<Arc<PassThroughRuntime>>,
     pub mcp_area: OnceLock<Arc<McpState>>,
     pub router_completion: OnceLock<AssembledCompletion>,
+    // the lifespan's live spend log row count, read on each /sso/get/ui_settings request
+    pub spend_logs_row_count: Arc<dyn Fn() -> i64 + Send + Sync>,
+    pub sso: OnceLock<SharedSso>,
 }
 
 pub(crate) struct CacheEvents(pub(crate) &'static str);
