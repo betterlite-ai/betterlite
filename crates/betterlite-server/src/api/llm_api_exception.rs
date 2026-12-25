@@ -11,6 +11,8 @@ use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::envelope::{allowed_response_headers, is_unsafe_header_name};
 use betterlite_error::proxy_exception::ProxyException;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::decisions::Json as ModelJson;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::Redactor;
 use betterlite_redact::structured::Payload;
@@ -221,4 +223,27 @@ fn failure_headers(failure: &LlmApiFailure, call: &FailureCall<'_>) -> BTreeMap<
         headers.extend(lowercased_headers(&custom_headers(&input, call.timing)));
     }
     headers
+}
+
+// maybe_get_model_id's logging object read: litellm_params at model_info, then at metadata.model_info
+#[must_use]
+pub fn logged_model_id(logging: &LoggingState) -> Option<String> {
+    let params = &logging.litellm_params;
+    if let Some(id) = info_id(params.get("model_info")) {
+        return Some(id);
+    }
+    let Some(ModelJson::Object(metadata)) = params.get("metadata") else {
+        return None;
+    };
+    info_id(metadata.get("model_info"))
+}
+
+fn info_id(info: Option<&ModelJson>) -> Option<String> {
+    let Some(ModelJson::Object(fields)) = info else {
+        return None;
+    };
+    let Some(ModelJson::Text(id)) = fields.get("id") else {
+        return None;
+    };
+    (!id.is_empty()).then(|| id.clone())
 }

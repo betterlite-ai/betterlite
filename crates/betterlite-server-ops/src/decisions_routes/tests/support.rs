@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
@@ -14,8 +15,13 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_destination::RequestData;
+use betterlite_logging::logging_state::correlation::{
+    CorrelationContext, CorrelationSettings, CorrelationSetup,
+};
+use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redact::secret::Redactor;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_guardrails::failure_hook::ports::RequestStatus;
 use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
@@ -33,6 +39,8 @@ use super::super::state::{
 
 pub(crate) const SYSTEMONE: &str = r#"{"model":"judge","state":"heavy traffic","questions":{"urgent":{"type":"noul","instructions":"Urgent?"}}}"#;
 pub(crate) const DECISIONS: &str = r#"{"model":"judge","input":"heavy traffic","questions":[{"type":"predicate","name":"spam","instructions":"Spam?"}]}"#;
+const LOGGING: &str = r#"{"model":"judge","call_type":"adecisions","start_time":"2026-12-25T00:00:00+00:00","litellm_call_id":"call-1","function_id":""}"#;
+const REDACTOR_KEY_LENGTH: usize = 20;
 
 #[derive(Default)]
 pub(crate) struct Log {
@@ -40,6 +48,8 @@ pub(crate) struct Log {
     pub(crate) hooks: Vec<(DecisionRoute, RequestData)>,
     pub(crate) dispatches: Vec<(DecisionRoute, RequestData)>,
     pub(crate) failures: Vec<(RequestData, DecisionsRouteError)>,
+    // whether each exception handler call got the pre-call logging object
+    pub(crate) failure_logging: Vec<bool>,
     pub(crate) statuses: Vec<(String, String)>,
     pub(crate) successes: Vec<(String, RequestData, Json)>,
     pub(crate) header_bodies: Vec<Json>,
@@ -125,6 +135,7 @@ impl DecisionPreparation for Ports {
             call_id: self.answer.call_id.clone(),
             key: self.answer.key.clone(),
             version: self.answer.version.clone(),
+            logging: logging_object(),
         };
         answer_or_fail(self.prepare_error.as_ref(), decision)
     }
@@ -136,18 +147,20 @@ impl DecisionPreparation for Ports {
     }
 }
 
+// dispatch answers its own failure, so its configured error comes back as the 502 it answers
 #[async_trait]
 impl DecisionDispatch for Ports {
-    async fn dispatch(&self, input: DispatchInput<'_>) -> Reply<DispatchAnswer> {
+    async fn dispatch(&self, input: DispatchInput<'_>) -> Result<DispatchAnswer, Box<Response>> {
         self.lock().record_dispatch(input.route, input.data);
-        answer_or_fail(
-            self.dispatch_error.as_ref(),
-            DispatchAnswer {
-                response: self.response.clone().unwrap_or(Json::Null),
-                hidden_params: self.answer.hidden_params.clone(),
-                logging: self.answer.logging.clone(),
-            },
-        )
+        if let Some(error) = &self.dispatch_error {
+            let answered = (StatusCode::BAD_GATEWAY, error.to_string()).into_response();
+            return Err(Box::new(answered));
+        }
+        Ok(DispatchAnswer {
+            response: self.response.clone().unwrap_or(Json::Null),
+            hidden_params: self.answer.hidden_params.clone(),
+            logging: self.answer.logging.clone(),
+        })
     }
 }
 
@@ -199,17 +212,36 @@ impl SharedExceptionHandler for Ports {
         let status = match &input.error {
             DecisionsRouteError::InvalidRequest { .. } => StatusCode::BAD_REQUEST,
             DecisionsRouteError::Pipeline(_)
-            | DecisionsRouteError::PreCall(_)
-            | DecisionsRouteError::Dispatch(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            | DecisionsRouteError::PreCall { .. }
+            | DecisionsRouteError::Class(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         let message = input.error.to_string();
-        self.log
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .failures
-            .push((input.data.clone(), input.error));
+        let mut log = self.lock();
+        log.failure_logging.push(input.logging.is_some());
+        log.failures.push((input.data.clone(), input.error));
+        drop(log);
         (status, message).into_response()
     }
+}
+
+// a pre-call logging object for the fake preparation; the route only hands it on to dispatch and the exception handler
+fn logging_object() -> Arc<Mutex<LoggingState>> {
+    let init: LoggingInit = serde_json::from_str(LOGGING).expect("a logging init fixture");
+    let mut correlation = CorrelationContext::default();
+    let setup = CorrelationSetup {
+        context: &mut correlation,
+        settings: CorrelationSettings::default(),
+    };
+    let redactor = Redactor::new(REDACTOR_KEY_LENGTH).expect("a redactor");
+    let state = LoggingState::new(
+        init,
+        setup,
+        &redactor,
+        || "trace-1".to_owned(),
+        || Duration::ZERO,
+    )
+    .expect("a logging state");
+    Arc::new(Mutex::new(state))
 }
 
 pub(crate) fn harness(ports: Ports) -> (Router, Arc<Mutex<Log>>) {

@@ -42,12 +42,12 @@ use tracing::subscriber::set_default;
 
 use super::GoogleGeneration;
 use super::direct::DirectCall;
-use super::pipeline::{GenerationError, VERSION, logged_model_id};
+use super::pipeline::{GenerationError, VERSION};
 use crate::api::genai_routes::ports::{
     GenaiRoutesState, TokenCountRequest, TokenCountResponse, TokenCounter, TranslateContents,
 };
 use crate::api::genai_routes::routes;
-use crate::api::llm_api_exception::LlmApiFailure;
+use crate::api::llm_api_exception::{LlmApiFailure, logged_model_id};
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::app::inference::router_calls::router_calls;
 use crate::failure_hook::hook::FailureHookInput;

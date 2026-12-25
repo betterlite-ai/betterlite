@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -6,8 +6,9 @@ use betterlite_core::api::decisions_send::format::DecisionsOutput;
 use betterlite_core::decisions::{DecisionsArgs, DecisionsEntryError};
 use betterlite_core::routes::CallType;
 use betterlite_core::systemone::SystemOneArgs;
-use betterlite_models::decisions::Json;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::openai::DecisionResponse;
+use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
@@ -63,27 +64,48 @@ pub fn decisions_executors(
     .collect()
 }
 
-#[async_trait]
-impl GenericCallExecutor for DecisionsExecutor {
-    async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+// an answered decisions call: the response the routes send and the hidden params serde leaves out of it
+pub struct DecisionReply {
+    pub body: Json,
+    pub hidden: HiddenParams,
+}
+
+impl DecisionsExecutor {
+    // litellm.adecisions or litellm.asystemone over the merged dict, with the proxy's logging object lent to the call when it passes one
+    pub async fn reply(
+        &self,
+        args: RequestMap,
+        logging: Option<&Mutex<LoggingState>>,
+    ) -> Result<DecisionReply, GenericError> {
         let failed = |error: DecisionsEntryError| GenericError::from(error.class());
-        let body = match self.kind {
+        match self.kind {
             DecisionCall::Decisions => {
-                let args = decisions_args(request.args, INPUT)?;
-                let output = Box::pin(self.decisions.send(args, None))
+                let args = decisions_args(args, INPUT)?;
+                let output = Box::pin(self.decisions.send(args, logging))
                     .await
                     .map_err(failed)?;
-                output_json(&output)?
+                output_reply(output)
             }
             DecisionCall::SystemOne => {
-                let args = systemone_args(request.args)?;
-                let response = Box::pin(self.decisions.send(args, None))
+                let args = systemone_args(args)?;
+                let response = Box::pin(self.decisions.send(args, logging))
                     .await
                     .map_err(failed)?;
-                response_json(&response)?
+                Ok(DecisionReply {
+                    body: response_json(&response)?,
+                    hidden: response.hidden_params,
+                })
             }
-        };
-        Ok(GenericOutcome::Json(body))
+        }
+    }
+}
+
+#[async_trait]
+impl GenericCallExecutor for DecisionsExecutor {
+    // the router's executors carry no logging object, since GenericRequest holds only the merged dict
+    async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        let reply = self.reply(request.args, None).await?;
+        Ok(GenericOutcome::Json(reply.body))
     }
 }
 
@@ -103,11 +125,17 @@ pub fn openai_decision(outcome: GenericOutcome) -> Result<DecisionResponse, Gene
     }
 }
 
-// Either request format answers a response object the route hands on as it is
-fn output_json(output: &DecisionsOutput) -> Result<Json, GenericError> {
+// Either request format answers a response object the route hands on as it is, with the hidden params serde skips
+fn output_reply(output: DecisionsOutput) -> Result<DecisionReply, GenericError> {
     match output {
-        DecisionsOutput::SystemOne(response) => response_json(response),
-        DecisionsOutput::OpenAi(response) => response_json(response),
+        DecisionsOutput::SystemOne(response) => Ok(DecisionReply {
+            body: response_json(&response)?,
+            hidden: response.hidden_params,
+        }),
+        DecisionsOutput::OpenAi(response) => Ok(DecisionReply {
+            body: response_json(&response)?,
+            hidden: response.hidden_params,
+        }),
     }
 }
 

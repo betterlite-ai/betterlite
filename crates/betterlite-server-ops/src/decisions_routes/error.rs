@@ -1,4 +1,5 @@
-use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_error::error::{ErrorClass, class_message};
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
 use betterlite_server_management::pre_call::failure::PreCallFailure;
 
@@ -8,10 +9,19 @@ pub enum DecisionsRouteError {
     InvalidRequest { detail: String, model: String },
     #[error(transparent)]
     Pipeline(#[from] ProxyHookError),
-    // common_processing_pre_call_logic's refusal, which the shared handler answers as it was raised
-    #[error(transparent)]
-    PreCall(#[from] PreCallFailure),
-    // what route_request raised: the router's or litellm.adecisions' exception
-    #[error(transparent)]
-    Dispatch(Box<GenericError>),
+    // common_processing_pre_call_logic's refusal with the data it stamped the call id into before the hook refused, which the shared handler reports as self.data
+    #[error("{failure}")]
+    PreCall {
+        failure: PreCallFailure,
+        data: Box<JsonMap>,
+    },
+    // an exception the server's own steps raised, such as a JSON shape that does not convert
+    #[error("{}", class_message(.0))]
+    Class(ErrorClass),
+}
+
+impl From<ErrorClass> for DecisionsRouteError {
+    fn from(class: ErrorClass) -> Self {
+        Self::Class(class)
+    }
 }

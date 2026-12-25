@@ -1,4 +1,4 @@
-use std::future::Future;
+use std::sync::Mutex;
 
 use axum::Json as AxumJson;
 use axum::extract::{Extension, Request, State};
@@ -7,6 +7,7 @@ use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_destination::RequestData;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::error_body::{json_error, unauthenticated};
@@ -73,22 +74,22 @@ async fn serve(
         Ok(raw) => raw,
         Err(error) => {
             let empty = RequestData::new();
-            return fail(state, &call, &empty, error).await;
+            return fail(state, &call, &empty, None, error).await;
         }
     };
     if let Err(error) = body::validate(route, &raw) {
-        return fail(state, &call, &raw, error).await;
+        return fail(state, &call, &raw, None, error).await;
     }
     let mut advanced = match advance(state, &call, raw).await {
         Ok(advanced) => advanced,
-        Err(failure) => {
-            let StageFailure { data, error } = *failure;
-            return fail(state, &call, &data, error).await;
-        }
+        Err(answered) => return *answered,
     };
     match finish(state, &call, &mut advanced).await {
         Ok(response) => response,
-        Err(error) => fail(state, &call, &advanced.hooked, error).await,
+        Err(error) => {
+            let logging = Some(advanced.prepared.logging.as_ref());
+            fail(state, &call, &advanced.hooked, logging, error).await
+        }
     }
 }
 
@@ -99,16 +100,12 @@ struct Advanced {
     answer: DispatchAnswer,
 }
 
-// the failure carries a copy of the data the failing stage was given, which is what the failure hook reports; boxed to keep the Err variant under result_large_err's 128-byte cap
-struct StageFailure {
-    data: RequestData,
-    error: DecisionsRouteError,
-}
-
+// the exception handler reports the data the failing stage was given and the pre-call logging object once it exists
 async fn fail(
     state: &DecisionsRouteState,
     call: &Call<'_>,
     data: &RequestData,
+    logging: Option<&Mutex<LoggingState>>,
     error: DecisionsRouteError,
 ) -> Response {
     state
@@ -119,43 +116,49 @@ async fn fail(
             error,
             route: call.route,
             request: call.parts,
+            logging,
         })
         .await
 }
 
+// preparation, the pre-call hook and dispatch; the error is the answer, since dispatch answers its own failures; boxed to keep the Err variant under result_large_err's 128-byte cap
 async fn advance(
     state: &DecisionsRouteState,
     call: &Call<'_>,
     raw: RequestData,
-) -> Result<Advanced, Box<StageFailure>> {
-    let prepared = stage(
-        state.preparation.prepare(PreparationInput {
-            key: call.key,
-            data: &raw,
-            request: call.parts,
-            route: call.route,
-        }),
-        &raw,
-    )
-    .await?;
-    let hooked = stage(
-        state.preparation.pre_call_hook(PreCallInput {
-            key: call.key,
-            data: &prepared.data,
-            route: call.route,
-        }),
-        &prepared.data,
-    )
-    .await?;
-    let answer = stage(
-        state.dispatch.dispatch(DispatchInput {
-            key: call.key,
-            data: &hooked,
-            route: call.route,
-        }),
-        &hooked,
-    )
-    .await?;
+) -> Result<Advanced, Box<Response>> {
+    let preparing = state.preparation.prepare(PreparationInput {
+        key: call.key,
+        data: &raw,
+        request: call.parts,
+        route: call.route,
+    });
+    let prepared = match preparing.await {
+        Ok(prepared) => prepared,
+        Err(error) => return Err(Box::new(fail(state, call, &raw, None, error).await)),
+    };
+    let hooking = state.preparation.pre_call_hook(PreCallInput {
+        key: call.key,
+        data: &prepared.data,
+        route: call.route,
+    });
+    let mut hooked = match hooking.await {
+        Ok(hooked) => hooked,
+        Err(error) => {
+            let logging = Some(prepared.logging.as_ref());
+            return Err(Box::new(
+                fail(state, call, &prepared.data, logging, error).await,
+            ));
+        }
+    };
+    let dispatching = state.dispatch.dispatch(DispatchInput {
+        key: call.key,
+        data: &mut hooked,
+        route: call.route,
+        request: call.parts,
+        logging: &prepared.logging,
+    });
+    let answer = dispatching.await?;
     Ok(Advanced {
         prepared,
         hooked,
@@ -209,17 +212,4 @@ fn without_hidden_params(mut body: Json) -> Json {
         fields.shift_remove("_hidden_params");
     }
     body
-}
-
-async fn stage<Out, Work>(outcome: Work, data: &RequestData) -> Result<Out, Box<StageFailure>>
-where
-    Work: Future<Output = Result<Out, DecisionsRouteError>>,
-{
-    match outcome.await {
-        Ok(next) => Ok(next),
-        Err(error) => Err(Box::new(StageFailure {
-            data: data.clone(),
-            error,
-        })),
-    }
 }

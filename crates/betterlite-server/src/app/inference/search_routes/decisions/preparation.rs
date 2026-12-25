@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -9,7 +9,8 @@ use betterlite_server_ops::decisions_routes::state::{
     PreparedDecision,
 };
 
-use super::{VERSION, transcoded};
+use super::VERSION;
+use crate::app::inference::google_sdk_call::converted;
 use crate::custom_headers::input::KeyHeaderView;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::route_type::RouteType;
@@ -31,7 +32,7 @@ impl DecisionPreparation for DecisionSetup {
             DecisionRoute::SystemOne => RouteType::Systemone,
         };
         let step = PreCallInput {
-            data: transcoded(input.data)?,
+            data: converted(input.data)?,
             request: input.request,
             key: input.key,
             route_type,
@@ -40,19 +41,24 @@ impl DecisionPreparation for DecisionSetup {
             model: None,
             skip_guardrails: false,
         };
-        let PreCallOutput { data, logging } = self
-            .step
-            .pre_call(step)
-            .await
-            .map_err(|error| DecisionsRouteError::PreCall(error.failure))?;
+        let PreCallOutput { data, logging } =
+            self.step
+                .pre_call(step)
+                .await
+                .map_err(|error| DecisionsRouteError::PreCall {
+                    failure: error.failure,
+                    // common_processing_pre_call_logic stamps the call id into self.data before the hooks that can refuse
+                    data: Box::new(error.data),
+                })?;
         let key = KeyHeaderView::from_key(input.key).map_err(|error| {
             DecisionsRouteError::Pipeline(ProxyHookError::Other(error.to_string()))
         })?;
         Ok(PreparedDecision {
-            data: transcoded(&data)?,
-            call_id: logging.litellm_call_id,
+            data: converted(&data)?,
+            call_id: logging.litellm_call_id.clone(),
             key,
             version: Some(VERSION.to_owned()),
+            logging: Arc::new(Mutex::new(logging)),
         })
     }
 
