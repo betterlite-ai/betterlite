@@ -534,6 +534,7 @@ pub(crate) fn router_handle(with_router: bool) -> Arc<RouterHandle> {
     let router = with_router.then(|| {
         ProxyRouter::build(RouterParts {
             entries: Vec::new(),
+            generated_ids: Vec::new(),
             settings: RouterSettings::default(),
             model_group_alias: IndexMap::new(),
             routing_groups: None,
