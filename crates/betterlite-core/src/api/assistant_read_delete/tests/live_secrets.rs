@@ -2,9 +2,7 @@
 
 use std::sync::Arc;
 
-use betterlite_prompts::arguments::json::Json;
 use betterlite_secret_managers::secret_lookup::live::fake::RecordingReader;
-use indexmap::IndexMap;
 use rstest::rstest;
 
 use super::{
@@ -59,19 +57,12 @@ async fn live_the_azure_key_comes_from_the_reader_and_follows_a_rotation() {
 }
 
 #[rstest]
-#[case::null_reads_the_reader(Some(None), Some("vault-token"), true)]
-#[case::object_token_wins(
-    Some(Some(IndexMap::from([(
-        String::from("azure_ad_token"),
-        Json::Text(String::from("body-token")),
-    )]))),
-    Some("body-token"),
-    false
-)]
+#[case::null_reads_the_reader(Some("null"), Some("vault-token"), true)]
+#[case::object_token_wins(Some(r#"{"azure_ad_token":"body-token"}"#), Some("body-token"), false)]
 #[case::absent_reads_none(None, None, false)]
 #[tokio::test]
 async fn live_only_a_null_extra_body_reads_the_ad_token(
-    #[case] extra_body: Option<Option<IndexMap<String, Json>>>,
+    #[case] extra_body: Option<&str>,
     #[case] expected: Option<&str>,
     #[case] token_read: bool,
 ) {
@@ -79,7 +70,7 @@ async fn live_only_a_null_extra_body_reads_the_ad_token(
     let (_, dispatch) = harness(200, DELETED);
     let service = reading(dispatch, &reader, &AZURE_NAMES);
     let mut input = delete_azure(AssistantWrapper::Sync);
-    input.extra_body = extra_body;
+    input.extra_body = extra_body.map(|text| serde_json::from_str(text).unwrap());
     let result = service.run(&input).await.unwrap();
     assert_eq!(
         exposed(azure_values(&result).azure_ad_token.as_ref()),

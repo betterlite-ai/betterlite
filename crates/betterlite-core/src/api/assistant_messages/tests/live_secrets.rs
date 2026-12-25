@@ -1,10 +1,7 @@
-use std::collections::BTreeMap;
-
-use betterlite_prompts::arguments::json::Json;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::super::connection::{MessageParams, PrepareInput, Route, prepare};
+use super::super::connection::{PrepareInput, Route, prepare};
 use super::super::service::Operation;
 use super::{Fixture, MESSAGE_REPLY, call, data, empty_settings, params, request, runtime};
 use crate::api::resource_sdk_settings::live_chains::fixtures::{answer, managed, reads, recording};
@@ -44,25 +41,18 @@ fn live_the_azure_key_comes_from_the_reader_and_follows_a_rotation() {
 }
 
 #[rstest]
-#[case::null_reads_the_reader(Some(None), Some("vault-token"), true)]
-#[case::object_token_wins(
-    Some(Some(BTreeMap::from([(
-        String::from("azure_ad_token"),
-        Json::Text(String::from("body-token")),
-    )]))),
-    Some("body-token"),
-    false
-)]
+#[case::null_reads_the_reader(Some("null"), Some("vault-token"), true)]
+#[case::object_token_wins(Some(r#"{"azure_ad_token":"body-token"}"#), Some("body-token"), false)]
 #[case::absent_reads_none(None, None, false)]
 fn live_only_a_null_extra_body_reads_the_ad_token(
-    #[case] extra_body: Option<Option<BTreeMap<String, Json>>>,
+    #[case] extra_body: Option<&str>,
     #[case] expected: Option<&str>,
     #[case] token_read: bool,
 ) {
     let reader = recording(&[("AZURE_AD_TOKEN", "vault-token")]);
     let secrets = managed(&reader, &AZURE_NAMES, &[]);
-    let mut azure: MessageParams = params("azure");
-    azure.extra_body = extra_body;
+    let mut azure = params("azure");
+    azure.extra_body = extra_body.map(|text| serde_json::from_str(text).unwrap());
     let settings = empty_settings();
     let input = PrepareInput {
         provider: "azure",
