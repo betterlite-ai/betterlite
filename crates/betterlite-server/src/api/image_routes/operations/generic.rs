@@ -16,6 +16,7 @@ use betterlite_provider::regional_host_dispatch::configs::{RegionalImageKind, im
 
 use super::seam::{RouteImageOperations, not_supported};
 
+mod aiml;
 mod dashscope;
 mod recraft;
 mod runway;
@@ -35,6 +36,10 @@ pub(super) async fn send(
     }
     if matches!(request.config, ImageGenerationConfigTag::Recraft(_)) {
         let config = recraft::resolved_config(operations, request).await?;
+        return generated(operations, request, &config).await;
+    }
+    if matches!(request.config, ImageGenerationConfigTag::Aiml(_)) {
+        let config = aiml::resolved_config(operations, request).await?;
         return generated(operations, request, &config).await;
     }
     match image_kind(&request.config) {
