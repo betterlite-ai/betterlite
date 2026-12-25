@@ -404,12 +404,13 @@ impl StartupSteps for RecordingStartup {
         &'model self,
         model: &'model CliModelConfig,
     ) -> BoxFuture<'model, Result<(), StepError>> {
-        let model_name = &model.model;
-        let alias = &model.params.alias;
-        let timeout = model.params.request_timeout;
-        let max_tokens = model.params.max_tokens;
-        let temperature = model.params.temperature;
-        let headers = &model.params.headers;
+        let model_name = &model.cli.user_model;
+        let alias = &model.alias;
+        let overrides = &model.cli.cli_overrides;
+        let timeout = overrides.request_timeout;
+        let max_tokens = overrides.max_tokens;
+        let temperature = overrides.temperature;
+        let headers = &overrides.headers;
         let drop_params = model.general.drop_params;
         let function_prompt = model.general.add_function_to_prompt;
         let budget = model.general.max_budget;

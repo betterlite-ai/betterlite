@@ -9,7 +9,7 @@ pub mod memory;
 pub mod model_sync_offline;
 mod tests;
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::auth_cache::AuthCache;
@@ -21,17 +21,14 @@ use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailRows;
-use betterlite_guardrails::guardrail_startup::router_list::RouterGuardrail;
-use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
+use betterlite_logging::registry::CallbackRegistry;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_policy::attachment::AttachmentRegistry;
 use betterlite_policy::registry::PolicyRegistry;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use betterlite_server_guardrails::guardrail_dispatch::classes::GuardrailClasses;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
@@ -52,7 +49,7 @@ use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::shared_ports::cache::{ResponseCacheReinit, ResponseCacheSlot};
 use crate::spend::startup::SpendProducerHandle;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
-use crate::state::shared::{SharedModelSync, SharedRedis};
+use crate::state::shared::{SharedCli, SharedGuardrails, SharedModelSync, SharedRedis};
 
 impl Clone for SharedRedis {
     fn clone(&self) -> Self {
@@ -71,6 +68,7 @@ pub struct StartupOutputs {
     pub routed_db: Option<RoutedStores>,
     pub redis: SharedRedis,
     pub model_sync: SharedModelSync,
+    pub cli: SharedCli,
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     pub response_cache: Arc<ResponseCacheSlot>,
     pub cache_reinit: Arc<ResponseCacheReinit>,
@@ -83,9 +81,8 @@ pub struct StartupOutputs {
     pub plugins: Arc<PluginRegistry>,
     pub jwt_signer: Arc<JwtSignerSlot>,
     pub proxy_logging: Arc<ProxyLogging>,
-    pub guardrail_runtime: Arc<GuardrailRuntime<DatabaseGuardrailRows>>,
-    pub router_guardrails: Arc<Vec<RouterGuardrail>>,
-    pub guardrail_classes: Arc<GuardrailClasses<DatabaseGuardrailRows>>,
+    pub callbacks: Arc<RwLock<CallbackRegistry>>,
+    pub guardrails: SharedGuardrails,
     pub policy_registry: Arc<Mutex<PolicyRegistry>>,
     pub attachment_registry: Arc<Mutex<AttachmentRegistry>>,
     pub policies: Arc<PolicyRuntime>,

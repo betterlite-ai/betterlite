@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -351,7 +351,7 @@ impl Fixture {
         });
         Self {
             handler: OwnedSuccessHandler {
-                registry: Arc::new(CallbackRegistry::new(10)),
+                registry: Arc::new(RwLock::new(CallbackRegistry::new(10))),
                 payload_builder,
                 stream_assembler,
                 clock,
@@ -381,7 +381,7 @@ impl Fixture {
         list: CallbackList,
     ) -> Registration {
         let registry = Arc::get_mut(&mut self.handler.registry).unwrap();
-        registry.register(identity, sink, list)
+        registry.get_mut().unwrap().register(identity, sink, list)
     }
 
     pub(super) fn set_known(&mut self, names: Vec<String>) {

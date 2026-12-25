@@ -2,6 +2,7 @@
 
 mod behaviors;
 mod boundaries;
+mod budgets;
 pub(crate) mod support;
 
 use std::future::{Future, Ready, ready};
