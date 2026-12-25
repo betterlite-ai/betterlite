@@ -122,12 +122,12 @@ async fn messages_reach_the_router_once_it_is_installed() {
     );
 }
 
-// the router re-raises the polyfill's trigger refusal, so the routed call still answers its own 400 in Anthropic's shape before any provider call
+// the router re-raises the polyfill's trigger refusal unchanged, so the routed call answers its own 400 in Anthropic's shape before any provider call
 #[tokio::test]
 async fn a_context_error_keeps_its_status_through_the_router() {
     let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, state, _test) = hooked_app(MODEL, upstream.address, CHAT_BRIDGE).await;
+    let (app, state, recorded) = hooked_app(MODEL, upstream.address, CHAT_BRIDGE).await;
     install_router(&state);
     let mut request = posted("/v1/messages", COMPACT);
     request
@@ -155,6 +155,9 @@ async fn a_context_error_keeps_its_status_through_the_router() {
     );
     assert!(exchange.body.contains(TRIGGER_FLOOR), "{}", exchange.body);
     assert!(exchange.sent.is_empty(), "{}", exchange.sent);
+    // LiteLLM's AnthropicContextManagementError branch answers a 4xx with no custom headers and runs no failure hook
+    assert!(exchange.headers.get("x-litellm-call-id").is_none());
+    assert_eq!(recorded.hooks.calls().failures, 0);
 }
 
 fn install_router(state: &ServerState) {

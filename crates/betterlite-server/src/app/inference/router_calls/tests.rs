@@ -691,17 +691,18 @@ fn context_failure(status: u16) -> MessagesCallError {
 }
 
 #[rstest]
-#[case::client_side(context_failure(499), "BadRequestError", Some(499))]
-#[case::server_side(context_failure(500), "InternalServerError", Some(500))]
-#[case::authentication(context_failure(401), "AuthenticationError", Some(401))]
-#[case::permission(context_failure(403), "PermissionDeniedError", Some(403))]
-#[case::not_found(context_failure(404), "NotFoundError", Some(404))]
-#[case::timeout(context_failure(408), "Timeout", Some(408))]
-#[case::gateway_timeout(context_failure(504), "Timeout", Some(504))]
-#[case::rate_limit(context_failure(429), "RateLimitError", Some(429))]
-#[case::bad_gateway(context_failure(502), "BadGatewayError", Some(502))]
-#[case::unavailable(context_failure(503), "ServiceUnavailableError", Some(503))]
-#[case::unlisted_server_status(context_failure(501), "APIError", Some(501))]
+#[case::context(context_failure(400), "AnthropicContextManagementError", Some(400))]
+#[case::client_side(call_failure(Some(499), None), "BadRequestError", Some(499))]
+#[case::server_side(call_failure(Some(500), None), "InternalServerError", Some(500))]
+#[case::authentication(call_failure(Some(401), None), "AuthenticationError", Some(401))]
+#[case::permission(call_failure(Some(403), None), "PermissionDeniedError", Some(403))]
+#[case::not_found(call_failure(Some(404), None), "NotFoundError", Some(404))]
+#[case::timeout(call_failure(Some(408), None), "Timeout", Some(408))]
+#[case::gateway_timeout(call_failure(Some(504), None), "Timeout", Some(504))]
+#[case::rate_limit(call_failure(Some(429), None), "RateLimitError", Some(429))]
+#[case::bad_gateway(call_failure(Some(502), None), "BadGatewayError", Some(502))]
+#[case::unavailable(call_failure(Some(503), None), "ServiceUnavailableError", Some(503))]
+#[case::unlisted_server_status(call_failure(Some(501), None), "APIError", Some(501))]
 #[case::wire_not_implemented(
     call_failure(Some(501), Some("internal_server_error")),
     "APIError",
@@ -734,6 +735,18 @@ fn chat_bridge_failure_keeps_its_class_and_status(
     assert_eq!(failure.message, "bridge failed");
     assert_eq!(failure.model, None);
     assert_eq!(failure.provider, None);
+}
+
+// a failure with no wire type of its own is named by its status
+#[test]
+fn chat_bridge_names_a_blocked_model_by_its_status() {
+    let failure = chat_failure(MessagesCallError::Blocked);
+    assert_eq!(failure.class, "PermissionDeniedError");
+    assert_eq!(failure.status, Some(403));
+    assert_eq!(
+        failure.message,
+        "litellm.PermissionDeniedError: Model is blocked"
+    );
 }
 
 #[tokio::test]

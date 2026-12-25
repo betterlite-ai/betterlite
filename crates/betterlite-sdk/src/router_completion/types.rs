@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_core::api::messages_context_clear::error::ContextManagementError;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
@@ -50,6 +51,8 @@ pub struct RouterError {
     pub no_deployment: Option<Box<NoDeploymentFacts>>,
     // the provider's headers the failed call answered with, boxed for the same limit
     pub response_headers: Option<Box<ResponseHeaders>>,
+    // the polyfill error an attempt raised, which the fallback walk hands back as it was raised
+    pub context: Option<Box<ContextManagementError>>,
 }
 
 impl RouterError {
@@ -64,6 +67,7 @@ impl RouterError {
             original: None,
             no_deployment: None,
             response_headers: None,
+            context: None,
         }
     }
 }
@@ -79,6 +83,7 @@ impl From<CallError> for RouterError {
             original: None,
             no_deployment: None,
             response_headers: error.response_headers,
+            context: None,
         }
     }
 }

@@ -175,7 +175,8 @@ fn router_error(error: GenericError) -> ContainerRouterError {
         GenericError::Failed(failure) => match failure.cause {
             FailureCause::Class(class)
             | FailureCause::Messages { class, .. }
-            | FailureCause::Hop { class, .. } => ContainerRouterError::Class(class),
+            | FailureCause::Hop { class, .. }
+            | FailureCause::Context { class, .. } => ContainerRouterError::Class(class),
             FailureCause::Passthrough(_) | FailureCause::Argument { .. } => {
                 ContainerRouterError::Refused { message }
             }
