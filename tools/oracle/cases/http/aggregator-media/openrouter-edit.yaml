@@ -52,7 +52,7 @@ steps:
             completion_tokens_details: {image_tokens: 1290}
             cost: 0.0387243
     compare: &edit_compare
-      headers: [content-type, x-litellm-response-cost]
+      headers: [content-type, x-litellm-response-cost, llm_provider-x-litellm-response-cost]
       headers_present: []
       upstream_headers: [authorization, content-type]
       body: whole
