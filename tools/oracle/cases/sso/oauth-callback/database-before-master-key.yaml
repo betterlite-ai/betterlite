@@ -1,0 +1,14 @@
+# Without a database the callback answers the not-connected 500 before it checks for a master key.
+name: sso-oauth-callback-database-before-master-key
+config: |
+  general_settings: {}
+env:
+  GENERIC_CLIENT_ID: oracle-generic-client
+  GENERIC_CLIENT_SECRET: oracle-generic-secret
+  GENERIC_AUTHORIZATION_ENDPOINT: https://idp.example/authorize
+  GENERIC_TOKEN_ENDPOINT: https://idp.example/token
+  GENERIC_USERINFO_ENDPOINT: https://idp.example/userinfo
+upstream: []
+steps:
+  - request: {method: GET, path: "/sso/callback?code=browser-code&state=browser-state", headers: {}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
