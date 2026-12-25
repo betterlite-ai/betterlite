@@ -306,7 +306,7 @@ async fn the_assertion_store_passes_an_unexpired_assertion_through_untouched() {
 }
 
 #[tokio::test]
-async fn an_expiring_assertion_without_a_refresh_token_reads_the_store_again() {
+async fn an_assertion_inside_the_skew_is_judged_on_the_uncached_row() {
     let state = state_for(&empty_config());
     let mcp = McpState::shared(&state);
     let assertion = SsoIdentityAssertion {

@@ -1,6 +1,0 @@
-task: B8622
-deviations:
-  - what: The SSO assertion refresh POST always runs with a 600 second deadline, where LiteLLM's cached MCP httpx client takes litellm.request_timeout instead once a config or REQUEST_TIMEOUT sets it.
-    why: McpTokens is built from McpCore and Shared, which carry no request timeout; 600 seconds is LiteLLM's own default for that client, and betterlite-http's cached clients keep the same fixed default.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/http_handler.py#L170-L175
-kept_bugs: []

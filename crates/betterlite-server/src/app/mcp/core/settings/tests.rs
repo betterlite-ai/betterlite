@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
 
@@ -79,4 +80,11 @@ fn settings_count_empty_values_as_unset() {
 fn settings_drop_a_proxy_base_url_that_is_not_http() {
     let read = settings(&[("PROXY_BASE_URL", "ftp://proxy.example.com")]);
     assert_eq!(read.proxy_base_url, None);
+}
+
+#[test]
+fn the_mcp_client_timeout_takes_an_explicit_request_timeout_or_600_seconds() {
+    assert_eq!(settings(&[]).client_timeout, Duration::from_secs(600));
+    let configured = settings(&[("REQUEST_TIMEOUT", "30")]);
+    assert_eq!(configured.client_timeout, Duration::from_secs(30));
 }

@@ -1,5 +1,4 @@
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use betterlite_db::sso_assertion_rows::PostgresAssertionRows;
 use betterlite_mcp::outbound_credentials::resolver::{Collaborators, UpstreamCredentialProvider};
@@ -27,9 +26,6 @@ use super::redis::UserKeyRedis;
 use crate::app::mcp::core::McpCore;
 use crate::app::mcp::core::settings::McpSettings;
 use crate::state::shared::Shared;
-
-// LiteLLM's _DEFAULT_TIMEOUT on the cached MCP httpx client the refresh POST goes through
-const REFRESH_DEADLINE: Duration = Duration::from_secs(600);
 
 // DbSSOAssertionStore(): the rows are None without a database, so every read is a miss
 pub type DbAssertions = DbSsoAssertionStore<PostgresAssertionRows>;
@@ -93,7 +89,7 @@ pub fn sso_assertions(core: &McpCore, shared: &Shared, redis: &UserKeyRedis) -> 
     });
     let post = HttpGrantFormPost {
         client: Arc::new(shared.http.clone()),
-        deadline: REFRESH_DEADLINE,
+        deadline: core.settings.client_timeout,
     };
     RefreshingAssertionStore {
         inner: SharedAssertions {
