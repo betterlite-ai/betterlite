@@ -29,6 +29,30 @@ pub struct StreamedResponse {
     pub body: ByteStream,
 }
 
+impl StreamedResponse {
+    // A built response replayed onto an opened stream as it comes; a body error ends the relay
+    #[must_use]
+    pub fn relayed(answer: Response, label: &'static str) -> Self {
+        let (parts, body) = answer.into_parts();
+        let frames = stream::unfold(body.into_data_stream(), move |mut source| async move {
+            let frame = source.next().await;
+            match frame {
+                Some(Ok(bytes)) => Some((Ok::<Bytes, HttpError>(bytes), source)),
+                Some(Err(error)) => {
+                    tracing::error!(%error, "{label} stream closed during keepalive relay");
+                    None
+                }
+                None => None,
+            }
+        });
+        Self {
+            status: parts.status,
+            headers: parts.headers,
+            body: frames.boxed(),
+        }
+    }
+}
+
 pub enum ProducedResponse {
     Streaming(StreamedResponse),
     Plain(Response),
