@@ -1,0 +1,5 @@
+kind: helper
+name: ssl-both-files
+call: {"b121": {"args": [], "env": {"SSL_CERTFILE_PATH": "/etc/betterlite/tls/proxy.crt", "SSL_KEYFILE_PATH": "/etc/betterlite/tls/proxy.key"}}}
+env: {"SSL_CERTFILE_PATH": "/etc/betterlite/tls/proxy.crt", "SSL_KEYFILE_PATH": "/etc/betterlite/tls/proxy.key"}
+compare: {ignore: []}

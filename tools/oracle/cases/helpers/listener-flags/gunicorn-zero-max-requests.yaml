@@ -1,0 +1,5 @@
+kind: helper
+name: gunicorn-zero-max-requests
+call: {"b121": {"args": ["--run_gunicorn", "--max_requests_before_restart", "0"], "env": {}}}
+env: {}
+compare: {ignore: []}

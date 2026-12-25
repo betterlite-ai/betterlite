@@ -1,0 +1,5 @@
+kind: helper
+name: limit-concurrency-env
+call: {"b121": {"args": [], "env": {"LIMIT_CONCURRENCY": "8"}}}
+env: {"LIMIT_CONCURRENCY": "8"}
+compare: {ignore: []}

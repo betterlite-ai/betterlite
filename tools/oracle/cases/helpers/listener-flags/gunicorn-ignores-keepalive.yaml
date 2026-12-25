@@ -1,0 +1,5 @@
+kind: helper
+name: gunicorn-ignores-keepalive
+call: {"b121": {"args": ["--run_gunicorn", "--keepalive_timeout", "30"], "env": {"LIMIT_CONCURRENCY": "8"}}}
+env: {"LIMIT_CONCURRENCY": "8"}
+compare: {ignore: []}
