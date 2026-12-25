@@ -1,0 +1,42 @@
+# REDIS_HOST lives only in Vault and no cache or coordination_redis block is configured, so GET /coordination_redis/settings reports the environment source from the manager's answer.
+# The CLI's first load runs before LiteLLM's eligibility hook sets premium_user, so --config carries an empty config and CONFIG_FILE_PATH names the Vault config loaded at lifespan after the hook runs.
+# Both sides read REDIS_HOST from Vault at boot (the REDIS_* fallback, whose ping to port 6399 fails) and again in the GET; the KV read is cached, so one upstream answer serves both.
+name: vault-held-redis-host-source
+native_feature_eligibility: true
+config: |
+  model_list: []
+  general_settings: {}
+files:
+  vault-config.yaml: |
+    model_list: []
+    general_settings:
+      master_key: oracle-coordination-source
+      key_management_system: hashicorp_vault
+      key_management_settings:
+        hosted_keys:
+          - REDIS_HOST
+env:
+  CONFIG_FILE_PATH: "{{files}}/vault-config.yaml"
+  HCP_VAULT_ADDR: "{{upstream}}"
+  HCP_VAULT_TOKEN: oracle-vault-token
+  REDIS_PORT: "6399"
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      data:
+        data:
+          key: 127.0.0.1
+request:
+  method: GET
+  path: /coordination_redis/settings
+  headers:
+    authorization: Bearer oracle-coordination-source
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /fields
+      why: the field catalog is the settings route's own surface, checked by the coordination_redis route cases; this case checks the source
