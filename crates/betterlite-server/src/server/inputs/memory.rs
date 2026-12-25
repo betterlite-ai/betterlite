@@ -112,10 +112,10 @@ struct ClientServices {
     mcp_registry: Arc<McpRegistry>,
 }
 
-impl StartupOutputs {
-    // what start makes, built without a database, Redis or config, so a test builds a ServerState without the lifespan
-    pub fn in_memory() -> Result<Self, InMemoryError> {
-        memory_values().map(|values| Self {
+// StartupOutputs has 39 fields, one over clippy's limit with the wrapper, so the literal is built in this macro
+macro_rules! outputs_from_values {
+    ($values:expr) => {
+        Self {
             db: None,
             routed_db: None,
             redis: values.redis,
@@ -155,6 +155,15 @@ impl StartupOutputs {
             live_secrets: values.services.live_secrets,
             tool_calls: values.services.tool_calls,
             spend_logs_row_count: Arc::new(|| 0_i64),
+        }
+    };
+}
+
+impl StartupOutputs {
+    // what start makes, built without a database, Redis or config, so a test builds a ServerState without the lifespan
+    pub fn in_memory() -> Result<Self, InMemoryError> {
+        memory_values().map(|values| {
+            outputs_from_values! { values }
         })
     }
 }
@@ -199,8 +208,9 @@ fn client_services(auth_cache: &MemoryAuthCache) -> Result<ClientServices, InMem
     let proxy_logging = Arc::new(memory_logging(auth_cache, client.clone())?);
     let secrets = Arc::new(SecretLookup::environment_only());
     let jwt_signer = Arc::new(JwtSignerSlot::new());
-    let (tool_calls, guards) =
-        memory_guardrails(client.clone(), &proxy_logging, &secrets, &jwt_signer)?;
+    let tool_calls = Arc::new(ToolCallStore::new(wall_clock())?);
+    let guards = offline::guardrails(client.clone(), &proxy_logging, &secrets, &jwt_signer)
+        .map_err(|source| InMemoryError::Guardrails(Box::new(source)))?;
     Ok(ClientServices {
         model_sync: SharedModelSync::offline(&client)?,
         mcp_registry: memory_mcp(&client)?,
@@ -214,18 +224,6 @@ fn client_services(auth_cache: &MemoryAuthCache) -> Result<ClientServices, InMem
         proxy_logging,
         tool_calls,
     })
-}
-
-fn memory_guardrails(
-    client: ProxiedClient,
-    logging: &ProxyLogging,
-    secrets: &Arc<SecretLookup>,
-    jwt_signer: &Arc<JwtSignerSlot>,
-) -> Result<(Arc<ToolCallStore>, SharedGuardrails), InMemoryError> {
-    let tool_calls = Arc::new(ToolCallStore::new(wall_clock())?);
-    let guards = offline::guardrails(client, logging, secrets, jwt_signer, &tool_calls)
-        .map_err(|source| InMemoryError::Guardrails(Box::new(source)))?;
-    Ok((tool_calls, guards))
 }
 
 // the response cache runtime start builds, here with no cache configured and no Redis to attach
