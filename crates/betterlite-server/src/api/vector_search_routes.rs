@@ -2,6 +2,7 @@ mod indexes;
 pub(crate) mod leg;
 mod processing;
 pub(crate) mod registry;
+pub(crate) mod router_port;
 mod sdk;
 mod tests;
 
@@ -26,6 +27,7 @@ use thiserror::Error;
 use tokio::sync::OnceCell;
 
 use self::registry::{RegistryError, Stores};
+use self::router_port::VectorStoreRouter;
 use crate::api::fine_tuning_reply::unauthenticated;
 use crate::api::request_payload::{RequestJson, request_json};
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
@@ -33,6 +35,7 @@ use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_management_read::caller::CallerView;
 use crate::api::vector_store_routes::{Call, Operation, search_method_error, validate_destination};
 use crate::app::inference::pre_call::step_over;
+use crate::app::inference::route_ports::vector_store::vector_store_router;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::route_match::decoded_route_path;
 use crate::error_body::json_error;
@@ -50,6 +53,8 @@ pub(super) struct Routes {
     pub(super) server: Arc<ServerState>,
     stores: Result<Stores, RegistryError>,
     pub(super) step: Arc<dyn PreCall<UserAPIKeyAuth>>,
+    // route_request's llm_router branch, which hands both vector route types to the router with or without a model
+    router: Option<Arc<dyn VectorStoreRouter>>,
     pub(super) version: Option<String>,
 }
 
@@ -82,6 +87,7 @@ impl Routes {
         Self {
             stores: Stores::new(&server, routed_stores(&server)),
             step: step_over(&server, settings),
+            router: Some(vector_store_router(&server)),
             server,
             version: options.version,
         }

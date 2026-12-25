@@ -1,3 +1,4 @@
+use super::router_port::VectorStoreRouter;
 use super::sdk::{Arguments, InvokeError};
 use super::{Routes, Stores, sdk, timeout_response};
 use crate::api::responses_read_routes::error::pre_call_failure;
@@ -7,7 +8,7 @@ use crate::api::vector_store_routes::projection::{self, FailureReply, error_resp
 use crate::messages_call::steps::mock_params_disallowed;
 use crate::messages_call::{MessagesCallError, merge_overrides};
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call::step_port::PreCallInput;
+use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 use crate::sse_error_frames::{ErrorFields, exception_detail_parts};
 use crate::state::ServerState;
 use axum::http::request::Parts;
@@ -28,6 +29,7 @@ use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json as Field;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_sdk::router_call_contract::error::GenericError;
 use serde_path_to_error::Segment;
 
 pub(super) async fn run(
@@ -55,11 +57,18 @@ pub(super) async fn run(
         key,
         id: &processed.logging.litellm_call_id,
     };
-    let args = match arguments(&reply, request, stores, &processed.data) {
-        Ok(args) => args,
+    let (args, merged) = match arguments(&reply, request, stores, &processed.data) {
+        Ok(built) => built,
         Err(response) => return *response,
     };
-    // B8636 supplies router calls later. A body model is an SDK parameter here.
+    if let Some(router) = state.router.as_deref()
+        && let Some(answer) = Box::pin(routed(router, route_type, merged)).await
+    {
+        return match answer {
+            Ok(body) => projection::success(state, key, route_type, &processed, body),
+            Err(error) => router_failure(&reply, request, &error),
+        };
+    }
     let logging = &mut processed.logging;
     let result = Box::pin(invoke(&state.server, stores, route_type, args, logging)).await;
     match result {
@@ -73,7 +82,7 @@ fn arguments(
     request: &Parts,
     stores: &Stores,
     prepared: &Object,
-) -> Result<Arguments, Box<Response>> {
+) -> Result<(Arguments, Object), Box<Response>> {
     let sections = &reply.state.server.config.sections;
     let allowed = sections.mock_testing_params.allowed;
     if let Err(error) = mock_params_disallowed(prepared, allowed) {
@@ -100,7 +109,8 @@ fn arguments(
         Ok(None) => {}
         Err(error) => return Err(Box::new(detail_response(400, &error.to_string()))),
     }
-    serde_path_to_error::deserialize(JsonValue::Object(data)).map_err(|error| {
+    let parsed = serde_path_to_error::deserialize(JsonValue::Object(data.clone()));
+    parsed.map(|args| (args, data)).map_err(|error| {
         let detail = if let Some(Segment::Map { key }) = error.path().iter().next() {
             format!("the {key} field has an invalid type")
         } else {
@@ -108,6 +118,33 @@ fn arguments(
         };
         Box::new(detail_response(400, &detail))
     })
+}
+
+// route_request's llm_router branch; None while the proxy holds no router, so the route calls the SDK itself
+async fn routed(
+    router: &dyn VectorStoreRouter,
+    route: RouteType,
+    data: Object,
+) -> Option<Result<Field, GenericError>> {
+    if route == RouteType::VectorStoreCreate {
+        return router.create(data).await;
+    }
+    router.search(data).await
+}
+
+// a router failure answers through the provider error response, with the status its class carries
+fn router_failure(reply: &FailureReply<'_>, request: &Parts, error: &GenericError) -> Response {
+    let class = match error {
+        GenericError::Failed(failure) => failure.cause.class(),
+        GenericError::UnknownCallType(_) => {
+            tracing::error!(%error, "the vector store router has no executor for the call");
+            return internal_error();
+        }
+    };
+    let mut provider = ProviderFailure::from_class(&class);
+    let redactor = &reply.state.server.executor.redactor;
+    provider.message = redactor.redact_string(&provider.message);
+    error_response(reply, request, &provider, None, ErrorFields::new())
 }
 
 pub(super) async fn invoke(

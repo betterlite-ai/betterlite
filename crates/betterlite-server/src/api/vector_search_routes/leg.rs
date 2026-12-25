@@ -12,10 +12,11 @@ use super::sdk::{Arguments, InvokeError};
 use crate::pre_call::route_type::RouteType;
 use crate::state::ServerState;
 
-// litellm.vector_stores.asearch as a step of another call: the routes' stores and transport, logged on the caller's record
-pub(crate) async fn search_leg(
+// litellm.vector_stores.asearch or acreate as a step of another call: the routes' stores and transport, logged on the caller's record
+pub(crate) async fn sdk_leg(
     server: &ServerState,
     stores: &Stores,
+    route: RouteType,
     arguments: JsonValue,
     logging: &mut LoggingState,
 ) -> Result<Json, ErrorClass> {
@@ -28,7 +29,6 @@ pub(crate) async fn search_leg(
         let details = ResponseDetails::for_provider(error.to_string(), None, &provider);
         ErrorClass::BadRequest(Box::new(details))
     })?;
-    let route = RouteType::VectorStoreSearch;
     match Box::pin(invoke(server, stores, route, args, logging)).await {
         Ok(body) => Ok(body),
         Err(InvokeError::Sdk(error)) => {

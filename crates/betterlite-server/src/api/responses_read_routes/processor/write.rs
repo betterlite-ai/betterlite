@@ -54,14 +54,18 @@ async fn run_write(
         LifecycleOperation::Delete => {
             match lifecycle.adelete_responses(&call, &mut logging, &env).await {
                 Ok(result) => Ok(ProviderBody::Delete(result)),
-                Err(error) => Err(Box::new(ProviderFailure::from_write(&error, &redactor))),
+                Err(error) => Err(Box::new(ProviderFailure::from_class(
+                    &error.error_class(&redactor),
+                ))),
             }
         }
         LifecycleOperation::Cancel => {
             let reply = lifecycle
                 .acancel_responses(&call, &mut logging, &env)
                 .await
-                .map_err(|error| Box::new(ProviderFailure::from_write(&error, &redactor)))?;
+                .map_err(|error| {
+                    Box::new(ProviderFailure::from_class(&error.error_class(&redactor)))
+                })?;
             Ok(ProviderBody::Response(Box::new(reply.response)))
         }
     }
