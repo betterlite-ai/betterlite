@@ -1,4 +1,5 @@
 use betterlite_auth::agent_policy::inference;
+use betterlite_config::sections::moderation_model::Settings as ModerationModels;
 use serde::Deserialize;
 
 // the kinds are defined with the managed inference route map, so both sides read one enum
@@ -14,6 +15,16 @@ pub struct ModelDefaults {
     pub image_generation_model: Option<String>,
     #[serde(default)]
     pub moderation_model: Option<String>,
+}
+
+impl From<&ModerationModels> for ModelDefaults {
+    fn from(models: &ModerationModels) -> Self {
+        Self {
+            completion_model: models.completion_model.clone(),
+            image_generation_model: models.image_generation_model.clone(),
+            moderation_model: models.moderation_model.clone(),
+        }
+    }
 }
 
 #[must_use]

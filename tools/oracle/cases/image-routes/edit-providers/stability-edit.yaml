@@ -1,0 +1,38 @@
+kind: http_scenario
+name: stability-edit
+config: |-
+  model_list:
+    - model_name: stability-edit
+      litellm_params:
+        model: stability/inpaint
+        api_base: "{{upstream}}"
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env:
+  STABILITY_API_KEY: sk-stability-env
+steps:
+  # no deployment key, so the Stability config reads STABILITY_API_KEY at the call and posts the inpaint form with the upload under its own name
+  - name: inpaint-form-with-the-env-key
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: stability-edit}
+          - {name: prompt, text: repaint the door}
+          - {name: image, filename: a.png, content_type: image/png, text: abc}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {image: aGVsbG8=, finish_reason: SUCCESS, seed: 7}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization, accept]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each proxy stamps the image reply from its own clock}

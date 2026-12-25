@@ -14,4 +14,4 @@ compare:
   upstream_headers: []
   ignore:
     - pointer: ""
-      why: the document lists only the eleven LLM POST routes and the WebSocket stubs, without request body schemas, and info.version is the betterlite version (docs/deviations/B8681.yaml)
+      why: the document lists only the eleven LLM POST routes and the WebSocket stubs, without request body schemas, plus the GenerateKeyRequest components the dashboard key form reads, and info.version is the betterlite version (docs/deviations/B8681.yaml, docs/deviations/B145.yaml)

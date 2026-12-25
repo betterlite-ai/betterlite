@@ -1,4 +1,5 @@
 mod charge_source;
+pub mod slot_costs;
 
 use self::charge_source::{ChargeSource, VideoUsageFields};
 use crate::cost_service::{Call, CostService};
@@ -55,38 +56,44 @@ enum CostPortError {
     Pending,
     #[error("the response cost could not be computed: {0}")]
     Cost(#[from] CompletionCostError<ImagePolicyError>),
+    // the server's slot keeps its build error, and a price request can only name it
+    #[error("the server's cost service is unavailable: {reason}")]
+    Slot { reason: String },
 }
-impl B068Costs {
-    fn price(&self, source: &dyn ChargeSource) -> Result<Decimal, CostPortError> {
-        let usage = source.usage();
-        let billed = source
-            .responses_usage()
-            .unwrap_or(BillingUsage::Chat(&usage));
-        let video = source.video_usage();
-        let view = ResponseView::Typed(TypedResponse {
-            kind: source.kind(),
-            model: Some(source.model()),
-            usage: billed,
-            service_tier: None,
-            hidden_params: None,
-        });
-        let billing = billing_input(source, &view);
-        let args = CompletionArgs {
-            billing,
-            charge: charge_inputs(source, video.as_ref()),
-        };
-        let call = Call {
-            args: &args,
-            counter: self.counter.as_ref(),
-        };
-        let mut clock = SystemTime::now;
-        let settled = self
-            .service
-            .completion_cost(&call, &mut clock, None::<&mut NoBreakdown>)
-            .now_or_never()
-            .ok_or(CostPortError::Pending)?;
-        settled.map_err(CostPortError::Cost)
-    }
+
+// B068's completion_cost over one cost service and token counter, for every port that prices a reply.
+fn price(
+    service: &CostService<ProviderFormulas>,
+    counter: &dyn BillingTokenCounter,
+    source: &dyn ChargeSource,
+) -> Result<Decimal, CostPortError> {
+    let usage = source.usage();
+    let billed = source
+        .responses_usage()
+        .unwrap_or(BillingUsage::Chat(&usage));
+    let video = source.video_usage();
+    let view = ResponseView::Typed(TypedResponse {
+        kind: source.kind(),
+        model: Some(source.model()),
+        usage: billed,
+        service_tier: None,
+        hidden_params: None,
+    });
+    let billing = billing_input(source, &view);
+    let args = CompletionArgs {
+        billing,
+        charge: charge_inputs(source, video.as_ref()),
+    };
+    let call = Call {
+        args: &args,
+        counter,
+    };
+    let mut clock = SystemTime::now;
+    let settled = service
+        .completion_cost(&call, &mut clock, None::<&mut NoBreakdown>)
+        .now_or_never()
+        .ok_or(CostPortError::Pending)?;
+    settled.map_err(CostPortError::Cost)
 }
 
 // The typed billing input every pass-through provider's cost reads, with the reply's own view attached.
@@ -113,25 +120,25 @@ fn billing_input<'input>(
 
 impl ResponseCostService for B068Costs {
     fn completion_cost(&self, request: &ResponseCostRequest<'_>) -> Result<Decimal, PortFailure> {
-        self.price(request).map_err(PortFailure::from)
+        price(&self.service, self.counter.as_ref(), request).map_err(PortFailure::from)
     }
 }
 impl PassthroughCompletionCost for B068Costs {
     fn completion_cost(&self, request: &CostRequest<'_>) -> Result<Decimal, PassthroughCostError> {
         let model = request.model().to_owned();
-        self.price(request)
+        price(&self.service, self.counter.as_ref(), request)
             .map_err(|_error| PassthroughCostError::Unavailable { model })
     }
 }
 impl OpenAiCompletionCost for B068Costs {
     fn completion_cost(&self, request: &OpenAiCostRequest<'_>) -> Result<Decimal, CostError> {
-        self.price(request)
+        price(&self.service, self.counter.as_ref(), request)
             .map_err(|_error| CostError::UnknownModel(TokenCostError::UnknownModel))
     }
 }
 impl VertexCompletionCost for B068Costs {
     fn completion_cost(&self, request: &VertexCostRequest<'_>) -> Option<Decimal> {
-        self.price(request).ok()
+        price(&self.service, self.counter.as_ref(), request).ok()
     }
 }
 // LiteLLM's _price_map_cost for a shadow leg: the reply's model and stamped provider on the pass-through pricing path, a failure unpriced.

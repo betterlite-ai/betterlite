@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use betterlite_config::sections::deployment_affinity::CheckNames;
 use betterlite_config::sections::fallback_plans::chains::FallbackChainEntry;
 use betterlite_config::sections::fallback_plans::one_group_entries;
 use betterlite_config::sections::retry_policy::{RawPolicy, group_policies};
@@ -12,6 +13,7 @@ use crate::retry_policy::policy::{RetryPolicies, RetryPolicy};
 use crate::router_runtime_settings::error::{AppliedValueError, RouterSettingsError};
 use crate::routing_timeouts::plan::RouterTimeouts;
 use crate::routing_timeouts::seconds::Seconds as TimeoutSeconds;
+use crate::static_eligibility::optional::OptionalPreCallCheck;
 
 // The Router attributes update_settings replaces with setattr and the router reads again on its next call; None keeps the startup value
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -25,6 +27,8 @@ pub struct AppliedSettings {
     pub model_group_retry_policy: Option<BTreeMap<String, RetryPolicy>>,
     pub fallbacks: Option<Vec<FallbackChainEntry>>,
     pub context_window_fallbacks: Option<Vec<FallbackChainEntry>>,
+    // set_optional_pre_call_checks reads no Router attribute, so the running router reconciles its checks from this list
+    pub optional_pre_call_checks: Option<Vec<OptionalPreCallCheck>>,
 }
 
 // The applied values of the router a reader serves, taken again on every decision
@@ -80,6 +84,7 @@ impl AppliedSettings {
             "context_window_fallbacks" => {
                 self.context_window_fallbacks = Some(chain_entries(value)?);
             }
+            "optional_pre_call_checks" => self.optional_pre_call_checks = pre_call_checks(value)?,
             // the other keys rebuild router structures their own tasks own, and nothing reads max_retries
             _ => {}
         }
@@ -155,4 +160,13 @@ fn chain_entries(value: &JsonValue) -> Result<Vec<FallbackChainEntry>, AppliedVa
     serde_json::from_value::<Option<Vec<FallbackChainEntry>>>(value.clone())
         .map(Option::unwrap_or_default)
         .map_err(AppliedValueError::Shape)
+}
+
+// the list as the deployment_affinity section loads it; a null leaves the checks alone and an unknown name registers nothing
+fn pre_call_checks(
+    value: &JsonValue,
+) -> Result<Option<Vec<OptionalPreCallCheck>>, AppliedValueError> {
+    Ok(serde_json::from_value::<CheckNames>(value.clone())?
+        .as_deref()
+        .map(OptionalPreCallCheck::listed))
 }

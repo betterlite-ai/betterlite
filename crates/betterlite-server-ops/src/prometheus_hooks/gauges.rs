@@ -24,12 +24,18 @@ pub fn budget_gauges(collectors: &PrometheusCollectors) -> BudgetGauges<Handle> 
             &collectors.litellm_team_members_metric,
             "litellm_team_members_metric",
         ),
-        provider_remaining: gauge_field(
-            labels,
-            &collectors.litellm_provider_remaining_budget_metric, // ast-grep-ignore: no-long-names
-            "litellm_provider_remaining_budget_metric",
-        ),
+        provider_remaining: provider_remaining_gauge(collectors),
     }
+}
+
+// RouterBudgetLimiting sets this one gauge on every routed call, so it is built alone
+#[must_use]
+pub(crate) fn provider_remaining_gauge(collectors: &PrometheusCollectors) -> GaugeField<Handle> {
+    gauge_field(
+        &collectors.cached_labels,
+        &collectors.litellm_provider_remaining_budget_metric, // ast-grep-ignore: no-long-names
+        "litellm_provider_remaining_budget_metric",
+    )
 }
 
 const TEAM_NAMES: [&str; 3] = [

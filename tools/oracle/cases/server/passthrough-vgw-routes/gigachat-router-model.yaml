@@ -1,0 +1,40 @@
+name: passthrough-vgw-routes-gigachat-router-model
+# A router model goes through the common passthrough processor to the deployment's api_base, with the deployment model swapped into the body and the access token as Bearer.
+config: |
+  general_settings:
+    master_key: oracle-vgw-master
+  model_list:
+    - model_name: oracle-vgw-gigachat
+      litellm_params:
+        model: gigachat/GigaChat-2
+        api_base: "{{upstream}}"
+env:
+  GIGACHAT_ACCESS_TOKEN: oracle-vgw-gigachat-token
+request:
+  method: POST
+  path: /gigachat/chat/completions
+  headers:
+    authorization: Bearer oracle-vgw-master
+    content-type: application/json
+  body:
+    model: oracle-vgw-gigachat
+    messages:
+      - role: user
+        content: Say hello.
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello from the router!}
+          finish_reason: stop
+      created: 1700000000
+      model: GigaChat-2
+      object: chat.completion
+      usage: {prompt_tokens: 3, completion_tokens: 4, total_tokens: 7}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, accept, content-type]
+  ignore: []

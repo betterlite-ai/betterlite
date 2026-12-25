@@ -1,0 +1,18 @@
+name: searxng
+# SearXNG sends GET /search with format=json, turns country JP into language=ja and sends no max_results.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: parity-searxng, litellm_params: {search_provider: searxng, api_key: sk-searxng-fixture, api_base: "{{upstream}}"}}
+env: {}
+request:
+  method: POST
+  path: /v1/search/parity-searxng
+  headers: {authorization: Bearer search-parity, content-type: application/json}
+  body: {query: searxng metasearch, max_results: 3, country: JP}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {query: searxng metasearch, number_of_results: 1, results: [{title: SearXNG fixture result, url: "https://searxng.example.test/page", content: SearXNG content snippet., publishedDate: "2025-01-07T00:00:00", engine: fixture}]}
+compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization, content-type], ignore: []}

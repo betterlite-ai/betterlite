@@ -12,6 +12,9 @@ const TTL_PATH: &str = "router_settings.deployment_affinity_ttl_seconds";
 // Router.deployment_affinity_ttl_seconds's declaration default
 const DEFAULT_TTL_SECONDS: u32 = 3600;
 
+// the optional_pre_call_checks list as router_settings carries it, read the same way at load and from a stored update_settings value
+pub type CheckNames = Option<Vec<String>>;
+
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
     #[serde(default)]
@@ -20,7 +23,8 @@ pub struct Raw {
 
 #[derive(Debug, Default, Deserialize)]
 struct RawRouter {
-    optional_pre_call_checks: Option<Vec<String>>,
+    #[serde(default)]
+    optional_pre_call_checks: CheckNames,
     model_group_affinity_config: Option<IndexMap<String, Vec<String>>>,
     #[serde(rename = "deployment_affinity_ttl_seconds")]
     ttl_seconds: Option<RawNumber>,
@@ -29,7 +33,7 @@ struct RawRouter {
 // add_optional_pre_call_checks and _ensure_deployment_affinity_callback read these three keys
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Settings {
-    pub optional_pre_call_checks: Option<Vec<String>>,
+    pub optional_pre_call_checks: CheckNames,
     pub model_group_affinity_config: Option<IndexMap<String, Vec<String>>>,
     pub ttl_seconds: u32,
 }
