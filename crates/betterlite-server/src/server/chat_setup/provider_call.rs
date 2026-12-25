@@ -32,6 +32,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
+use super::legacy_providers::{LegacyProviders, handler};
+
 // the runtimes one provider call reaches: the Anthropic gateway and the startup Azure composition
 #[derive(Clone, Copy)]
 pub(crate) struct Runtimes<'runtime> {
@@ -42,6 +44,22 @@ pub(crate) struct Runtimes<'runtime> {
     pub(crate) azure: &'runtime Arc<Composition>,
     // the request's pre-call LoggingState, which an xAI failure posts on; None where no route state reaches the call
     pub(crate) logging: Option<&'runtime Mutex<LoggingState>>,
+    // the custom_provider_map handlers and the legacy settings, None where a caller has no Shared
+    pub(crate) legacy: Option<&'runtime Arc<LegacyProviders>>,
+}
+
+impl Runtimes<'_> {
+    // the deployment's inputs with every runtime the call reaches
+    #[must_use]
+    pub(crate) fn inputs(self, deployment: &ChatDeployment) -> Deployment {
+        let mut inputs = Deployment::from_chat(deployment);
+        inputs.anthropic = self.anthropic.cloned();
+        inputs.regional = self.regional.cloned();
+        inputs.self_hosted = self.self_hosted.cloned();
+        inputs.subscription = self.subscription.cloned();
+        inputs.legacy = self.legacy.and_then(|all| all.inputs(deployment));
+        inputs
+    }
 }
 
 pub(crate) fn control_options(
@@ -97,12 +115,11 @@ async fn provider_chat(
     control: ControlOptions,
     runtimes: Runtimes<'_>,
 ) -> Result<(OperationResult, HeaderMap, Duration), CallError<ChatError>> {
-    let provider = Provider::from_deployment(deployment, runtimes.azure).map_err(chat_error)?;
-    let mut inputs = Deployment::from_chat(deployment);
-    inputs.anthropic = runtimes.anthropic.cloned();
-    inputs.regional = runtimes.regional.cloned();
-    inputs.self_hosted = runtimes.self_hosted.cloned();
-    inputs.subscription = runtimes.subscription.cloned();
+    let provider = match Provider::from_deployment(deployment, runtimes.azure) {
+        Ok(provider) => provider,
+        Err(missing) => return handler::chat(runtimes.legacy, missing, deployment, request).await,
+    };
+    let mut inputs = runtimes.inputs(deployment);
     let merged = merged_request(deployment, request);
     let operation = match vertex_operation(executor, deployment, &merged, inputs.model.clone()) {
         Some(vertex) => vertex,

@@ -803,6 +803,7 @@ fn embedding_router(
             subscription: None,
             azure,
             logging: None,
+            legacy: None,
         },
     )
 }
