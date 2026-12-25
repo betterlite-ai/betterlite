@@ -6,8 +6,6 @@ use betterlite_core::operation::embedding::EmbeddingCall;
 use betterlite_logging::logging_service_events::middleware::ServiceEventState;
 use betterlite_logging::registry::live::set_live_loggers;
 use betterlite_openai::chat::execution::ChatExecutor;
-use chrono::DateTime;
-use jiff::tz::TimeZoneDatabase;
 use tokio_util::task::TaskTracker;
 
 use super::ServerError;
@@ -50,14 +48,7 @@ pub(super) async fn build_state(
 // the routing budget limiter and the token limit counters run on the tracker the shutdown closes and waits
 #[cfg_attr(test, mutants::skip)]
 pub(crate) async fn start_limits(state: &Arc<ServerState>, tasks: &TaskTracker) {
-    let now = i64::try_from((state.executor.clock)())
-        .ok()
-        .and_then(DateTime::from_timestamp_secs)
-        .unwrap_or(DateTime::UNIX_EPOCH);
-    let database = state.cost_service.service.as_ref().map_or_else(
-        |_error| TimeZoneDatabase::none(),
-        |service| service.database.clone(),
-    );
+    let (now, database) = routing_budgets::period_inputs(state);
     let parser = PeriodParser {
         now,
         timezone: None,

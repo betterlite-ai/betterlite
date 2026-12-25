@@ -1,6 +1,7 @@
 mod tests;
 
 use secrecy::{ExposeSecret as _, SecretString};
+use serde::de::Error as DeserializeError;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::resolve::resolve_secret;
@@ -19,10 +20,25 @@ pub struct Raw {
     settings: RawSettings,
 }
 
-// custom_provider_map is deliberately absent: the loader has to keep refusing it until B10006 reads it
 #[derive(Debug, Default, serde::Deserialize)]
 struct RawSettings {
     aleph_alpha_key: Option<SecretString>,
+    #[serde(default)]
+    custom_provider_map: Vec<RawCustomProvider>,
+}
+
+// both keys are optional here so a missing one fails with the entry's index, where LiteLLM's item["provider"] raises
+#[derive(Debug, serde::Deserialize)]
+struct RawCustomProvider {
+    provider: Option<String>,
+    custom_handler: Option<String>,
+}
+
+// one litellm_settings.custom_provider_map entry: the provider name and the Python path of its handler
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomProviderItem {
+    pub provider: String,
+    pub custom_handler: String,
 }
 
 // Every source main.py's two chains read, in the order it reads them; the resolve methods apply that order.
@@ -32,6 +48,8 @@ pub struct Settings {
     pub aleph_alpha_api_key: Option<SecretString>,
     pub alephalpha_api_key: Option<SecretString>,
     pub aleph_alpha_api_base: Option<String>,
+    // in config order with duplicates, since main.py selects the last entry that names a provider
+    pub custom_provider_map: Vec<CustomProviderItem>,
 }
 
 impl Settings {
@@ -101,6 +119,25 @@ impl Section for Raw {
                 .lookup(ALEPHALPHA_API_KEY_ENV)
                 .map(SecretString::from),
             aleph_alpha_api_base: lookup.lookup(ALEPH_ALPHA_API_BASE_ENV),
+            custom_provider_map: custom_providers(self.settings.custom_provider_map)?,
         })
     }
+}
+
+fn custom_providers(raw: Vec<RawCustomProvider>) -> Result<Vec<CustomProviderItem>, ConfigError> {
+    let mut items = Vec::with_capacity(raw.len());
+    for (index, entry) in raw.into_iter().enumerate() {
+        let (Some(provider), Some(custom_handler)) = (entry.provider, entry.custom_handler) else {
+            return Err(ConfigError::Yaml {
+                source: <serde_saphyr::Error as DeserializeError>::custom(format!(
+                    "litellm_settings.custom_provider_map[{index}] needs both provider and custom_handler"
+                )),
+            });
+        };
+        items.push(CustomProviderItem {
+            provider,
+            custom_handler,
+        });
+    }
+    Ok(items)
 }

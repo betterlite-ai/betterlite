@@ -67,7 +67,7 @@ fn logger(services: &Arc<RouterServices>) -> ModelRateLimitLogger {
 }
 
 fn check(services: &RouterServices) -> &ModelRateLimits {
-    services.model_rate_limits().unwrap()
+    services.optional.model_rate_limit_check().unwrap()
 }
 
 fn limited(field: &str, limit: i64) -> DeploymentSpec {
@@ -101,12 +101,32 @@ fn event(payload: StandardLoggingPayload, metadata: JsonObject) -> Arc<LoggerEve
     })
 }
 
-// the failure event carries the request's metadata as litellm_params.metadata
-fn failure(request: &RequestBody) -> Arc<LoggerEvent> {
+// a success or failure event carries the request's metadata as litellm_params.metadata
+fn stashed(request: &RequestBody, logged: StandardLoggingPayload) -> Arc<LoggerEvent> {
     let Some(Json::Object(metadata)) = request.get("metadata") else {
         panic!("the pre-call stashes its reservation in the request metadata");
     };
-    event(payload(0), metadata.clone())
+    event(logged, metadata.clone())
+}
+
+// LiteLLM reads the response's own usage before the payload's 20 prompt tokens
+fn answered(prompt_tokens: i64) -> StandardLoggingPayload {
+    let usage = JsonObject::from([
+        (
+            String::from("prompt_tokens"),
+            Json::Number(Number::from(prompt_tokens)),
+        ),
+        (
+            String::from("completion_tokens"),
+            Json::Number(Number::from(1_i64)),
+        ),
+    ]);
+    let mut logged = payload(60);
+    logged.response = Some(Json::Object(JsonObject::from([(
+        String::from("usage"),
+        Json::Object(usage),
+    )])));
+    logged
 }
 
 fn prompt() -> RequestBody {
@@ -211,7 +231,7 @@ async fn a_failure_refunds_the_reservation_the_pre_call_made() {
         .await
         .expect("the first reservation fits");
     logger(&services)
-        .async_log_failure_event(failure(&first))
+        .async_log_failure_event(stashed(&first, payload(0)))
         .await
         .unwrap();
     check(&services)
@@ -235,7 +255,7 @@ async fn a_blocking_failure_refunds_the_reservation_the_pre_call_made() {
         .await
         .expect("the first reservation fits");
     logger(&services)
-        .log_failure_event(&failure(&first))
+        .log_failure_event(&stashed(&first, payload(0)))
         .unwrap();
     check(&services)
         .async_pre_call_check(&deployment, &mut prompt())
@@ -246,6 +266,66 @@ async fn a_blocking_failure_refunds_the_reservation_the_pre_call_made() {
         .await
         .expect_err("the second reservation was never refunded");
     itpm_refusal(&error);
+}
+
+// "hello world" reserves two itpm tokens, and the success moves them to the payload's 20 prompt tokens, so two more overflow the limit of 21
+#[tokio::test]
+async fn a_success_reconciles_the_reservation_to_the_reported_prompt() {
+    let services = started();
+    let deployment = limited("itpm", 21);
+    let mut first = prompt();
+    check(&services)
+        .async_pre_call_check(&deployment, &mut first)
+        .await
+        .expect("the first reservation fits");
+    logger(&services)
+        .async_log_success_event(stashed(&first, payload(60)))
+        .await
+        .unwrap();
+    let error = check(&services)
+        .async_pre_call_check(&deployment, &mut prompt())
+        .await
+        .expect_err("the reconciled 20 tokens leave no room for two more");
+    itpm_refusal(&error);
+}
+
+#[tokio::test]
+async fn a_blocking_success_reconciles_the_reservation_to_the_reported_prompt() {
+    let services = started();
+    let deployment = limited("itpm", 21);
+    let mut first = prompt();
+    check(&services)
+        .async_pre_call_check(&deployment, &mut first)
+        .await
+        .expect("the first reservation fits");
+    logger(&services)
+        .log_success_event(&stashed(&first, payload(60)))
+        .unwrap();
+    let error = check(&services)
+        .async_pre_call_check(&deployment, &mut prompt())
+        .await
+        .expect_err("the reconciled 20 tokens leave no room for two more");
+    itpm_refusal(&error);
+}
+
+// the response's one prompt token wins over the payload's 20, so the first reservation shrinks to one and a second fits the limit of 3
+#[tokio::test]
+async fn a_success_reconciles_to_the_response_usage_first() {
+    let services = started();
+    let deployment = limited("itpm", 3);
+    let mut first = prompt();
+    check(&services)
+        .async_pre_call_check(&deployment, &mut first)
+        .await
+        .expect("the first reservation fits");
+    logger(&services)
+        .async_log_success_event(stashed(&first, answered(1)))
+        .await
+        .unwrap();
+    check(&services)
+        .async_pre_call_check(&deployment, &mut prompt())
+        .await
+        .expect("one reconciled token and two reserved fit 3");
 }
 
 // set_optional_pre_call_checks removes the check with its callback, so a success logged while it is off counts nothing once it is back
@@ -285,7 +365,7 @@ async fn a_dropped_check_refunds_no_reservation() {
         .expect("the first reservation fits");
     assert!(reconciled(&services, &[]));
     logger(&services)
-        .async_log_failure_event(failure(&first))
+        .async_log_failure_event(stashed(&first, payload(0)))
         .await
         .unwrap();
     assert!(reconciled(

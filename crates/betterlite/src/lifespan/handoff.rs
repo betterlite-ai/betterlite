@@ -43,6 +43,7 @@ impl From<&Started> for SharedGuardrails {
 impl Started {
     // the server clones each instance start made, so stop still holds its own after run returns
     #[must_use]
+    #[expect(clippy::too_many_lines, reason = "one line per StartupOutputs field")]
     pub fn outputs(&self) -> StartupOutputs {
         StartupOutputs {
             db: self.database.as_ref().map(|db| Arc::clone(&db.store)),
@@ -54,6 +55,7 @@ impl Started {
             auth_cache: Arc::clone(&self.auth_cache.cache),
             cache: self.cache.clone(),
             cache_writes: Arc::clone(&self.cache_writes),
+            legacy_providers: Arc::clone(&self.legacy_providers),
             live_secrets: LiveSecrets::from(self),
             plugins: Arc::clone(&self.plugins),
             jwt_signer: Arc::clone(&self.jwt_signer),
