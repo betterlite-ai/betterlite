@@ -1,0 +1,44 @@
+# The mounted routes run create, retrieve by id and list over the openai finetune_settings row; the premium flag is on in the LiteLLM child only (B088 serves every caller).
+name: fine-tuning-mount-openai-create-retrieve-list
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: sk-test
+  finetune_settings:
+    - custom_llm_provider: openai
+      api_base: "{{upstream}}/v1"
+      api_key: sk-upstream
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: &job {id: ftjob-1, object: fine_tuning.job, created_at: 1720000000, model: gpt-4o-mini, status: queued, training_file: file-train, organization_id: org-a, result_files: [], seed: 3, hyperparameters: {n_epochs: 3}}
+  - status: 200
+    headers: {content-type: application/json}
+    body: *job
+  - status: 200
+    headers: {content-type: application/json}
+    body: {object: list, data: [*job], has_more: false}
+steps:
+  - request:
+      method: POST
+      path: /v1/fine_tuning/jobs
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: gpt-4o-mini, training_file: file-train, custom_llm_provider: openai}
+    compare: &compare
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/fine_tuning/jobs/ftjob-1?custom_llm_provider=openai
+      headers: {authorization: Bearer sk-test}
+      body: null
+    compare: *compare
+  - request:
+      method: GET
+      path: /v1/fine_tuning/jobs?custom_llm_provider=openai&after=ft_prev&limit=7
+      headers: {authorization: Bearer sk-test}
+      body: null
+    compare: *compare

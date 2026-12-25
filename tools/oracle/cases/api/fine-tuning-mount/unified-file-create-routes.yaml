@@ -1,0 +1,31 @@
+# A create whose training file is a litellm_proxy unified id for ft-group goes through the router to the group's deployment; the answer names the unified id.
+name: fine-tuning-mount-unified-file-create-routes
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: sk-test
+  model_list:
+    - model_name: ft-group
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/group/v1"
+        api_key: sk-group
+  router_settings:
+    num_retries: 0
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: ftjob-unified, object: fine_tuning.job, created_at: 1720000000, model: gpt-4o-mini, status: queued, training_file: file-provider, organization_id: org-a, result_files: [], seed: 3, hyperparameters: {n_epochs: 3}}
+steps:
+  - request:
+      method: POST
+      path: /v1/fine_tuning/jobs
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      # litellm_proxy:application/octet-stream;unified_id,4c1d2e;target_model_names,ft-group
+      body: {model: ft-group, training_file: bGl0ZWxsbV9wcm94eTphcHBsaWNhdGlvbi9vY3RldC1zdHJlYW07dW5pZmllZF9pZCw0YzFkMmU7dGFyZ2V0X21vZGVsX25hbWVzLGZ0LWdyb3Vw}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore: []

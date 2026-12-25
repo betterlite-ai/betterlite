@@ -15,12 +15,11 @@ use super::{
     router_missing, validate_managed,
 };
 use crate::api::request_payload::{RequestJson, request_json};
-use crate::pre_call::key::PreCallKey;
 use crate::pre_call::route_type::RouteType;
 
 pub(crate) async fn run<K>(start: Start<'_, K>, job_id: &str) -> Response
 where
-    K: PreCallKey,
+    K: Sync,
 {
     let query_provider = match decode_query(&start.parts.uri, Scope::Retrieve) {
         Ok(query) => query.custom_llm_provider,
@@ -84,7 +83,7 @@ async fn retrieve<K>(
     incoming: Body,
 ) -> Result<Response, Failure>
 where
-    K: PreCallKey,
+    K: Sync,
 {
     validate_managed(
         flow.state,
@@ -120,7 +119,7 @@ where
 
 async fn resolved_job<K>(flow: &Flow<'_, K>, unified_id: &str) -> Result<TuningJob, Failure>
 where
-    K: PreCallKey,
+    K: Sync,
 {
     let Some(executor) = flow.state.resolved.as_deref() else {
         return Err(router_missing());
@@ -144,7 +143,7 @@ where
 
 async fn sdk_job<K>(flow: &mut Flow<'_, K>, provider: &str) -> Result<TuningJob, Failure>
 where
-    K: PreCallKey,
+    K: Sync,
 {
     providers::overlay(
         flow.state.providers.as_ref(),

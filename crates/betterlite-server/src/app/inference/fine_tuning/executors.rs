@@ -11,6 +11,7 @@ use betterlite_core::routes::CallType;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_provider::api::fine_tuning_dispatch::failure::TuningFailure;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
 use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
@@ -135,7 +136,7 @@ impl TuningExecutor {
                     create_call(&data).map_err(|error| ServiceFailure::from(caught(&error)))?;
                 let job = Box::pin(self.services.create_job(&call))
                     .await
-                    .map_err(ServiceFailure::Create)?;
+                    .map_err(|error| ServiceFailure::Tuning(TuningFailure::Create(error)))?;
                 transcode(&job).map_err(ServiceFailure::Encode)
             }
             TuningCall::Retrieve => {
@@ -155,7 +156,7 @@ impl TuningExecutor {
                     .map_err(|error| ServiceFailure::from(cancel_caught(&error)))?;
                 let job = Box::pin(self.services.cancel.run(&call))
                     .await
-                    .map_err(ServiceFailure::Cancel)?;
+                    .map_err(|error| ServiceFailure::Tuning(TuningFailure::Cancel(error)))?;
                 transcode(&job).map_err(ServiceFailure::Encode)
             }
         }
@@ -164,7 +165,7 @@ impl TuningExecutor {
     async fn read(&self, input: &FineTuningReadInput) -> Result<Json, ServiceFailure> {
         let outcome = Box::pin(self.services.read.run(input))
             .await
-            .map_err(ServiceFailure::Read)?;
+            .map_err(|error| ServiceFailure::Tuning(TuningFailure::Read(error)))?;
         match outcome {
             FineTuningReadOutcome::Page(page) => Ok(page.0),
             FineTuningReadOutcome::Job(job) => transcode(&job).map_err(ServiceFailure::Encode),

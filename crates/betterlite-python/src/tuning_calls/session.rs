@@ -14,6 +14,7 @@ use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_provider::api::fine_tuning_dispatch::error::FineTuningDispatchError;
+use betterlite_provider::api::fine_tuning_dispatch::failure::TuningFailure;
 use betterlite_provider::api::fine_tuning_dispatch::send::{CreateDispatch, WireDispatch};
 use betterlite_provider::api::fine_tuning_dispatch::vertex::VertexTuning;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -24,7 +25,7 @@ use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 use serde::de::DeserializeOwned;
 use tokio::sync::Mutex as AsyncMutex;
 
-use super::convert::failures::{TuningFailure, wire_failure};
+use super::convert::failures::wire_failure;
 use super::convert::{CancelCall, CreateCall, NativeCall, ReadCall, SettingsWire};
 use super::error::{Raised, WireError};
 use crate::rag_calls::deps::{resolve_environment, vertex_cache};

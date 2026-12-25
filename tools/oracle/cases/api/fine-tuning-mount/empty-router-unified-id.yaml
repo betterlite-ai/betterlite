@@ -1,0 +1,23 @@
+# An empty model_list still builds the router, so a unified training file answers the router's no-deployment error rather than the missing-router one.
+name: fine-tuning-mount-empty-router-unified-id
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: sk-test
+  model_list: []
+  router_settings:
+    num_retries: 0
+env: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /v1/fine_tuning/jobs
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: ft-group, training_file: bGl0ZWxsbV9wcm94eTphcHBsaWNhdGlvbi9vY3RldC1zdHJlYW07dW5pZmllZF9pZCw0YzFkMmU7dGFyZ2V0X21vZGVsX25hbWVzLGZ0LWdyb3Vw}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: the router words its no-deployment error in betterlite's own text}

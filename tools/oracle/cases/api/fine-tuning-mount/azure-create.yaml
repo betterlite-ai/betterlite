@@ -1,0 +1,27 @@
+# An azure finetune_settings row sends the create to the deployment path with its api-version query and api-key header.
+name: fine-tuning-mount-azure-create
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: sk-test
+  finetune_settings:
+    - custom_llm_provider: azure
+      api_base: "{{upstream}}"
+      api_key: sk-azure
+      api_version: 2024-05-01-preview
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: ftjob-azure, object: fine_tuning.job, created_at: 1720000000, model: gpt-4o-mini, status: pending, training_file: file-train, organization_id: org-a, result_files: [], seed: 5, hyperparameters: {n_epochs: 1}}
+steps:
+  - request:
+      method: POST
+      path: /v1/fine_tuning/jobs
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: gpt-4o-mini, training_file: file-train, custom_llm_provider: azure}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [api-key]
+      ignore: []
