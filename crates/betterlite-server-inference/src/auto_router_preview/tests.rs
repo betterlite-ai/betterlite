@@ -84,7 +84,6 @@ mod plugins {
 mod saved {
     use super::{route_probe, rstest};
     use betterlite_auth::entity_model_access::resolved::ResolvedDeps;
-    use betterlite_models::decisions::Json;
     use betterlite_router::{
         deployment_identity::spec::DeploymentSpec, model_catalog_lookup::alias::AliasMap,
         routing_groups::index::RoutingGroupIndex,
@@ -97,22 +96,17 @@ mod saved {
 
     const ROUTER: &str = "auto_router/complexity_router";
     const VALID: &str = r#"{"id":"id","team_id":"t","team_public_model_name":"allowed"}"#;
+    const FOREIGN: &str = r#"{"id":"id","team_id":"b","team_public_model_name":"allowed"}"#;
     const ADMIN: &str = r#"{"user_role":"proxy_admin"}"#;
     const USER: &str = r#"{"user_role":"internal_user","models":["allowed"]}"#;
-
     const CONFIG: &str = r#"{"tiers":{"SIMPLE":"saved"}}"#;
 
     fn saved_router(info: &str, model: &str) -> DeploymentSpec {
         let mut row = deployment("stored", model).unwrap();
         row.model_info = serde_json::from_str(info).unwrap();
-        row.litellm_params.insert(
-            "complexity_router_config".to_owned(),
-            serde_json::from_str(CONFIG).unwrap(),
-        );
-        row.litellm_params.insert(
-            "complexity_router_default_model".to_owned(),
-            Json::Text("backup".to_owned()),
-        );
+        let settings = r#"{"complexity_router_config":{"tiers":{"SIMPLE":"saved"}},"complexity_router_default_model":"backup"}"#;
+        row.litellm_params
+            .extend(serde_json::from_str::<super::JsonObject>(settings).unwrap());
         row
     }
 
@@ -121,14 +115,8 @@ mod saved {
     #[case::public_name(Some("id"), VALID, ROUTER, USER, 200)]
     #[case::missing(Some("other"), VALID, ROUTER, ADMIN, 404)]
     #[case::blocked(Some("id"), r#"{"id":"id","blocked":true}"#, ROUTER, ADMIN, 404)]
-    #[case::foreign(
-        Some("id"),
-        r#"{"id":"id","team_id":"b","team_public_model_name":"allowed"}"#,
-        ROUTER,
-        USER,
-        403
-    )]
-    #[case::proxy(Some("id"), r#"{"id":"id","team_id":"b"}"#, ROUTER, ADMIN, 200)]
+    #[case::foreign(Some("id"), FOREIGN, ROUTER, USER, 403)]
+    #[case::proxy(Some("id"), FOREIGN, ROUTER, ADMIN, 200)]
     #[case::denied(Some("id"), r#"{"id":"id","team_id":"t"}"#, ROUTER, USER, 403)]
     #[case::no_config(Some("generated-id"), VALID, ROUTER, ADMIN, 400)]
     #[case::wrong_kind(Some("id"), VALID, "openai/gpt-4o", USER, 400)]
@@ -174,5 +162,59 @@ mod saved {
             assert_eq!(request.default_model.as_deref(), Some("new"));
             assert!(request.config.is_empty());
         }
+    }
+}
+
+mod decision {
+    use super::{route_probe, rstest};
+    use betterlite_core::api::request_principal_metadata::PrincipalFacts;
+    use betterlite_router::{
+        automatic_router_pipeline::complexity::ComplexityPorts,
+        complexity_pipeline::fixtures::scenario::{Scenario, claims},
+        complexity_scoring::decision::SavingsBaseline,
+        pre_routing_registry::support::load,
+    };
+    use std::future::ready;
+
+    #[rstest]
+    #[case::simple(None, "small", true)]
+    #[case::unhealthy(Some("small"), "middle", false)]
+    #[tokio::test]
+    async fn auto_router_preview_behaviors(
+        #[case] unhealthy: Option<&str>,
+        #[case] model: &str,
+        #[case] configured: bool,
+    ) {
+        let snapshot = load(r#"{"model_list":[{"model_name":"tiered","litellm_params":{"model":"auto_router/complexity_router","complexity_router_config":{"tiers":{"SIMPLE":"small","MEDIUM":"middle"}}},"model_info":{"id":"complexity"}}]}"#).unwrap();
+        let strategy = &snapshot.strategies.complexity.entries["tiered"][0].strategy;
+        let scene = Scenario {
+            unhealthy: unhealthy.map(str::to_owned),
+            ..Scenario::default()
+        };
+        let ports = ComplexityPorts {
+            deployments: &snapshot.catalog,
+            model_info: &scene,
+            counter: &scene,
+            vision: &scene,
+            eligibility: &scene,
+            claims: &claims().unwrap(),
+            pins: &scene,
+            semantic: None,
+            cache_cost: None,
+            savings_baseline: Some(SavingsBaseline {
+                model: "baseline",
+                deployment_id: None,
+            }),
+        };
+        let request = route_probe(br#"{"prompt":"hello","router_name":"tiered","complexity_router_config":{"tiers":{"SIMPLE":"small","MEDIUM":"middle"}}}"#).unwrap();
+        let visible = ready(Ok(vec!["small".to_owned()]));
+        let result =
+            Box::pin(request.preview(strategy, ports, &PrincipalFacts::default(), visible))
+                .await
+                .unwrap();
+        assert_eq!(result.routed_model, model);
+        assert_eq!(result.routed_model_configured, configured);
+        let decision = result.routing_decision;
+        assert!(!decision.contains_key("savings_baseline_model"));
     }
 }

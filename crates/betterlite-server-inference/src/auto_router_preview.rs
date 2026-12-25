@@ -1,3 +1,4 @@
+pub mod decision;
 pub mod saved;
 
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
