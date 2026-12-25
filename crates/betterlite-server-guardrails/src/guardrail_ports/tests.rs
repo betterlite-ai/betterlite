@@ -127,7 +127,7 @@ fn tool_policy_oversized_route() {
     assert!(names.names(&"x".repeat(4097), &data).is_empty());
 }
 
-fn factory_policy(registry: Arc<Mutex<ToolPolicyRegistry>>) -> ToolPolicyGuardrail {
+async fn factory_policy(registry: Arc<Mutex<ToolPolicyRegistry>>) -> ToolPolicyGuardrail {
     let factories = GuardrailFactories::new(
         Arc::new(StoreToolPolicies { registry }),
         Arc::new(AuthToolNames::new().unwrap()),
@@ -136,6 +136,7 @@ fn factory_policy(registry: Arc<Mutex<ToolPolicyRegistry>>) -> ToolPolicyGuardra
         decode_litellm_params(br#"{"guardrail":"tool_policy","mode":"pre_call"}"#).unwrap();
     let mut callbacks = factories
         .build("tool_policy", &params, "policy", true)
+        .await
         .unwrap();
     let CallbackSpec::ToolPolicy(policy) = callbacks.pop().unwrap().spec else {
         panic!("expected the tool policy callback");
@@ -146,7 +147,7 @@ fn factory_policy(registry: Arc<Mutex<ToolPolicyRegistry>>) -> ToolPolicyGuardra
 #[tokio::test]
 async fn tool_policy_factory_observes_team_refresh() {
     let registry = Arc::new(Mutex::new(ToolPolicyRegistry::default()));
-    let policy = factory_policy(Arc::clone(&registry));
+    let policy = factory_policy(Arc::clone(&registry)).await;
     let mut data = serde_json::from_str(
         r#"{
         "user_api_key_request_route":"/v1/responses",
@@ -191,7 +192,7 @@ async fn tool_policy_factory_rejects_unknown_output() {
         .input_policies
         .insert("send".to_owned(), ToolInputPolicy::Trusted);
     registry.initialized = true;
-    let policy = factory_policy(Arc::new(Mutex::new(registry)));
+    let policy = factory_policy(Arc::new(Mutex::new(registry))).await;
     let inputs = serde_json::from_str(r#"{"tool_calls":[{"function":{"name":"send"}}]}"#).unwrap();
     let mut data = serde_json::from_str(
         r#"{
