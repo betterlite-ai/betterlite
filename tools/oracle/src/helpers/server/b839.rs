@@ -131,8 +131,8 @@ async fn one_call(
 ) -> Result<(Value, Option<JsonData>), Box<HelperError>> {
     let fake = Arc::new(FakeStore::new(stored));
     let store = Arc::clone(&fake);
-    let cell = Arc::clone(&fake);
-    let settings = ModelPublicSettings::new(store, cell, call.store_model_in_db);
+    let overrides = Arc::clone(&fake);
+    let settings = ModelPublicSettings::new(store, overrides, call.store_model_in_db);
     let caller = Caller {
         user_role: call.caller.user_role.clone(),
         user_id: call.caller.user_id.clone(),

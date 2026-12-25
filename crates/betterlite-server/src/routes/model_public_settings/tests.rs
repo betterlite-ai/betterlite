@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Extension, State};
 use axum::http::{Method, Request, StatusCode, header};
@@ -269,6 +270,26 @@ struct GroupRow {
     is_public_model_group: bool,
 }
 
+// the groups /model_group/info marks public, as the proxy admin reads them
+async fn public_groups(group_info: Router) -> Vec<String> {
+    let mut request = Request::builder()
+        .uri("/model_group/info")
+        .body(Body::empty())
+        .expect("the request builds");
+    request.extensions_mut().insert(master_caller());
+    let listed = group_info
+        .oneshot(request)
+        .await
+        .expect("the route answers");
+    assert_eq!(listed.status(), StatusCode::OK);
+    let body: GroupInfo = serde_json::from_slice(&body_of(listed).await).expect("a group list");
+    body.data
+        .into_iter()
+        .filter(|row| row.is_public_model_group)
+        .map(|row| row.model_group)
+        .collect()
+}
+
 #[tokio::test]
 async fn db_override_public_model_groups_make_public() {
     let config = ConfigLoader {
@@ -292,26 +313,9 @@ async fn db_override_public_model_groups_make_public() {
     )
     .await;
     assert_eq!(published.status(), StatusCode::OK);
-    let mut request = Request::builder()
-        .uri("/model_group/info")
-        .body(Body::empty())
-        .expect("the request builds");
-    request.extensions_mut().insert(master_caller());
-    let listed = group_info
-        .oneshot(request)
-        .await
-        .expect("the route answers");
-    assert_eq!(listed.status(), StatusCode::OK);
-    let body: GroupInfo = serde_json::from_slice(&body_of(listed).await).expect("a group list");
-    let public: Vec<&str> = body
-        .data
-        .iter()
-        .filter(|row| row.is_public_model_group)
-        .map(|row| row.model_group.as_str())
-        .collect();
     assert_eq!(
-        public,
-        vec!["second"],
+        public_groups(group_info).await,
+        vec!["second".to_owned()],
         "the next /model_group/info shows what make_public wrote"
     );
 }
