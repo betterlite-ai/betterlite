@@ -11,22 +11,33 @@ use super::answer_hidden;
 use super::support::{Harness, chat_stream, deployment, json, lock, settings, text};
 use crate::call_setup::correlation::CallOutcome;
 use crate::call_wrapper::metadata::{MetadataUpdate, ResponseMetadataUpdater};
+use crate::call_wrapper::state::LoggingHandle;
 use crate::call_wrapper::tests::support::StepClock;
 
-// one update the port saw: the map as it was handed over, the call it came from and whether a logging handle came along
-struct SeenUpdate {
+// one update the port saw: the map as it was handed over and the call it came from
+pub(super) struct SeenUpdate {
     hidden: Option<JsonObject>,
     call_type: String,
     model: Option<String>,
     start: DateTime<FixedOffset>,
     end: DateTime<FixedOffset>,
-    logged: bool,
 }
 
 // update_response_metadata's stand-in: it marks every map it is handed, so the answer shows where the port wrote
 #[derive(Default)]
-struct RecordingMetadata {
-    updates: Mutex<Vec<SeenUpdate>>,
+pub(super) struct RecordingMetadata {
+    pub updates: Mutex<Vec<SeenUpdate>>,
+    // the logging handle each update came with, in the order the updates ran
+    pub handles: Mutex<Vec<Option<LoggingHandle>>>,
+}
+
+// the recorder in place of the harness's silent port, set before any call shares the router's parts
+pub(super) fn record_metadata(harness: &mut Harness) -> Arc<RecordingMetadata> {
+    let port = Arc::new(RecordingMetadata::default());
+    let recorder = Arc::clone(&port);
+    let parts = Arc::get_mut(&mut harness.router.parts).unwrap();
+    parts.metadata = recorder;
+    port
 }
 
 #[async_trait]
@@ -38,8 +49,8 @@ impl ResponseMetadataUpdater for RecordingMetadata {
             model: update.model.map(str::to_owned),
             start: update.times.start,
             end: update.times.end,
-            logged: update.logging.is_some(),
         };
+        lock(&self.handles).push(update.logging.cloned());
         if let Some(map) = hidden {
             map.insert(String::from("stamped"), Json::Bool(true));
         }
@@ -59,11 +70,8 @@ async fn every_answer_shape_reaches_the_port_after_the_identity(
     #[values(false, true)] blocking: bool,
 ) {
     let mut harness = Harness::new(settings(), deployment("group", "openai/gpt-4o"));
-    let port = Arc::new(RecordingMetadata::default());
-    let recorder = Arc::clone(&port);
-    let parts = Arc::get_mut(&mut harness.router.parts).unwrap();
-    parts.metadata = recorder;
-    parts.clock = Arc::new(StepClock::default());
+    let port = record_metadata(&mut harness);
+    Arc::get_mut(&mut harness.router.parts).unwrap().clock = Arc::new(StepClock::default());
     let hidden = answer_hidden(&harness, outcome, blocking).await;
     assert_eq!(hidden.get("stamped"), Some(&Json::Bool(true)));
     assert_eq!(hidden.get("model_id"), Some(&text("dep-1")));
@@ -87,5 +95,5 @@ async fn every_answer_shape_reaches_the_port_after_the_identity(
         seen.end.signed_duration_since(seen.start),
         TimeDelta::seconds(1)
     );
-    assert!(!seen.logged);
+    assert!(matches!(lock(&port.handles).as_slice(), [None]));
 }

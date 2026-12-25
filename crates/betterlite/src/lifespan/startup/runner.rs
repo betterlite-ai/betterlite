@@ -8,6 +8,7 @@ use betterlite_server::messages_call::steps::GATED_MOCK_PARAM_NAMES;
 use betterlite_server::proxy_logging::state::install_semantic_filter;
 use betterlite_server::state::shared::SharedCli;
 use betterlite_server_ops::hooks::semantic_filter_proxy::startup::BlockSources;
+use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use rust_decimal::Decimal;
 
 use super::first::First;
@@ -41,6 +42,7 @@ pub(super) struct Assembled {
     pub(super) shared: Shared,
     pub(super) loaded: Loaded,
     pub(super) agents: Arc<AgentRegistry>,
+    pub(super) mcp: Arc<McpRegistry>,
     pub(super) config_sync: ConfigSync,
     pub(super) chat: ChatExecutor,
     pub(super) cli: SharedCli,
@@ -65,9 +67,15 @@ impl Booting<'_, '_> {
         };
         let (loaded, read) = loading::load(self.runner, first, &shared, startup).await?;
         let config = &self.runner.inputs.config;
-        let non_llm = non_llm::load(config, config_path.as_deref(), &resolved).await?;
-        let agents = &non_llm.agents;
-        database::open(self.runner, first, &shared, agents, &mut self.opened).await?;
+        let pending = non_llm::load(
+            config,
+            config_path.as_deref(),
+            &resolved,
+            &shared.python_hooks,
+            &first.tasks,
+        );
+        let non_llm = pending.await?;
+        database::open(self.runner, first, &shared, &non_llm, &mut self.opened).await?;
         let built = self.build_model_sync(&resolved, &loaded)?;
         let config_sync = sync::step(self, &shared, (&loaded, read), &non_llm, &built).await?;
         let assembled = Assembled {
@@ -75,6 +83,7 @@ impl Booting<'_, '_> {
             shared,
             loaded,
             agents: non_llm.agents,
+            mcp: non_llm.mcp,
             config_sync,
             chat: resolved.chat,
             cli,
@@ -107,6 +116,7 @@ impl Booting<'_, '_> {
             shared,
             loaded,
             agents,
+            mcp,
             config_sync,
             chat,
             cli,
@@ -121,6 +131,7 @@ impl Booting<'_, '_> {
             database,
             stop,
             agents,
+            mcp,
             config_sync,
             model_sync,
             cli,
