@@ -3,12 +3,15 @@ use indexmap::IndexMap;
 
 use super::error_info;
 use crate::fields::payload::records::{ErrorInformation, StandardLoggingHiddenParams};
+use crate::logging_pre_post::classifier::is_classifier_call;
 use crate::payload::compose::costs;
 use crate::payload::compose::proxy_request;
 use crate::payload::compose::response_messages;
 use crate::payload::compose::{Basis, PayloadComposition, PayloadRequest};
 use crate::payload::error::PayloadError;
 use crate::spend_bodies::redaction::should_redact_message_logging;
+
+type AuditField = Option<IndexMap<String, Json>>;
 
 // The rendered response and costs, and the fields that pass straight through.
 pub(super) struct Render {
@@ -24,6 +27,8 @@ pub(super) struct Render {
     pub(super) end_user: Option<String>,
     pub(super) requester_ip_address: Option<String>,
     pub(super) user_agent: Option<String>,
+    pub(super) classifier_input: AuditField,
+    pub(super) originating_request_masked: AuditField,
 }
 
 impl Render {
@@ -50,6 +55,8 @@ impl Render {
         let messages = response_messages::logged_messages(request, composition, redact)?;
         let model_parameters = response_messages::model_parameters(request.state)?;
         let request_tags = proxy_request::request_tags(&basis.params, &basis.proxy, composition)?;
+        let (classifier_input, originating_request_masked) =
+            classifier_audit(request, basis, redact);
         Ok(Self {
             end_user: basis
                 .clean_metadata
@@ -67,6 +74,8 @@ impl Render {
             messages,
             model_parameters,
             request_tags,
+            classifier_input,
+            originating_request_masked,
         })
     }
 }
@@ -89,4 +98,17 @@ fn priced(
     )?;
     let hidden_params = costs::hidden_params(request, &basis.extracted, costs.raw_response_cost)?;
     Ok((costs, hidden_params))
+}
+
+// classifier_audit_fields: an unredacted classifier call logs its input and its masked parent request
+fn classifier_audit(
+    request: &PayloadRequest<'_>,
+    basis: &Basis,
+    redact: bool,
+) -> (AuditField, AuditField) {
+    if redact || !is_classifier_call(&request.state.call_type, &request.state.litellm_params) {
+        return (None, None);
+    }
+    let input = request.state.classifier_input.as_deref().cloned();
+    (input, basis.proxy.originating_request_masked.clone())
 }
