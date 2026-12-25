@@ -94,8 +94,8 @@ async fn file_uploads_to_every_healthy_deployment_with_its_own_model_in_the_json
         .await
         .unwrap();
     let sent = sent_by_model(&scenario);
-    let azure = sent.get("azure/gpt-batch").unwrap();
-    let openai = sent.get("openai/gpt-4o-mini").unwrap();
+    let azure = &sent["azure/gpt-batch"];
+    let openai = &sent["openai/gpt-4o-mini"];
     let rewritten = String::from("modified_file.jsonl");
     let gpt_batch = vec![json(r#""gpt-batch""#); 2];
     assert_eq!(row_models(azure), (rewritten.clone(), gpt_batch));
@@ -262,7 +262,7 @@ async fn file_to_litellm_proxy_names_the_target_model_and_copies_the_gcs_bucket(
         .await
         .unwrap();
     let sent = sent_by_model(&scenario);
-    let args = sent.get("litellm_proxy/remote-model").unwrap();
+    let args = &sent["litellm_proxy/remote-model"];
     let body = json(r#"{"keep":1,"target_model_names":"remote-model"}"#);
     assert_eq!(args.get("extra_body"), Some(&body));
     let metadata = json(r#"{"gcs_bucket_name":"bucket-1"}"#);

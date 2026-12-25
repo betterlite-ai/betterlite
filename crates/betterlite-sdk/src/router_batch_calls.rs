@@ -144,11 +144,11 @@ impl RouterBatchCalls {
         match call {
             BatchCall::Create => OneDeploymentCall::Create,
             BatchCall::Cancel => OneDeploymentCall::Cancel(Arc::clone(&self.ports.credentials)),
-            BatchCall::File => OneDeploymentCall::File(FileUploads {
+            BatchCall::File => OneDeploymentCall::File(Box::new(FileUploads {
                 healthy: Arc::clone(&self.ports.healthy),
                 llm_providers: Arc::clone(&self.ports.llm_providers),
                 records: self.ports.records,
-            }),
+            })),
         }
     }
 

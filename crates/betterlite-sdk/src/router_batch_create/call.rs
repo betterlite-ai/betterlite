@@ -8,7 +8,7 @@ pub(crate) enum OneDeploymentCall {
     Create,
     Cancel(Arc<dyn DeploymentCredentials>),
     VectorCreate,
-    File(FileUploads),
+    File(Box<FileUploads>),
 }
 
 // function_name is what _update_kwargs_with_deployment receives, probe the fake user message the pick or the healthy list sees, and original_function and metadata_key what the fallback walk sets first.
