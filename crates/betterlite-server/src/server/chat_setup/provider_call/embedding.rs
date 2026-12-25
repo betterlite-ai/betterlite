@@ -69,6 +69,7 @@ pub(crate) async fn provider_embedding(
             subscription: None,
             azure,
             legacy: None,
+            system_messages_first: false,
         },
     )
     .await

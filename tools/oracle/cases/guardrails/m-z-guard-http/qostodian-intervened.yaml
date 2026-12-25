@@ -1,0 +1,53 @@
+name: guardrails-m-z-guard-http-qostodian-intervened
+config: |
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: nexus-guard
+      litellm_params:
+        guardrail: qostodian_nexus
+        mode: pre_call
+        api_base: "{{upstream}}"
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-qostodian-intervened
+    x-litellm-trace-id: oracle-trace-qostodian-intervened
+  body:
+    model: chat
+    guardrails: [nexus-guard]
+    messages:
+      - {role: user, content: My social security number is 123-45-6789.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      action: GUARDRAIL_INTERVENED
+      texts: ["oracle text, cleaned"]
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-qostodian-intervened
+      object: chat.completion
+      created: 1700000000
+      model: gpt-oracle-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - {index: 0, message: {role: assistant, content: Noted., refusal: null, annotations: []}, logprobs: null, finish_reason: stop}
+      usage: {prompt_tokens: 6, completion_tokens: 2, total_tokens: 8}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [authorization, x-api-key, content-type]
+  ignore:
+    - pointer: /upstream/0/body
+      why: the generic guardrail API body carries request_headers with the inbound Host header, which names each gateway's own port, plus litellm_version and the call and trace ids; the scan's path and content-type and the model request after it stay compared

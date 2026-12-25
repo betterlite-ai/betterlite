@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use betterlite_server::state::shared::SharedConfigSync;
+use betterlite_server_ops::reload_routes::ports::ReloadConfigStore;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::db_config_overlay::route_installer::RouteInstaller;
@@ -14,4 +15,6 @@ pub struct ConfigSync {
     pub object_sync: Arc<DbObjectSync>,
     // the group the server reads, built once so StartupOutputs hands over these same Arcs
     pub shared: SharedConfigSync,
+    // the timer's LiteLLM_Config rows for the reload routes; None without a database, as prisma_client None
+    pub reload_config: Option<Arc<dyn ReloadConfigStore>>,
 }

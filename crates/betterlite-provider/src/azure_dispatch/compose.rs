@@ -92,12 +92,7 @@ fn chat_part(composition: &Composition, call: &ChatCall) -> Result<Prepared, Azu
     } else {
         merge_defaults(&mut optional, &composition.chat_defaults)?;
     }
-    let wire = wire::chat(
-        &resolved,
-        call,
-        optional,
-        composition.openai_system_messages_first,
-    )?;
+    let wire = wire::chat(&resolved, call, optional, call.openai_system_messages_first)?;
     let json_mode = wire.json_mode;
     let http = prepared_http(wire, call.credentials.timeout)?;
     Ok(Prepared {

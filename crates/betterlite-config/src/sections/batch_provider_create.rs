@@ -27,7 +27,7 @@ struct ModuleSettings {
     vertex_location: Option<String>,
 }
 
-// Every value keeps its own key: create_batch picks the first one set for the provider it calls
+// Every value keeps its own key: create_batch picks the first one set for the provider it calls; the Azure and Vertex names are read live
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
     pub api_base: Option<String>,
@@ -42,14 +42,6 @@ pub struct Settings {
     pub openai_api_base: Option<String>,
     pub openai_organization: Option<String>,
     pub openai_api_key: Option<SecretString>,
-    pub azure_api_base: Option<String>,
-    pub azure_api_version: Option<String>,
-    pub azure_openai_api_key: Option<SecretString>,
-    pub azure_api_key: Option<SecretString>,
-    pub azure_ad_token: Option<SecretString>,
-    pub vertexai_project: Option<String>,
-    pub vertexai_location: Option<String>,
-    pub vertexai_credentials: Option<SecretString>,
 }
 
 impl Section for Raw {
@@ -74,14 +66,6 @@ impl Section for Raw {
             openai_api_base: read("OPENAI_API_BASE"),
             openai_organization: read("OPENAI_ORGANIZATION"),
             openai_api_key: read("OPENAI_API_KEY").map(SecretString::from),
-            azure_api_base: read("AZURE_API_BASE"),
-            azure_api_version: read("AZURE_API_VERSION"),
-            azure_openai_api_key: read("AZURE_OPENAI_API_KEY").map(SecretString::from),
-            azure_api_key: read("AZURE_API_KEY").map(SecretString::from),
-            azure_ad_token: read("AZURE_AD_TOKEN").map(SecretString::from),
-            vertexai_project: read("VERTEXAI_PROJECT"),
-            vertexai_location: read("VERTEXAI_LOCATION"),
-            vertexai_credentials: read("VERTEXAI_CREDENTIALS").map(SecretString::from),
         })
     }
 }

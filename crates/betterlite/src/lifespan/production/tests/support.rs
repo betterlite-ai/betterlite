@@ -38,6 +38,7 @@ use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::health_readiness::shutdown_state::{InFlightCounter, ShutdownState};
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::cache::{
@@ -57,6 +58,7 @@ use futures_util::future::ready;
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::watch;
 use tokio::task::yield_now;
 use tokio_postgres::types::{FromSql, ToSql};
@@ -461,6 +463,10 @@ pub(super) fn cache_runtime() -> Arc<CacheRuntime> {
     let clock: CacheClock = Arc::new(|| 0.0_f64);
     let env = CacheRuntimeEnv {
         environment: BTreeMap::new(),
+        secrets: LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+        },
         wiring: Arc::new(wiring),
         router: Arc::new(RouterHandle::default()),
         enable_redis_auth_cache: false,
