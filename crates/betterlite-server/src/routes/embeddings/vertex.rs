@@ -60,6 +60,7 @@ impl EmbeddingCall for EmbeddingCalls {
                     subscription: self.subscription.as_ref(),
                     azure: &self.azure,
                     legacy: self.legacy.as_ref(),
+                    system_messages_first: false,
                 },
             )
             .await
