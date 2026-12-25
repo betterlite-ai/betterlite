@@ -99,3 +99,27 @@ impl From<FailureCause> for GenericError {
         }))
     }
 }
+
+impl GenericError {
+    // the class the failure is raised as, which the deployment hooks and the route's answer read
+    #[must_use]
+    pub fn class(&self) -> ErrorClass {
+        match self {
+            Self::Failed(failure) => failure.cause.class(),
+            Self::UnknownCallType(_) => plain_error(&self.to_string()),
+        }
+    }
+}
+
+impl FailureCause {
+    // a cause with no class of its own is a plain Exception carrying its message
+    #[must_use]
+    pub fn class(&self) -> ErrorClass {
+        match self {
+            Self::Class(class) | Self::Messages { class, .. } | Self::Hop { class, .. } => {
+                class.clone()
+            }
+            Self::Passthrough(_) | Self::Argument { .. } => plain_error(&self.to_string()),
+        }
+    }
+}

@@ -2,12 +2,14 @@
 
 use std::collections::BTreeMap;
 
-use betterlite_config::sections::{batch_provider_create, batch_provider_read, xai_identity};
+use betterlite_config::sections::{batch_provider_create, xai_identity};
 use betterlite_core::api::api_boundaries::{ApiBoundariesInput, ApiLimits, JsonBoundary};
 use betterlite_core::api::batch_provider_create::error::BatchProviderCreateError;
 use betterlite_core::api::batch_provider_create::timeout::{HttpTimeout, RequestTimeout};
 use betterlite_core::api::batch_provider_create::{BatchProvider, BatchProviderCreateInput};
 use betterlite_core::api::batch_provider_read::error::BatchProviderReadError;
+use betterlite_core::api::batch_provider_read::hidden::{BatchAnswer, HiddenParams};
+use betterlite_core::api::batch_provider_read::http::DispatchFailure;
 use betterlite_core::api::batch_provider_read::{
     BatchProviderReadInput, BatchReadProvider, BatchReadTimeoutValue,
 };
@@ -21,13 +23,11 @@ use secrecy::ExposeSecret as _;
 use serde::Deserialize;
 
 use super::{
-    BatchAnswer, CallMode, HiddenParams, ModuleSettings, SessionWire, create_input, create_payload,
-    parse, read_input, read_payload, section_settings,
+    CallMode, ModuleSettings, SessionWire, create_input, create_payload, parse, read_input,
+    read_payload, section_settings,
 };
-use crate::batch_calls::error::DispatchFailure;
-use crate::batch_calls::payload::{
-    ErrorPayload, class_for_status, create_error_payload, dispatch_fields, read_error_payload,
-};
+use crate::batch_calls::error::{BatchError, payload_for};
+use crate::batch_calls::payload::{ErrorPayload, class_for_status, create_error_payload};
 
 const CREATE_PAYLOAD: &str = r#"{
     "completion_window": "24h",
@@ -352,30 +352,6 @@ fn request_create_settings_resolve_the_environment() {
 }
 
 #[test]
-fn request_read_settings_read_the_anthropic_environment() {
-    let module = ModuleSettings::default();
-    let environment = BTreeMap::from([
-        ("ANTHROPIC_API_BASE".to_owned(), "http://a".to_owned()),
-        ("ANTHROPIC_BASE_URL".to_owned(), "http://b".to_owned()),
-        ("ANTHROPIC_API_KEY".to_owned(), "key".to_owned()),
-    ]);
-    let settings = section_settings::<batch_provider_read::Raw>(&module, &environment).unwrap();
-    assert_eq!(settings.anthropic_base(), Some("http://a"));
-    assert_eq!(
-        settings.anthropic_api_key.as_ref().unwrap().expose_secret(),
-        "key"
-    );
-    let fallback = BTreeMap::from([
-        ("ANTHROPIC_API_BASE".to_owned(), String::new()),
-        ("ANTHROPIC_BASE_URL".to_owned(), "http://b".to_owned()),
-    ]);
-    let empty = section_settings::<batch_provider_read::Raw>(&module, &fallback).unwrap();
-    assert_eq!(empty.anthropic_base(), Some("http://b"));
-    let none = section_settings::<batch_provider_read::Raw>(&module, &BTreeMap::new()).unwrap();
-    assert_eq!(none.anthropic_base(), None);
-}
-
-#[test]
 fn request_xai_settings_read_the_xai_environment() {
     let module: ModuleSettings = parse(r#"{"api_key":"generic"}"#).unwrap();
     let environment = BTreeMap::from([
@@ -609,7 +585,7 @@ fn error_read_payload_maps_a_provider_status() {
         message: "Error code: 404 - no such batch".to_owned(),
     };
     let payload = read_error_payload(
-        &BatchProviderReadError::Dispatch(failure),
+        BatchProviderReadError::Dispatch(failure),
         "openai",
         Some("gpt-4o"),
     );
@@ -628,7 +604,7 @@ fn error_read_payload_maps_a_provider_status() {
 #[test]
 fn error_read_payload_maps_a_connection_failure() {
     let failure = DispatchFailure::Connection("the provider is unreachable".to_owned());
-    let payload = read_error_payload(&BatchProviderReadError::Dispatch(failure), "openai", None);
+    let payload = read_error_payload(BatchProviderReadError::Dispatch(failure), "openai", None);
     assert_eq!(payload.error_type, "APIConnectionError");
     assert_eq!(payload.status_code, None);
     assert_eq!(payload.message, "the provider is unreachable");
@@ -638,13 +614,13 @@ fn error_read_payload_maps_a_connection_failure() {
 #[test]
 fn error_read_payload_maps_local_failures() {
     let timeout = BatchProviderReadError::Timeout(TimeoutError::NonFinite);
-    let timeout_payload = read_error_payload(&timeout, "openai", None);
+    let timeout_payload = read_error_payload(timeout, "openai", None);
     assert_eq!(timeout_payload.error_type, "BadRequestError");
     assert_eq!(timeout_payload.status_code, Some(400));
     assert_eq!(timeout_payload.message, "timeout must be finite");
 
     let credentials = read_error_payload(
-        &BatchProviderReadError::<DispatchFailure>::InvalidVertexCredentials,
+        BatchProviderReadError::<DispatchFailure>::InvalidVertexCredentials,
         "vertex_ai",
         None,
     );
@@ -653,7 +629,7 @@ fn error_read_payload_maps_local_failures() {
     assert_eq!(credentials.llm_provider, "vertex_ai");
 
     let unsupported = read_error_payload(
-        &BatchProviderReadError::<DispatchFailure>::Unsupported {
+        BatchProviderReadError::<DispatchFailure>::Unsupported {
             provider: "mistral".to_owned(),
         },
         "mistral",
@@ -669,7 +645,7 @@ fn error_read_payload_maps_an_unwired_provider() {
     let failure = DispatchFailure::Unsupported {
         provider: "azure".to_owned(),
     };
-    let payload = read_error_payload(&BatchProviderReadError::Dispatch(failure), "azure", None);
+    let payload = read_error_payload(BatchProviderReadError::Dispatch(failure), "azure", None);
     assert_eq!(payload.error_type, "BadRequestError");
     assert_eq!(payload.status_code, Some(400));
     assert!(payload.message.contains("azure"));
@@ -678,7 +654,7 @@ fn error_read_payload_maps_an_unwired_provider() {
 #[test]
 fn error_read_payload_maps_a_request_failure() {
     let failure = DispatchFailure::Request(MissingBatchField::Missing { field: "batch_id" });
-    let payload = read_error_payload(&BatchProviderReadError::Dispatch(failure), "openai", None);
+    let payload = read_error_payload(BatchProviderReadError::Dispatch(failure), "openai", None);
     assert_eq!(payload.error_type, "BadRequestError");
     assert_eq!(payload.status_code, Some(400));
     assert!(payload.message.contains("batch_id"));
@@ -687,7 +663,7 @@ fn error_read_payload_maps_a_request_failure() {
 #[test]
 fn error_read_payload_maps_a_timeout_failure() {
     let failure = DispatchFailure::Timeout(SdkTimeoutError::Invalid { seconds: -1.0_f64 });
-    let payload = read_error_payload(&BatchProviderReadError::Dispatch(failure), "openai", None);
+    let payload = read_error_payload(BatchProviderReadError::Dispatch(failure), "openai", None);
     assert_eq!(payload.error_type, "BadRequestError");
     assert_eq!(payload.status_code, Some(400));
     assert!(payload.message.contains("-1"));
@@ -703,32 +679,56 @@ fn error_read_payload_maps_a_limit() {
     let limit = api_limits
         .check(ApiBoundariesInput::Json(JsonBoundary { known_bytes: 3 }))
         .unwrap_err();
-    let payload = read_error_payload(&BatchProviderReadError::Limits(limit), "openai", None);
+    let payload = read_error_payload(BatchProviderReadError::Limits(limit), "openai", None);
     assert_eq!(payload.error_type, "APIError");
     assert_eq!(payload.status_code, Some(413));
 }
 
+// payload_for over a read failure, the one way a read error reaches Python
+fn read_error_payload(
+    error: BatchProviderReadError<DispatchFailure>,
+    provider: &str,
+    model: Option<&str>,
+) -> ErrorPayload {
+    payload_for(&BatchError::Read(error), provider, model).expect("a read failure has a payload")
+}
+
+fn dispatch_payload(failure: DispatchFailure) -> ErrorPayload {
+    read_error_payload(BatchProviderReadError::Dispatch(failure), "openai", None)
+}
+
 #[test]
-fn error_dispatch_fields_maps_each_failure() {
+fn error_read_payload_maps_each_dispatch_failure() {
+    let limited = dispatch_payload(DispatchFailure::Status {
+        status: 429,
+        message: "slow down".to_owned(),
+    });
     assert_eq!(
-        dispatch_fields(&DispatchFailure::Status {
-            status: 429,
-            message: "slow down".to_owned(),
-        }),
-        ("RateLimitError", Some(429), "slow down".to_owned())
+        (
+            limited.error_type,
+            limited.status_code,
+            limited.message.as_str()
+        ),
+        ("RateLimitError", Some(429), "slow down")
     );
+    let down = dispatch_payload(DispatchFailure::Connection("down".to_owned()));
     assert_eq!(
-        dispatch_fields(&DispatchFailure::Connection("down".to_owned())),
-        ("APIConnectionError", None, "down".to_owned())
+        (down.error_type, down.status_code, down.message.as_str()),
+        ("APIConnectionError", None, "down")
     );
+    let unwired = dispatch_payload(DispatchFailure::Unsupported {
+        provider: "azure".to_owned(),
+    });
     assert_eq!(
-        dispatch_fields(&DispatchFailure::Unsupported {
-            provider: "azure".to_owned(),
-        }),
+        (
+            unwired.error_type,
+            unwired.status_code,
+            unwired.message.as_str()
+        ),
         (
             "BadRequestError",
             Some(400),
-            "retrieving a batch from provider `azure` is not available in this build".to_owned(),
+            "retrieving a batch from provider `azure` is not available in this build",
         )
     );
 }

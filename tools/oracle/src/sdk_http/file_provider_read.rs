@@ -12,9 +12,12 @@ use betterlite_core::api::fine_tuning_read::{ReadTimeout, ReadTimeoutValue};
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::files::FilesApi;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::Utc;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use self::outcome::StepOutcome;
@@ -119,30 +122,7 @@ impl CallKind for Call {
         api_base: &str,
         env: &BTreeMap<String, String>,
     ) -> Result<SdkResult, SdkHttpError> {
-        let config = ConfigLoader {
-            lookup: env.clone(),
-        }
-        .load("model_list: []")
-        .map_err(|error| SdkHttpError::ConfigLoad(Box::new(error)))?;
-        let policy = Arc::new(
-            ProxyPolicy::resolve(&ProxyTrust::default(), env).map_err(SdkHttpError::ProxyPolicy)?,
-        );
-        let client = ProxiedClient::outbound(&policy)
-            .map_err(|error| SdkHttpError::Client(Box::new(error)))?;
-        let read = FileProviderRead {
-            dispatch: HttpDispatch {
-                openai: FilesApi {
-                    transport: client.clone(),
-                    boundaries: Uuid::new_v4,
-                },
-                client,
-                credentials: config.sections.anthropic_credentials,
-                environment: env.clone(),
-            },
-            settings: config.sections.resource_sdk_settings,
-            clock: || Utc::now().fixed_offset(),
-            call_ids: Uuid::new_v4,
-        };
+        let read = reader(env)?;
         let handler = Handler {
             headers: BTreeMap::from([(HANDLER_HEADER.0.to_owned(), HANDLER_HEADER.1.to_owned())]),
         };
@@ -153,6 +133,43 @@ impl CallKind for Call {
         Ok(SdkResult::FileProviderRead {
             value: Box::new(Outcome { steps }),
         })
+    }
+}
+
+// the read service over the case environment, as the SDK builds it for one call
+fn reader(env: &BTreeMap<String, String>) -> Result<FileProviderRead<HttpDispatch>, SdkHttpError> {
+    let config = ConfigLoader {
+        lookup: env.clone(),
+    }
+    .load("model_list: []")
+    .map_err(|error| SdkHttpError::ConfigLoad(Box::new(error)))?;
+    let policy = Arc::new(
+        ProxyPolicy::resolve(&ProxyTrust::default(), env).map_err(SdkHttpError::ProxyPolicy)?,
+    );
+    let client =
+        ProxiedClient::outbound(&policy).map_err(|error| SdkHttpError::Client(Box::new(error)))?;
+    Ok(FileProviderRead {
+        dispatch: HttpDispatch {
+            openai: FilesApi {
+                transport: client.clone(),
+                boundaries: Uuid::new_v4,
+            },
+            client,
+            credentials: config.sections.anthropic_credentials,
+            environment: env.clone(),
+        },
+        settings: config.sections.resource_sdk_settings,
+        clock: || Utc::now().fixed_offset(),
+        call_ids: Uuid::new_v4,
+        secrets: case_secrets(env),
+    })
+}
+
+// the SDK has no configured manager, so its get_secret reads of the Azure names answer from the case environment
+pub(super) fn case_secrets(env: &BTreeMap<String, String>) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(Mutex::new(env.clone())),
     }
 }
 

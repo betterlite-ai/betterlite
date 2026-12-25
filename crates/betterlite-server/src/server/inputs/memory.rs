@@ -1,17 +1,19 @@
-mod response_cache;
+mod mcp;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
-use betterlite_config::loader::{ConfigError, ConfigLoader};
+use betterlite_config::loader::ConfigError;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::auth_cache::Settings as AuthCacheSettings;
 use betterlite_config::sections::health_readiness::Settings as HealthReadinessSettings;
+use betterlite_config::sections::redis_failure_policy::Settings as RedisFailureSettings;
 use betterlite_config::types::ProxyTrust;
 use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_env::EnvError;
@@ -22,7 +24,9 @@ use betterlite_logging::registry::CallbackRegistry;
 use betterlite_models::source::{CatalogProvenance, CatalogStore};
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_redact::error::RedactionError;
+use betterlite_redis::redis_client_reuse::store::RedisClientStore;
 use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_router::redis_failure_policy::Settings as FailureSettings;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
@@ -30,13 +34,15 @@ use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
+use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
+use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use betterlite_server_ops::server_registries::mcp::error::McpRegistryError;
-use betterlite_server_ops::server_registries::mcp::{McpRegistry, McpRegistryInputs};
 use chrono::Utc;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use self::mcp::memory_mcp;
 use super::StartupOutputs;
 use super::model_sync_offline::ModelSyncOfflineError;
 use crate::admission_control::in_flight::InFlightRequests;
@@ -46,10 +52,12 @@ use crate::health_readiness::shutdown_state::{InFlightCounter, ShutdownState};
 use crate::proxy_logging::state::{ProxyLogging, ProxyLoggingError, ProxyLoggingParts};
 use crate::proxy_router::handle::RouterHandle;
 use crate::routing::routing_value_store::wall_clock;
-use crate::shared_ports::cache::CacheRuntime;
+use crate::shared_ports::cache::{CacheAttachTargets, CacheRuntime, CacheRuntimeEnv};
 use crate::state::end_user_identity::production_cache;
 use crate::state::shared::offline::{self, OfflineError};
-use crate::state::shared::{SharedCli, SharedGuardrails, SharedModelSync, SharedRedis};
+use crate::state::shared::{
+    CacheEvents, SharedCli, SharedGuardrails, SharedModelSync, SharedRedis,
+};
 
 // LiteLLM's MAX_CALLBACKS default, the capacity of every callback list
 const MAX_CALLBACKS: usize = 100;
@@ -161,8 +169,7 @@ fn memory_values(model_cost: &Arc<CatalogStore>) -> Result<MemoryValues, InMemor
     let spend_counter_cache = counter_cache(wall_clock())?;
     let router = Arc::new(RouterHandle::new(None));
     let factory = Arc::new(LiveClientFactory::new(None));
-    let cache =
-        response_cache::cache_runtime(&factory, &router, &spend_counter_cache, &auth_cache)?;
+    let cache = cache_runtime(&factory, &router, &spend_counter_cache, &auth_cache)?;
     let prometheus_registry = Arc::new(CollectorRegistry::default());
     let in_flight = Arc::new(InFlightRequests::new(Arc::clone(&prometheus_registry)));
     let counter: Arc<dyn InFlightCounter> = Arc::<InFlightRequests>::clone(&in_flight);
@@ -228,6 +235,44 @@ fn memory_guardrails(
     Ok((tool_calls, guards))
 }
 
+// the response cache runtime start builds, here with no cache configured and no Redis to attach
+fn cache_runtime(
+    factory: &Arc<LiveClientFactory>,
+    router: &Arc<RouterHandle>,
+    spend_counter: &Arc<DualCache<LocalMemoryOps>>,
+    auth: &MemoryAuthCache,
+) -> Result<CacheRuntime, InMemoryError> {
+    let attach = CacheAttachTargets {
+        spend_counter: Arc::<DualCache<LocalMemoryOps>>::clone(spend_counter),
+        cli_sso: counter_cache(wall_clock())?,
+        config: counter_cache(wall_clock())?,
+        auth: Arc::<AuthCache<DualCache<LocalMemoryOps>>>::clone(auth),
+    };
+    let wiring = RedisCacheWiring {
+        factory: Arc::clone(factory),
+        store: Arc::new(RedisClientStore::new()),
+        hooks: Arc::new(CacheEvents(
+            "the in-memory response cache's Redis call failed",
+        )),
+        policy: FailureSettings::from(&RedisFailureSettings::default()),
+        clock: Arc::new(|| Duration::ZERO),
+        default_ttl: 60,
+        default_major_version: 7,
+    };
+    let env = CacheRuntimeEnv {
+        environment: BTreeMap::new(),
+        secrets: LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
+        wiring: Arc::new(wiring),
+        router: Arc::clone(router),
+        enable_redis_auth_cache: false,
+        clock: wall_clock(),
+    };
+    Ok(CacheRuntime::new(None, attach, env))
+}
+
 fn memory_logging(
     auth_cache: &MemoryAuthCache,
     client: ProxiedClient,
@@ -241,23 +286,4 @@ fn memory_logging(
     );
     // premium_user is false in open-source LiteLLM
     Ok(ProxyLogging::new(Arc::clone(auth_cache), false, parts)?)
-}
-
-// the one MCP registry start makes, here over an empty config with no database
-fn memory_mcp(client: &ProxiedClient) -> Result<Arc<McpRegistry>, InMemoryError> {
-    let lookup = BTreeMap::<String, String>::new();
-    let config = ConfigLoader {
-        lookup: lookup.clone(),
-    }
-    .load("{}")
-    .map_err(|source| InMemoryError::Config(Box::new(source)))?;
-    let registry = McpRegistry::new(McpRegistryInputs {
-        config: &config,
-        db: None,
-        http: Arc::new(client.clone()),
-        environment: &lookup,
-        tasks: TaskTracker::new(),
-    })
-    .map_err(|source| InMemoryError::McpRegistry(Box::new(source)))?;
-    Ok(Arc::new(registry))
 }

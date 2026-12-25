@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use super::CacheRoutesState;
 use super::admin::blocking;
-use super::wire::unhealthy;
+use super::wire::{NOT_INITIALIZED, unhealthy};
 
 #[path = "redis_info/tests/client_list_restricted.rs"]
 mod client_list_restricted;
@@ -43,11 +43,13 @@ enum RedisClients {
 
 pub async fn cache_redis_info(State(state): State<CacheRoutesState>) -> Response {
     let Some(cache) = state.cache.current() else {
-        return unhealthy("Cache not initialized. litellm.cache is None");
+        return unhealthy(NOT_INITIALIZED);
     };
     let kind = cache.cache_type();
     let Some(redis) = cache.redis_admin() else {
-        return unhealthy(&format!("Cache type {kind} does not support redis info"));
+        return unhealthy(&format!(
+            "500: Cache type {kind} does not support redis info"
+        ));
     };
     let (num_clients, clients) =
         match blocking(Arc::clone(&redis), |admin| admin.client_list()).await {
