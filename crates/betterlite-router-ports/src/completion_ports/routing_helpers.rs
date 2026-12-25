@@ -116,7 +116,8 @@ pub(super) fn routing_scope(
     aliases: &BTreeMap<String, String>,
 ) -> Result<(RoutingGroups, BTreeSet<String>), RouterError> {
     // routing_strategy_args are not decoded per group yet, so each group selector runs on its strategy's defaults
-    let groups = router
+    let indexes = router.indexes_snapshot();
+    let groups = indexes
         .routing_groups
         .dispatch_groups(dispatch, &|_group| None)
         .map_err(|error| RouterError::from(error.to_string()))?;
@@ -203,7 +204,8 @@ pub(super) fn scoped_weights(router: &ProxyRouter, selection: &Selection<'_>) ->
         .and_then(serde_json::from_value::<Weights>)
         .inspect_err(|error| tracing::warn!(%error, "ignoring undecodable _router_weights"))
         .ok()?;
-    let group = router
+    let indexes = router.indexes_snapshot();
+    let group = indexes
         .aliases
         .get(selection.0)
         .and_then(AliasTarget::resolved)

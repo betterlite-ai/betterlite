@@ -46,7 +46,7 @@ fn guardrail(name: &str) -> GuardrailCallback {
 fn state_with_team_markers() -> Arc<ServerState> {
     let state = server_state();
     let mut proxy = router(&[super::PLAIN]);
-    proxy
+    Arc::make_mut(proxy.indexes.get_mut().unwrap())
         .aliases
         .insert("route".to_owned(), AliasTarget::Name("shared".to_owned()));
     let mut catalog = (*proxy.catalog_snapshot()).clone();

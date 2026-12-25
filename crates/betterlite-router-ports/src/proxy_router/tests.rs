@@ -720,6 +720,7 @@ fn build_warns_about_a_group_member_missing_from_model_list() {
     ));
     assert!(
         router
+            .indexes_snapshot()
             .routing_groups
             .callable_group("ghost-group")
             .is_some()
