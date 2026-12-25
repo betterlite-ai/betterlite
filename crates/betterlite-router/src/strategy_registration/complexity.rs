@@ -7,9 +7,11 @@ use betterlite_config::sections::classifier_message_text::MarkerPair;
 use betterlite_config::sections::complexity_adaptive_placement as placement_section;
 use betterlite_config::sections::complexity_config as settings_section;
 use betterlite_config::sections::complexity_placement as tier_placement;
+use betterlite_config::sections::complexity_placement_gates as gates_section;
 use betterlite_config::sections::complexity_scoring as scoring_section;
 use betterlite_config::sections::complexity_sessions as sessions_section;
 use betterlite_config::sections::complexity_turn_overrides as turns_section;
+use betterlite_config::sections::context_placement as window_section;
 use betterlite_config::sections::custom_dimensions as dimensions_section;
 use betterlite_config::sections::llm_classifier as llm_section;
 use betterlite_config::sections::tier_artifact_predictor as predictor;
@@ -25,6 +27,7 @@ use crate::complexity_adaptive_placement::{
 };
 use crate::complexity_config::checks::{Checks, Declared, Feature, StallWindow};
 use crate::complexity_config::{Resolved, resolve};
+use crate::complexity_scoring::config::Config as ScoringConfig;
 use crate::complexity_turn_overrides::settings::Settings as TurnSettings;
 use crate::routing_plugins::TierPlugins;
 use crate::semantic_router::service::RouteEmbedder;
@@ -48,6 +51,8 @@ pub struct ComplexityDeclaration {
     pub classification_examples: Option<String>,
     pub placement: tier_placement::Config,
     pub predictor: Option<predictor::Config>,
+    pub gates: gates_section::Config,
+    pub context_window: window_section::Config,
     pub reminders: Option<Vec<MarkerPair>>,
     pub settings: settings_section::Config,
     pub tiers: tier_section::Config,
@@ -69,12 +74,16 @@ pub struct ComplexityStrategy {
     pub default_model: String,
     pub resolved: Resolved,
     pub classifier: Classifier,
+    // the resolved scoring config the classifier was built from, which the placement gates read too
+    pub scoring: ScoringConfig,
     pub fallback: ClassifierFallback,
     pub plugins: Option<TierPlugins>,
     pub tier_affinity_config: String,
     pub sessions: sessions_section::Config,
     pub turns: TurnSettings,
     pub placement: tier_placement::Config,
+    pub gates: gates_section::Config,
+    pub context_window: window_section::Config,
     pub adaptive: Option<Mutex<AdaptivePlacement>>,
 }
 
@@ -98,34 +107,49 @@ where
     if fallback == ClassifierFallback::DefaultModel && default_model.is_empty() {
         return Err(RegistrationError::FallbackWithoutDefault);
     }
-    let built = classifier(ports, declared, &resolved)?;
+    let (built, scoring) = classifier(ports, declared, &resolved)?;
     // a pin key names the tier pools it was decided over, so an edited pool never replays an old pin
     let pools = serde_json::to_vec(&declared.tiers.tier_models)?;
     let kind = ClassifierKind::from(declared.classifier.classifier_type);
     let turns =
         TurnSettings::from_config(&declared.turns, &resolved, kind, declared.reminders.clone());
-    let adaptive = if declared.adaptive.adaptive {
-        let models = ModelFacts::from_declarations(&facts.models);
-        let settings = PlacementSettings::resolve(&declared.adaptive)?;
-        let sampler = (ports.sampler)();
-        let placement = AdaptivePlacement::new(settings, &resolved.tiers, &models, sampler)?;
-        Some(Mutex::new(placement))
-    } else {
-        None
-    };
+    let adaptive = adaptive(ports, declared, &resolved, facts)?;
     Ok(ComplexityStrategy {
         model_name: key.model_name.clone(),
         plugins: ports.plugins.get(key).cloned(),
         default_model,
         resolved,
         classifier: built,
+        scoring,
         fallback,
         tier_affinity_config: hex::encode(Sha256::digest(pools)),
         sessions: declared.sessions,
         placement: declared.placement,
+        gates: declared.gates,
+        context_window: declared.context_window.clone(),
         turns,
         adaptive,
     })
+}
+
+// the adaptive placement a complexity router with adaptive: true keeps for its whole life
+fn adaptive<E>(
+    ports: &Ports<E>,
+    declared: &ComplexityDeclaration,
+    resolved: &Resolved,
+    facts: &CatalogFacts,
+) -> Result<Option<Mutex<AdaptivePlacement>>, RegistrationError>
+where
+    E: RouteEmbedder + 'static,
+{
+    if !declared.adaptive.adaptive {
+        return Ok(None);
+    }
+    let models = ModelFacts::from_declarations(&facts.models);
+    let settings = PlacementSettings::resolve(&declared.adaptive)?;
+    let sampler = (ports.sampler)();
+    let placement = AdaptivePlacement::new(settings, &resolved.tiers, &models, sampler)?;
+    Ok(Some(Mutex::new(placement)))
 }
 
 // ComplexityRouterConfig.model_validate over the sections the cross-field rules read
