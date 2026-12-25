@@ -1,0 +1,34 @@
+name: lifecycle
+# A created same-name row overrides the config tool for the very next search, an update changes its key, a delete restores the config key, and the deleted id answers 404 on GET, PUT and DELETE.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: lifecycle, litellm_params: {search_provider: tinyfish, api_key: sk-tinyfish-config-fallback}, search_tool_info: {description: Config fallback}}
+env: {TINYFISH_API_BASE: "{{upstream}}"}
+database:
+  seed: {search_tools: empty}
+steps:
+  - request: {method: POST, path: /search_tools, headers: {authorization: Bearer search-parity, content-type: application/json}, body: {search_tool: {search_tool_name: lifecycle, litellm_params: {search_provider: tinyfish, api_key: sk-tinyfish-created}, search_tool_info: {description: Created row}}}}
+    captures: [{name: tool_id, source: {body: {pointer: /search_tool_id}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /search_tool_id, why: each database generates its own id}, {pointer: /created_at, why: write timestamp}, {pointer: /updated_at, why: write timestamp}]}
+  - request: {method: POST, path: /v1/search/lifecycle, headers: {authorization: Bearer search-parity, content-type: application/json}, body: {query: created key}}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [x-api-key], ignore: []}
+  - request: {method: PUT, path: "/search_tools/{{capture:tool_id:query}}", headers: {authorization: Bearer search-parity, content-type: application/json}, body: {search_tool: {search_tool_name: lifecycle, litellm_params: {search_provider: tinyfish, api_key: sk-tinyfish-updated}, search_tool_info: {description: Updated row}}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /search_tool_id, why: each database generates its own id}, {pointer: /created_at, why: write timestamp}, {pointer: /updated_at, why: write timestamp}]}
+  - request: {method: POST, path: /v1/search/lifecycle, headers: {authorization: Bearer search-parity, content-type: application/json}, body: {query: updated key}}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [x-api-key], ignore: []}
+  - request: {method: DELETE, path: "/search_tools/{{capture:tool_id:query}}", headers: {authorization: Bearer search-parity}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /message, why: the message names the generated id}]}
+  - request: {method: POST, path: /v1/search/lifecycle, headers: {authorization: Bearer search-parity, content-type: application/json}, body: {query: config key again}}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [x-api-key], ignore: []}
+  - request: {method: GET, path: "/search_tools/{{capture:tool_id:query}}", headers: {authorization: Bearer search-parity}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail, why: the detail names the generated id}]}
+  - request: {method: PUT, path: "/search_tools/{{capture:tool_id:query}}", headers: {authorization: Bearer search-parity, content-type: application/json}, body: {search_tool: {search_tool_name: lifecycle, litellm_params: {search_provider: tinyfish, api_key: sk-tinyfish-late}}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail, why: the detail names the generated id}]}
+  - request: {method: DELETE, path: "/search_tools/{{capture:tool_id:query}}", headers: {authorization: Bearer search-parity}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail, why: the detail names the generated id}]}
+upstream:
+  - {status: 200, headers: {content-type: application/json}, body: {query: created key, results: [{title: Created row, url: "https://lifecycle.example.test/created", snippet: Created.}]}}
+  - {status: 200, headers: {content-type: application/json}, body: {query: updated key, results: [{title: Updated row, url: "https://lifecycle.example.test/updated", snippet: Updated.}]}}
+  - {status: 200, headers: {content-type: application/json}, body: {query: config key again, results: [{title: Config fallback, url: "https://lifecycle.example.test/config", snippet: Config.}]}}

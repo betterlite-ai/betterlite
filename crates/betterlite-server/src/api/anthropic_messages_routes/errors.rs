@@ -89,6 +89,7 @@ impl From<HookError> for FailureKind {
     fn from(error: HookError) -> Self {
         match error {
             HookError::ModifyResponse(failure) => Self::Blocked(failure),
+            HookError::Proxy(exception) => Self::Proxy(exception),
             HookError::Http { status, detail } => Self::Http { status, detail },
             HookError::Other { message } => Self::Ordinary(Box::new(OrdinaryFailure {
                 status: 500,

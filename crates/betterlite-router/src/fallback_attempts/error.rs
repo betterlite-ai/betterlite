@@ -4,15 +4,16 @@ use betterlite_error::error::{ErrorClass, ErrorContext, class_message};
 use thiserror::Error;
 
 use crate::router_core::error::RoutingError;
+use crate::routing_retries::attempt::ProviderFailure;
 use crate::routing_retries::error::RetryError;
 use crate::routing_timeouts::error::TimeoutError;
 
 // The exception a fallback walk carries: the provider's own class, or a routing, timeout or backoff failure the retries raised.
 #[derive(Debug, Error)]
 pub enum FallbackError {
-    // the latest provider error, which keeps the status and code its family maps
-    #[error("{}", class_message(.0))]
-    Provider(Box<ErrorClass>),
+    // the latest failed attempt: the provider error, which keeps the status and code its family maps, and the deployment it stamped
+    #[error("{}", class_message(&.0.error))]
+    Provider(Box<ProviderFailure>),
     #[error(transparent)]
     Routing(#[from] Box<RoutingError>),
     #[error(transparent)]
@@ -38,7 +39,7 @@ impl FallbackError {
     #[must_use]
     pub fn class(&self) -> ErrorClass {
         match self {
-            Self::Provider(class) => (**class).clone(),
+            Self::Provider(failure) => failure.error.clone(),
             Self::Routing(_)
             | Self::Timeout(_)
             | Self::Backoff { .. }
@@ -60,7 +61,7 @@ impl FallbackError {
 impl From<RetryError> for FallbackError {
     fn from(failure: RetryError) -> Self {
         match failure {
-            RetryError::Provider(class) => Self::Provider(class),
+            RetryError::Provider(attempt) => Self::Provider(attempt),
             RetryError::Routing(error) => Self::Routing(error),
             RetryError::Timeout(error) => Self::Timeout(error),
             RetryError::Backoff { seconds, source } => Self::Backoff { seconds, source },

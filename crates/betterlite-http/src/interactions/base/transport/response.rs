@@ -26,7 +26,7 @@ pub(crate) fn response_headers(headers: &HeaderMap) -> ResponseHeaders {
 }
 
 // httpx reads header bytes as ascii then utf-8, and falls back to iso-8859-1, so none of them fails
-fn header_text(value: &HeaderValue) -> String {
+pub(crate) fn header_text(value: &HeaderValue) -> String {
     from_utf8(value.as_bytes()).map_or_else(
         |_invalid| {
             value

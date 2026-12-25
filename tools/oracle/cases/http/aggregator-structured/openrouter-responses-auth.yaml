@@ -1,0 +1,66 @@
+# OpenRouter's native Responses config posts {api_base}/responses with the configured Bearer key and none of chat's HTTP-Referer or X-Title defaults
+kind: http_scenario
+name: http-aggregator-structured-openrouter-responses-auth
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: or-sonnet
+      litellm_params:
+        model: openrouter/anthropic/claude-3.5-sonnet
+        api_key: oracle-openrouter-key
+        api_base: "{{upstream}}/api/v1"
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: bearer-without-chat-headers
+    request:
+      method: POST
+      path: /openai/v1/responses
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: or-sonnet
+        input: Reply with the word ready.
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_or_auth
+          object: response
+          created_at: 1741476660
+          status: completed
+          model: anthropic/claude-3.5-sonnet
+          output:
+            - type: message
+              id: msg_or_auth
+              status: completed
+              role: assistant
+              content: [{type: output_text, text: ready, annotations: []}]
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage: {input_tokens: 14, output_tokens: 2, total_tokens: 16}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type, http-referer, x-title]
+      ignore:
+        - {pointer: /id, why: the gateway wraps the provider response id with its own deployment and nonce}
+  - name: provider-error
+    request:
+      method: POST
+      path: /openai/v1/responses
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: or-sonnet
+        input: Reply with the word done.
+    upstream:
+      - status: 401
+        headers: {content-type: application/json}
+        body: {error: {message: No auth credentials found, type: authentication_error, param: null, code: 401}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type, http-referer, x-title]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error message}

@@ -9,7 +9,6 @@ use crate::bytez_stream_call::{
     transport::{BytezStreamTransport, ClientError, StreamHead},
 };
 use async_trait::async_trait;
-use betterlite_config::sections::compatible_provider_settings::Settings;
 use betterlite_http::{client_kind::ClientKind, proxy::outbound::OutboundRequest};
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::bytez_wire::{messages::RawMessage, request::request_body};
@@ -48,14 +47,12 @@ async fn bytez_dispatch_selects_custom_stream() {
     let messages: Vec<RawMessage> =
         serde_json::from_str(r#"[{"role":"user","content":"hi"}]"#).unwrap();
     let optional = Object::new();
-    let settings = Settings::default();
     let key = SecretString::from(String::from("fixture-key"));
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
     let context = BytezContext {
         messages: &messages,
         optional_params: &optional,
         api_key: Some(&key),
-        settings: &settings,
         drop_params: false,
     };
     let call = BytezStreamCall {
