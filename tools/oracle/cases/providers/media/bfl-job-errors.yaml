@@ -1,0 +1,66 @@
+kind: http_scenario
+name: bfl-job-errors
+config: |-
+  model_list:
+    - model_name: bfl-image
+      litellm_params:
+        model: black_forest_labs/flux-pro-1.1
+        api_base: "{{upstream}}"
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env:
+  BFL_API_KEY: bfl-env-key
+steps:
+  # the submission answer carries no polling_url, so both proxies stop before any poll with BFL's 500
+  - name: submission-without-a-polling-url
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: bfl-image, prompt: a lighthouse, size: "1792x1024", seed: 7}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: task-1}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [x-key, content-type, accept]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+  # a polling URL outside bfl.ai is refused before the credential leaves for it
+  - name: untrusted-polling-url
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: bfl-image, prompt: a lighthouse}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: task-2, polling_url: "http://127.0.0.1:9/v1/get_result?id=task-2"}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [x-key]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+  # httpx raises on a rejected submission, so LiteLLM wraps it in BFL's 500 whatever the status was
+  - name: rejected-submission
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: bfl-image, prompt: a lighthouse}
+    upstream:
+      - status: 402
+        headers: {content-type: application/json}
+        body: {detail: insufficient credits}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [x-key]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}

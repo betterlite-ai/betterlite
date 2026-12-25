@@ -7,6 +7,10 @@ use betterlite_context::media_config_selection::image_generation::ImageGeneratio
 use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::error::MapperError;
 use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
+use betterlite_core::api::bfl::generation::{
+    SUPPORTED_OPENAI_PARAMS as BFL_PARAMS, map_openai_params as map_bfl_params,
+};
+use betterlite_core::api::recraft::generation::RecraftImageGenerationConfig;
 use betterlite_core::api::runway::images::{
     SUPPORTED_OPENAI_PARAMS as RUNWAY_PARAMS, params as runway,
 };
@@ -37,6 +41,8 @@ pub(super) enum RouteMapper {
     Runway,
     // BedrockImageGeneration.get_config_class: Titan, Nova Canvas, Stability 3 or Stability by the model name
     Bedrock,
+    Recraft,
+    BlackForestLabs,
 }
 
 impl RouteMapper {
@@ -66,14 +72,14 @@ impl RouteMapper {
             ImageGenerationConfigTag::DashscopeFamily(_brand) => Some(Self::Dashscope),
             ImageGenerationConfigTag::Stability(_model) => Some(Self::Stability),
             ImageGenerationConfigTag::RunwayMl(_model) => Some(Self::Runway),
+            ImageGenerationConfigTag::Recraft(_model) => Some(Self::Recraft),
+            ImageGenerationConfigTag::BlackForestLabs(_model) => Some(Self::BlackForestLabs),
             ImageGenerationConfigTag::Xinference(_)
-            | ImageGenerationConfigTag::Recraft(_)
             | ImageGenerationConfigTag::Aiml(_)
             | ImageGenerationConfigTag::CometApi(_)
             | ImageGenerationConfigTag::Gemini(_)
             | ImageGenerationConfigTag::LiteLlmProxy
             | ImageGenerationConfigTag::FalAi(_)
-            | ImageGenerationConfigTag::BlackForestLabs(_)
             | ImageGenerationConfigTag::VertexAi(_)
             | ImageGenerationConfigTag::OpenRouter(_)
             | ImageGenerationConfigTag::EdenAi => None,
@@ -91,6 +97,8 @@ impl OptionalParamsMapper for RouteMapper {
             Self::FoundryFlux => flux_supported_params(model),
             Self::Mai => &mai::SUPPORTED_OPENAI_PARAMS,
             Self::Runway => &RUNWAY_PARAMS,
+            Self::Recraft => &RecraftImageGenerationConfig::SUPPORTED_OPENAI_PARAMS,
+            Self::BlackForestLabs => &BFL_PARAMS,
             Self::Bedrock => match select_family(Some(model)) {
                 Family::Titan => titan::SUPPORTED_OPENAI_PARAMS,
                 Family::Nova => nova::SUPPORTED_OPENAI_PARAMS,
@@ -132,6 +140,12 @@ impl OptionalParamsMapper for RouteMapper {
             }),
             Self::Runway => merged(non_default_params, optional, |given, mapped| {
                 runway::map_openai_params(given, mapped, model, drop_params)
+            }),
+            Self::Recraft => merged(non_default_params, optional, |given, mapped| {
+                RecraftImageGenerationConfig::map_openai_params(given, mapped, model, drop_params)
+            }),
+            Self::BlackForestLabs => merged(non_default_params, optional, |given, mapped| {
+                map_bfl_params(given, mapped, model, drop_params)
             }),
             Self::Bedrock => bedrock_params(non_default_params, optional, model),
         }
