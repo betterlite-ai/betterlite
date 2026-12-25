@@ -16,7 +16,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tokio::time::sleep;
 
-use super::{NoSecrets, args, inputs, json, text};
+use super::{args, inputs, json, no_secrets, text};
 use crate::generic_guardrail_contracts::GuardrailInputType;
 use crate::guardrail_base::inputs::GuardrailApiInputs;
 use crate::qualifire::QualifireGuardrail;
@@ -89,14 +89,15 @@ async fn answering(body: &str) -> Mock {
     mock(StatusCode::OK, body.to_owned(), Duration::ZERO).await
 }
 
-fn guardrail(mock: &Mock, mut args: QualifireArgs) -> QualifireGuardrail {
+async fn guardrail(mock: &Mock, mut args: QualifireArgs) -> QualifireGuardrail {
     args.api_base = Some(mock.base.clone());
     QualifireGuardrail::new(
         &args,
-        &NoSecrets,
+        &no_secrets(),
         &BTreeMap::new(),
         reqwest::Client::default(),
     )
+    .await
     .unwrap()
 }
 
@@ -150,7 +151,7 @@ async fn a_clean_evaluation_posts_to_evaluate_and_returns_the_inputs() {
     args.api_key = Some(SecretString::from("key-1".to_owned()));
     args.pii_check = Some(true);
     let scan = user_text("hello");
-    let returned = run_request(&guardrail(&server, args), scan.clone())
+    let returned = run_request(&guardrail(&server, args).await, scan.clone())
         .await
         .unwrap();
     assert_eq!(returned, scan);
@@ -169,7 +170,7 @@ async fn an_evaluation_id_posts_to_invoke() {
     let server = answering(CLEAN).await;
     let mut args = args();
     args.evaluation_id = Some("eval-1".to_owned());
-    run_request(&guardrail(&server, args), user_text("hello"))
+    run_request(&guardrail(&server, args).await, user_text("hello"))
         .await
         .unwrap();
     let seen = server.only_request();
@@ -188,7 +189,7 @@ async fn a_response_check_sends_the_last_text_as_the_output() {
     let mut args = args();
     args.pii_check = Some(true);
     run(
-        &guardrail(&server, args),
+        &guardrail(&server, args).await,
         user_text("the answer"),
         &BTreeMap::new(),
         GuardrailInputType::Response,
@@ -213,7 +214,7 @@ async fn request_tools_reach_the_tool_selection_check() {
         json(r#"[{"type": "function", "function": {"name": "lookup"}}]"#),
     )]);
     run(
-        &guardrail(&server, args),
+        &guardrail(&server, args).await,
         user_text("hello"),
         &request_data,
         GuardrailInputType::Request,
@@ -231,7 +232,7 @@ async fn request_tools_reach_the_tool_selection_check() {
 #[tokio::test]
 async fn a_flagged_answer_blocks_with_the_qualifire_response() {
     let server = answering(FLAGGED).await;
-    let result = run_request(&guardrail(&server, args()), user_text("hello")).await;
+    let result = run_request(&guardrail(&server, args()).await, user_text("hello")).await;
     let Err(QualifireError::Blocked { detail }) = result else {
         panic!("a flagged answer blocks the request");
     };
@@ -251,7 +252,7 @@ async fn a_flagged_answer_passes_in_monitor_mode() {
     let mut args = args();
     args.on_flagged = Some("monitor".to_owned());
     let scan = user_text("hello");
-    let returned = run_request(&guardrail(&server, args), scan.clone())
+    let returned = run_request(&guardrail(&server, args).await, scan.clone())
         .await
         .unwrap();
     assert_eq!(returned, scan);
@@ -264,7 +265,7 @@ async fn dynamic_params_override_the_evaluation_and_the_flag_handling() {
     args.evaluation_id = Some("static-id".to_owned());
     let request_data = dynamic(r#"{"evaluation_id": "dynamic-id", "on_flagged": "monitor"}"#);
     run(
-        &guardrail(&server, args),
+        &guardrail(&server, args).await,
         user_text("hello"),
         &request_data,
         GuardrailInputType::Request,
@@ -288,7 +289,7 @@ async fn a_dynamic_block_overrides_monitor_settings() {
     args.on_flagged = Some("monitor".to_owned());
     let request_data = dynamic(r#"{"on_flagged": "block"}"#);
     let result = run(
-        &guardrail(&server, args),
+        &guardrail(&server, args).await,
         user_text("hello"),
         &request_data,
         GuardrailInputType::Request,
@@ -304,7 +305,7 @@ async fn dynamic_assertions_replace_the_configured_ones() {
     args.assertions = Some(vec!["static rule".to_owned()]);
     let request_data = dynamic(r#"{"assertions": ["dynamic rule"]}"#);
     run(
-        &guardrail(&server, args),
+        &guardrail(&server, args).await,
         user_text("hello"),
         &request_data,
         GuardrailInputType::Request,
@@ -324,7 +325,7 @@ async fn configured_assertions_are_sent_without_a_dynamic_override() {
     let server = answering(CLEAN).await;
     let mut args = args();
     args.assertions = Some(vec!["static rule".to_owned()]);
-    run_request(&guardrail(&server, args), user_text("hello"))
+    run_request(&guardrail(&server, args).await, user_text("hello"))
         .await
         .unwrap();
     assert_eq!(
@@ -338,7 +339,7 @@ async fn configured_assertions_are_sent_without_a_dynamic_override() {
 #[tokio::test]
 async fn a_missing_api_key_sends_an_empty_header() {
     let server = answering(CLEAN).await;
-    run_request(&guardrail(&server, args()), user_text("hello"))
+    run_request(&guardrail(&server, args()).await, user_text("hello"))
         .await
         .unwrap();
     assert_eq!(server.only_request().api_key.as_deref(), Some(""));
@@ -349,7 +350,7 @@ async fn an_api_key_that_is_not_a_header_value_is_refused_before_sending() {
     let server = answering(CLEAN).await;
     let mut args = args();
     args.api_key = Some(SecretString::from("bad\nkey".to_owned()));
-    let result = run_request(&guardrail(&server, args), user_text("hello")).await;
+    let result = run_request(&guardrail(&server, args).await, user_text("hello")).await;
     assert!(matches!(result, Err(QualifireError::InvalidHeader { .. })));
     assert!(server.seen.lock().unwrap().is_empty());
 }
@@ -362,7 +363,7 @@ async fn a_failing_status_is_returned_not_failed_open() {
         Duration::ZERO,
     )
     .await;
-    let result = run_request(&guardrail(&server, args()), user_text("hello")).await;
+    let result = run_request(&guardrail(&server, args()).await, user_text("hello")).await;
     assert!(matches!(
         result,
         Err(QualifireError::HttpStatus { status }) if status == StatusCode::INTERNAL_SERVER_ERROR
@@ -377,7 +378,7 @@ async fn a_qualifire_error_status_reaches_the_client() {
         Duration::ZERO,
     )
     .await;
-    let result = run_request(&guardrail(&server, args()), user_text("hello")).await;
+    let result = run_request(&guardrail(&server, args()).await, user_text("hello")).await;
     let Err(error) = result else {
         panic!("a 429 answer fails the request");
     };
@@ -387,7 +388,7 @@ async fn a_qualifire_error_status_reaches_the_client() {
 #[tokio::test]
 async fn a_redirect_answer_keeps_its_status() {
     let server = mock(StatusCode::FOUND, String::new(), Duration::ZERO).await;
-    let result = run_request(&guardrail(&server, args()), user_text("hello")).await;
+    let result = run_request(&guardrail(&server, args()).await, user_text("hello")).await;
     let Err(error) = result else {
         panic!("a 302 answer fails the request");
     };
@@ -399,7 +400,7 @@ async fn a_slow_answer_times_out() {
     let server = mock(StatusCode::OK, CLEAN.to_owned(), Duration::from_secs(30)).await;
     let mut args = args();
     args.timeout = Some(0.2_f64);
-    let result = run_request(&guardrail(&server, args), user_text("hello")).await;
+    let result = run_request(&guardrail(&server, args).await, user_text("hello")).await;
     let Err(error) = result else {
         panic!("a slow answer times out");
     };
@@ -413,10 +414,11 @@ async fn an_unreachable_server_is_a_request_error() {
     args.api_base = Some(format!("http://{}", closed.address));
     let unreachable = QualifireGuardrail::new(
         &args,
-        &NoSecrets,
+        &no_secrets(),
         &BTreeMap::new(),
         reqwest::Client::default(),
     )
+    .await
     .unwrap();
     let result = run_request(&unreachable, user_text("hello")).await;
     assert!(matches!(result, Err(QualifireError::Request { .. })));
@@ -425,7 +427,7 @@ async fn an_unreachable_server_is_a_request_error() {
 #[tokio::test]
 async fn a_body_that_is_not_json_is_a_response_error() {
     let server = answering("nope").await;
-    let result = run_request(&guardrail(&server, args()), user_text("hello")).await;
+    let result = run_request(&guardrail(&server, args()).await, user_text("hello")).await;
     assert!(matches!(result, Err(QualifireError::ResponseJson { .. })));
 }
 
@@ -434,7 +436,7 @@ async fn a_body_at_the_size_limit_is_read() {
     let body = format!("{{}}{}", " ".repeat(SPEC_MAX_RESPONSE_BYTES - 2));
     assert_eq!(body.len(), SPEC_MAX_RESPONSE_BYTES);
     let server = answering(&body).await;
-    run_request(&guardrail(&server, args()), user_text("hello"))
+    run_request(&guardrail(&server, args()).await, user_text("hello"))
         .await
         .unwrap();
 }
@@ -444,7 +446,7 @@ async fn a_body_over_the_size_limit_is_refused() {
     let body = format!("{{}}{}", " ".repeat(SPEC_MAX_RESPONSE_BYTES - 1));
     assert_eq!(body.len(), SPEC_MAX_RESPONSE_BYTES + 1);
     let server = answering(&body).await;
-    let result = run_request(&guardrail(&server, args()), user_text("hello")).await;
+    let result = run_request(&guardrail(&server, args()).await, user_text("hello")).await;
     assert!(matches!(
         result,
         Err(QualifireError::ResponseTooLarge { limit }) if limit == SPEC_MAX_RESPONSE_BYTES

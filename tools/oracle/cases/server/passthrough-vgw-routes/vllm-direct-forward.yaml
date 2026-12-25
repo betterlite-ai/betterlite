@@ -1,0 +1,37 @@
+name: passthrough-vgw-routes-vllm-direct-forward
+# A body model the router does not know goes to VLLM_API_BASE through the provider factory route, with VLLM_API_KEY as x-api-key and without the caller's key.
+config: |
+  general_settings:
+    master_key: oracle-vgw-master
+env:
+  VLLM_API_BASE: "{{upstream}}"
+  VLLM_API_KEY: oracle-vgw-vllm-key
+request:
+  method: POST
+  path: /vllm/v1/chat/completions
+  headers:
+    authorization: Bearer oracle-vgw-master
+    content-type: application/json
+  body:
+    model: oracle-served-model
+    messages:
+      - role: user
+        content: Say hello.
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-vgw-direct
+      object: chat.completion
+      created: 1700000000
+      model: oracle-served-model
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!}
+          finish_reason: stop
+      usage: {prompt_tokens: 3, completion_tokens: 2, total_tokens: 5}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [x-api-key, authorization]
+  ignore: []

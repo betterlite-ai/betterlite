@@ -9,6 +9,7 @@ use axum::http::{Method, Request, StatusCode, header};
 use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::guardrail_params::records::GuardrailDefinitionLocation;
+use betterlite_guardrails::guardrail_registry::handler::locked::initialize_guardrail;
 use betterlite_policy::records::db::PolicyListDBResponse;
 use betterlite_policy::records::inspection::{
     PolicyInfoResponse, PolicyListResponse, PolicyTestResponse,
@@ -128,12 +129,13 @@ async fn load_policy(state: &ServerState) {
         .unwrap()
         .clone();
     let runtime = &state.shared.guardrails.runtime;
-    runtime
-        .handler()
-        .write()
-        .await
-        .initialize_guardrail(entry, GuardrailDefinitionLocation::Config)
-        .unwrap();
+    initialize_guardrail(
+        runtime.handler(),
+        entry,
+        GuardrailDefinitionLocation::Config,
+    )
+    .await
+    .unwrap();
     state
         .shared
         .policies

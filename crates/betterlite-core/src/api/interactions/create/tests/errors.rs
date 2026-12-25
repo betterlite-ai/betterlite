@@ -823,5 +823,6 @@ fn create_error_scrubs_an_echoed_key_that_crosses_the_error_text_limit() {
 fn bridge_error_scrubs_an_echoed_key_that_crosses_the_error_text_limit() {
     assert_scrubbed_across_the_limit(&CreateError::Bridge(BridgeError {
         message: crossing_message(),
+        class: None,
     }));
 }

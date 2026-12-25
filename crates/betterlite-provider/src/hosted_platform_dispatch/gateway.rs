@@ -11,7 +11,10 @@ use crate::operation::{OperationError, OperationRequest, OperationResult, Reques
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedRequest, Upstream};
 use crate::provider::Adapter;
+use crate::provider::credentials::{Passed, Purpose};
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
+
+use super::credentials;
 
 mod chat;
 mod chat_call;
@@ -134,6 +137,33 @@ impl Adapter for HostedPlatform {
             RequestKind::Embedding(operation) => embedding::prepare(*self, operation, deployment),
             RequestKind::Other => Err(unsupported(*self)),
         }
+    }
+
+    // Groq and Cloudflare chat and the Fireworks embedding read their provider variables here; with no gateway runtime nothing is read and prepare answers unavailable
+    async fn credentials<'call>(
+        &'call self,
+        request: &'call OperationRequest,
+        deployment: &'call mut Deployment,
+    ) -> Result<(), OperationError> {
+        let purpose = match request.kind() {
+            RequestKind::Chat(_) | RequestKind::Stream(_) => Purpose::Chat,
+            RequestKind::Embedding(_) => Purpose::Embedding,
+            RequestKind::Other => return Ok(()),
+        };
+        let Some(runtime) = deployment.regional.clone() else {
+            return Ok(());
+        };
+        let passed = Passed::from(&*deployment);
+        let resolved = credentials::resolve(
+            *self,
+            purpose,
+            passed,
+            &runtime.hosted.keys,
+            &runtime.secrets,
+        )
+        .await?;
+        resolved.apply(deployment);
+        Ok(())
     }
 
     async fn execute(

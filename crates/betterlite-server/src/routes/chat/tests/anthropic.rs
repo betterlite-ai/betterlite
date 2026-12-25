@@ -14,6 +14,7 @@ use rstest::rstest;
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::timeout;
 use tower::ServiceExt as _;
 
@@ -79,20 +80,26 @@ struct ErrorFields {
 }
 
 // the booted chat router over one config; the loaded Config drops here, not across the exchange's awaits
-pub(super) fn calls(config: &Config, executor: ChatExecutor) -> ChatCalls {
-    let shared = shared(
+pub(super) fn calls(
+    config: &Config,
+    executor: ChatExecutor,
+    environment: &BTreeMap<String, String>,
+) -> ChatCalls {
+    let mut shared = shared(
         Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )
     .unwrap();
+    // the regional runtime reads its provider variables through the live map, as the loaded config read them
+    shared.live_secrets.environment = Arc::new(AsyncMutex::new(environment.clone()));
     let state = ServerState::new(config, Arc::new(executor), Arc::new(shared));
     ChatCalls::new(config, Arc::clone(&state.executor), &state).expect("calls")
 }
 
 fn booted(config: &Config, environment: &BTreeMap<String, String>) -> Router {
     let executor = chat_executor(config, environment, StdRng::seed_from_u64(3)).expect("executor");
-    chat_routes_with_call_id(Arc::new(calls(config, executor)), false).expect("routes")
+    chat_routes_with_call_id(Arc::new(calls(config, executor, environment)), false).expect("routes")
 }
 
 fn source(base: &str, key: &str) -> String {

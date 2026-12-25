@@ -281,33 +281,14 @@ async fn together_logs_the_error_text_and_headers_on_failure() {
     );
 }
 
+// the credential step already ran _complete_groq's chains, so the arm sends the base and key as they came and never reaches litellm's values
 #[rstest]
-#[case::passed_base(
-    Some("http://passed.example/v1"),
-    Some("http://global.example/v1"),
-    Some("http://env.example/v1"),
-    "http://passed.example/v1"
-)]
-#[case::global_base(
-    None,
-    Some("http://global.example/v1"),
-    Some("http://env.example/v1"),
-    "http://global.example/v1"
-)]
-#[case::environment_base(None, None, Some("http://env.example/v1"), "http://env.example/v1")]
-#[case::default_base(None, None, None, "https://api.groq.com/openai/v1")]
-#[case::empty_passed_base(
-    Some(""),
-    Some("http://global.example/v1"),
-    None,
-    "http://global.example/v1"
-)]
+#[case::passed(Some("http://passed.example/v1"), Some("sk-passed"))]
+#[case::unset(None, None)]
 #[tokio::test]
-async fn groq_resolves_the_base_chain_in_order(
-    #[case] passed: Option<&str>,
-    #[case] global: Option<&str>,
-    #[case] environment: Option<&str>,
-    #[case] expected: &str,
+async fn groq_sends_the_base_and_key_as_they_came(
+    #[case] base: Option<&str>,
+    #[case] key: Option<&str>,
 ) {
     let redactor = redactor();
     let (mut state, prepost) = logging(&redactor);
@@ -317,62 +298,19 @@ async fn groq_resolves_the_base_chain_in_order(
     };
     let mut fixture = Fixture::new();
     fixture.provider = String::from("groq");
-    fixture.api_base = passed.map(str::to_owned);
-    fixture.settings.api_base = global.map(str::to_owned);
-    fixture.settings.environment.groq_api_base = environment.map(str::to_owned);
+    fixture.api_base = base.map(str::to_owned);
+    fixture.api_key = key.map(secret);
+    fixture.settings.api_base = Some(String::from("http://global.example/v1"));
+    fixture.settings.api_key = Some(secret("sk-global"));
+    fixture.settings.groq_key = Some(secret("sk-groq"));
     let handler = Recorder::succeeding();
     dispatch_chat(ChatConfigTag::GroqChat, &fixture, &handler, &mut log)
         .await
         .expect("the groq arm answers");
-    assert_eq!(handler.first().api_base.as_deref(), Some(expected));
-}
-
-#[rstest]
-#[case::passed_key(
-    Some("sk-passed"),
-    Some("sk-global"),
-    Some("sk-groq"),
-    Some("sk-env"),
-    Some("sk-passed")
-)]
-#[case::global_key(
-    None,
-    Some("sk-global"),
-    Some("sk-groq"),
-    Some("sk-env"),
-    Some("sk-global")
-)]
-#[case::groq_key(None, None, Some("sk-groq"), Some("sk-env"), Some("sk-groq"))]
-#[case::environment_key(None, None, None, Some("sk-env"), Some("sk-env"))]
-#[case::no_key(None, None, None, None, None)]
-#[case::empty_passed_key(Some(""), Some("sk-global"), None, None, Some("sk-global"))]
-#[tokio::test]
-async fn groq_resolves_the_key_chain_in_order(
-    #[case] passed: Option<&str>,
-    #[case] global: Option<&str>,
-    #[case] groq: Option<&str>,
-    #[case] environment: Option<&str>,
-    #[case] expected: Option<&str>,
-) {
-    let redactor = redactor();
-    let (mut state, prepost) = logging(&redactor);
-    let mut log = LogContext {
-        state: &mut state,
-        env: &prepost,
-    };
-    let mut fixture = Fixture::new();
-    fixture.provider = String::from("groq");
-    fixture.api_key = passed.map(secret);
-    fixture.settings.api_key = global.map(secret);
-    fixture.settings.groq_key = groq.map(secret);
-    fixture.settings.environment.groq_api_key = environment.map(secret);
-    let handler = Recorder::succeeding();
-    dispatch_chat(ChatConfigTag::GroqChat, &fixture, &handler, &mut log)
-        .await
-        .expect("the groq arm answers");
+    assert_eq!(handler.first().api_base.as_deref(), base);
     assert_eq!(
         secret_text(handler.first().api_key.as_ref()).as_deref(),
-        expected
+        key
     );
 }
 
@@ -460,83 +398,16 @@ async fn groq_and_cloudflare_send_no_provider_config() {
     assert_eq!(cloudflare_handler.first().provider_config, None);
 }
 
-#[rstest]
-#[case::passed_key(
-    Some("sk-passed"),
-    Some("sk-cloudflare"),
-    Some("sk-global"),
-    Some("sk-env"),
-    Some("sk-passed")
-)]
-#[case::cloudflare_key(
-    None,
-    Some("sk-cloudflare"),
-    Some("sk-global"),
-    Some("sk-env"),
-    Some("sk-cloudflare")
-)]
-#[case::global_key(None, None, Some("sk-global"), Some("sk-env"), Some("sk-global"))]
-#[case::environment_key(None, None, None, Some("sk-env"), Some("sk-env"))]
-#[case::no_key(None, None, None, None, None)]
-#[tokio::test]
-async fn cloudflare_resolves_the_key_chain_in_order(
-    #[case] passed: Option<&str>,
-    #[case] cloudflare: Option<&str>,
-    #[case] global: Option<&str>,
-    #[case] environment: Option<&str>,
-    #[case] expected: Option<&str>,
-) {
-    let redactor = redactor();
-    let (mut state, prepost) = logging(&redactor);
-    let mut log = LogContext {
-        state: &mut state,
-        env: &prepost,
-    };
-    let mut fixture = cloudflare_fixture();
-    fixture.api_key = passed.map(secret);
-    fixture.settings.cloudflare_api_key = cloudflare.map(secret);
-    fixture.settings.api_key = global.map(secret);
-    fixture.settings.environment.cloudflare_api_key = environment.map(secret);
-    let handler = Recorder::succeeding();
-    dispatch_chat(ChatConfigTag::CloudflareChat, &fixture, &handler, &mut log)
-        .await
-        .expect("the cloudflare arm answers");
-    assert_eq!(
-        secret_text(handler.first().api_key.as_ref()).as_deref(),
-        expected
-    );
-}
-
+// the credential step already ran _complete_cloudflare's chains and read the account id, so the arm only completes the URL it was given
 #[rstest]
 #[case::passed_base(
-    Some("https://passed.example.com/v1"),
-    Some("https://global.example.com/v1"),
-    Some("https://env.example.com/v1"),
+    "https://passed.example.com/v1",
     "https://passed.example.com/v1/chat/completions"
 )]
-#[case::global_base(
-    None,
-    Some("https://global.example.com/v1"),
-    Some("https://env.example.com/v1"),
-    "https://global.example.com/v1/chat/completions"
-)]
-#[case::environment_base(
-    None,
-    None,
-    Some("https://env.example.com/v1"),
-    "https://env.example.com/v1/chat/completions"
-)]
-#[case::account_base(
-    None,
-    None,
-    None,
-    "https://api.cloudflare.com/client/v4/accounts/account-1234/ai/v1/chat/completions"
-)]
+#[case::account_url(ACCOUNT_URL, ACCOUNT_URL)]
 #[tokio::test]
-async fn cloudflare_resolves_the_base_chain_in_order(
-    #[case] passed: Option<&str>,
-    #[case] global: Option<&str>,
-    #[case] environment: Option<&str>,
+async fn cloudflare_sends_the_key_and_completes_the_base_it_came_with(
+    #[case] base: &str,
     #[case] expected: &str,
 ) {
     let redactor = redactor();
@@ -546,20 +417,28 @@ async fn cloudflare_resolves_the_base_chain_in_order(
         env: &prepost,
     };
     let mut fixture = cloudflare_fixture();
-    fixture.api_base = passed.map(str::to_owned);
-    fixture.settings.api_base = global.map(str::to_owned);
-    fixture.settings.environment.cloudflare_api_base = environment.map(str::to_owned);
+    fixture.api_base = Some(String::from(base));
+    fixture.api_key = Some(secret("sk-passed"));
+    fixture.settings.api_base = Some(String::from("https://global.example.com/v1"));
+    fixture.settings.cloudflare_api_key = Some(secret("sk-cloudflare"));
     let handler = Recorder::succeeding();
     dispatch_chat(ChatConfigTag::CloudflareChat, &fixture, &handler, &mut log)
         .await
         .expect("the cloudflare arm answers");
     assert_eq!(handler.first().api_base.as_deref(), Some(expected));
+    assert_eq!(
+        secret_text(handler.first().api_key.as_ref()).as_deref(),
+        Some("sk-passed")
+    );
 }
+
+const ACCOUNT_URL: &str =
+    "https://api.cloudflare.com/client/v4/accounts/account-1234/ai/v1/chat/completions";
 
 fn cloudflare_fixture() -> Fixture {
     let mut fixture = Fixture::new();
     fixture.provider = String::from("cloudflare");
-    fixture.settings.environment.cloudflare_account_id = Some(String::from("account-1234"));
+    fixture.api_base = Some(String::from(ACCOUNT_URL));
     fixture
 }
 

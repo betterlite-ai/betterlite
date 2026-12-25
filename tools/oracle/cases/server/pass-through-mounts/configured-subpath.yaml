@@ -1,0 +1,29 @@
+name: pass-through-mounts-configured-subpath
+# A configured endpoint with include_subpath serves a deeper path and appends that subpath to its target.
+config: |
+  general_settings:
+    master_key: oracle-master
+    pass_through_endpoints:
+      - path: /mounts-sub
+        target: "{{upstream}}/sub-target"
+        include_subpath: true
+env: {}
+request:
+  method: POST
+  path: /mounts-sub/deeper/leaf
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    query: relay the subpath
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      answer: relayed
+      id: mounts-subpath-answer
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

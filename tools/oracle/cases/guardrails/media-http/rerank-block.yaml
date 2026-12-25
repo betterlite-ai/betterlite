@@ -1,0 +1,74 @@
+# a BLOCKED verdict on the rerank query answers the guardrail error on all three aliases and reaches none of the rerank provider calls
+kind: http_scenario
+name: guardrails-media-http-rerank-block
+config: |-
+  model_list:
+    - model_name: cohere/rerank-english-v3.0
+      litellm_params:
+        model: cohere/rerank-english-v3.0
+        api_base: "{{upstream}}"
+        api_key: oracle-cohere-key
+  environment_variables:
+    COHERE_API_BASE: "{{upstream}}"
+  guardrails:
+    - guardrail_name: rerank-input
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env:
+  COHERE_API_KEY: oracle-cohere-key
+steps:
+  - name: v2-rerank-blocked
+    request:
+      method: POST
+      path: /v2/rerank
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: oracle-call-rerank-block-v2
+        x-litellm-trace-id: oracle-trace-rerank-block-v2
+      body: &rerank_body
+        model: cohere/rerank-english-v3.0
+        query: "Which clause insures vault 7731?"
+        documents: ["Clause one: vault 7731 is insured.", "Clause two: parking rules."]
+    upstream: &blocked_answer
+      - status: 200
+        headers: {content-type: application/json}
+        body: {action: BLOCKED, blocked_reason: rerank query names a vault code}
+    compare: &scan_only
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [content-type, x-api-key]
+      ignore:
+        - {pointer: /upstream/0/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}
+  - name: v1-rerank-blocked
+    request:
+      method: POST
+      path: /v1/rerank
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: oracle-call-rerank-block-v1
+        x-litellm-trace-id: oracle-trace-rerank-block-v1
+      body: *rerank_body
+    upstream: *blocked_answer
+    compare: *scan_only
+  - name: bare-rerank-blocked
+    request:
+      method: POST
+      path: /rerank
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: oracle-call-rerank-block-bare
+        x-litellm-trace-id: oracle-trace-rerank-block-bare
+      body: *rerank_body
+    upstream: *blocked_answer
+    compare: *scan_only

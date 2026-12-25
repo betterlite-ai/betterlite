@@ -1,7 +1,7 @@
 pub mod decode;
 
 mod cached;
-mod direct;
+pub(crate) mod direct;
 mod failure;
 mod handler;
 mod operations;

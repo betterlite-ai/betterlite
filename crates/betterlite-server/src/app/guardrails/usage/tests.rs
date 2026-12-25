@@ -11,6 +11,7 @@ use betterlite_config::sections::guardrail_params::records::GuardrailDefinitionL
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_guardrails::guardrail_registry::handler::locked::initialize_guardrail;
 use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
 use betterlite_server_guardrails::guardrails::usage_projections::response::{
     EMPTY_OVERVIEW, UsageOverviewResponse,
@@ -303,15 +304,13 @@ async fn database(seed: &str) -> (PostgresFixture, Pool, Router) {
 
 async fn register(state: &ServerState) {
     let entry = state.config.sections.guardrail_params.guardrails[0].clone();
-    state
-        .shared
-        .guardrails
-        .runtime
-        .handler()
-        .write()
-        .await
-        .initialize_guardrail(entry, GuardrailDefinitionLocation::Config)
-        .unwrap();
+    initialize_guardrail(
+        state.shared.guardrails.runtime.handler(),
+        entry,
+        GuardrailDefinitionLocation::Config,
+    )
+    .await
+    .unwrap();
 }
 
 const METRICS: &str = r#"

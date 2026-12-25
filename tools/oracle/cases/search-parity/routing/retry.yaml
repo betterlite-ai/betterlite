@@ -1,0 +1,17 @@
+name: retry
+# One matching tool and one allowed retry: a 503 then a 200 make exactly two provider requests and a successful answer.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 1}
+  search_tools:
+    - {search_tool_name: retried, litellm_params: {search_provider: perplexity, api_key: sk-retry-fixture, api_base: "{{upstream}}"}}
+env: {}
+request:
+  method: POST
+  path: /v1/search/retried
+  headers: {authorization: Bearer search-parity, content-type: application/json}
+  body: {query: retry once}
+upstream:
+  - {status: 503, headers: {content-type: application/json}, body: {error: {message: upstream overloaded, type: service_unavailable}}}
+  - {status: 200, headers: {content-type: application/json}, body: {results: [{title: Second attempt, url: "https://retry.example.test/page", snippet: Retried.}]}}
+compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization, content-type], ignore: []}

@@ -8,9 +8,8 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use betterlite_core::api::vector_search_execution::config::{Params, SearchQuery};
-use betterlite_core::api::vector_store_search::error::{SdkRaise, VectorStoreSearchError, failure};
+use betterlite_core::api::vector_store_search::error::raised_class;
 use betterlite_core::api::vector_store_search::service::Entry;
-use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
@@ -51,7 +50,11 @@ impl VectorStoreSearch for RagSearcher {
                 .and_then(|value| {
                     serde_json::from_value(value).map_err(|error| plain_error(&error.to_string()))
                 }),
-            Err(error) => Err(self.class_of(&error, call.custom_llm_provider.unwrap_or_default())),
+            Err(error) => Err(raised_class(
+                &error,
+                &self.core.redactor,
+                call.custom_llm_provider.unwrap_or_default(),
+            )),
         }
     }
 }
@@ -95,27 +98,6 @@ impl RagSearcher {
             custom_llm_provider: call.custom_llm_provider.map(str::to_owned),
             entry: Some(Entry::Asynchronous),
         })
-    }
-    // the search's own failure as exception_type builds it, kept as the class the query pipeline raises
-    #[cfg_attr(test, mutants::skip)]
-    fn class_of(&self, error: &VectorStoreSearchError, provider: &str) -> ErrorClass {
-        let (kind, status, message) = match failure(error, &self.core.redactor) {
-            SdkRaise::Exception(sdk) => (sdk.class, Some(sdk.status), sdk.message),
-            SdkRaise::TypeError(refusal) => (String::from("TypeError"), None, refusal.message),
-        };
-        dispatch(
-            &DispatchInput::Raw(Box::new(RawException {
-                model: String::new(),
-                custom_llm_provider: provider.to_owned(),
-                error_str: message.clone(),
-                status_code: status,
-                status_code_is_synthesized: false,
-                message: Some(message),
-                body: None,
-                exception_type: kind,
-            })),
-            &self.core.redactor,
-        )
     }
 }
 // the caller's extra as its declared type; null keeps the default, and another type is a 400 naming the field

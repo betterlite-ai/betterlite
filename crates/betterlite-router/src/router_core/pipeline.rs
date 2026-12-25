@@ -1,4 +1,5 @@
 mod attempt;
+mod callback_filters;
 mod clients;
 mod filters;
 
@@ -6,6 +7,7 @@ use betterlite_models::deployment_filters::get_order_filtered_deployments;
 use rand::Rng;
 
 use self::attempt::attempt;
+use self::callback_filters::callback_filters;
 use self::filters::{pre_call_pool, static_pool};
 use crate::context::{self, RouteStage};
 use crate::deployment_catalog::lookup::CatalogResolver;
@@ -220,9 +222,7 @@ async fn narrowed_pool(
         deployments: without_blocked(set.deployments),
     };
     set.deployments = context.services.filter_deployments(set.deployments)?;
-    // the affinity callback is registered before the prompt caching one, and the callback list keeps its order
-    set = context::run(RouteStage::DeploymentAffinity, set, context).await?;
-    set = context::run(RouteStage::PromptAffinity, set, context).await?;
+    set = callback_filters(context, set).await?;
     set = CandidateSet {
         deployments: pre_call_pool(context, group, set.deployments)?,
     };

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use betterlite_config::types::Config;
 use betterlite_error::normalize::{NormalizeError, Normalizer};
@@ -31,7 +31,10 @@ pub(super) enum StateError {
 
 // The B250/B251 lifecycle this route replays through, with the server's payload settings and the configured callback capacity.
 #[cfg_attr(test, mutants::skip)]
-pub(super) fn replayer(config: &Config) -> Result<CallbackReplayer, StateError> {
+pub(super) fn replayer(
+    config: &Config,
+    registry: Arc<RwLock<CallbackRegistry>>,
+) -> Result<CallbackReplayer, StateError> {
     let redactor = Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?);
     let payload = PayloadBuilder::new(PayloadBuilderConfig {
         sources: Arc::new(PayloadSources::default()),
@@ -47,9 +50,6 @@ pub(super) fn replayer(config: &Config) -> Result<CallbackReplayer, StateError> 
         )?,
         privacy: config.sections.logging_privacy,
     });
-    let registry = Arc::new(CallbackRegistry::new(
-        config.sections.callback_settings.max_callbacks,
-    ));
     let lifecycle = Arc::new(LoggingLifecycle::new(LoggingLifecycleConfig {
         registry: Arc::clone(&registry),
         payload,
