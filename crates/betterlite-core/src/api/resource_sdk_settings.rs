@@ -109,45 +109,30 @@ impl ResourceSdkSettings {
         request: &ResourceSdkRequestOptions,
         secrets: &LiveSecrets,
     ) -> Result<AzureCredentials, LiveChainError> {
-        let base = [&request.api_base, &self.api_base].map(Option::as_deref);
-        let version = [&request.api_version, &self.api_version].map(Option::as_deref);
-        let keys = [&request.api_key, &self.api_key, &self.azure_key];
-        let key = keys.map(|tier| tier.as_ref().map(SecretString::expose_secret));
-        let api_base = live_value(secrets, &base, &["AZURE_API_BASE"], ReadAs::SecretStr).await?;
-        let api_version = live_value(secrets, &version, &AZURE_VERSION, ReadAs::SecretStr).await?;
-        let api_key = live_value(secrets, &key, &AZURE_KEYS, ReadAs::SecretStr).await?;
-        Ok(AzureCredentials {
-            api_base: api_base.map(|value| value.expose_secret().to_owned()),
-            api_version: api_version.map(|value| value.expose_secret().to_owned()),
-            api_key,
-        })
+        self.azure_chains(
+            request,
+            secrets,
+            AzureOrder::VersionThenKey,
+            ReadAs::SecretStr,
+        )
+        .await
     }
 
-    // the assistant functions' get_secret chains: base, version and key in the function's order, then AZURE_AD_TOKEN when asked
+    // the assistant functions' get_secret chains in the function's order, then AZURE_AD_TOKEN when asked
     pub async fn azure_assistant_credentials(
         &self,
         request: &ResourceSdkRequestOptions,
         secrets: &LiveSecrets,
         reads: AssistantReads,
     ) -> Result<AssistantCredentials, LiveChainError> {
-        let base = [&request.api_base, &self.api_base].map(Option::as_deref);
-        let version = [&request.api_version, &self.api_version].map(Option::as_deref);
-        let keys = [&request.api_key, &self.api_key, &self.azure_key];
-        let key = keys.map(|tier| tier.as_ref().map(SecretString::expose_secret));
-        let api_base = live_value(secrets, &base, &["AZURE_API_BASE"], ReadAs::Secret).await?;
-        let version_first = match reads.order {
-            AzureOrder::VersionThenKey => {
-                live_value(secrets, &version, &AZURE_VERSION, ReadAs::Secret).await?
-            }
-            AzureOrder::KeyThenVersion => None,
-        };
-        let api_key = live_value(secrets, &key, &AZURE_KEYS, ReadAs::Secret).await?;
-        let api_version = match reads.order {
-            AzureOrder::VersionThenKey => version_first,
-            AzureOrder::KeyThenVersion => {
-                live_value(secrets, &version, &AZURE_VERSION, ReadAs::Secret).await?
-            }
-        };
+        let AzureCredentials {
+            api_base,
+            api_version,
+            api_key,
+        } = self
+            .azure_chains(request, secrets, reads.order, ReadAs::Secret)
+            .await?;
+        // the token has no tier before its name, and only an explicit null extra_body asks for it
         let env_ad_token = match reads.ad_token {
             AdTokenRead::FromEnvironment => {
                 live_value(secrets, &[], &["AZURE_AD_TOKEN"], ReadAs::Secret).await?
@@ -155,10 +140,43 @@ impl ResourceSdkSettings {
             AdTokenRead::Skip => None,
         };
         Ok(AssistantCredentials {
+            api_base,
+            api_version,
+            api_key,
+            env_ad_token,
+        })
+    }
+
+    // the call's value, then litellm_settings', then azure_key for the key, then the names through the read kind
+    async fn azure_chains(
+        &self,
+        request: &ResourceSdkRequestOptions,
+        secrets: &LiveSecrets,
+        order: AzureOrder,
+        read: ReadAs,
+    ) -> Result<AzureCredentials, LiveChainError> {
+        let base = [&request.api_base, &self.api_base].map(Option::as_deref);
+        let version = [&request.api_version, &self.api_version].map(Option::as_deref);
+        let keys = [&request.api_key, &self.api_key, &self.azure_key];
+        let key = keys.map(|tier| tier.as_ref().map(SecretString::expose_secret));
+        let api_base = live_value(secrets, &base, &["AZURE_API_BASE"], read).await?;
+        let version_first = match order {
+            AzureOrder::VersionThenKey => {
+                live_value(secrets, &version, &AZURE_VERSION, read).await?
+            }
+            AzureOrder::KeyThenVersion => None,
+        };
+        let api_key = live_value(secrets, &key, &AZURE_KEYS, read).await?;
+        let api_version = match order {
+            AzureOrder::VersionThenKey => version_first,
+            AzureOrder::KeyThenVersion => {
+                live_value(secrets, &version, &AZURE_VERSION, read).await?
+            }
+        };
+        Ok(AzureCredentials {
             api_base: api_base.map(|value| value.expose_secret().to_owned()),
             api_version: api_version.map(|value| value.expose_secret().to_owned()),
             api_key,
-            env_ad_token,
         })
     }
 
