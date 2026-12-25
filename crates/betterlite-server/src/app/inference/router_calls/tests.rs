@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod batch;
 mod compaction;
 
 use std::collections::BTreeMap;

@@ -1,3 +1,4 @@
+mod batch_calls;
 pub mod batch_create;
 pub mod batch_retrieve;
 pub mod decisions;
@@ -10,11 +11,13 @@ mod tests;
 
 use std::sync::Arc;
 
+use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
 
+use self::batch_calls::batch_calls;
 use self::decisions::executors::decisions_executors;
 use self::decisions::{ServerDecisions, server_decisions};
 use self::error::RouterCallsError;
@@ -31,8 +34,9 @@ use crate::state::ServerState;
 // The call types a generic or single call can name, in lookup order; the container and video executors go in front when they land.
 type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
 
-// The router's calls every route reaches: chat and completion, the generic call types with their fallbacks, and the single calls beside chat.
+// The router's calls every route reaches: chat and completion, the generic call types with their fallbacks, the single calls beside chat, and the batch calls.
 pub struct RouterCalls {
+    pub batch: Arc<RouterBatchCalls>,
     pub completion: Arc<RouterCompletion>,
     // the call without a router; the adecisions and asystemone executors hold this same instance
     pub decisions: Arc<ServerDecisions>,
@@ -63,6 +67,7 @@ fn assemble(
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
     let mut listed = decisions_executors(&decisions);
     listed.extend(executors);
+    let batch = batch_calls(state, ports.generic.clone(), listed.clone())?;
     let generic = Arc::new(
         RouterGeneric::new(ports.generic, listed.clone()).map_err(RouterCallsError::Executors)?,
     );
@@ -71,6 +76,7 @@ fn assemble(
     let single = RouterSingleCalls::new(completion.clone(), ports.blocking, ports.checks, listed)
         .map_err(RouterCallsError::Executors)?;
     Ok(RouterCalls {
+        batch: Arc::new(batch),
         completion: Arc::new(completion),
         decisions,
         generic,
