@@ -50,9 +50,9 @@ async fn route_answers_403_for_a_missing_caller() {
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(
         parsed(&body_text(response).await),
-        json!({"detail": {
-            "error": "Service-account keys cannot query user analytics. Use a user-bound key, or call as a proxy admin."
-        }})
+        parsed(
+            r#"{"detail": {"error": "Service-account keys cannot query user analytics. Use a user-bound key, or call as a proxy admin."}}"#
+        )
     );
     assert!(model.calls().is_empty());
 }

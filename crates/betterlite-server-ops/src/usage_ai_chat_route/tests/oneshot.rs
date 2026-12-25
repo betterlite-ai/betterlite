@@ -55,11 +55,9 @@ async fn oneshot_answers_422_before_a_missing_caller() {
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
         parsed(&body_text(response).await),
-        json!({"detail": [{
-            "type": "json_invalid",
-            "loc": ["body"],
-            "msg": "JSON decode error"
-        }]})
+        parsed(
+            r#"{"detail": [{"type": "json_invalid", "loc": ["body"], "msg": "JSON decode error"}]}"#
+        )
     );
     assert!(model.calls().is_empty());
 }
