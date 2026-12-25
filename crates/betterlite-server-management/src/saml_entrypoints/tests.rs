@@ -42,7 +42,7 @@ const NOW: i64 = 1_796_000_000;
 const INTERNAL_BODY: &str =
     r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#;
 
-const IDP_XML: &str = r#"<?xml version="1.0"?>
+pub(crate) const IDP_XML: &str = r#"<?xml version="1.0"?>
 <md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="https://idp.example/metadata">
   <md:IDPSSODescriptor WantAuthnRequestsSigned="false" protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">
     <md:KeyDescriptor use="signing">
