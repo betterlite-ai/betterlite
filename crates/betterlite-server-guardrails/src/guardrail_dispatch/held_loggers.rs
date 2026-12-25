@@ -30,6 +30,7 @@ use super::callback::LiveCallback;
 use super::classes::{GuardrailClasses, ordered};
 use super::detect_vendors::response_object;
 use super::live::LiveGuardrail;
+use super::ports::CallerToolCalls;
 use super::scan_vendors::convert;
 use crate::guardrails::pipeline_execution::request_principal;
 use crate::guardrails::unified_guardrail::apply_record::RecordedGuardrail;
@@ -59,6 +60,7 @@ impl<R: GuardrailRows, T> ClassLoggers<R, T> {
             callback,
             events,
             translations: Arc::clone(&self.translations),
+            tool_calls: Arc::clone(&self.classes.store.ports.tool_calls),
             sink: Arc::clone(&self.classes.store.ports.sink),
             global_flags: self.global_flags,
         }
@@ -94,6 +96,8 @@ struct HeldGuardrailLogger<T> {
     // the CustomLogger the guardrail also is: Rubrik's event logger, Cisco's MCP tool hook
     events: Option<Arc<dyn CallbackLogger>>,
     translations: Arc<TranslationRegistry<T>>,
+    // the server's one tool-call store; the scan reads the view of the empty key LiteLLM passes
+    tool_calls: Arc<dyn CallerToolCalls>,
     sink: Arc<dyn GuardrailSpanSink + Send + Sync>,
     global_flags: GlobalSkipFlags,
 }
@@ -158,6 +162,7 @@ impl<T: BaseTranslation + Send + Sync + 'static> HeldGuardrailLogger<T> {
             }),
             guardrail_name: callback.base.settings.guardrail_name.clone(),
             principal: request_principal(&key),
+            tool_calls: self.tool_calls.for_key(Some(&key)),
             skip_flags: callback.scoping_flags(),
             global_flags: self.global_flags,
         };
