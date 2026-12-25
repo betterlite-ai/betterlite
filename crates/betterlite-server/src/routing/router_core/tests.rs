@@ -46,7 +46,8 @@ use betterlite_router::usage_routing::window::{Counts, UsageWindows, WindowError
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 
-use super::{RouteInputs, RouterServices, route};
+use super::RouterServices;
+use super::server_route::{RouteInputs, route};
 use crate::proxy_router::handle::RouterHandle;
 use crate::routing::io_token_limits::Runtime;
 use crate::routing::prompt_affinity::PromptAffinityInputs;
@@ -132,7 +133,7 @@ impl ParamSupport for NoParams {
     }
 }
 
-fn config(source: &str) -> Config {
+pub(super) fn config(source: &str) -> Config {
     ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -168,7 +169,7 @@ impl CacheFacts for NoFacts {
 }
 
 // the prompt caching check is off in these configs, so it never reads these inputs
-fn prompt_inputs() -> PromptAffinityInputs<LocalMemoryOps> {
+pub(super) fn prompt_inputs() -> PromptAffinityInputs<LocalMemoryOps> {
     let clock: Arc<dyn Fn() -> f64 + Send + Sync> = Arc::new(|| 0.0_f64);
     let memory = LocalMemoryOps::new(1024, clock).unwrap();
     PromptAffinityInputs {
@@ -448,7 +449,7 @@ async fn selected_from(
 fn cooldown_runtime(source: &str, install: bool) -> (Runtime, Arc<RouterHandle>, RouterServices) {
     let loaded = config(source);
     let handle = Arc::new(RouterHandle::new(None));
-    let runtime = Runtime::new(&loaded, Arc::clone(&handle)).unwrap();
+    let runtime = Runtime::new(&loaded, Arc::clone(&handle), &prompt_inputs().cache).unwrap();
     if install {
         assert!(
             handle
@@ -519,7 +520,7 @@ async fn a_cooldown_written_by_the_runtime_reaches_the_shared_store() {
     loaded.sections.routing_state_store.redis_host = Some("127.0.0.1".to_owned());
     loaded.sections.routing_state_store.redis_port = Some(i64::from(redis.port()));
     let handle = Arc::new(RouterHandle::new(None));
-    let runtime = Runtime::new(&loaded, Arc::clone(&handle)).unwrap();
+    let runtime = Runtime::new(&loaded, Arc::clone(&handle), &prompt_inputs().cache).unwrap();
     assert!(
         handle
             .install_from_config(&loaded, false, RouterConstruction::default())
@@ -527,7 +528,7 @@ async fn a_cooldown_written_by_the_runtime_reaches_the_shared_store() {
     );
     assert!(cool_rate_limited(&runtime, &handle).await);
     assert_eq!(runtime.counters.failures_for_minute("dep-1"), 1);
-    let replica = Runtime::new(&loaded, Arc::clone(&handle)).unwrap();
+    let replica = Runtime::new(&loaded, Arc::clone(&handle), &prompt_inputs().cache).unwrap();
     let mut batch = RoutingReadBatch::default();
     let mut request = RequestReads::default();
     let cooling = replica

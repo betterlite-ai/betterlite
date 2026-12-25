@@ -1,6 +1,8 @@
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
 
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::types::Config;
 use betterlite_router::cooldown_policy::service::CooldownPolicyService;
 use betterlite_router::cooldown_state::health::DeploymentHealthCache;
@@ -20,6 +22,7 @@ use tokio::time::sleep;
 use tokio_util::task::TaskTracker;
 
 use super::model_rate_limits::{ModelRateLimitInputs, ModelRateLimitStores, build};
+use super::router_core::strategy_state::{StrategyState, StrategyStores};
 use super::routing_value_store::{shared_store, wall_clock};
 use crate::proxy_router::handle::RouterHandle;
 use crate::state::ServerState;
@@ -43,6 +46,8 @@ pub struct Runtime {
     pub io: Arc<DualIoCounter>,
     pub pool: Arc<BoundedPool>,
     pub refunds: TaskTracker,
+    // routing_strategy_init's selectors over this router cache, which the routes read through RouterServices
+    pub strategies: Arc<StrategyState>,
 }
 
 // The installed router's runtime router_settings, which the cooldown service reads on every decision
@@ -60,7 +65,11 @@ impl AppliedSource for RouterApplied {
 }
 
 impl Runtime {
-    pub fn new(config: &Config, router: Arc<RouterHandle>) -> Result<Self, RuntimeError> {
+    pub fn new(
+        config: &Config,
+        router: Arc<RouterHandle>,
+        cache: &Arc<DualCache<LocalMemoryOps>>,
+    ) -> Result<Self, RuntimeError> {
         let remote = shared_store(
             config,
             "invalid shared counter settings",
@@ -73,13 +82,14 @@ impl Runtime {
             cooldowns,
         } = RouterCaches::new(config, remote.clone(), wall_clock())?;
         cooldowns.applied.attach(Arc::new(RouterApplied { router }));
-        let health = DeploymentHealthCache::new(
-            config.sections.cooldown_state.staleness_threshold,
-            Arc::new(StoreHealth {
-                store: remote.clone(),
-            }),
-            wall_clock(),
-        );
+        let health = health_cache(config, remote.clone());
+        let stores = StrategyStores {
+            local: &local,
+            remote: remote.as_ref(),
+            counters: &counters,
+            cache,
+        };
+        let strategies = Arc::new(StrategyState::from_config(config, &stores));
         let io = DualIoCounter {
             local: local_store(&config.sections.local_ttl_cache, wall_clock())?,
             remote,
@@ -92,14 +102,20 @@ impl Runtime {
             io: Arc::new(io),
             pool: Arc::new(BoundedPool::new(4)),
             refunds: TaskTracker::new(),
+            strategies,
         })
     }
 
     pub(crate) fn start(&self, tasks: &TaskTracker, owner: Weak<ServerState>) {
         let counters = Arc::clone(&self.counters);
+        // the v2 selector batches through counters of its own, which flush and retire beside the router's
+        let v2_counters = self.strategies.v2_counters();
         let refunds = self.refunds.clone();
         let server = tasks.clone();
         counters.start();
+        if let Some(own) = &v2_counters {
+            own.start();
+        }
         // The server closes its tracker after draining connections and waits for this final flush.
         tasks.spawn(async move {
             // Startup can fail after installation, before the server enters its normal drain.
@@ -109,8 +125,20 @@ impl Runtime {
             refunds.close();
             refunds.wait().await;
             counters.retire().await;
+            if let Some(own) = v2_counters {
+                own.retire().await;
+            }
         });
     }
+}
+
+// Router.health_state_cache, the snapshot the health loop writes into the shared store
+fn health_cache(config: &Config, remote: Option<Arc<RoutingStateStore>>) -> DeploymentHealthCache {
+    DeploymentHealthCache::new(
+        config.sections.cooldown_state.staleness_threshold,
+        Arc::new(StoreHealth { store: remote }),
+        wall_clock(),
+    )
 }
 
 #[must_use]

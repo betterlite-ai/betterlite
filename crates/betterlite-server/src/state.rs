@@ -188,11 +188,15 @@ impl ServerState {
             // the loaded config's fallback_generalizations rules, which every route reads through the routing state
             routing: RoutingState::new(config),
             routing_budgets: routing_budgets::Slot::new(),
-            token_limits: io_token_limits::Runtime::new(config, Arc::clone(&shared.router))
-                .inspect_err(|error| {
-                    tracing::warn!(%error, "the routing counter cache is unavailable");
-                })
-                .ok(),
+            token_limits: io_token_limits::Runtime::new(
+                config,
+                Arc::clone(&shared.router),
+                &shared.cache,
+            )
+            .inspect_err(|error| {
+                tracing::warn!(%error, "the routing counter cache is unavailable");
+            })
+            .ok(),
             adaptive_persistence: adaptive_persistence::Slot::new(config, &shared),
             anthropic_runtime,
             audit_sink: audit_sink::Slot::new(config, &shared),

@@ -19,7 +19,7 @@ use crate::app::inference::router_completion::inputs::Inputs;
 use crate::app::inference::router_completion::router_completion;
 use crate::state::ServerState;
 
-fn fixture_answer() -> Serving {
+pub(super) fn fixture_answer() -> Serving {
     let answer = reply(
         "200 OK",
         &[("content-type", "application/json")],
