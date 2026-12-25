@@ -1,6 +1,6 @@
 pub mod cache;
 mod create;
-mod fields;
+pub mod fields;
 pub mod input;
 pub mod ports;
 mod refunds;

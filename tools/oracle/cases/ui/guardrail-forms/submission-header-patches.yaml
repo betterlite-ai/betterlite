@@ -1,0 +1,95 @@
+# The header controls on an approved team guardrail each PATCH /guardrails/<id> on their own: forward_api_key
+# as a boolean, headers as an object built from the key/value rows, and extra_headers as an array of client
+# header names. Only an admin may PATCH. The answer is the stored row with the raw params; the tab updates
+# its own state, and the next submissions read shows all three settings with the api_key still masked.
+name: ui-guardrail-forms-submission-header-patches
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-guardrail-forms-submission-header-patches}
+upstream: []
+database:
+  seed:
+    dashboard: {}
+    dashboard_governance: {}
+    users:
+      - {user_id: admin-user, user_email: admin@example.com}
+      - {user_id: red-member, user_email: red@example.com}
+    keys:
+      - {token: sk-admin, user_id: admin-user, role: proxy_admin}
+      - {token: sk-red, user_id: red-member, role: internal_user}
+    teams: [{team_id: team-red, team_alias: Red Team}]
+    scim:
+      users: [{user_id: red-member, teams: [team-red]}]
+steps:
+  - request:
+      method: POST
+      path: /guardrails/register
+      headers: &red {authorization: Bearer sk-red, content-type: application/json}
+      body: {team_id: team-red, guardrail_name: red-gateway, litellm_params: {api_key: sk-team-secret-123, guardrail: generic_guardrail_api, mode: pre_call, api_base: "http://127.0.0.1:9/guard"}}
+    captures: [{name: red, source: {body: {pointer: /guardrail_id}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /guardrail_id, why: &id each database generates the guardrail id}
+        - {pointer: /submitted_at, why: &clock each database stamps the row with its own clock}
+  - request: {method: POST, path: "/guardrails/submissions/{{capture:red:query}}/approve", headers: &admin {authorization: Bearer sk-admin, content-type: application/json}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /guardrail_id, why: *id}, {pointer: /message, why: betterlite writes its own message}]
+  - request: {method: PATCH, path: &patch "/guardrails/{{capture:red:query}}", headers: *red, body: {litellm_params: {forward_api_key: true}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: "the route check refuses an internal user with its own message"}]
+  - request: {method: PATCH, path: *patch, headers: *admin, body: {litellm_params: {forward_api_key: true}}}
+    compare: &stored
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /guardrail_id, why: *id}
+        - {pointer: /submitted_at, why: *clock}
+        - {pointer: /reviewed_at, why: *clock}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /updated_at, why: *clock}
+  - request: {method: PATCH, path: *patch, headers: *admin, body: {litellm_params: {headers: {x-team-tag: red, x-route: east}}}}
+    compare: *stored
+  - request: {method: PATCH, path: *patch, headers: *admin, body: {litellm_params: {extra_headers: [x-request-source, x-client-version]}}}
+    compare: *stored
+  - request: {method: GET, path: /guardrails/submissions, headers: *red, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /submissions/0/guardrail_id, why: *id}
+        - {pointer: /submissions/0/submitted_at, why: *clock}
+        - {pointer: /submissions/0/reviewed_at, why: *clock}
+        - {pointer: /submissions/0/created_at, why: *clock}
+        - {pointer: /submissions/0/updated_at, why: *clock}
+      expected_difference:
+        - pointer: /submissions/0/litellm_params/forward_api_key
+          reference: true
+          rust: true
+          why: each header PATCH merges into the stored params and keeps the earlier ones
+          link: &merge https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_endpoints.py#L1129-L1293
+        - pointer: /submissions/0/litellm_params/headers
+          reference: {x-team-tag: red, x-route: east}
+          rust: {x-team-tag: red, x-route: east}
+          why: static headers are stored as an object
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/guardrails/_components/TeamGuardrailsTab.tsx#L840-L976
+        - pointer: /submissions/0/litellm_params/extra_headers
+          reference: [x-request-source, x-client-version]
+          rust: [x-request-source, x-client-version]
+          why: forwarded client headers are stored as an array of names
+          link: *merge
+        - pointer: /submissions/0/litellm_params/api_key
+          reference: sk****23
+          rust: sk****23
+          why: the stored key stays masked after the PATCHes rewrite the params
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_endpoints.py#L848-L870

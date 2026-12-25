@@ -20,6 +20,7 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_bedrock::guardrail_hooks::chunks::StreamChunk;
 use betterlite_bedrock::guardrail_hooks::errors::HookFailure;
 use betterlite_bedrock::guardrail_hooks::runtime::UnifiedCall;
+use betterlite_bedrock_guardrails::bedrock_transport::BedrockGuardrail;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::routes::{CallType, catalog::RouteCatalog};
@@ -27,6 +28,14 @@ use betterlite_guardrails::guardrail_message_scope::scoped_indices::GlobalSkipFl
 use betterlite_guardrails::guardrail_message_scope::scoped_indices::GuardrailSkipFlags;
 use betterlite_guardrails::guardrail_message_scope::{Object, StreamItem};
 use betterlite_guardrails::guardrail_translation::GuardrailToApply;
+use betterlite_guardrails::unified_dispatch::flags::{
+    // ast-grep-ignore: no-long-names
+    STREAMING_BUFFER_RELEASE_ON_SCAN,
+    // ast-grep-ignore: no-long-names
+    STREAMING_BUFFER_UNTIL_MODERATED,
+    STREAMING_END_OF_STREAM_ONLY,
+    STREAMING_SAMPLING_RATE,
+};
 use betterlite_guardrails::unified_dispatch::registry::TranslationRegistry;
 use betterlite_prompts::response_tool_calls::structured::RouteCallTypes;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
@@ -125,30 +134,35 @@ fn applied_guardrail(
         global_flags: GlobalSkipFlags::default(),
     })
 }
+pub(super) fn streaming_attributes(
+    guardrail: &BedrockGuardrail,
+) -> BTreeMap<String, GuardrailValue> {
+    BTreeMap::from([
+        (
+            // ast-grep-ignore: no-long-names
+            STREAMING_BUFFER_UNTIL_MODERATED.to_owned(),
+            GuardrailValue::Boolean(guardrail.buffer_until_moderated),
+        ),
+        (
+            STREAMING_SAMPLING_RATE.to_owned(),
+            GuardrailValue::UnsignedInteger(guardrail.streaming_sampling_rate.0),
+        ),
+        (
+            STREAMING_END_OF_STREAM_ONLY.to_owned(),
+            GuardrailValue::Boolean(guardrail.streaming_end_of_stream_only),
+        ),
+        (
+            // ast-grep-ignore: no-long-names
+            STREAMING_BUFFER_RELEASE_ON_SCAN.to_owned(),
+            GuardrailValue::Boolean(guardrail.buffer_release_on_scan),
+        ),
+    ])
+}
 fn stream_flags(runtime: &ProductionHookRuntime) -> StreamFlagSources {
-    let params = &runtime.guardrail;
-    let attributes = BTreeMap::from([
-        (
-            "streaming_buffer_until_moderated".to_owned(),
-            GuardrailValue::Boolean(params.buffer_until_moderated),
-        ),
-        (
-            "streaming_sampling_rate".to_owned(),
-            GuardrailValue::UnsignedInteger(params.streaming_sampling_rate.0),
-        ),
-        (
-            "streaming_end_of_stream_only".to_owned(),
-            GuardrailValue::Boolean(params.streaming_end_of_stream_only),
-        ),
-        (
-            "streaming_buffer_release_on_scan".to_owned(),
-            GuardrailValue::Boolean(params.buffer_release_on_scan),
-        ),
-    ]);
     StreamFlagSources {
-        attributes,
+        attributes: streaming_attributes(&runtime.guardrail),
         guardrail_config: BTreeMap::new(),
-        optional_params: params.optional_params.0.clone(),
+        optional_params: runtime.guardrail.optional_params.0.clone(),
     }
 }
 fn stream_chunks(
