@@ -1,4 +1,5 @@
 mod indexes;
+pub(crate) mod leg;
 mod processing;
 pub(crate) mod registry;
 mod sdk;

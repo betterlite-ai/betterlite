@@ -22,9 +22,9 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::managed_store_access::lookup::ManagedStoreLookup;
 use betterlite_core::api::vector_store_access::VectorStoreAccess;
 use betterlite_core::api::vector_store_access::auth::ObjectPermissionLookup;
-use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
 use betterlite_core::rag::store_authorization::{AuthorizedStores, authorize_nested};
 use betterlite_error::envelope::DetailBody;
+use betterlite_server_ops::server_registries::vectors::VectorStores;
 use serde::Serialize;
 
 use self::services::{Calls, Persistence};
@@ -45,7 +45,7 @@ pub struct RagRoutes {
 }
 
 pub struct StoreAccess {
-    pub registry: Option<Arc<VectorStoreRegistry>>,
+    pub registry: Arc<VectorStores>,
     pub database: bool,
     pub cache: Arc<dyn ManagedVectorStoreCache>,
     pub rows: Arc<dyn ManagedVectorStoreRows>,
@@ -92,8 +92,9 @@ impl RagRoutes {
         key: &UserAPIKeyAuth,
     ) -> Result<AuthorizedStores, Box<Response>> {
         let stores = &self.stores;
+        let registry = stores.registry.store_snapshot();
         let lookup = ManagedStoreLookup {
-            registry: stores.registry.as_deref(),
+            registry: registry.as_ref(),
             database: stores.database,
             cache: stores.cache.as_ref(),
             rows: stores.rows.as_ref(),
