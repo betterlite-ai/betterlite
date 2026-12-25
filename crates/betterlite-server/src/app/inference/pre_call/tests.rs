@@ -16,8 +16,8 @@ use http::request::Parts;
 use rstest::rstest;
 
 use self::support::{
-    BLOCKED_DETAIL, TWO_MODELS, TestGuardrail, config_router, data, install_guardrail, key, parts,
-    server_state,
+    BLOCKED_DETAIL, TWO_MODELS, TestGuardrail, cli_server_state, config_router, data,
+    install_guardrail, key, parts, server_state,
 };
 use super::adapters::{ManagedStores, StreamOptions};
 use super::key::StepKey;
@@ -27,14 +27,19 @@ use crate::api::vector_search_routes::registry::{RegistryError, Stores};
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::key::PreCallKey as _;
 use crate::pre_call::ports::{StreamOptionsCheck as _, VectorStoreAccess as _};
+use crate::pre_call::rewrites::CliOverrides;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::state::ServerState;
+use crate::state::shared::SharedCli;
 
 const ALIAS_KEY: &str =
     r#"{"api_key":"key-1","router_settings":{"model_group_alias":{"alias":"second"}}}"#;
 const ALIAS_BODY: &str = r#"{"model":"alias","messages":[{"role":"user","content":"hello"}]}"#;
 const GROUPED_SECOND: &str = "model_list:\n  - {model_name: second, litellm_params: {model: openai/up-second, api_base: 'http://127.0.0.1:9/v1', api_key: deployment-key}, model_info: {id: dep-2, access_groups: [beta]}}\n";
+const CLIENT_BODY: &str =
+    r#"{"model":"client-model","messages":[{"role":"user","content":"hello"}]}"#;
+const PLAIN_KEY: &str = r#"{"api_key":"key-1"}"#;
 const FIRST_BODY: &str = r#"{"model":"first","messages":[{"role":"user","content":"hello"}]}"#;
 
 async fn run(
@@ -83,6 +88,53 @@ async fn refused(state: &Arc<ServerState>, caller: &UserAPIKeyAuth, body: &str) 
 
 fn model(data: &JsonMap) -> Option<&str> {
     data.get("model").and_then(JsonValue::as_str)
+}
+
+fn cli_model(overrides: CliOverrides) -> SharedCli {
+    SharedCli {
+        user_model: Some("gpt-cli".to_owned()),
+        cli_overrides: overrides,
+    }
+}
+
+#[tokio::test]
+async fn cli_model_replaces_the_body_model() {
+    let state = cli_server_state("model_list: []\n", cli_model(CliOverrides::default()));
+    let output = run(&state, &key(PLAIN_KEY), CLIENT_BODY)
+        .await
+        .expect("a key with every model may call the CLI model");
+    assert_eq!(model(&output.data), Some("gpt-cli"));
+}
+
+#[tokio::test]
+async fn cli_model_overrides_are_written_into_the_body() {
+    let overrides = CliOverrides {
+        temperature: Some(0.5_f64),
+        request_timeout: Some(30.0_f64),
+        max_tokens: Some(64),
+        api_base: Some("http://cli.example/v1".to_owned()),
+        headers: None,
+    };
+    let state = cli_server_state("model_list: []\n", cli_model(overrides));
+    let output = run(&state, &key(PLAIN_KEY), CLIENT_BODY)
+        .await
+        .expect("the overrides pass the step");
+    let number = |name: &str| output.data.get(name).and_then(JsonValue::as_f64);
+    assert_eq!(number("temperature"), Some(0.5_f64));
+    assert_eq!(number("request_timeout"), Some(30.0_f64));
+    assert_eq!(number("max_tokens"), Some(64.0_f64));
+    let base = output.data.get("api_base").and_then(JsonValue::as_str);
+    assert_eq!(base, Some("http://cli.example/v1"));
+}
+
+#[tokio::test]
+async fn cli_model_loses_to_the_general_completion_model() {
+    let config = "general_settings:\n  completion_model: gpt-general\nmodel_list: []\n";
+    let state = cli_server_state(config, cli_model(CliOverrides::default()));
+    let output = run(&state, &key(PLAIN_KEY), CLIENT_BODY)
+        .await
+        .expect("the completion model passes the step");
+    assert_eq!(model(&output.data), Some("gpt-general"));
 }
 
 #[tokio::test]

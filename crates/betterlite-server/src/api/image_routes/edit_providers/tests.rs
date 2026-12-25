@@ -1,0 +1,189 @@
+#![cfg(test)]
+
+use betterlite_core::operation::image_edit::{
+    ImageEditCall as EditPort, ImageEditFiles, ImageEditResult,
+};
+use betterlite_core::operation::image_generation::ImageRouteFailure;
+use betterlite_models::decisions::Json;
+use betterlite_openai::api::image_contracts::records::ImageParams;
+use betterlite_openai::image_edits::file::ImageEditFile;
+use serde_json::Number;
+
+use crate::api::image_routes::ImageCalls;
+use crate::api::image_routes::operations::tests::{
+    STABILITY_REPLY, answering, body, loaded, parsed, reads, recorded,
+};
+use crate::routing::simple_shuffle::pick_deployment;
+
+const OPENAI_REPLY: &str =
+    r#"{"created":7,"data":[{"b64_json":"aGVsbG8="}],"usage":{"total_tokens":3}}"#;
+const BEDROCK_REPLY: &str = r#"{"images": ["c3RhYg=="]}"#;
+
+async fn edited(
+    calls: &ImageCalls,
+    options: &ImageParams,
+) -> Result<ImageEditResult, ImageRouteFailure> {
+    let deployment = pick_deployment(&calls.executor, "image-model")
+        .expect("the deployment")
+        .clone();
+    let image = [ImageEditFile {
+        content: b"abc".to_vec(),
+        name: None,
+    }];
+    let files = ImageEditFiles {
+        image: Some(&image),
+        mask: None,
+    };
+    EditPort::edit(calls, deployment, Some("repaint the door"), files, options).await
+}
+
+fn one_image() -> ImageParams {
+    ImageParams::from([(String::from("n"), Json::Number(Number::from(1_u8)))])
+}
+
+// a form text field as betterlite-http writes it: the disposition, a blank line, the value
+fn field(name: &str, value: &str) -> String {
+    format!("name=\"{name}\"\r\n\r\n{value}\r\n")
+}
+
+// the OpenAI SDK's multipart edit still goes to the deployment's base with its key, a quality outside OpenAI's names included, and the route answers the raw body
+#[tokio::test]
+async fn edit_route_openai_edit_sends_the_sdk_multipart_request() {
+    let serving = answering(OPENAI_REPLY);
+    let base = format!("http://{}/v1", serving.address);
+    let config = loaded("openai/gpt-image-1", Some(&base), Some("sk-openai"));
+    let (route, reader) = recorded(&config, &[]);
+    let mut options = one_image();
+    options.insert(String::from("quality"), Json::Text(String::from("hd")));
+    let answer = edited(&route, &options).await.expect("the edit");
+    assert!(reads(&reader).is_empty());
+    assert_eq!(answer.body, body(OPENAI_REPLY));
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /v1/images/edits HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("authorization: bearer sk-openai"), "{head}");
+    assert!(head.contains("multipart/form-data"), "{head}");
+    assert!(sent.body.contains(&field("model", "gpt-image-1")));
+    assert!(sent.body.contains(&field("prompt", "repaint the door")));
+    assert!(sent.body.contains(&field("n", "1")));
+    assert!(sent.body.contains(&field("quality", "hd")), "{}", sent.body);
+    assert!(
+        sent.body
+            .contains("name=\"image[]\"; filename=\"image.png\"")
+    );
+    assert!(!sent.body.contains("sk-openai"));
+}
+
+// an Azure edit posts OpenAI's form, without the model, to the deployment's dated images/edits URL with the api-key header
+#[tokio::test]
+async fn edit_route_azure_edit_posts_to_the_deployment_images_edits_url() {
+    let serving = answering(OPENAI_REPLY);
+    let config = parsed(&format!(
+        "model_list:\n  - model_name: image-model\n    litellm_params:\n      model: azure/my-edits\n      api_base: \"http://{}\"\n      api_key: azure-key\n      api_version: \"2024-02-01\"\n",
+        serving.address
+    ));
+    let (route, reader) = recorded(&config, &[]);
+    let answer = edited(&route, &one_image()).await.expect("the edit");
+    assert_eq!(answer.body, body(OPENAI_REPLY));
+    let sent = serving.finish().expect("the request");
+    assert_eq!(
+        sent.line,
+        "POST /openai/deployments/my-edits/images/edits?api-version=2024-02-01 HTTP/1.1"
+    );
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("api-key: azure-key"), "{head}");
+    assert!(head.contains("multipart/form-data"), "{head}");
+    assert!(sent.body.contains(&field("prompt", "repaint the door")));
+    assert!(!sent.body.contains("name=\"model\""), "{}", sent.body);
+    assert!(reads(&reader).is_empty());
+}
+
+// with no key or base of its own the Stability edit reads STABILITY_API_KEY, then STABILITY_API_BASE, and posts the form to the model's endpoint
+#[tokio::test]
+async fn edit_route_stability_edit_reads_its_key_and_base_and_posts_a_form() {
+    let serving = answering(STABILITY_REPLY);
+    let base = format!("http://{}", serving.address);
+    let answers = [
+        ("STABILITY_API_KEY", "sk-stab"),
+        ("STABILITY_API_BASE", base.as_str()),
+    ];
+    let (route, reader) = recorded(&loaded("stability/inpaint", None, None), &answers);
+    let answer = edited(&route, &ImageParams::new()).await.expect("the edit");
+    assert_eq!(answer.reply.data[0].b64_json.as_deref(), Some("aGVsbG8="));
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /v2beta/stable-image/edit/inpaint HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("authorization: bearer sk-stab"), "{head}");
+    assert!(head.contains("accept: application/json"), "{head}");
+    assert!(head.contains("multipart/form-data"), "{head}");
+    assert!(sent.body.contains(&field("prompt", "repaint the door")));
+    assert!(sent.body.contains(&field("output_format", "png")));
+    assert!(sent.body.contains("name=\"image\""), "{}", sent.body);
+    assert_eq!(reads(&reader), ["STABILITY_API_KEY", "STABILITY_API_BASE"]);
+}
+
+// without STABILITY_API_KEY the config's ValueError answers before the base is read or anything is sent
+#[tokio::test]
+async fn edit_route_stability_edit_without_a_key_raises_before_the_base_read() {
+    let (route, reader) = recorded(&loaded("stability/inpaint", None, None), &[]);
+    let Err(failure) = edited(&route, &ImageParams::new()).await else {
+        panic!("no key is set");
+    };
+    assert!(
+        failure.message.contains("STABILITY_API_KEY"),
+        "{}",
+        failure.message
+    );
+    assert_eq!(reads(&reader), ["STABILITY_API_KEY"]);
+}
+
+// a Bedrock Stability edit invokes the model at the deployment's base with its bearer key and the first upload as base64
+#[tokio::test]
+async fn edit_route_bedrock_edit_reaches_the_invoke_path() {
+    let serving = answering(BEDROCK_REPLY);
+    let base = format!("http://{}", serving.address);
+    let config = loaded(
+        "bedrock/stability.stable-image-inpaint-v1:0",
+        Some(&base),
+        Some("bedrock-key"),
+    );
+    let (route, reader) = recorded(&config, &[]);
+    let answer = edited(&route, &one_image()).await.expect("the edit");
+    assert_eq!(answer.reply.data[0].b64_json.as_deref(), Some("c3RhYg=="));
+    let sent = serving.finish().expect("the request");
+    assert!(
+        sent.line
+            .starts_with("POST /model/stability.stable-image-inpaint-v1"),
+        "{}",
+        sent.line
+    );
+    assert!(sent.line.ends_with("/invoke HTTP/1.1"), "{}", sent.line);
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("authorization: bearer bedrock-key"), "{head}");
+    assert_eq!(
+        body(&sent.body),
+        body(r#"{"output_format": "png", "prompt": "repaint the door", "image": "YWJj"}"#)
+    );
+    assert!(reads(&reader).is_empty());
+}
+
+// a tag the route has no provider for answers B999's missing-config error before any send
+#[tokio::test]
+async fn edit_route_recraft_edit_answers_the_missing_config_error() {
+    let config = loaded(
+        "recraft/recraftv3",
+        Some("http://127.0.0.1:9"),
+        Some("sk-recraft"),
+    );
+    let (route, _reader) = recorded(&config, &[]);
+    let Err(failure) = edited(&route, &one_image()).await else {
+        panic!("recraft edits are not wired");
+    };
+    assert!(
+        failure
+            .message
+            .contains("image edit is not supported for recraft"),
+        "{}",
+        failure.message
+    );
+}

@@ -27,13 +27,12 @@ use crate::app::inference::pre_call_hooks::compression::RequestGuardrails;
 use crate::app::inference::pre_call_hooks::pre_call_hook_ports;
 use crate::pre_call::failure::PreCallError;
 use crate::pre_call::ports::{PreCallPorts, RequestPreparer, VectorStoreAccess};
-use crate::pre_call::rewrites::CliOverrides;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::proxy_router::router::ProxyRouter;
 use crate::proxy_router::standby::ServingRouter;
 use crate::state::ServerState;
-use crate::state::shared::routed_stores;
+use crate::state::shared::{SharedCli, routed_stores};
 
 // the request-independent ports and settings; the hook ports share one request's arming state, so each call binds its own
 struct ProductionStep {
@@ -54,6 +53,7 @@ pub fn pre_call_step(state: &Arc<ServerState>) -> Arc<dyn PreCall<UserAPIKeyAuth
         step_settings(
             &state.config,
             ModelDefaults::from(&state.config.sections.moderation_model),
+            state.shared.cli.clone(),
         ),
     )
 }
@@ -83,19 +83,18 @@ pub fn step_over(
     })
 }
 
-// the binary has no CLI model or parameter flags, so every override stays unset
+// base_process_llm_request reads the CLI model and the user_* overrides initialize stored; image generation passes none
 #[must_use]
-pub fn step_settings(config: &Config, model_defaults: ModelDefaults) -> PreCallSettings {
+pub fn step_settings(
+    config: &Config,
+    model_defaults: ModelDefaults,
+    cli: SharedCli,
+) -> PreCallSettings {
     PreCallSettings {
         fallback_errors: config.sections.fallback_errors.clone(),
         pre_call: config.sections.pre_call.clone(),
-        overrides: CliOverrides {
-            temperature: None,
-            request_timeout: None,
-            max_tokens: None,
-            api_base: None,
-        },
-        user_model: None,
+        overrides: cli.cli_overrides,
+        user_model: cli.user_model,
         model_defaults,
     }
 }

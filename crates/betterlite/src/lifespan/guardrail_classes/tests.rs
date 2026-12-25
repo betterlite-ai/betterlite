@@ -274,15 +274,15 @@ async fn handoff_configured_policy() {
 fn check_outputs(started: &Started) {
     let outputs = started.outputs();
     assert!(Arc::ptr_eq(
-        &outputs.guardrail_runtime,
+        &outputs.guardrails.runtime,
         &started.guardrail_runtime
     ));
     assert!(Arc::ptr_eq(
-        &outputs.guardrail_classes,
+        &outputs.guardrails.classes,
         &started.guardrail_classes
     ));
     assert!(Arc::ptr_eq(
-        &outputs.router_guardrails,
+        &outputs.guardrails.router_list,
         &started.router_guardrails
     ));
     assert!(Arc::ptr_eq(&outputs.policies, &started.policies));
