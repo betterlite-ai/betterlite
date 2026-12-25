@@ -1,0 +1,71 @@
+prompt:
+  # the native Messages body every scenario counts, predicts and sends: one marked prefix block and an unmarked suffix
+  model: cache-candidate
+  max_tokens: 32
+  messages:
+    - role: user
+      content:
+        - type: text
+          text: The reference notes for the cache insight scenarios, sent first on every call.
+          cache_control: {type: ephemeral}
+        - {type: text, text: Answer in one word.}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /stay/evidence/observed_at, why: "each process stamps its own callback time, and the test bounds it against that process's request"}
+    - {pointer: /stay/evidence/expires_at, why: "each process counts from its own request start, and the test bounds it against that request"}
+    - {pointer: /switch/evidence/observed_at, why: "each process stamps its own callback time, and the test bounds it against that process's request"}
+    - {pointer: /switch/evidence/expires_at, why: "each process counts from its own request start, and the test bounds it against that request"}
+# 904 uncached tokens after a 4096-token prefix the provider wrote to its 5-minute cache
+written:
+  id: msg_b9280_written
+  type: message
+  role: assistant
+  model: claude-sonnet-4-20250514
+  content: [{type: text, text: Ready.}]
+  stop_reason: end_turn
+  stop_sequence: null
+  usage:
+    input_tokens: 904
+    cache_creation_input_tokens: 4096
+    cache_read_input_tokens: 0
+    output_tokens: 8
+    cache_creation: {ephemeral_5m_input_tokens: 4096, ephemeral_1h_input_tokens: 0}
+# the same prefix read back with no write before it, which a fresh process has never observed
+read:
+  id: msg_b9280_read
+  type: message
+  role: assistant
+  model: claude-sonnet-4-20250514
+  content: [{type: text, text: Ready.}]
+  stop_reason: end_turn
+  stop_sequence: null
+  usage:
+    input_tokens: 904
+    cache_creation_input_tokens: 0
+    cache_read_input_tokens: 4096
+    output_tokens: 8
+    cache_creation: {ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0}
+# the written usage as a complete native stream, ending with message_stop
+stream: |+
+  event: message_start
+  data: {"type":"message_start","message":{"id":"msg_b9280_stream","type":"message","role":"assistant","model":"claude-sonnet-4-20250514","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":904,"cache_creation_input_tokens":4096,"cache_read_input_tokens":0,"output_tokens":1,"cache_creation":{"ephemeral_5m_input_tokens":4096,"ephemeral_1h_input_tokens":0}}}}
+
+  event: content_block_start
+  data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+  event: content_block_delta
+  data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Ready."}}
+
+  event: content_block_stop
+  data: {"type":"content_block_stop","index":0}
+
+  event: message_delta
+  data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":8}}
+
+  event: message_stop
+  data: {"type":"message_stop"}
+
+failure: {type: error, error: {type: api_error, message: Internal server error}}

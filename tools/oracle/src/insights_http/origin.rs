@@ -23,6 +23,7 @@ pub(crate) enum Endpoint {
     CountTokens,
 }
 
+#[derive(Clone)]
 pub(crate) struct Reply {
     pub(crate) status: StatusCode,
     pub(crate) content_type: &'static str,

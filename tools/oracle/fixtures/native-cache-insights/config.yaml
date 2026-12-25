@@ -1,0 +1,43 @@
+model_list:
+  # every price is a power of two times a small integer, so both processes' cost sums are exact in binary floating point
+  - model_name: cache-current
+    litellm_params:
+      model: anthropic/claude-sonnet-4-20250514
+      api_key: sk-ant-b9280-current
+      input_cost_per_token: 0.000003814697265625
+      output_cost_per_token: 0.0000152587890625
+      cache_read_input_token_cost: 0.000000476837158203125
+      cache_creation_input_token_cost: 0.00000476837158203125
+      cache_creation_input_token_cost_above_1hr: 0.00000762939453125
+    model_info:
+      id: b9280-current
+      max_input_tokens: 200000
+      max_output_tokens: 64000
+  # a zero read price is a configured price, so a warm candidate arm pays only its suffix
+  - model_name: cache-candidate
+    litellm_params:
+      model: anthropic/claude-sonnet-4-20250514
+      api_key: sk-ant-b9280-candidate
+      input_cost_per_token: 0.00000762939453125
+      output_cost_per_token: 0.0000152587890625
+      cache_read_input_token_cost: 0.0
+      cache_creation_input_token_cost: 0.0000095367431640625
+      cache_creation_input_token_cost_above_1hr: 0.0000152587890625
+    model_info:
+      id: b9280-candidate
+      max_input_tokens: 200000
+      max_output_tokens: 64000
+  # the candidate's model and provider key under another deployment id, which must not see the candidate's observations
+  - model_name: cache-twin
+    litellm_params:
+      model: anthropic/claude-sonnet-4-20250514
+      api_key: sk-ant-b9280-candidate
+      input_cost_per_token: 0.00000762939453125
+      output_cost_per_token: 0.0000152587890625
+      cache_read_input_token_cost: 0.0
+      cache_creation_input_token_cost: 0.0000095367431640625
+      cache_creation_input_token_cost_above_1hr: 0.0000152587890625
+    model_info:
+      id: b9280-twin
+      max_input_tokens: 200000
+      max_output_tokens: 64000
