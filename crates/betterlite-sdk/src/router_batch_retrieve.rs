@@ -140,20 +140,8 @@ impl RouterBatchRetrieve {
         let Some(name) = model else {
             return Ok(self.models.model_list(None)?);
         };
-        let specific = match request.shift_remove(SPECIFIC_DEPLOYMENT) {
-            None | Some(Json::Null) => None,
-            Some(Json::Bool(flag)) => Some(flag),
-            Some(Json::Number(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => {
-                return Err(argument(SPECIFIC_DEPLOYMENT, "a boolean"));
-            }
-        };
-        let messages = [Json::Object(RequestMap::from([
-            (String::from("role"), Json::Text(String::from("user"))),
-            (
-                String::from("content"),
-                Json::Text(String::from("retrieve-api-fake-text")),
-            ),
-        ]))];
+        let specific = specific_flag(request)?;
+        let messages = probe_messages("retrieve-api-fake-text");
         let answer = self
             .healthy
             .healthy_deployments(Some(name), &messages, specific, request)
@@ -278,4 +266,26 @@ fn missing_model(deployment: &Deployment) -> BatchRetrieveError {
         .and_then(|value| value.as_object().map(redact_credentials_in_payload))
         .map_or_else(|| deployment.model_name.clone(), |value| value.to_string());
     BatchRetrieveError::MissingModel(safe)
+}
+
+// async_get_healthy_deployments' specific_deployment, popped from the kwargs before the list is asked for.
+pub(crate) fn specific_flag(request: &mut RequestMap) -> Result<Option<bool>, GenericError> {
+    match request.shift_remove(SPECIFIC_DEPLOYMENT) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::Bool(flag)) => Ok(Some(flag)),
+        Some(Json::Number(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => {
+            Err(GenericError::from(FailureCause::Argument {
+                key: SPECIFIC_DEPLOYMENT.to_owned(),
+                expected: "a boolean",
+            }))
+        }
+    }
+}
+
+// The fake user message a files or batch call shows the deployment pick in place of a prompt.
+pub(crate) fn probe_messages(content: &str) -> [Json; 1] {
+    [Json::Object(RequestMap::from([
+        (String::from("role"), Json::Text(String::from("user"))),
+        (String::from("content"), Json::Text(content.to_owned())),
+    ]))]
 }

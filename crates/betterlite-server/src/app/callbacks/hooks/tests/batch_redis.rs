@@ -7,6 +7,7 @@ use betterlite_cache::configuration::cache::{Backend, Cache};
 use betterlite_cache::handler::retrieve::ReplacedRead as _;
 use betterlite_cache::types::cache_type::LiteLlmCacheType;
 use betterlite_cache::types::call_type::CachingSupportedCallType;
+use betterlite_config::loader::ConfigLoader;
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
@@ -15,16 +16,19 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redis_fixture::server::RedisFixture;
 use redis::cmd;
 
+use super::{configured_hooks, state_with};
 use crate::app::callbacks::hooks::batch_redis::BatchRedisHook;
 use crate::app::inference::response_cache::Found;
 use crate::app::inference::response_cache::step::{AttemptInput, ResponseCacheStep, epoch_now};
 use crate::app::inference::response_cache::tests::{
     cache_over, chat_dict, deployment, memory_cache,
 };
+use crate::app::tests::started_state;
 use crate::guardrails::callback_caps::traits::ProxyCallback as _;
+use crate::proxy_logging::state::CallbackEntry;
 use crate::proxy_logging::v3_limiter::tests::support::{raw_connection, redis_cache};
 use crate::routes::tests::{empty_config, state_for};
-use crate::state::ServerState;
+use crate::state::{ServerState, logging_wiring};
 
 const NAMESPACE: &str = "litellm:hashed-token:acompletion";
 const ACOMPLETION: HookCallType = HookCallType::Known(CallType::Acompletion);
@@ -122,6 +126,48 @@ async fn remembered_chat(state: &ServerState) -> Arc<BatchRedisHook> {
         .set_cache("preset-key", chat_dict("remembered"), Some(60.0_f64))
         .unwrap();
     hook
+}
+
+#[tokio::test]
+async fn configured_builds_one_batch_redis_hook_for_the_name() {
+    let state = state_with(
+        "litellm_settings:\n  callbacks: [batch_redis_requests, prometheus, batch_redis_requests]\n",
+    );
+    let hooks = configured_hooks(&state).unwrap();
+    let [(first, listed), (second, again)] = hooks.as_slice() else {
+        panic!("both positions of the name get the hook");
+    };
+    assert_eq!([first, second], ["batch_redis_requests"; 2]);
+    assert!(Arc::ptr_eq(listed, again));
+    assert_eq!(listed.class_name(), "_PROXY_BatchRedisRequests");
+}
+
+#[tokio::test]
+async fn startup_puts_the_hook_where_its_name_is_listed() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("litellm_settings:\n  callbacks: [batch_redis_requests]\n")
+    .unwrap();
+    let state = started_state(&config).await;
+    // clippy counts a borrowed named guard as held across the await even after drop()
+    let listed = state
+        .shared
+        .proxy_logging
+        .callbacks
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .any(|entry| match entry {
+            CallbackEntry::Built(callback) => callback.class_name() == "_PROXY_BatchRedisRequests",
+            CallbackEntry::Named(_) => false,
+        });
+    assert!(listed);
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
 }
 
 #[tokio::test]
