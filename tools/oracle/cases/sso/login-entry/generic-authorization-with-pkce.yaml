@@ -1,0 +1,20 @@
+# Generic OIDC with PKCE stores the verifier, appends the S256 challenge and sets litellm_oauth_state next to the library's own state.
+name: sso-login-entry-generic-authorization-with-pkce
+config: |
+  general_settings:
+    master_key: sk-b8770-generic-pkce
+env:
+  PROXY_BASE_URL: https://proxy.example
+  GENERIC_CLIENT_ID: oracle-generic-client
+  GENERIC_CLIENT_SECRET: oracle-generic-secret
+  GENERIC_AUTHORIZATION_ENDPOINT: https://idp.example/authorize?prompt=login&prompt=&audience=gateway
+  GENERIC_TOKEN_ENDPOINT: https://idp.example/token
+  GENERIC_USERINFO_ENDPOINT: https://idp.example/userinfo
+  GENERIC_CLIENT_USE_PKCE: "true"
+upstream: []
+steps:
+  - request: {method: GET, path: /sso/key/generate, headers: {}, body: null}
+    captures:
+      - {name: method, source: {location_query: {name: code_challenge_method}}}
+      - {name: state, secret: true, source: {cookie: {name: litellm_oauth_state}}}
+    compare: {headers: [], headers_present: [location, set-cookie], upstream_headers: [], ignore: []}

@@ -146,6 +146,8 @@ fn complexity(sections: &Sections, index: usize) -> ComplexityDeclaration {
             .map(|row| row.config)
             .unwrap_or_default(),
         predictor: predictor.get(index).cloned().flatten(),
+        gates: entry(&sections.complexity_placement_gates.deployments, index),
+        context_window: entry(&sections.context_placement.deployments, index),
         reminders: reminders.get(index).cloned().flatten(),
         classifier: entry(&sections.llm_classifier.deployments, index),
         capability: capability.get(index).cloned().flatten(),
