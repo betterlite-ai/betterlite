@@ -1,4 +1,5 @@
 pub mod credential_table;
+pub mod http;
 pub mod settings;
 mod tests;
 
