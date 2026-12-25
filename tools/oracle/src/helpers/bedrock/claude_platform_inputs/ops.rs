@@ -11,7 +11,10 @@ use betterlite_bedrock::claude_platform_inputs::endpoint::{
 use betterlite_bedrock::claude_platform_inputs::error::PlatformInputError;
 use betterlite_bedrock::claude_platform_inputs::workspace::resolve_workspace_id;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::claude_platform_inputs::PlatformEnvironment;
 use betterlite_config::types::Config;
+use betterlite_secret_managers::secret_lookup::text_to_bool;
+use secrecy::SecretString;
 use serde_json::{Value, json};
 
 use super::input::{BodyCall, Input, OverrideCall, RegionCase, UrlCase, WorkspaceCase};
@@ -42,6 +45,28 @@ pub(super) fn config(environment: &BTreeMap<String, String>) -> Result<Config, B
     }
     .load(FIXTURE_CONFIG)
     .map_err(invalid)
+}
+
+// The names a Claude platform call reads per call, taken from the case environment as get_secret_str hands them over
+pub(crate) fn platform_environment(environment: &BTreeMap<String, String>) -> PlatformEnvironment {
+    PlatformEnvironment {
+        anthropic_aws_workspace_id: secret_str(environment, "ANTHROPIC_AWS_WORKSPACE_ID")
+            .map(SecretString::from),
+        anthropic_workspace_id: secret_str(environment, "ANTHROPIC_WORKSPACE_ID")
+            .map(SecretString::from),
+        anthropic_aws_base_url: secret_str(environment, "ANTHROPIC_AWS_BASE_URL"),
+        anthropic_aws_api_base: secret_str(environment, "ANTHROPIC_AWS_API_BASE"),
+        anthropic_aws_api_key: secret_str(environment, "ANTHROPIC_AWS_API_KEY")
+            .map(SecretString::from),
+    }
+}
+
+// get_secret_str keeps an empty value as a real setting and reads true or false as unset
+fn secret_str(environment: &BTreeMap<String, String>, name: &str) -> Option<String> {
+    environment
+        .get(name)
+        .filter(|value| text_to_bool(value).is_none())
+        .cloned()
 }
 
 fn warning_json(warning: &PlatformWarning) -> Value {
@@ -83,7 +108,7 @@ fn workspaces(cases: &[WorkspaceCase]) -> HelperResult {
             &case.optional_params,
             &deployment,
             &settings.litellm_settings,
-            &settings.environment,
+            &platform_environment(&case.environment),
         )
         .map_err(invalid)?;
         outcomes.push(workspace);
@@ -129,7 +154,7 @@ fn urls(cases: &[UrlCase]) -> HelperResult {
                 litellm_api_base: case.litellm_api_base.as_deref(),
                 optional_params: &case.optional_params,
             },
-            &config.sections.claude_platform_inputs.environment,
+            &platform_environment(&case.environment),
             &config.sections.bedrock_aws_endpoints,
         );
         outcomes.push(string_outcome("url", outcome));
