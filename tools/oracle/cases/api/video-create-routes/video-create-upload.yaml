@@ -1,0 +1,72 @@
+kind: http_scenario
+name: video-create-upload
+config: |-
+  model_list:
+    - model_name: cinema
+      litellm_params:
+        model: openai/sora-2
+        api_base: "{{upstream}}"
+        api_key: sk-upstream
+      model_info: {id: fixed}
+  general_settings:
+    master_key: sk-test
+    completion_model: cinema
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: named-file
+    request:
+      method: POST
+      path: /v1/videos
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: prompt, text: new}
+          - {name: input_reference, filename: ref.png, content_type: image/png, text: frame}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: video_123, object: video, status: queued, seconds: "4"}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+  - name: empty-upload
+    request:
+      method: POST
+      path: /v1/videos
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: prompt, text: new}
+          - {name: input_reference, filename: "", content_type: application/octet-stream, text: ""}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: video_123, object: video, status: queued, seconds: "4"}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+  - name: json-body
+    request:
+      method: POST
+      path: /videos
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body: {prompt: new, seconds: "8", size: 720x1280}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: video_123, object: video, status: queued, seconds: "8", size: 720x1280}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]

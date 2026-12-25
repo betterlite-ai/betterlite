@@ -97,6 +97,8 @@ pub struct VideoCreateOptionalRequestParams {
     pub user: Option<String>,
     pub extra_headers: Option<IndexMap<String, String>>,
     pub extra_body: Option<IndexMap<String, String>>,
+    // the loose keywords the TypedDict does not name, which a dict-based map_openai_params passes on
+    pub extra: IndexMap<String, Json>,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]

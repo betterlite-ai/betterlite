@@ -12,6 +12,7 @@ use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::vector_store_http_write::service::WriteRequest;
+use betterlite_core::api::video_generation_call::providers::VideoGenerationProviders as _;
 use betterlite_core::api::video_remix_call::config::VideoConfigLookup as _;
 use betterlite_core::api::video_remix_list_transport::{
     client::{VideoClientSource as _, VideoSyncClient as _},
@@ -22,7 +23,8 @@ use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoCallKind, VideoReply};
 use betterlite_core::api::video_selection::VideoConfigTag;
 use betterlite_core::api::videos_http_transport::video_config::{
-    Headers, Params, VideoHttpConfig, VideoLogging, VideoReply as HttpReply, VideoRequestContext,
+    Headers, Params, VideoEnvironment, VideoHttpConfig, VideoLogging, VideoReply as HttpReply,
+    VideoRequestContext,
 };
 use betterlite_core::operation::video_content::VideoContentRequest;
 use betterlite_http::proxy::{
@@ -38,8 +40,11 @@ use betterlite_secret_managers::secret_lookup::manager::ManagerState;
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
+use indexmap::IndexMap;
 use secrecy::SecretString;
+use serde_json::Number;
 
+use super::creation::{Creator, Creators, HostedVllm};
 use super::{
     bind, caller, deployments::DeploymentCalls, openai::Failure, sdk::NoBlockingClient, services,
 };
@@ -384,4 +389,109 @@ async fn unsupported_responses() {
         custom_llm_provider: Some("openai"),
     };
     provider.transform_video_list_response(input).unwrap_err();
+}
+
+fn hosted(server: &ServerState) -> Creator {
+    Creator::Hosted(HostedVllm {
+        openai: caller(server).unwrap().providers.clone(),
+        environment: BTreeMap::from([(
+            "HOSTED_VLLM_API_BASE".to_owned(),
+            "http://vllm.test/".to_owned(),
+        )]),
+        allowed_hosts: Vec::new(),
+    })
+}
+
+#[tokio::test]
+async fn hosted_vllm_is_picked_by_its_tag() {
+    let server = configured("cinema");
+    let creators = Creators {
+        openai: Creator::OpenAi(caller(&server).unwrap().providers.clone()),
+        hosted: hosted(&server),
+    };
+    let tag = VideoConfigTag::HostedVllm(Some("omni".to_owned()));
+    assert!(matches!(
+        creators.video_config(&tag),
+        Some((Creator::Hosted(_), Creator::Hosted(_)))
+    ));
+    assert!(matches!(
+        creators.video_config(&VideoConfigTag::OpenAi),
+        Some((Creator::OpenAi(_), Creator::OpenAi(_)))
+    ));
+    assert!(creators.video_config(&VideoConfigTag::Azure).is_none());
+}
+
+#[tokio::test]
+async fn hosted_vllm_environment() {
+    let creator = hosted(&configured("cinema"));
+    let params = Params::from([("api_key".to_owned(), Json::Text("deployed".to_owned()))]);
+    let given = Headers::from([("x-trace".to_owned(), "1".to_owned())]);
+    let headers = creator.validate_environment(VideoEnvironment {
+        headers: &given,
+        model: "omni",
+        api_key: None,
+        litellm_params: Some(&params),
+    });
+    assert_eq!(headers.get("Authorization").unwrap(), "Bearer deployed");
+    assert_eq!(headers.get("x-trace").unwrap(), "1");
+    let url = creator.get_complete_url("omni", None, &params).unwrap();
+    assert_eq!(url, "http://vllm.test/v1/videos");
+    assert!(creator.use_multipart_form_data());
+}
+
+#[tokio::test]
+async fn hosted_vllm_form() {
+    let creator = hosted(&configured("cinema"));
+    let params = Params::new();
+    let headers = Headers::new();
+    let context = VideoRequestContext {
+        api_base: "http://vllm.test/v1/videos",
+        litellm_params: &params,
+        headers: &headers,
+    };
+    let extra = IndexMap::from([
+        ("seed".to_owned(), Json::Number(Number::from(7_u64))),
+        ("frames".to_owned(), Json::Number(Number::from(16_u64))),
+    ]);
+    let options = Params::from([
+        ("width".to_owned(), Json::Number(Number::from(64_u64))),
+        ("generate_sound".to_owned(), Json::Bool(false)),
+        ("extra_params".to_owned(), Json::Object(extra)),
+    ]);
+    let (fields, files, base) = creator
+        .transform_video_create_request("omni", "a cat", &options, context)
+        .unwrap();
+    let text = |value: &str| Some(Json::Text(value.to_owned()));
+    assert_eq!(
+        fields.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["model", "prompt", "width", "generate_sound", "extra_params"]
+    );
+    assert_eq!(fields.get("model").cloned(), text("omni"));
+    assert_eq!(fields.get("width").cloned(), text("64"));
+    assert_eq!(fields.get("generate_sound").cloned(), text("false"));
+    assert_eq!(
+        fields.get("extra_params").cloned(),
+        text("{\"seed\": 7, \"frames\": 16}")
+    );
+    assert!(files.is_empty());
+    assert_eq!(base, "http://vllm.test/v1/videos");
+}
+
+#[tokio::test]
+async fn hosted_vllm_refuses_a_private_reference() {
+    let creator = hosted(&configured("cinema"));
+    let params = Params::new();
+    let headers = Headers::new();
+    let context = VideoRequestContext {
+        api_base: "http://vllm.test/v1/videos",
+        litellm_params: &params,
+        headers: &headers,
+    };
+    let reference = IndexMap::from([(
+        "image_url".to_owned(),
+        Json::Text("http://127.0.0.1/private".to_owned()),
+    )]);
+    let options = Params::from([("image_reference".to_owned(), Json::Object(reference))]);
+    let refused = creator.transform_video_create_request("omni", "a cat", &options, context);
+    assert!(matches!(refused, Err(Failure::Hosted(_))));
 }
