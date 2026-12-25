@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::sections::cohere_rerank_settings::Settings;
 use rstest::rstest;
-use secrecy::ExposeSecret;
+use secrecy::ExposeSecret as _;
 
 const MODULE_KEY: &str = "litellm_settings:\n  cohere_key: module-key\n";
 

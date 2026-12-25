@@ -83,6 +83,7 @@ async fn retrieve(case: &Retrieve) -> HelperResult {
     let source = CacheSource {
         cache: &cache,
         async_support: AsyncSupport::Supported,
+        replaced_read: None,
     };
     let retrieval = retrieve_from_cache(
         &mut handler,

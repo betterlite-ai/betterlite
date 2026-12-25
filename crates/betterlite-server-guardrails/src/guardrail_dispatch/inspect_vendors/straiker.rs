@@ -1,3 +1,4 @@
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::api::messages_chat_output::output::MessageResponse;
 use betterlite_core::api::messages_chat_output::records::ResponseRecord;
 use betterlite_core::api::messages_chat_output::response::response_message;
@@ -17,10 +18,16 @@ use betterlite_guardrails::straiker::v3::answer_shape::AnthropicTranslator;
 use betterlite_guardrails::straiker::v3::prompt_text::DavinciDecoder;
 use betterlite_guardrails::straiker_webhook::context::ProviderNames;
 use betterlite_guardrails::third_party_init_b::straiker::StraikerArgs;
+use betterlite_guardrails::unified_dispatch::flags::{
+    // ast-grep-ignore: no-long-names
+    STREAMING_BUFFER_UNTIL_MODERATED,
+    STREAMING_END_OF_STREAM_ONLY,
+};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::source::CatalogStore;
 use betterlite_prompts::arguments::json::Object as PromptObject;
 use betterlite_prompts::response_tool_calls::structured::RouteCallTypes;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::super::vendor_hook::{HookFuture, VendorHook};
@@ -56,6 +63,19 @@ struct StraikerHook {
 }
 impl VendorHook for StraikerHook {
     hook_identity!("StraikerGuardrail", APPLY);
+    fn streaming_attributes(&self) -> BTreeMap<String, GuardrailValue> {
+        BTreeMap::from([
+            (
+                STREAMING_END_OF_STREAM_ONLY.to_owned(),
+                GuardrailValue::Boolean(true),
+            ),
+            (
+                // ast-grep-ignore: no-long-names
+                STREAMING_BUFFER_UNTIL_MODERATED.to_owned(),
+                GuardrailValue::Boolean(true),
+            ),
+        ])
+    }
     hook_apply_guardrail!(this, inputs, data, input_type, log, {
         let log_target = log.as_deref();
         let call_type = log_field(data, log_target, &["call_type", "litellm_call_type"]);

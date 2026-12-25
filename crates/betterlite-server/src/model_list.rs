@@ -29,6 +29,8 @@ use std::sync::Arc;
 mod tests;
 // LiteLLM's DEFAULT_MODEL_CREATED_AT_TIME
 const MODEL_CREATED_AT: u64 = 1_677_610_602;
+// the Google GenAI routes share this template for their unversioned prefix, since axum merges only identical paths
+pub(crate) const MODEL_INFO_PATH: &str = "/models/{model_id}";
 // in the order of LiteLLM's model_list signature, the order its validation errors follow
 const LIST_FLAGS: [&str; 5] = [
     "return_wildcard_routes",
@@ -76,7 +78,7 @@ pub(crate) fn model_routes(deployments: &[ModelDeployment]) -> Router {
         .route("/models", get(list_models))
         .route("/v1/models", get(list_models))
         .with_state(Arc::new(access))
-        .route("/models/{model_id}", get(retrieve_model))
+        .route(MODEL_INFO_PATH, get(retrieve_model))
         .route("/v1/models/{model_id}", get(retrieve_model))
         .with_state(Arc::<[ModelGroup]>::from(groups))
 }

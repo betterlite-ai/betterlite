@@ -33,7 +33,7 @@ use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::auth::auth_route_patterns::{self, AuthSettings};
 use crate::auth::route_match::admit;
 use crate::invitation_routes::store::InvitationStoreError;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::{empty_config, state_for};
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
