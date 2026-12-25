@@ -21,13 +21,13 @@ use crate::semantic_router::service::RouteEmbedder;
 use crate::strategy_registration::Ports;
 use crate::strategy_registration::error::RegistrationError;
 use crate::tier_artifact_predictor::artifact::resolve_tier_artifact;
-use crate::tier_artifact_predictor::predictor::TierSuccessPredictor;
+use crate::tier_artifact_predictor::predictor::{TierArtifactPredictor, TierSuccessPredictor};
 use crate::tier_definitions::checks::{ClassifierFallback, ClassifierKind};
 use crate::two_solver_classifier::error::TwoSolverError;
 
 pub enum Classifier {
     Scorer(Box<Scorer>),
-    Predictor(Box<TierSuccessPredictor>),
+    Predictor(Box<TierArtifactPredictor>),
     Llm(Box<ClassifierService>),
     Capability(Box<CapabilityService>),
 }
@@ -37,7 +37,7 @@ pub(super) fn classifier<E>(
     ports: &Ports<E>,
     declared: &ComplexityDeclaration,
     resolved: &Resolved,
-) -> Result<Classifier, RegistrationError>
+) -> Result<(Classifier, ScoringConfig), RegistrationError>
 where
     E: RouteEmbedder + 'static,
 {
@@ -49,9 +49,9 @@ where
     scoring
         .custom_dimensions
         .clone_from(&resolved.dimensions.dimensions);
-    match kind {
+    let built = match kind {
         ClassifierKind::Llm | ClassifierKind::HeuristicFirst | ClassifierKind::Hybrid => {
-            llm_service(ports, declared, resolved, scoring, kind)
+            llm_service(ports, declared, resolved, scoring.clone(), kind)
                 .map(Box::new)
                 .map(Classifier::Llm)
         }
@@ -68,13 +68,15 @@ where
                 .as_ref()
                 .ok_or(RegistrationError::ClassifierUnavailable { kind })?;
             let artifact = resolve_tier_artifact(&config.artifact)?;
-            let predictor = TierSuccessPredictor::new(artifact, config.success_threshold)?;
+            let success = TierSuccessPredictor::new(artifact, config.success_threshold)?;
+            let predictor = TierArtifactPredictor::new(success)?;
             Ok(Classifier::Predictor(Box::new(predictor)))
         }
         ClassifierKind::Heuristic | ClassifierKind::Custom => {
-            Ok(Classifier::Scorer(Box::new(Scorer::new(scoring)?)))
+            Ok(Classifier::Scorer(Box::new(Scorer::new(scoring.clone())?)))
         }
-    }
+    }?;
+    Ok((built, scoring))
 }
 
 fn validate_model(
