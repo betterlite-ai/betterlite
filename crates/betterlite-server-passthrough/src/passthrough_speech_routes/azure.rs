@@ -4,11 +4,11 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use betterlite_core::api::managed_resource_store::is_proxy_admin;
 use betterlite_http::passthrough::{join_base_and_endpoint_path, normalize_path};
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use percent_encoding::percent_decode_str;
 use secrecy::{ExposeSecret as _, SecretString};
 use url::Url;
 
-use crate::pass_through_credentials::error::PassThroughSecretError;
 use crate::passthrough_common_routes::helpers::detail_response;
 use crate::passthrough_openai_routes::helpers::internal_error;
 use crate::passthrough_openai_routes::ports::{RouteCall, RouteParams};
@@ -124,7 +124,7 @@ struct AzureCall<'call> {
 // both settings are read before the family is known, as LiteLLM's call arguments are
 async fn azure_settings(
     deps: &SpeechRouteDeps,
-) -> Result<(Option<String>, Option<String>), PassThroughSecretError> {
+) -> Result<(Option<String>, Option<String>), SecretLookupError> {
     let secrets = &deps.credentials.secrets;
     let api_base = secrets.secret_str("AZURE_SPEECH_API_BASE").await?;
     let region = secrets.secret_str("AZURE_SPEECH_REGION").await?;
