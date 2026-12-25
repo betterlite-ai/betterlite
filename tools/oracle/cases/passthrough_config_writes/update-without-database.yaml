@@ -1,0 +1,21 @@
+name: passthrough-config-writes-update-without-database
+# With no database the update route's settings read fails, which it answers as 404 No pass-through endpoints found.
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /config/pass_through_endpoint/writes-update-missing
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    path: /writes-update-no-db
+    target: https://update.example.invalid/v1
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
