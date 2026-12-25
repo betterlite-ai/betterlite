@@ -14,7 +14,6 @@ use betterlite_auth::identity_store::principal::{Projection, principal_from_key}
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
-use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_repository::decoder::{TeamRecord, TeamRecordError, decode_team_record};
 use betterlite_db::team_repository::repository::TeamTable;
@@ -43,6 +42,7 @@ use uuid::Uuid;
 use self::error::GroupError;
 use crate::routes::{team_create, team_member_delete, team_member_writes, user_management};
 use crate::state::ServerState;
+use crate::state::shared::shared_stores;
 
 const GROUPS: &str = "/scim/v2/Groups";
 
@@ -58,7 +58,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let (teams, audit) = team_member_writes::enrollment(state);
     let users = user_management::Engine {
         server: Arc::clone(state),
-        stores: state.shared.db.clone().map(RoutedStores::writer_only),
+        stores: shared_stores(&state.shared),
         teams: Arc::clone(&teams),
         audit,
     };

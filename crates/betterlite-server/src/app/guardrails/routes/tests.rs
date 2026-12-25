@@ -303,7 +303,7 @@ async fn assert_persistence(state: &ServerState, routes: &GuardrailRouteState) {
     ));
     assert!(Arc::ptr_eq(&mutation.review_rows, &persistence.client));
     assert!(Arc::ptr_eq(
-        &persistence.client.store,
+        &persistence.client.stores.writer,
         state.shared.db.as_ref().unwrap()
     ));
     assert!(Arc::ptr_eq(

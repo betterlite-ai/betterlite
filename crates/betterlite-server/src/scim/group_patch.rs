@@ -8,6 +8,7 @@ use crate::error_body::unauthenticated;
 use crate::routes::{team_member_delete, team_member_writes, user_management};
 use crate::scim_user_patch::validation::decode;
 use crate::state::ServerState;
+use crate::state::shared::shared_stores;
 use axum::body::Bytes;
 use axum::extract::{Extension, Path, State};
 use axum::response::{IntoResponse as _, Response};
@@ -46,7 +47,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         users: Arc::new(user_management::Engine {
             teams,
             audit,
-            stores: state.shared.db.clone().map(RoutedStores::writer_only),
+            stores: shared_stores(&state.shared),
             server: Arc::clone(state),
         }),
         delete: team_member_delete::engine::build(state),
