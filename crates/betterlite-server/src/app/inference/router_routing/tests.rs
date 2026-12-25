@@ -30,7 +30,7 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 
 use super::failure::{class_failure, generic_failure, stream_failure};
-use super::{routed, router_routing, stream_items};
+use super::{routed, router_routing, stream_items, take_hidden_params};
 use crate::app::inference::google_sdk_call::executors::SourceStream;
 use crate::app::inference::router_calls::router_calls;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
@@ -605,4 +605,22 @@ async fn routed_stream_ends_after_a_failed_read() {
     };
     assert!(failure.message.contains("the provider broke"));
     assert_eq!(failure.kind, FailureKind::Other);
+}
+
+// get_hidden_params_dict: an object under _hidden_params is the hidden params and leaves the body; any other value leaves it too and counts as none
+#[rstest]
+#[case::object(r#"{"id":"one","_hidden_params":{"model_id":"m-1"}}"#, Some("m-1"))]
+#[case::text(r#"{"id":"one","_hidden_params":"not an object"}"#, None)]
+#[case::absent(r#"{"id":"one"}"#, None)]
+fn take_hidden_params_takes_only_an_object(#[case] text: &str, #[case] model_id: Option<&str>) {
+    let mut fields: HiddenParams = serde_json::from_str(text).unwrap();
+    let hidden = take_hidden_params(&mut fields);
+    let taken = hidden.get("model_id").and_then(|value| match value {
+        Json::Text(id) => Some(id.as_str()),
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
+    });
+    assert_eq!(taken, model_id);
+    assert_eq!(hidden.is_empty(), model_id.is_none());
+    assert!(!fields.contains_key("_hidden_params"));
+    assert!(fields.contains_key("id"));
 }

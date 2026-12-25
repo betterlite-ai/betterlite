@@ -1,0 +1,18 @@
+# B7971 through B8702's mount: /authorize/mcp-session needs redirect_uri and client_id, so the 422 lists both in declaration order
+name: mcp-oauth-browser-mcp-session-missing-params-422
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-browser-master
+env: {}
+request:
+  method: GET
+  path: /authorize/mcp-session?state=oracle-state
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

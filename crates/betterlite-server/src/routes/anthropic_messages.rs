@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use async_trait::async_trait;
 use axum::Router;
+use betterlite_config::ptu_pricing::load_ptu_cost_flag;
 use betterlite_config::tls::Verification;
 use betterlite_core::api::messages_advisor::handler::AdvisorOrchestrationHandler;
 use betterlite_core::api::messages_advisor::settings::AdvisorSettings;
@@ -19,7 +20,6 @@ use uuid::Uuid;
 
 use crate::api::anthropic_messages_routes::errors::diagnostics::TracingDiagnostics;
 use crate::api::anthropic_messages_routes::handler;
-use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{
     MessagesRouteParts, MessagesRouteServices, MessagesSettings,
 };
@@ -30,10 +30,9 @@ use crate::app::inference::route_pre_call::MessagesStep;
 use crate::app::inference::route_pre_call::messages_hooks::ProxyMessagesHooks;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_routing::router_routing;
+use crate::app::inference::shared_stream_ports::ProxyMessagesStreams;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use crate::messages_call::{MessagesCallError, MessagesCallParts};
-use crate::shared_stream::generator::SharedStreamGenerator;
-use crate::shared_stream::passthrough::PassThroughHooks as StreamPassThroughHooks;
 use crate::state::ServerState;
 
 use self::gateway::GatewayMessagesDispatch;
@@ -52,11 +51,16 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         user_model: None,
     };
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).ok().map(Arc::new);
-    let generator =
-        SharedStreamGenerator::<MessagesKey, StreamPassThroughHooks>::standalone(redactor);
     let parts = MessagesRouteParts {
         pre_call: Arc::new(MessagesStep(pre_call_step(state))),
-        generator,
+        streams: Arc::new(ProxyMessagesStreams {
+            state: Arc::clone(state),
+            redactor,
+            ptu_cost_attribution: load_ptu_cost_flag(
+                &state.shared.secrets,
+                &state.shared.environment,
+            ),
+        }),
         calls,
         router_slot: Some(Arc::clone(&state.shared.router_views)),
         hooks: Arc::new(ProxyMessagesHooks {
