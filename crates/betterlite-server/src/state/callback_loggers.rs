@@ -8,7 +8,8 @@ use std::time::Duration;
 use crate::app::callbacks::catalog::{CallbackLoggers, ResolvedLogger};
 use crate::app::callbacks::hooks::names::HookName;
 use crate::app::callbacks::hooks::rate_limit::LimiterHandlers;
-use crate::app::callbacks::telemetry::{self, ManagementTelemetry};
+use crate::app::callbacks::telemetry::runtime::proxy_runtime;
+use crate::app::callbacks::telemetry::{self, ManagementTelemetry, TelemetryError};
 use crate::state::sdk_callbacks::names::InterceptionName;
 use crate::state::shared::Shared;
 use betterlite_config::sections::callback_settings::names::CallbackName;
@@ -18,6 +19,7 @@ use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::generic_api_logger::compat_callbacks::{
     CompatibleCallbacks, is_callback_compatible,
 };
+use betterlite_logging::otel::logger_runtime::LoggerRuntime;
 use betterlite_logging::registry::catalog::connected::ConnectedArms as _;
 use betterlite_logging::registry::catalog::{CatalogInputs, LoggerCatalog};
 use betterlite_logging::registry::error::RegistryError;
@@ -53,6 +55,8 @@ struct ServerLoggers {
 pub struct Slot {
     pub(crate) management: Option<Arc<ManagementTelemetry>>,
     pub(crate) otel_v2_enabled: bool,
+    // B10007's one runtime; build_state stops startup on its error before any callback resolves a name
+    pub(crate) runtime: Result<Arc<LoggerRuntime>, Arc<TelemetryError>>,
     pub(crate) catalog: Arc<LoggerCatalog>,
     // the two dynamic limiter builds, which hooks::hook_for and this resolver share
     pub(crate) limiters: Arc<LimiterHandlers>,
@@ -109,21 +113,21 @@ impl Slot {
             None
         });
         let shutdown = CancellationToken::new();
-        let catalog = Arc::new(
-            LoggerCatalog::new(CatalogInputs {
-                config: Arc::new(config.clone()),
-                http: shared.http.clone(),
-                env: Arc::new(shared.environment.clone()),
-                callback_settings: config.sections.callback_settings.callback_settings.clone(),
-                tracker: shared.http.tracker.clone(),
-                shutdown: shutdown.clone(),
-                aws: Arc::new(shared.aws_credentials.clone()),
-            })
-            .with_zerobus(shared.live_secrets.clone()),
-        );
+        let inputs = CatalogInputs {
+            config: Arc::new(config.clone()),
+            http: shared.http.clone(),
+            env: Arc::new(shared.environment.clone()),
+            callback_settings: config.sections.callback_settings.callback_settings.clone(),
+            tracker: shared.http.tracker.clone(),
+            shutdown: shutdown.clone(),
+            aws: Arc::new(shared.aws_credentials.clone()),
+        };
+        let runtime = proxy_runtime(&inputs).map_err(Arc::new);
+        let catalog = Arc::new(wired_catalog(inputs, &runtime, shared));
         Self {
             management,
             otel_v2_enabled,
+            runtime,
             catalog,
             limiters: Arc::new(LimiterHandlers::new(config, shared)),
             server: Arc::new(ServerLoggers {
@@ -142,6 +146,7 @@ impl Slot {
         Arc::new(Self {
             management: self.management.as_ref().map(Arc::clone),
             otel_v2_enabled: self.otel_v2_enabled,
+            runtime: self.runtime.clone(),
             catalog: Arc::clone(&self.catalog),
             limiters: Arc::clone(&self.limiters),
             server: Arc::clone(&self.server),
@@ -171,6 +176,19 @@ impl Slot {
             | ResolvedLogger::LitellmAgent(_)
             | ResolvedLogger::GenericApi(_) => None,
         }
+    }
+}
+
+// the OTel arms refuse their names without the runtime, which a failed build leaves out
+fn wired_catalog(
+    inputs: CatalogInputs,
+    runtime: &Result<Arc<LoggerRuntime>, Arc<TelemetryError>>,
+    shared: &Shared,
+) -> LoggerCatalog {
+    let unwired = LoggerCatalog::new(inputs).with_zerobus(shared.live_secrets.clone());
+    match runtime {
+        Ok(built) => unwired.with_runtime(Arc::clone(built)),
+        Err(_) => unwired,
     }
 }
 

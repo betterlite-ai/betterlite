@@ -227,6 +227,29 @@ async fn a_component_on_a_taken_port_stops_with_bind() {
     assert!(matches!(error, ServerError::Bind { .. }), "{error:?}");
 }
 
+// build_state stops on B10007's build error before any callback resolves a name
+#[tokio::test]
+async fn a_telemetry_runtime_error_stops_startup() {
+    let config = empty_config();
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let startup = StartupOutputs::in_memory().unwrap();
+    *startup.live_secrets.environment.lock().await = BTreeMap::from([(
+        "OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT".to_owned(),
+        "many".to_owned(),
+    )]);
+    let tasks = TaskTracker::new();
+    let shared = shared_from_startup(&chat, startup, &tasks, false)
+        .await
+        .unwrap();
+    let Err(error) = application(&config, chat, shared, &tasks).await else {
+        panic!("startup went on past an unreadable attribute limit");
+    };
+    assert!(
+        matches!(error, ServerError::TelemetryRuntime(_)),
+        "{error:?}"
+    );
+}
+
 fn empty_config() -> Config {
     ConfigLoader {
         lookup: BTreeMap::new(),

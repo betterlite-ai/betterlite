@@ -1,3 +1,5 @@
+pub mod runtime;
+pub mod stream_output;
 mod tests;
 
 use std::collections::BTreeMap;
@@ -22,6 +24,7 @@ use betterlite_logging::otel::legacy_lifecycle::lifecycle::{
 };
 use betterlite_logging::otel::legacy_policy::config::OpenTelemetryConfig;
 use betterlite_logging::otel::plumbing::exporters::HttpClients;
+use betterlite_logging::otel::proxy_runtime::error::ProxyRuntimeError;
 use betterlite_logging::otel::service::management::{
     ManagementPayload, async_management_failure_hook, async_management_success_hook,
 };
@@ -33,7 +36,9 @@ use betterlite_logging::otel_provider_assembly::legacy_otel_init::{
 };
 use betterlite_logging::otel_provider_assembly::opentelemetry_legacy_provider::GlobalProviders;
 use betterlite_logging::otel_provider_assembly::proxy_registry::ProxyRegistry;
+use betterlite_logging::registry::catalog::CatalogError;
 use betterlite_logging::registry::catalog::otel::attributes;
+use betterlite_redact::error::RedactionError;
 use futures_util::FutureExt as _;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
 use thiserror::Error;
@@ -52,6 +57,12 @@ pub enum TelemetryError {
     Tls(#[source] TlsError),
     #[error("the otlp client could not be built: {0}")]
     Client(#[source] OtlpClientError),
+    #[error("the OTel logger runtime could not be built: {0}")]
+    Runtime(#[source] ProxyRuntimeError),
+    #[error("the OTLP exporter clients could not be built: {0}")]
+    Clients(#[source] CatalogError),
+    #[error("the stream output redactor could not be built: {0}")]
+    Redactor(#[source] RedactionError),
 }
 
 // B3858's legacy management hooks behind B865's transport port

@@ -15,6 +15,7 @@ use betterlite_logging::callback_logger::resolver::LoggerResolver as _;
 use betterlite_logging::dynamic_callbacks::resolve::resolve_callback_string;
 use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_logging::logging_privacy::callbacks::TrustedCallbacks;
+use betterlite_logging::otel::proxy_runtime::error::ProxyRuntimeError;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::error::RegistryError;
 use betterlite_logging::registry::phases::CallbackList;
@@ -28,6 +29,7 @@ use tokio::task::yield_now;
 use tokio::time::{advance, timeout};
 
 use super::Slot;
+use crate::app::callbacks::telemetry::TelemetryError;
 use crate::proxy_logging::adapters::builtin::{BuiltinHookInputs, builtin_hooks};
 use crate::proxy_logging::adapters::limiter::loggers::logger_identity;
 use crate::proxy_logging::adapters::prompt_cache::prompt_cache_hook;
@@ -265,9 +267,36 @@ async fn newrelic_without_a_team_key_reaches_the_catalog() {
     assert!(addr_eq(Arc::as_ptr(&logger), Arc::as_ptr(&built)));
 }
 
+// the catalog holds B10007's runtime, so a gated preset without its license key falls back to the in-process logger
 #[tokio::test]
-async fn newrelic_with_otel_v2_and_no_runtime_names_newrelic() {
+async fn newrelic_with_otel_v2_and_no_license_builds_the_legacy_logger() {
     let slot = slot_with("", &[("LITELLM_OTEL_V2", "true")]);
+    let logger = resolve(&slot, "newrelic").unwrap().unwrap();
+    assert_eq!(logger.callback_name(), "newrelic");
+}
+
+// a failed build stays in the slot for build_state, and the V2 arms refuse their names without a runtime
+#[tokio::test]
+async fn a_runtime_build_error_leaves_the_catalog_without_a_runtime() {
+    let slot = slot_with(
+        "",
+        &[
+            ("LITELLM_OTEL_V2", "true"),
+            ("OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT", "many"),
+        ],
+    );
+    let Err(error) = &slot.runtime else {
+        panic!("the runtime built over an unreadable attribute limit");
+    };
+    assert!(
+        matches!(
+            error.as_ref(),
+            TelemetryError::Runtime(ProxyRuntimeError::AttributeLimit {
+                variable: "OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT"
+            })
+        ),
+        "{error:?}"
+    );
     assert_eq!(unavailable_name(resolve(&slot, "newrelic")), "newrelic");
 }
 

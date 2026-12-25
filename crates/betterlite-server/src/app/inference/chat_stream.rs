@@ -1,4 +1,4 @@
-mod assembly;
+pub(crate) mod assembly;
 pub(crate) mod end_of_stream;
 pub(crate) mod logging;
 mod parking;

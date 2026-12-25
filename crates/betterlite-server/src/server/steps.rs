@@ -38,6 +38,10 @@ pub(super) async fn build_state(
         Arc::clone(&executor),
         Arc::clone(shared),
     ));
+    // the V2 arms need the runtime, so its build error stops startup before any callback resolves a name
+    if let Err(error) = &state.callback_loggers.runtime {
+        return Err(ServerError::TelemetryRuntime(Arc::clone(error)));
+    }
     // the audit writes run on the tracker the shutdown closes and waits, so they finish before the process does
     audit_sink::Slot::install(&state, tasks).await;
     Ok((state, executor, vertex))
