@@ -1,0 +1,14 @@
+name: connection-result
+# test_connection sends query test with max_results 1 to the operator's PERPLEXITY_API_BASE and ignores caller extras; an upstream 401 is a 200 with status error.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+env: {PERPLEXITY_API_BASE: "{{upstream}}"}
+steps:
+  - request: {method: POST, path: /search_tools/test_connection, headers: {authorization: Bearer search-parity, content-type: application/json}, body: {litellm_params: {search_provider: perplexity, api_key: sk-connection-fixture}, query: caller query, max_results: 9}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
+  - request: {method: POST, path: /search_tools/test_connection, headers: {authorization: Bearer search-parity, content-type: application/json}, body: {litellm_params: {search_provider: perplexity, api_key: sk-connection-rejected}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: [{pointer: /message, why: betterlite writes its own connection error prose}]}
+upstream:
+  - {status: 200, headers: {content-type: application/json}, body: {results: [{title: Connection check, url: "https://connection.example.test/page", snippet: Connected.}]}}
+  - {status: 401, headers: {content-type: application/json}, body: {error: {message: Invalid API key., type: invalid_api_key, code: 401}}}

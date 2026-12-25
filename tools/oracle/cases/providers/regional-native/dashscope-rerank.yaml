@@ -1,0 +1,46 @@
+name: regional-native-dashscope-rerank
+config: |
+  general_settings:
+    master_key: sk-test
+    disable_budget_reservation: true
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: dashscope-rerank
+      litellm_params:
+        model: dashscope/qwen3-rerank
+      model_info: {id: dashscope-rerank-deployment}
+env:
+  # no deployment base: the chat default on dashscope.aliyuncs.com is remapped, and the rerank override wins over it
+  DASHSCOPE_API_BASE_RERANK: "{{upstream}}/dashscope-rerank/v1"
+  DASHSCOPE_API_KEY: dashscope-rerank-key
+  QWENCLOUD_API_KEY: qwencloud-key-plain-dashscope-never-reads
+request:
+  method: POST
+  path: /v2/rerank
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-test
+    x-litellm-call-id: call-dashscope-rerank
+  body:
+    model: dashscope-rerank
+    query: Which harbour opens first?
+    documents: [The north harbour opens at six., The south harbour opens at eight.]
+    top_n: 2
+    return_documents: true
+    # supported at the caller level, but the DashScope mapper drops it
+    rank_fields: [text]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: rerank-dashscope-1
+      results:
+        - {index: 0, relevance_score: 0.875, document: The north harbour opens at six.}
+        - {index: 1, relevance_score: 0.125, document: {text: The south harbour opens at eight.}}
+      usage: {total_tokens: 19}
+      request_id: dashscope-rerank-request
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-model-group, x-litellm-model-id, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+  headers_present: []
+  upstream_headers: [authorization, content-type, accept]
+  ignore: []

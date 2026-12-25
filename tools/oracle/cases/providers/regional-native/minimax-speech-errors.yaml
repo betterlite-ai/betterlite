@@ -1,0 +1,51 @@
+name: regional-native-minimax-speech-errors
+config: |
+  general_settings:
+    master_key: sk-test
+    disable_budget_reservation: true
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: minimax-voice-errors
+      litellm_params:
+        model: minimax/speech-02-hd
+        api_base: "{{upstream}}"
+        api_key: minimax-errors-key
+      model_info: {id: minimax-voice-errors-deployment}
+env: {}
+# one answer per step, both with HTTP 200: a top-level status=2 with ced, then a URL-mode reply
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      status: 2
+      ced: invalid api key
+      base_resp: {status_code: 0, status_msg: success}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      # the source answers 500 for URL output and never downloads it
+      data: {audio_url: "https://minimax-audio.example/tide.mp3"}
+      base_resp: {status_code: 0, status_msg: success}
+steps:
+  - request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {content-type: application/json, authorization: Bearer sk-test, x-litellm-call-id: call-minimax-speech-status}
+      body: {model: minimax-voice-errors, input: The tide turns at noon., voice: alloy}
+    compare:
+      headers: [content-type, x-litellm-call-id, x-litellm-model-group, x-litellm-model-id, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+  - request:
+      method: POST
+      path: /audio/speech
+      headers: {content-type: application/json, authorization: Bearer sk-test, x-litellm-call-id: call-minimax-speech-url}
+      body: {model: minimax-voice-errors, input: The tide turns at noon., voice: alloy}
+    compare:
+      headers: [content-type, x-litellm-call-id, x-litellm-model-group, x-litellm-model-id, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}

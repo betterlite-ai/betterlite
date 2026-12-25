@@ -21,6 +21,7 @@ betterlite-error = { path = "../betterlite-error" }
 betterlite-interactions = { path = "../betterlite-interactions" }
 betterlite-models = { path = "../betterlite-models" }
 betterlite-prometheus = { path = "../betterlite-prometheus" }
+betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-sigv4 = { path = "../betterlite-sigv4" }
 bytes = "1.12.1"
 encoding_rs = "0.8.42"
@@ -65,6 +66,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 betterlite-http-fixture = { path = "../../tools/http-fixture" }
+betterlite-secret-managers = { path = "../betterlite-secret-managers", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 crc32fast = "1.5.3"
 h2 = "0.4.20"

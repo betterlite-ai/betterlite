@@ -1,0 +1,32 @@
+kind: http_scenario
+name: modelscope-generation
+config: |-
+  model_list:
+    - model_name: modelscope-image
+      litellm_params:
+        model: modelscope/Qwen/Qwen-Image
+        api_base: "{{upstream}}/v1"
+        api_key: sk-modelscope
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  # ModelScope takes the OpenAI arm, with ModelScope's own params mapping in front of it
+  - name: openai-shape-with-mapped-params
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: modelscope-image, prompt: a lighthouse, n: 1, size: "1024x1024"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {created: 1, data: [{url: "https://images.example/lighthouse.png"}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      body: whole
+      ignore: []
