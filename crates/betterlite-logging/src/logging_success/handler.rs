@@ -10,6 +10,7 @@ use super::delivery::{
     DeliveryPlan, callback_logger, deliver_async, deliver_sync, may_run_callback,
     shared_success_call,
 };
+use super::logging_hooks::{run_async_logging_hooks, run_sync_logging_hooks};
 use super::payload_state::{STANDARD_LOGGING_OBJECT, standard_logging_object};
 use super::ports::{StandardPayloadBuilder, StreamAssembler, SuccessClock, SuccessCost};
 use super::prepare::{Prepared, store_payload};
@@ -19,6 +20,7 @@ use super::response_cost::stream::price_assembled;
 use super::response_cost::{begin_async, finish_begin, prepare_if_sync_runs};
 use super::types::{PASS_THROUGH_CALL_TYPE, SuccessMode, SuccessRequest};
 use crate::callback_logger::CallbackLogger;
+use crate::callback_logger::error::LoggerError;
 use crate::callback_logger::event::{LoggerEvent, SuccessCall};
 use crate::fields::payload::StandardLoggingPayload;
 use crate::logging_metadata::params::metadata_from_litellm_params;
@@ -46,7 +48,14 @@ pub fn success_handler(
     request: &SuccessRequest,
 ) {
     let slot = state.request_slot.clone();
-    enter_request_slot_sync(slot, || run_sync_success(handler, state, request));
+    // LiteLLM's success_handler logs the first error of its body and ends there
+    if let Err(error) = enter_request_slot_sync(slot, || run_sync_success(handler, state, request))
+    {
+        tracing::error!(
+            %error,
+            "LiteLLM.LoggingError: [Non-Blocking] Exception occurred while success logging"
+        );
+    }
     restore_correlation_context(state, correlation);
 }
 
@@ -54,14 +63,16 @@ fn run_sync_success(
     handler: &SuccessHandler<'_>,
     state: &mut LoggingState,
     request: &SuccessRequest,
-) {
+) -> Result<(), LoggerError> {
     // the sync mode polls its cost port once, so finishing never waits
     if let Some(prepared) = prepare_if_sync_runs(handler, state, request)
-        && let Some(Some(plan)) =
+        && let Some(Some(mut plan)) =
             finish_begin(handler, state, prepared, SuccessMode::Sync).now_or_never()
     {
+        run_sync_logging_hooks(state, &mut plan)?;
         run_sync_callbacks(handler, state, &plan);
     }
+    Ok(())
 }
 
 pub async fn async_success_handler(
@@ -84,7 +95,8 @@ async fn run_async_success(
     call: &SuccessRequest,
     context: &mut CorrelationContext,
 ) {
-    if let Some(plan) = begin_async(handler, logging, call).await {
+    if let Some(mut plan) = begin_async(handler, logging, call).await {
+        run_async_logging_hooks(handler, logging, &mut plan).await;
         let mut shared_call: Option<Arc<SuccessCall>> = None;
         for logger in plan.callbacks.iter().filter_map(callback_logger) {
             if !may_run_callback(logging, logger.as_ref()) {

@@ -35,7 +35,7 @@ use crate::routing::prompt_affinity::facts::{self, CatalogFactsError};
 use crate::routing::prompt_affinity::{PromptAffinityError, PromptAffinityInputs};
 use crate::state::ServerState;
 
-mod tests;
+pub(super) mod tests;
 
 #[derive(Debug, Error)]
 pub enum StartupServicesError {

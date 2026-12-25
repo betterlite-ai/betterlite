@@ -72,7 +72,7 @@ fn load_with(source: &str, environment: &BTreeMap<String, String>) -> Config {
     .unwrap()
 }
 
-fn state_with(source: &str, environment: &BTreeMap<String, String>) -> ServerState {
+pub(crate) fn state_with(source: &str, environment: &BTreeMap<String, String>) -> ServerState {
     let config = load_with(source, environment);
     let executor = chat_executor(&config, environment, StdRng::seed_from_u64(1)).unwrap();
     let shared_state = Arc::new(
@@ -86,7 +86,7 @@ fn state_with(source: &str, environment: &BTreeMap<String, String>) -> ServerSta
     ServerState::new(&config, Arc::new(executor), shared_state)
 }
 
-fn config_source(checks: &[&str]) -> String {
+pub(crate) fn config_source(checks: &[&str]) -> String {
     let joined = checks.join(", ");
     format!("model_list: []\nrouter_settings:\n  optional_pre_call_checks: [{joined}]\n")
 }
@@ -113,7 +113,7 @@ fn deployment(model: &str, id: &str) -> DeploymentSpec {
     .unwrap()
 }
 
-fn limit_deployment(field: &str, limit: i64) -> DeploymentSpec {
+pub(crate) fn limit_deployment(field: &str, limit: i64) -> DeploymentSpec {
     let mut params = JsonObject::new();
     params.insert(
         String::from("model"),
