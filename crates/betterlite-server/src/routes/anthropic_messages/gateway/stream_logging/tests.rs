@@ -29,9 +29,7 @@ use super::super::tests::{anthropic_config, anthropic_request, clock, no_interce
 use super::{GatewayStreamSeams, NativeStreams};
 use crate::api::anthropic_messages_routes::tests::support::{CALL_ID, logging_state};
 use crate::app::inference::success_logging::SuccessExit;
-use crate::app::inference::success_logging::tests::recording::{
-    Logged, SeenSuccesses, record_successes,
-};
+use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome};
 use crate::passthrough_runtime::PassThroughRuntime;
 use crate::passthrough_runtime::tests::base;
@@ -91,10 +89,6 @@ async fn settled(state: &ServerState, runtime: &PassThroughRuntime) {
     drain_tasks(state).await;
 }
 
-fn response_text(logged: &Logged) -> String {
-    serde_json::to_string(logged.response.as_ref().unwrap_or(&Json::Null)).unwrap()
-}
-
 fn call_id(request: &Mutex<LoggingState>) -> String {
     request
         .lock()
@@ -130,7 +124,7 @@ async fn stream_logging_a_native_stream_logs_its_assembled_message_once_under_th
     let logged = seen.logged();
     assert_eq!(logged.len(), 1);
     assert_eq!(logged[0].call_id, CALL_ID);
-    let response = response_text(&logged[0]);
+    let response = serde_json::to_string(&logged[0].response).unwrap();
     assert!(response.contains("hello there world"), "{response}");
     assert!(response.contains(r#""completion_tokens":5"#), "{response}");
 }
@@ -158,7 +152,7 @@ async fn stream_logging_a_client_that_drops_after_two_chunks_is_billed_once_from
     let logged = seen.logged();
     assert_eq!(logged.len(), 1);
     assert_eq!(logged[0].call_id, CALL_ID);
-    let response = response_text(&logged[0]);
+    let response = serde_json::to_string(&logged[0].response).unwrap();
     assert!(response.contains("hello there"), "{response}");
     assert!(!response.contains("world"), "{response}");
     assert_eq!(runtime.messages_worker.stats().accepted, 1);
@@ -253,5 +247,9 @@ async fn stream_logging_the_seams_route_the_anthropic_stream_and_take_the_state_
     let logged = seen.logged();
     assert_eq!(logged.len(), 1);
     assert_eq!(logged[0].call_id, CALL_ID);
-    assert!(response_text(&logged[0]).contains("hello world"));
+    assert!(
+        serde_json::to_string(&logged[0].response)
+            .unwrap()
+            .contains("hello world")
+    );
 }
