@@ -34,8 +34,9 @@ pub(super) struct RecordingMetadata {
 // the recorder in place of the harness's silent port, set before any call shares the router's parts
 pub(super) fn record_metadata(harness: &mut Harness) -> Arc<RecordingMetadata> {
     let port = Arc::new(RecordingMetadata::default());
+    let recorder = Arc::clone(&port);
     let parts = Arc::get_mut(&mut harness.router.parts).unwrap();
-    parts.metadata = Arc::clone(&port);
+    parts.metadata = recorder;
     port
 }
 
