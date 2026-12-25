@@ -1,0 +1,29 @@
+# GET /v1/search/tools lists the router's search tools with no role filter; only a tool with search_tool_info.description carries one.
+name: search-wiring-tools-list
+config: |
+  general_settings:
+    master_key: oracle-master
+  search_tools:
+    - search_tool_name: web-search
+      litellm_params:
+        search_provider: perplexity
+        api_key: oracle-search-key
+      search_tool_info:
+        description: Web results from Perplexity
+    - search_tool_name: news-search
+      litellm_params:
+        search_provider: tavily
+        api_key: oracle-search-key
+env: {}
+upstream: []
+request:
+  method: GET
+  path: /v1/search/tools
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

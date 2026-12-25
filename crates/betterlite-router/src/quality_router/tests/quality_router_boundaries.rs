@@ -76,24 +76,25 @@ fn a_complexity_tier_outside_the_mapping_is_refused() {
     ));
 }
 
-#[test]
-fn a_tier_with_no_model_and_no_default_model_is_refused() {
-    let router = router_with(&[], None, None, &[]);
-    let request = messages(r#"[{"role":"user","content":"hello there"}]"#);
-    assert!(matches!(
-        error_for(&router, &request),
-        QualityRouterError::NoModelForTier { tier: 1 }
-    ));
-}
+const USER_TURN: &str = r#"[{"role":"user","content":"hello there"}]"#;
+const SYSTEM_ONLY: &str = r#"[{"role":"system","content":"sys"}]"#;
+const NO_TIER_MODEL: &str = "no model available for quality tier 1 and no default_model configured";
+const NO_USER_MESSAGE: &str = "no user message and no default_model configured";
 
-#[test]
-fn a_request_without_a_user_message_and_without_a_default_model_is_refused() {
-    let router = router_with(&[], None, None, &[]);
-    let request = messages(r#"[{"role":"system","content":"sys"}]"#);
-    assert!(matches!(
-        error_for(&router, &request),
-        QualityRouterError::NoUserMessage
-    ));
+// LiteLLM tests default_model for truth, so an empty name refuses like a missing one, with LiteLLM's ValueError text
+#[rstest]
+#[case::no_tier_model_unset(None, USER_TURN, NO_TIER_MODEL)]
+#[case::no_tier_model_empty(Some(""), USER_TURN, NO_TIER_MODEL)]
+#[case::no_user_message_unset(None, SYSTEM_ONLY, NO_USER_MESSAGE)]
+#[case::no_user_message_empty(Some(""), SYSTEM_ONLY, NO_USER_MESSAGE)]
+fn a_request_with_no_default_model_to_fall_back_on_is_refused(
+    #[case] default_model: Option<&str>,
+    #[case] body: &str,
+    #[case] refusal: &str,
+) {
+    let router = router_with(&[], None, default_model, &[]);
+    let request = messages(body);
+    assert_eq!(error_for(&router, &request).to_string(), refusal);
 }
 
 #[test]

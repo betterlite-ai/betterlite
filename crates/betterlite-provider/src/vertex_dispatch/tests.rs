@@ -4,6 +4,7 @@ mod aliases;
 mod body;
 mod errors;
 mod execution;
+mod live_environment;
 mod options;
 mod request_headers;
 mod routes;
@@ -14,8 +15,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::str::from_utf8;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use betterlite_config::proxy::ProxyPolicy;
@@ -174,6 +175,7 @@ fn deployment() -> Deployment {
         additional_drop_params: Vec::new(),
         global_drop_params: false,
         provider_affinity_header: None,
+        legacy: None,
         anthropic: None,
         regional: None,
         self_hosted: None,
@@ -385,6 +387,8 @@ async fn unsupported_route_names_the_operation() {
 struct CountingExecutor {
     loads: AtomicUsize,
     refreshes: AtomicUsize,
+    // the credential each load was handed, so a test can tell which document signed the call
+    credentials: Mutex<Vec<Option<ConfiguredCredentials>>>,
 }
 
 impl CountingExecutor {
@@ -392,6 +396,7 @@ impl CountingExecutor {
         Self {
             loads: AtomicUsize::new(0),
             refreshes: AtomicUsize::new(0),
+            credentials: Mutex::new(Vec::new()),
         }
     }
 
@@ -407,12 +412,16 @@ impl CountingExecutor {
 impl CredentialExecutor for CountingExecutor {
     fn load<'borrow>(
         &'borrow self,
-        _credentials: Option<&'borrow ConfiguredCredentials>,
+        credentials: Option<&'borrow ConfiguredCredentials>,
         _project: Option<&'borrow str>,
     ) -> Pin<
         Box<dyn Future<Output = Result<LoadedCredential, CredentialCacheError>> + Send + 'borrow>,
     > {
         self.loads.fetch_add(1, Ordering::SeqCst);
+        self.credentials
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(credentials.cloned());
         Box::pin(async move {
             Ok(LoadedCredential {
                 credential: Some(Arc::new(CredentialSnapshot {

@@ -12,6 +12,7 @@ mod tests;
 
 use std::sync::Arc;
 
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 use betterlite_sdk::router_completion::RouterCompletion;
@@ -24,8 +25,11 @@ use self::decisions::{ServerDecisions, server_decisions};
 use self::error::RouterCallsError;
 use self::executors::passthrough;
 use self::ports::call_ports;
+use crate::api::agents::collection_routes::processing::AgentRequestProcessing;
+use crate::app::inference::google_agents::GoogleAgents;
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::app::inference::google_sdk_call::executors::genai_executors;
+use crate::app::inference::route_ports::rerank_executor;
 // The batch builders also need the settings and counters kept alongside the shared parts.
 use crate::app::inference::router_completion::{
     AssembledCompletion, router_completion as completion_parts,
@@ -39,6 +43,8 @@ type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
 pub struct RouterCalls {
     pub batch: Arc<RouterBatchCalls>,
     pub completion: Arc<RouterCompletion>,
+    // the managed agent routes' processing over this generic call; its TLS settings fail at startup like the other calls
+    pub agents: Arc<dyn AgentRequestProcessing<UserAPIKeyAuth>>,
     // the call without a router; the adecisions and asystemone executors hold this same instance
     pub decisions: Arc<ServerDecisions>,
     // the generate content session its executors hold, which the Google routes reuse
@@ -53,6 +59,7 @@ pub fn router_calls(state: &Arc<ServerState>) -> Result<RouterCalls, RouterCalls
     let sdk_call = Arc::new(genai);
     let mut executors = genai_executors(&sdk_call);
     executors.extend(passthrough(state)?);
+    executors.push(rerank_executor(state)?);
     let assembled = completion_parts(state)?;
     assemble(state, assembled, executors, sdk_call)
 }
@@ -78,11 +85,14 @@ fn assemble(
     );
     // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
     summary.bind_generic(&generic);
+    let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
+        .map_err(RouterCallsError::Agents)?;
     let single = RouterSingleCalls::new(completion.clone(), ports.blocking, ports.checks, listed)
         .map_err(RouterCallsError::Executors)?;
     Ok(RouterCalls {
         batch: Arc::new(batch),
         completion: Arc::new(completion),
+        agents: Arc::new(agents),
         decisions,
         genai,
         generic,
