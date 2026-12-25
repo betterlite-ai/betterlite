@@ -1,5 +1,5 @@
 #![cfg(test)]
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::server::chat_setup::chat_executor;
 use crate::server::inputs::{ServerInputs, StartupOutputs};
