@@ -1,4 +1,5 @@
 use std::future;
+use std::sync::RwLock;
 use std::{collections::BTreeMap, sync::Arc};
 
 use crate::proxy_state::ProxyState;
@@ -9,6 +10,7 @@ use betterlite_config::types::Config;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::db_lifecycle::HealthFailureReporter;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
+use betterlite_logging::registry::CallbackRegistry;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
@@ -27,6 +29,7 @@ use betterlite_server::spend::runtime::{SpendRuntime, SpendRuntimeSlot};
 use betterlite_server::spend::startup::SpendProducerHandle;
 use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
+use betterlite_server_ops::tracing_routes::receiver::TraceRuntime;
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use thiserror::Error;
@@ -161,6 +164,12 @@ pub trait TracingSession: Send + Sync {
     fn close(&self) -> BoxFuture<'_, Result<(), StepError>>;
 }
 
+// manage_tracing yields the receiver the trace routes read, and stop closes the session after every other step
+pub struct TraceStart {
+    pub session: Box<dyn TracingSession>,
+    pub receiver: Arc<dyn TraceRuntime>,
+}
+
 pub trait StartupSteps: Send + Sync {
     fn apply_verbose_levels(&self, plan: LevelPlan);
     fn configure_timezones<'run>(&'run self, _config: &'run Config) -> StepUnit<'run> {
@@ -269,5 +278,9 @@ pub trait StartupSteps: Send + Sync {
         request: ModelInfoRefreshRequest<'run>,
     ) -> StepFuture<'run, ModelInfoRefresh>;
     fn roi_scheduled_sync<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run>;
-    fn start_tracing(&self) -> StepFuture<'_, Option<Box<dyn TracingSession>>>;
+    fn start_tracing<'run>(
+        &'run self,
+        config: &'run Config,
+        callbacks: &'run Arc<RwLock<CallbackRegistry>>,
+    ) -> StepFuture<'run, Option<TraceStart>>;
 }

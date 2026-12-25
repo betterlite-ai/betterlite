@@ -37,6 +37,7 @@ mod shutdown_ports;
 mod startup;
 mod startup_helpers;
 mod tests;
+mod tracing;
 const IN_MEMORY_CACHE_KIB: i64 = 1024_i64;
 const VERBOSE_TARGETS: [&str; 3] = ["LiteLLM", "LiteLLM Router", "LiteLLM Proxy"];
 const LANGFUSE_FLUSH_MS: u64 = 10_000_u64;

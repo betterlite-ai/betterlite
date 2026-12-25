@@ -1,7 +1,9 @@
 pub mod error;
+pub mod native;
 pub mod ports;
 pub mod session;
 pub mod spend_logger;
+pub mod testing;
 
 use std::error::Error;
 use std::sync::{Arc, PoisonError, RwLock};

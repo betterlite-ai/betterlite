@@ -1,16 +1,18 @@
 use std::future;
 use std::io;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_auth::{agent_registry::AgentRegistry, jwt_claims::handler::JwtHandler};
 use betterlite_config::sections::settings::SettingsStore;
 use betterlite_config::types::Config;
+use betterlite_logging::registry::CallbackRegistry;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_server::spend::runtime::SpendRuntimeSlot;
 use betterlite_server_ops::coord_redis_boot::settings::{
     CoordinationGeneralSettings, CoordinationRedisSettings,
 };
+use betterlite_server_ops::trace_lifecycle::native::NativeReceivers;
 use jiff::tz::TimeZoneDatabase;
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
@@ -19,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::ProductionStartup;
+use super::tracing::started;
 use super::{RngSeedFailure, config_json};
 use crate::background_jobs::{
     BackgroundJobInputs, ModelInfoRefresh, ModelInfoRefreshInputs, RegisteredJobs,
@@ -30,7 +33,7 @@ use crate::lifespan::error::StepError;
 use crate::lifespan::initialize::CliModelConfig;
 use crate::lifespan::ports::{
     AgentGrantMigration, DatabaseSetupInputs, Db, Env, ModelInfoRefreshRequest, StartupSteps,
-    StepFuture, StepResult, StepUnit, TracingSession, UsageRedisInputs,
+    StepFuture, StepResult, StepUnit, TraceStart, UsageRedisInputs,
 };
 use crate::startup_checks::database_steps::{
     OpenDatabase, migrate_agent_grants, migrate_passwords,
@@ -251,7 +254,18 @@ impl StartupSteps for ProductionStartup {
     fn roi_scheduled_sync<'run>(&'run self, _db: Db<'run>, _cfg: &'run Config) -> StepUnit<'run> {
         Box::pin(async { Ok::<(), StepError>(()) })
     }
-    fn start_tracing(&self) -> StepFuture<'_, Option<Box<dyn TracingSession>>> {
-        Box::pin(async { Ok::<Option<Box<dyn TracingSession>>, StepError>(None) })
+    fn start_tracing<'run>(
+        &'run self,
+        config: &'run Config,
+        callbacks: &'run Arc<RwLock<CallbackRegistry>>,
+    ) -> StepFuture<'run, Option<TraceStart>> {
+        // no native trace store exists yet, so the receiver build warns and the step answers None
+        let enabled = config.sections.agent_tracing.enabled;
+        Box::pin(started(
+            enabled,
+            &NativeReceivers,
+            &NativeReceivers,
+            callbacks,
+        ))
     }
 }

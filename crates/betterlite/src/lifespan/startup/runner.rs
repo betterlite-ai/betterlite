@@ -124,6 +124,10 @@ impl Booting<'_, '_> {
         } = assembled;
         limiter::install(self.runner, first, &shared)?;
         let environment = &self.runner.inputs.environment;
+        let trace_receiver = ending
+            .tracing
+            .as_ref()
+            .map(|start| Arc::clone(&start.receiver));
         let opened = self.opened.take();
         let (database, stop) = stop_parts(first, opened, ending, prometheus_directory, environment);
         let booted = Booted {
@@ -136,6 +140,7 @@ impl Booting<'_, '_> {
             config_sync,
             model_sync,
             cli,
+            trace_receiver,
         };
         Ok(Startup {
             started: started(first, shared, booted),
@@ -220,7 +225,7 @@ impl Booting<'_, '_> {
             audit: Arc::clone(&loaded.audit),
             model_info,
             scheduler,
-            tracing: self.runner.tracing().await?,
+            tracing: self.runner.tracing(&shared.callbacks).await?,
             jwt_handler,
             deployment_sync: Arc::clone(&model_sync.deployment_sync),
             config_workers: Arc::clone(&loaded.config_workers),

@@ -50,6 +50,7 @@ use crate::spend::runtime::SpendRuntimeSlot;
 use crate::spend::startup::SpendProducerHandle;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
 use crate::state::shared::{SharedCli, SharedGuardrails, SharedModelSync, SharedRedis};
+use crate::tracing_routes::receiver::TraceRuntime;
 
 impl Clone for SharedRedis {
     fn clone(&self) -> Self {
@@ -105,6 +106,8 @@ pub struct StartupOutputs {
     pub tool_calls: Arc<ToolCallStore>,
     // ui_sso.py reads proxy_state's spend_logs_row_count on each request, so this reads the lifespan's live count
     pub spend_logs_row_count: Arc<dyn Fn() -> i64 + Send + Sync>,
+    // the receiver the lifespan's tracing step started; None leaves the trace routes at 501
+    pub trace_receiver: Option<Arc<dyn TraceRuntime>>,
 }
 
 pub struct ServerInputs {

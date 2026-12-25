@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::env::current_dir;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use betterlite_config::sections::deployment_construction::RouterConstruction;
@@ -8,6 +8,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::settings::settings_rules::UI_SETTINGS_FIELDS;
 use betterlite_config::types::Config;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_logging::registry::CallbackRegistry;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -230,11 +231,11 @@ async fn adaptive_router_flusher_and_roi_sync_are_no_ops() {
     let startup = detached_startup();
     startup.adaptive_router_flusher().await.unwrap();
     let handle = empty_handle();
-    startup
-        .roi_scheduled_sync(&handle, &load_config("", &[]))
-        .await
-        .unwrap();
-    assert!(startup.start_tracing().await.unwrap().is_none());
+    let config = load_config("", &[]);
+    startup.roi_scheduled_sync(&handle, &config).await.unwrap();
+    let callbacks = Arc::new(RwLock::new(CallbackRegistry::new(30)));
+    let tracing = startup.start_tracing(&config, &callbacks).await.unwrap();
+    assert!(tracing.is_none());
 }
 
 async fn wait_for_health_rows(store: &PostgresStore) -> i64 {
