@@ -1,0 +1,9 @@
+task: B8620
+deviations:
+  - what: The MCP environment values are read once at startup, so changing PROXY_BASE_URL, JWT_ISSUER, the GENERIC_* SSO client values or MCP_TOOL_PREFIX_SEPARATOR in a running process has no effect until restart.
+    why: rules.yaml allows reading the environment only in the config crate, which loads once.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/bridge_token_flow.py#L79
+  - what: Whether a config server declares oauth2_id_jag is read once from the config file, so a config reload that adds or drops such a server changes SSO assertion retention only after a restart.
+    why: The assertion store takes the declaration as a plain value; the database half of the check still runs per login.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/outbound_credentials/sso_assertion_store.py#L192-L194
+kept_bugs: []

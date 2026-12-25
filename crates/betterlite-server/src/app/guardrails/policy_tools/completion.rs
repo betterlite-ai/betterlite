@@ -104,7 +104,9 @@ impl RouterGuardCompletion {
             judge: Arc::new(JudgeLookup {
                 router: LiveJudgeRouter {
                     handle: Arc::clone(&state.shared.router),
-                    completion: router_completion(state).map_err(Arc::new),
+                    completion: router_completion(state)
+                        .map(|assembled| assembled.completion)
+                        .map_err(Arc::new),
                 },
                 tables: CatalogTables::new(Arc::clone(&state.shared.bundled_catalog)),
             }),
