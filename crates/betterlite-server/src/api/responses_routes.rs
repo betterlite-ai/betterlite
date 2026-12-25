@@ -1,6 +1,7 @@
 mod admission;
 mod answer;
 pub mod blocked;
+mod cached;
 mod chat;
 mod continuation;
 mod dispatch;

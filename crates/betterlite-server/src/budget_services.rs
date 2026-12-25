@@ -3,6 +3,7 @@ pub mod error;
 mod model_budget;
 pub mod production;
 mod reservation;
+pub mod reservation_ports;
 mod shared_spend;
 pub(crate) mod tests;
 
@@ -43,6 +44,7 @@ use self::error::BudgetServicesError;
 use self::model_budget::ModelBudgetPorts;
 use self::model_budget::callback::CALLBACK_NAME;
 use self::reservation::{NoSettlement, SpendCounterEngine};
+use self::reservation_ports::ReservationBackend;
 use self::shared_spend::SpendCounterCache;
 use crate::shadow_eval_job_loading::attempt::SpendCounter;
 use crate::shadow_evaluation::pipeline::JobSpendReader;
@@ -77,6 +79,7 @@ struct SettlementPorts {
     settlement: Arc<dyn ReservationSettlement>,
     releaser: Arc<BudgetReleaser>,
     spend: Option<SpendCounters>,
+    reservations: Option<Arc<dyn ReservationBackend>>,
 }
 
 // _PROXY_VirtualKeyModelMaxBudgetLimiter plus B3003's settlement, all built once over the one spend_counter_cache
@@ -86,9 +89,7 @@ pub struct BudgetServices {
     team_limiter: Arc<dyn TeamModelBudgetLimiter>,
     end_user_limiter: Arc<dyn EndUserModelBudgetLimiter>,
     callback: Arc<dyn CallbackLogger>,
-    settlement: Arc<dyn ReservationSettlement>,
-    releaser: Arc<BudgetReleaser>,
-    spend: Option<SpendCounters>,
+    settled: SettlementPorts,
     identity: CallbackIdentity,
 }
 
@@ -136,9 +137,7 @@ impl BudgetServices {
             team_limiter,
             end_user_limiter,
             callback,
-            settlement: settled.settlement,
-            releaser: settled.releaser,
-            spend: settled.spend,
+            settled,
             identity: CallbackIdentity {
                 class_name: CALLBACK_NAME.to_owned(),
                 attributes: IndexMap::new(),
@@ -179,19 +178,25 @@ impl BudgetServices {
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B8610 keeps the settlement port beside the services
     pub fn settlement(&self) -> Arc<dyn ReservationSettlement> {
-        Arc::clone(&self.settlement)
+        Arc::clone(&self.settled.settlement)
     }
 
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B8680 installs the release layer with this releaser
     pub fn releaser(&self) -> Arc<BudgetReleaser> {
-        Arc::clone(&self.releaser)
+        Arc::clone(&self.settled.releaser)
     }
 
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B8610 keeps the shadow job counters beside the services
     pub fn spend_counters(&self) -> Option<SpendCounters> {
-        self.spend.clone()
+        self.settled.spend.clone()
+    }
+
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - B10538 hands the reservation slot the counter engine
+    pub fn reservations(&self) -> Option<Arc<dyn ReservationBackend>> {
+        self.settled.reservations.clone()
     }
 
     // the callback list gets the limiter once; a second registration finds the same identity and keeps the list unchanged
@@ -230,6 +235,7 @@ where
                 }),
                 writer: Arc::<NoSettlement>::clone(&no_settlement),
             }),
+            reservations: None,
         };
     };
     let engine = Arc::new(SpendCounterEngine {
@@ -248,5 +254,6 @@ where
         settlement: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
         releaser: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
         spend: Some(spend),
+        reservations: Some(engine),
     }
 }
