@@ -19,6 +19,7 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use tokio::runtime::Builder;
 use tokio::sync::Mutex as AsyncMutex;
 
 fn deployment(source: &str, environment: &[(&str, &str)], params: &str) -> Deployment {
@@ -78,11 +79,17 @@ fn catalog() -> CatalogCapabilities {
     }
 }
 
-fn prepared(slug: &str, operation: &OperationRequest, deployment: &Deployment) -> PreparedRequest {
-    Compatible::from_slug(slug)
-        .unwrap()
-        .prepare(operation, deployment, &catalog())
-        .unwrap()
+// the route's order: the credential step over the call's own deployment copy, then the plain prepare
+fn prepared(
+    slug: &str,
+    operation: &OperationRequest,
+    deployment: &Deployment,
+) -> Result<PreparedRequest, OperationError> {
+    let adapter = Compatible::from_slug(slug).unwrap();
+    let mut call = deployment.clone();
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(adapter.credentials(operation, &mut call))?;
+    adapter.prepare(operation, &call, &catalog())
 }
 
 fn chat_operation(deployment: &Deployment, body: &str) -> ChatOperation {
@@ -100,7 +107,7 @@ fn chat(slug: &str, deployment: &Deployment, body: &str, streaming: bool) -> Pre
     } else {
         OperationRequest::Chat(Box::new(operation))
     };
-    let sent = prepared(slug, &request, deployment);
+    let sent = prepared(slug, &request, deployment).unwrap();
     let (PreparedRequest::Chat(result) | PreparedRequest::Stream(result)) = sent else {
         panic!("the {slug} chat request prepared as something else");
     };
@@ -116,7 +123,8 @@ fn embedding_operation(deployment: &Deployment, body: &str) -> EmbeddingOperatio
 
 fn embedding(slug: &str, deployment: &Deployment, body: &str) -> PreparedChat {
     let operation = OperationRequest::Embedding(Box::new(embedding_operation(deployment, body)));
-    let PreparedRequest::Embedding(embedded) = prepared(slug, &operation, deployment) else {
+    let PreparedRequest::Embedding(embedded) = prepared(slug, &operation, deployment).unwrap()
+    else {
         panic!("the {slug} embedding request prepared as something else");
     };
     *embedded
@@ -124,10 +132,7 @@ fn embedding(slug: &str, deployment: &Deployment, body: &str) -> PreparedChat {
 
 fn chat_error(slug: &str, deployment: &Deployment, body: &str) -> OperationError {
     let operation = OperationRequest::Chat(Box::new(chat_operation(deployment, body)));
-    Compatible::from_slug(slug)
-        .unwrap()
-        .prepare(&operation, deployment, &catalog())
-        .unwrap_err()
+    prepared(slug, &operation, deployment).unwrap_err()
 }
 
 fn body(prepared: &PreparedChat) -> Object {
@@ -188,7 +193,7 @@ fn a_to_l_hosts_stay_on_b038_binding() {
         control: ControlOptions::default(),
     }));
     assert!(matches!(
-        prepared("deepseek", &operation, &selected),
+        prepared("deepseek", &operation, &selected).unwrap(),
         PreparedRequest::Compatible(_)
     ));
 }
@@ -771,7 +776,7 @@ fn other_m_to_z_embeddings_keep_the_b038_path() {
         &selected,
         r#"{"model":"alias","input":"hello"}"#,
     )));
-    let sent = prepared("zai", &operation, &selected);
+    let sent = prepared("zai", &operation, &selected).unwrap();
     assert!(matches!(sent, PreparedRequest::Compatible(_)));
 }
 
@@ -982,6 +987,7 @@ mod audio;
 mod dispatch;
 mod endpoints;
 mod execution;
+mod live_credentials;
 mod parameters;
 mod request_headers;
 mod runtime;

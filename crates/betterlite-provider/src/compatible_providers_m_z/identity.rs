@@ -17,22 +17,49 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::operation::OperationError;
 use crate::prepared::deployment::Deployment;
+use crate::provider::credentials::Purpose;
 use crate::regional_host_dispatch::compatible_gateway::gpt_complete_url;
 
 const OPENAI_DEFAULT_BASE: &str = "https://api.openai.com/v1";
-const MARITALK_DEFAULT_BASE: &str = "https://chat.maritaca.ai/api";
-const NADIR_DEFAULT_BASE: &str = "https://api.getnadir.com/v1";
-const OVHCLOUD_DEFAULT_BASE: &str = "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1";
-const NEBIUS_DEFAULT_BASE: &str = "api.studio.nebius.ai/v1";
-const WANDB_DEFAULT_BASE: &str = "https://api.inference.wandb.ai/v1";
-const SAMBANOVA_DEFAULT_BASE: &str = "https://api.sambanova.ai/v1";
 
-// The OVHCloud chat dispatcher reads litellm.ovhcloud_key while its embedding branch does not.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Purpose {
-    Chat,
-    Embedding,
+// a host whose own main.py arm reads PREFIX_API_KEY and PREFIX_API_BASE, and the public base it falls back to; Nadir's chat reads no key
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Custom {
+    pub(super) key: &'static str,
+    pub(super) base: &'static str,
+    pub(super) default_base: &'static str,
 }
+
+const MARITALK: Custom = Custom {
+    key: "MARITALK_API_KEY",
+    base: "MARITALK_API_BASE",
+    default_base: "https://chat.maritaca.ai/api",
+};
+const NADIR: Custom = Custom {
+    key: "NADIR_API_KEY",
+    base: "NADIR_API_BASE",
+    default_base: "https://api.getnadir.com/v1",
+};
+const OVHCLOUD: Custom = Custom {
+    key: "OVHCLOUD_API_KEY",
+    base: "OVHCLOUD_API_BASE",
+    default_base: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
+};
+const NEBIUS: Custom = Custom {
+    key: "NEBIUS_API_KEY",
+    base: "NEBIUS_API_BASE",
+    default_base: "api.studio.nebius.ai/v1",
+};
+const WANDB: Custom = Custom {
+    key: "WANDB_API_KEY",
+    base: "WANDB_API_BASE",
+    default_base: "https://api.inference.wandb.ai/v1",
+};
+const SAMBANOVA: Custom = Custom {
+    key: "SAMBANOVA_API_KEY",
+    base: "SAMBANOVA_API_BASE",
+    default_base: "https://api.sambanova.ai/v1",
+};
 
 struct Environment<'settings>(&'settings Settings);
 
@@ -61,25 +88,15 @@ pub(super) fn effective_deployment(
 ) -> Result<Deployment, OperationError> {
     let explicit = explicit_base(deployment);
     let mut effective = deployment.clone();
-    let (resolved_base, resolved_key) =
-        if let Some((prefix, default_base)) = custom_defaults(provider, purpose) {
-            let base = explicit
-                .or(settings.common.api_base.as_deref())
-                .or_else(|| {
-                    settings
-                        .environment
-                        .get(&format!("{prefix}_API_BASE"))
-                        .map(SecretString::expose_secret)
-                })
-                .unwrap_or(default_base);
-            let key = deployment
-                .api_key
-                .clone()
-                .or_else(|| custom_key(settings, provider, prefix, purpose));
-            (Some(base.to_owned()), key)
-        } else {
-            standard_resolution(provider, deployment, settings, explicit)
-        };
+    // the credential step already resolved a custom host's key and base; a caller without it fills an empty base from litellm.api_base or the public one and keeps the key as it came
+    let (resolved_base, resolved_key) = if let Some(custom) = custom_defaults(provider, purpose) {
+        let base = explicit
+            .or(settings.common.api_base.as_deref())
+            .unwrap_or(custom.default_base);
+        (Some(base.to_owned()), deployment.api_key.clone())
+    } else {
+        standard_resolution(provider, deployment, settings, explicit)
+    };
     effective.api_key = resolved_key;
     if let Some(base) = resolved_base.filter(|value| !value.is_empty()) {
         effective.endpoint = parse_url(&gpt_complete_url(Some(&base)))?;
@@ -90,47 +107,26 @@ pub(super) fn effective_deployment(
     Ok(effective)
 }
 
-fn custom_defaults(provider: ProviderId, purpose: Purpose) -> Option<(&'static str, &'static str)> {
+pub(super) fn custom_defaults(provider: ProviderId, purpose: Purpose) -> Option<Custom> {
     if provider == ProviderId::Maritalk {
-        return Some(("MARITALK", MARITALK_DEFAULT_BASE));
+        return Some(MARITALK);
     }
     if provider == ProviderId::Nadir {
-        return Some(("NADIR", NADIR_DEFAULT_BASE));
+        return Some(NADIR);
     }
     if provider == ProviderId::Ovhcloud {
-        return Some(("OVHCLOUD", OVHCLOUD_DEFAULT_BASE));
+        return Some(OVHCLOUD);
     }
     if purpose == Purpose::Chat {
         return None;
     }
     if provider == ProviderId::Nebius {
-        return Some(("NEBIUS", NEBIUS_DEFAULT_BASE));
+        return Some(NEBIUS);
     }
     if provider == ProviderId::Wandb {
-        return Some(("WANDB", WANDB_DEFAULT_BASE));
+        return Some(WANDB);
     }
-    (provider == ProviderId::Sambanova).then_some(("SAMBANOVA", SAMBANOVA_DEFAULT_BASE))
-}
-
-fn custom_key(
-    settings: &Settings,
-    provider: ProviderId,
-    prefix: &str,
-    purpose: Purpose,
-) -> Option<SecretString> {
-    let environment = settings.environment.get(&format!("{prefix}_API_KEY"));
-    let shared = settings.common.api_key.as_ref();
-    match purpose {
-        Purpose::Embedding => shared.or(environment),
-        Purpose::Chat if provider == ProviderId::Maritalk => {
-            settings.maritalk_key.as_ref().or(environment).or(shared)
-        }
-        Purpose::Chat if provider == ProviderId::Ovhcloud => {
-            settings.ovhcloud_key.as_ref().or(environment).or(shared)
-        }
-        Purpose::Chat => None,
-    }
-    .cloned()
+    (provider == ProviderId::Sambanova).then_some(SAMBANOVA)
 }
 
 fn standard_resolution(

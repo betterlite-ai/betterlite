@@ -11,7 +11,7 @@ mod tests;
 
 pub type Headers = BTreeMap<String, String>;
 
-// main.py's GigaChat, MiniMax, NLP Cloud, DashScope family, Volcengine and ModelScope arms: the SDK globals through litellm, the rest through get_secret_str
+// main.py's GigaChat, MiniMax, NLP Cloud, DashScope family, Volcengine and ModelScope arms: the SDK globals through litellm, and the provider variables the configs and speech still read at load
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
     #[serde(default)]
@@ -28,11 +28,9 @@ struct RawSettings {
     nlp_cloud_key: Option<SecretString>,
 }
 
-// The provider variables each arm falls back to; an empty one counts as unset
+// The provider variables the image, rerank and responses configs and speech read; the chat and embedding arms read theirs per call
 #[derive(Debug, Clone, Default)]
 pub struct Environment {
-    pub nlp_cloud_api_key: Option<SecretString>,
-    pub nlp_cloud_api_base: Option<String>,
     pub minimax_api_key: Option<SecretString>,
     pub minimax_api_base: Option<String>,
     pub ark_api_key: Option<SecretString>,
@@ -53,8 +51,6 @@ pub struct Environment {
     pub qwen_ai_platform_image_base: Option<String>,
     pub modelscope_api_base: Option<String>,
     pub modelscope_api_key: Option<SecretString>,
-    pub tencent_api_base: Option<String>,
-    pub tencent_api_key: Option<SecretString>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -112,8 +108,6 @@ where
 {
     let read = |name: &str| lookup.lookup(name).filter(|value| !value.is_empty());
     Environment {
-        nlp_cloud_api_key: read("NLP_CLOUD_API_KEY").map(SecretString::from),
-        nlp_cloud_api_base: read("NLP_CLOUD_API_BASE"),
         minimax_api_key: read("MINIMAX_API_KEY").map(SecretString::from),
         minimax_api_base: read("MINIMAX_API_BASE"),
         ark_api_key: read("ARK_API_KEY").map(SecretString::from),
@@ -134,8 +128,6 @@ where
         qwen_ai_platform_image_base: read("QWEN_AI_PLATFORM_API_BASE_IMAGE"),
         modelscope_api_base: read("MODELSCOPE_API_BASE"),
         modelscope_api_key: read("MODELSCOPE_API_KEY").map(SecretString::from),
-        tencent_api_base: read("TENCENT_API_BASE"),
-        tencent_api_key: read("TENCENT_API_KEY").map(SecretString::from),
     }
 }
 

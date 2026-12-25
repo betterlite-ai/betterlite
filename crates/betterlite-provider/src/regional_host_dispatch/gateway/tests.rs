@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod live_credentials;
 pub(crate) mod live_gigachat;
 mod regional_calls;
 
