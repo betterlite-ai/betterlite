@@ -127,6 +127,7 @@ pub(crate) fn context(
         guardrail: Arc::clone(guardrail),
         guardrail_name: guardrail_name.map(str::to_owned),
         principal: principal(),
+        tool_calls: Arc::new(cache()),
         skip_flags: GuardrailSkipFlags::default(),
         global_flags: GlobalSkipFlags::default(),
     }

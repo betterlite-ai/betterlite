@@ -34,7 +34,7 @@ use super::store::{ClaudePluginReadStore, StoredPluginRow};
 use super::{ClaudePluginReadState, decode_claude_plugin_read, mount};
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 
 mod store;

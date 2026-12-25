@@ -27,6 +27,7 @@ use rstest::rstest;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use tokio::sync::OnceCell;
 use tower::ServiceExt as _;
 
 pub(super) fn services(config: &Config) -> CreateState {
@@ -42,6 +43,7 @@ pub(super) fn services(config: &Config) -> CreateState {
         guardrail: None,
         failure: None,
         chat,
+        cache: Arc::new(OnceCell::new()),
         generator: Arc::new(SseDataGenerator {
             hooks: Arc::new(PassThroughHooks),
             error_state: Arc::new(StreamState),
