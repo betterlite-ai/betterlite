@@ -118,42 +118,42 @@ macro_rules! outputs_from_values {
         Self {
             db: None,
             routed_db: None,
-            redis: values.redis,
-            model_sync: values.services.model_sync,
+            redis: $values.redis,
+            model_sync: $values.services.model_sync,
             cli: SharedCli::default(),
-            auth_cache: values.auth_cache,
-            response_cache: values.cache.slot,
-            cache_reinit: values.cache.reinit,
-            cache_settings: values.cache.settings,
-            cache_writes: values.cache_writes,
-            secrets: Arc::clone(&values.services.live_secrets.lookup),
+            auth_cache: $values.auth_cache,
+            response_cache: $values.cache.slot,
+            cache_reinit: $values.cache.reinit,
+            cache_settings: $values.cache.settings,
+            cache_writes: $values.cache_writes,
+            secrets: Arc::clone(&$values.services.live_secrets.lookup),
             plugins: Arc::default(),
-            jwt_signer: values.services.jwt_signer,
-            guardrails: values.services.guards,
-            policies: values.services.policies,
-            proxy_logging: values.services.proxy_logging,
+            jwt_signer: $values.services.jwt_signer,
+            guardrails: $values.services.guards,
+            policies: $values.services.policies,
+            proxy_logging: $values.services.proxy_logging,
             callbacks: Arc::new(RwLock::new(CallbackRegistry::new(MAX_CALLBACKS))),
-            router: values.router,
+            router: $values.router,
             credentials: Arc::default(),
-            periodic_reloads: values.periodic_reloads,
+            periodic_reloads: $values.periodic_reloads,
             model_reconcile_lock: ModelReconcileLock::default(),
             gateway_requests: Arc::default(),
             vantage_loggers: Arc::default(),
             spend_producer: Arc::default(),
             spend_runtime: Arc::default(),
             failure_alerts: Arc::default(),
-            spend_counter_cache: values.spend_counter_cache,
+            spend_counter_cache: $values.spend_counter_cache,
             proxy_config: Arc::new(ProxyConfigState::new(PathBuf::new(), false)),
             prompts: Arc::default(),
             agents: Arc::default(),
-            mcp_registry: values.services.mcp_registry,
+            mcp_registry: $values.services.mcp_registry,
             vector_stores: Arc::default(),
             python_hooks: Arc::new(PythonHooks::new(None)),
-            prometheus_registry: values.prometheus_registry,
-            in_flight: values.in_flight,
-            shutdown: values.shutdown,
-            live_secrets: values.services.live_secrets,
-            tool_calls: values.services.tool_calls,
+            prometheus_registry: $values.prometheus_registry,
+            in_flight: $values.in_flight,
+            shutdown: $values.shutdown,
+            live_secrets: $values.services.live_secrets,
+            tool_calls: $values.services.tool_calls,
             spend_logs_row_count: Arc::new(|| 0_i64),
         }
     };
@@ -205,11 +205,11 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
 fn client_services(auth_cache: &MemoryAuthCache) -> Result<ClientServices, InMemoryError> {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())?;
     let client = ProxiedClient::outbound(&Arc::new(policy))?;
-    let proxy_logging = Arc::new(memory_logging(auth_cache, client.clone())?);
+    let logging = Arc::new(memory_logging(auth_cache, client.clone())?);
     let secrets = Arc::new(SecretLookup::environment_only());
-    let jwt_signer = Arc::new(JwtSignerSlot::new());
+    let signer = Arc::new(JwtSignerSlot::new());
     let tool_calls = Arc::new(ToolCallStore::new(wall_clock())?);
-    let guards = offline::guardrails(client.clone(), &proxy_logging, &secrets, &jwt_signer)
+    let guards = offline::guardrails(client.clone(), &logging, &secrets, &signer, &tool_calls)
         .map_err(|source| InMemoryError::Guardrails(Box::new(source)))?;
     Ok(ClientServices {
         model_sync: SharedModelSync::offline(&client)?,
@@ -219,9 +219,9 @@ fn client_services(auth_cache: &MemoryAuthCache) -> Result<ClientServices, InMem
             lookup: secrets,
             environment: Arc::default(),
         },
-        jwt_signer,
+        jwt_signer: signer,
         guards,
-        proxy_logging,
+        proxy_logging: logging,
         tool_calls,
     })
 }
