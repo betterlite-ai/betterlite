@@ -277,12 +277,12 @@ async fn send_unhealthy(settings: &str, uri: &str) -> (u16, String) {
         timestamp: wall_clock()(),
         reason: String::from("probe failed"),
     };
-    let states = HealthSnapshot::from([
+    let snapshot = HealthSnapshot::from([
         (String::from("id-down"), failed.clone()),
         (String::from("id-up"), failed),
     ]);
     let runtime = state.token_limits.as_ref().unwrap();
-    runtime.health.set_states(&states).await.unwrap();
+    runtime.health.set_states(&snapshot).await.unwrap();
     let request = Request::get(uri).body(Body::empty()).unwrap();
     let response = router(state, Router::new(), Router::new())
         .oneshot(request)

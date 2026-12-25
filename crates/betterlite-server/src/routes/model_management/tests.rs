@@ -145,14 +145,18 @@ fn agent_sources(resolver_fails: bool) -> AgentModelRows {
     }
 }
 
-fn text(row: &Json, field: &str) -> String {
+fn field<'row>(row: &'row Json, name: &str) -> Option<&'row Json> {
     let Json::Object(fields) = row else {
         panic!("row object");
     };
-    let Some(Json::Text(name)) = fields.get(field) else {
-        panic!("{field} text");
+    fields.get(name)
+}
+
+fn text(row: &Json, name: &str) -> String {
+    let Some(Json::Text(value)) = field(row, name) else {
+        panic!("{name} text");
     };
-    name.clone()
+    value.clone()
 }
 
 fn rows<'body>(body: &'body Json, list: &str) -> &'body [Json] {
@@ -175,16 +179,10 @@ fn names(body: &Json) -> Vec<String> {
 // the groups _get_model_group_info marks is_public_model_group
 fn public_names(bytes: &Bytes) -> Vec<String> {
     let body: Json = serde_json::from_slice(bytes).expect("json body");
-    let mut public = Vec::new();
-    for row in rows(&body, "data") {
-        let Json::Object(fields) = row else {
-            panic!("row object");
-        };
-        if fields.get("is_public_model_group") == Some(&Json::Bool(true)) {
-            public.push(text(row, "model_group"));
-        }
-    }
-    public
+    let public = rows(&body, "data")
+        .iter()
+        .filter(|row| field(row, "is_public_model_group") == Some(&Json::Bool(true)));
+    public.map(|row| text(row, "model_group")).collect()
 }
 
 async fn send(

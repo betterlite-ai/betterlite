@@ -1,3 +1,5 @@
+mod mcp;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -7,7 +9,7 @@ use betterlite_auth::auth_cache::AuthCache;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
-use betterlite_config::loader::{ConfigError, ConfigLoader};
+use betterlite_config::loader::ConfigError;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::auth_cache::Settings as AuthCacheSettings;
 use betterlite_config::sections::health_readiness::Settings as HealthReadinessSettings;
@@ -33,8 +35,8 @@ use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
 use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
+use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use betterlite_server_ops::server_registries::mcp::error::McpRegistryError;
-use betterlite_server_ops::server_registries::mcp::{McpRegistry, McpRegistryInputs};
 use chrono::Utc;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
@@ -207,7 +209,7 @@ fn client_services(
         memory_guardrails(client.clone(), &proxy_logging, &secrets, &jwt_signer)?;
     Ok(ClientServices {
         model_sync: SharedModelSync::offline(&client, model_cost)?,
-        mcp_registry: memory_mcp(&client)?,
+        mcp_registry: mcp::memory_mcp(&client)?,
         policies: Arc::new(PolicyRuntime::new(Arc::clone(&guards.runtime), None)),
         live_secrets: LiveSecrets {
             lookup: secrets,
@@ -280,23 +282,4 @@ fn memory_logging(
     );
     // premium_user is false in open-source LiteLLM
     Ok(ProxyLogging::new(Arc::clone(auth_cache), false, parts)?)
-}
-
-// the one MCP registry start makes, here over an empty config with no database
-fn memory_mcp(client: &ProxiedClient) -> Result<Arc<McpRegistry>, InMemoryError> {
-    let lookup = BTreeMap::<String, String>::new();
-    let config = ConfigLoader {
-        lookup: lookup.clone(),
-    }
-    .load("{}")
-    .map_err(|source| InMemoryError::Config(Box::new(source)))?;
-    let registry = McpRegistry::new(McpRegistryInputs {
-        config: &config,
-        db: None,
-        http: Arc::new(client.clone()),
-        environment: &lookup,
-        tasks: TaskTracker::new(),
-    })
-    .map_err(|source| InMemoryError::McpRegistry(Box::new(source)))?;
-    Ok(Arc::new(registry))
 }
