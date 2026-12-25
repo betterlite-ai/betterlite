@@ -1,0 +1,45 @@
+name: b8663-log-list-representative-status-search-disables-grouping
+config: |
+  general_settings:
+    master_key: oracle-b8663-list-groups
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: lr-u1}
+    keys:
+      - {token: sk-b8663-list-groups-u1, user_id: lr-u1}
+    dashboard:
+      logs:
+        - {request_id: lr-1, call_type: asend_message, start_time: "2026-07-20 01:00:00", end_time: "2026-07-20 01:30:00", key_index: 0, user: lr-u1, session_id: sess-agent, model: agent-a, status: success, spend: 0.5}
+        - {request_id: lr-2, call_type: acompletion, start_time: "2026-07-20 02:00:00", end_time: "2026-07-20 02:00:01", key_index: 0, user: lr-u1, session_id: sess-agent, model: gpt-a, status: failure, spend: 0.25}
+        - {request_id: lr-3, call_type: call_mcp_tool, start_time: "2026-07-20 03:00:00", end_time: "2026-07-20 03:00:01", key_index: 0, user: lr-u1, session_id: sess-agent, model: tool-a, status: failure, spend: 1}
+        - {request_id: lr-4, call_type: acompletion, start_time: "2026-07-20 04:00:00", end_time: "2026-07-20 04:00:01", key_index: 0, user: lr-u1, session_id: sess-plain, model: gpt-a, status: success, spend: 2}
+        - {request_id: lr-5, call_type: acompletion, start_time: "2026-07-20 05:00:00", end_time: "2026-07-20 05:00:01", key_index: 0, user: lr-u1, session_id: sess-plain, model: gpt-b, status: failure, spend: 4}
+        - {request_id: lr-6, call_type: call_mcp_tool, start_time: "2026-07-20 06:00:00", end_time: "2026-07-20 06:00:01", key_index: 0, user: lr-u1, session_id: sess-plain, model: tool-a, status: success, spend: 8}
+        - {request_id: lr-7, call_type: acompletion, start_time: "2026-07-20 07:00:00", end_time: "2026-07-20 07:00:01", key_index: 0, user: lr-u1, model: gpt-b, spend: 16}
+        - {request_id: lr-8, call_type: acompletion, start_time: "2026-07-20 08:00:00", end_time: "2026-07-20 08:00:01", key_index: 0, user: lr-u1, session_id: "", model: gpt-b, status: failure, spend: 32}
+steps:
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&group_by_session=true", headers: {authorization: Bearer oracle-b8663-list-groups}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&group_by_session=true&status_filter=failure", headers: {authorization: Bearer oracle-b8663-list-groups}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&group_by_session=true&status_filter=success", headers: {authorization: Bearer oracle-b8663-list-groups}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&status_filter=failure", headers: {authorization: Bearer oracle-b8663-list-groups}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&group_by_session=true&model=gpt-a", headers: {authorization: Bearer oracle-b8663-list-groups}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&group_by_session=true&search=sess-agent", headers: {authorization: Bearer oracle-b8663-list-groups}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&group_by_session=true&search=lr-1", headers: {authorization: Bearer oracle-b8663-list-groups}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/v2?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&group_by_session=true&status_filter=failure", headers: {authorization: Bearer oracle-b8663-list-groups}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&sort_by=cost", headers: {authorization: Bearer oracle-b8663-list-groups}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&sort_order=up", headers: {authorization: Bearer oracle-b8663-list-groups}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&sort_order=ASC&sort_by=spend&group_by_session=true", headers: {authorization: Bearer oracle-b8663-list-groups}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use betterlite_auth::auth_cache::{AuthCache, gateway_cache};
 use betterlite_auth::auth_end_users::postgres::DatabaseEndUsers;
 use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
-use betterlite_auth::auth_user_lookup::lookup::UserLookup;
+use betterlite_auth::auth_user_lookup::lookup::{UserDefaultsSource, UserLookup};
 use betterlite_auth::auth_user_lookup::ports::{BudgetResetCalculator, NoDefaultTeams, PortError};
 use betterlite_auth::auth_user_lookup::store::{DatabaseUserStore, UserStore};
 use betterlite_auth::end_user_identity::existence::EndUserObjectExistence;
@@ -14,7 +14,6 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::disk::Clock;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
 use betterlite_config::sections::auth_cache::Settings as CacheSettings;
-use betterlite_config::sections::auth_user_lookup::DefaultUserParams;
 use betterlite_config::sections::end_user_registry::Settings as RegistrySettings;
 use betterlite_config::sections::request_headers::Settings;
 use betterlite_config::types::Config;
@@ -26,6 +25,7 @@ use tokio_util::task::TaskTracker;
 
 use crate::state::ServerState;
 use crate::state::auth_resource_grants;
+use crate::state::creation_defaults::CreationDefaults;
 use crate::state::shared::{Shared, routed_stores};
 
 // betterlite-cache's MEMORY_MAX_SIZE_PER_ITEM_KIB, which is crate-private there
@@ -46,7 +46,8 @@ pub(crate) struct ResolverSettings {
     pub(crate) registry: RegistrySettings,
     pub(crate) cache: CacheSettings,
     pub(crate) deadline_seconds: f64,
-    pub(crate) defaults: Option<DefaultUserParams>,
+    // the user defaults a created user starts with, read per create since a stored litellm_settings row sets them
+    pub(crate) defaults: Arc<CreationDefaults>,
 }
 
 enum Installed {
@@ -85,11 +86,7 @@ impl Slot {
                     registry: registry.clone(),
                     cache: config.sections.auth_cache,
                     deadline_seconds: config.sections.database_failures.deadline_seconds,
-                    defaults: config
-                        .sections
-                        .auth_user_lookup
-                        .default_internal_user_params
-                        .clone(),
+                    defaults: Arc::new(CreationDefaults::new(config, shared)),
                 },
             },
         }
@@ -200,6 +197,7 @@ pub(crate) fn user_lookup(
 ) -> Option<Arc<UserLookup>> {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).ok()?;
     let lookup_cache = Arc::<AuthCache<DualCache<LocalMemoryOps>>>::clone(cache);
+    let defaults: Arc<dyn UserDefaultsSource> = Arc::<CreationDefaults>::clone(&settings.defaults);
     Some(Arc::new(UserLookup {
         cache: lookup_cache,
         store: stores.map(|routed| -> Arc<dyn UserStore> {
@@ -220,7 +218,7 @@ pub(crate) fn user_lookup(
         budget_reset: Arc::new(UnwiredBudgetReset),
         enrollment: Arc::new(NoDefaultTeams),
         tasks: tasks.clone(),
-        defaults: settings.defaults.clone(),
+        defaults: Some(defaults),
         redactor: Arc::new(redactor),
     }))
 }

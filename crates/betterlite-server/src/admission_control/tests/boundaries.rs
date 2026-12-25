@@ -23,10 +23,12 @@ use tower::ServiceExt as _;
 
 use super::harness::{Behavior, Requests, WAIT, await_queued, await_started, gates, harness};
 use crate::admission_control::AdmissionControl;
+use crate::admission_control::in_flight::InFlightRequests;
 use crate::routing::admission_control::hot_routes_first;
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
-use crate::server::connections::{configure_connection_builder, serve_connection};
+use crate::server::connections::serve_connection;
+use crate::server::listener::{ListenerOptions, Listening};
 use crate::server::shared_state::shared_from_process;
 
 const RESERVATION_THREADS: usize = 8;
@@ -350,7 +352,9 @@ async fn content_length_survives_the_stack() {
         let mut serving = JoinSet::new();
         serving.spawn(async move {
             let (stream, remote) = listener.accept().await.unwrap();
-            serve_connection(configure_connection_builder(), router, stream, remote).await;
+            let in_flight = Arc::new(InFlightRequests::new(Arc::default()));
+            let listening = Listening::prepare(&ListenerOptions::default(), in_flight).unwrap();
+            serve_connection(listening, router, stream, remote).await;
         });
         let mut client = TcpStream::connect(address).await.unwrap();
         let request =

@@ -63,8 +63,8 @@ async fn booted(source: &str) -> (Arc<ServerState>, TaskTracker) {
 async fn installed_limiter(state: &ServerState) -> Arc<Installed> {
     let filled = async {
         loop {
-            if let Some(installed) = state.routing_budgets.get() {
-                return Arc::clone(installed);
+            if let Some(installed) = state.routing_budgets.current.load_full() {
+                return installed;
             }
             yield_now().await;
         }
@@ -74,7 +74,7 @@ async fn installed_limiter(state: &ServerState) -> Arc<Installed> {
 
 async fn close(state: &ServerState, tasks: &TaskTracker) {
     shutdown(tasks).await;
-    let server = state.audit_sink.tasks.lock().unwrap().clone();
+    let server = state.audit_sink.parts.tasks.lock().unwrap().clone();
     shutdown(&server).await;
 }
 
@@ -82,7 +82,7 @@ async fn close(state: &ServerState, tasks: &TaskTracker) {
 #[tokio::test]
 async fn runtime_install_adds_the_limiter_once_for_a_list_naming_it() {
     let (state, tasks) = booted(BOOT).await;
-    assert!(state.routing_budgets.get().is_none());
+    assert!(state.routing_budgets.current.load().is_none());
     let completion = router_completion(&state).unwrap().completion;
     let routing = &completion.parts.routing;
     let request = chat_request();
@@ -113,7 +113,10 @@ async fn runtime_install_adds_the_limiter_once_for_a_list_naming_it() {
         .await
         .expect_err("the kept limiter still drops the spent deployment");
     yield_now().await;
-    assert!(Arc::ptr_eq(&first, state.routing_budgets.get().unwrap()));
+    assert!(Arc::ptr_eq(
+        &first,
+        &state.routing_budgets.current.load_full().unwrap()
+    ));
     assert_eq!(listed(&state, CALLBACK_NAME), 1);
     close(&state, &tasks).await;
     assert!(first.runtime.flushes.is_closed());
@@ -137,7 +140,10 @@ async fn runtime_install_keeps_the_limiter_through_a_list_without_it() {
         .await
         .expect_err("the limiter stays after its name leaves the list");
     assert!(refused.to_string().starts_with(CROSSED));
-    assert!(Arc::ptr_eq(&first, state.routing_budgets.get().unwrap()));
+    assert!(Arc::ptr_eq(
+        &first,
+        &state.routing_budgets.current.load_full().unwrap()
+    ));
     close(&state, &tasks).await;
 }
 
@@ -146,7 +152,7 @@ async fn runtime_install_keeps_the_limiter_through_a_list_without_it() {
 async fn runtime_install_never_builds_a_second_limiter() {
     let yaml = format!("{BOOT}  optional_pre_call_checks: [router_budget_limiting]\n");
     let (state, tasks) = booted(&yaml).await;
-    let startup = Arc::clone(state.routing_budgets.get().unwrap());
+    let startup = state.routing_budgets.current.load_full().unwrap();
     let completion = router_completion(&state).unwrap().completion;
     let request = chat_request();
     let messages = request.get("messages").cloned().unwrap();
@@ -160,7 +166,10 @@ async fn runtime_install_never_builds_a_second_limiter() {
         .await
         .expect("the startup limiter holds no budget for the row the database added");
     yield_now().await;
-    assert!(Arc::ptr_eq(&startup, state.routing_budgets.get().unwrap()));
+    assert!(Arc::ptr_eq(
+        &startup,
+        &state.routing_budgets.current.load_full().unwrap()
+    ));
     // startup registers its limiter in fill_registry, which this state never ran, so the list registered nothing
     assert_eq!(listed(&state, CALLBACK_NAME), 0);
     close(&state, &tasks).await;

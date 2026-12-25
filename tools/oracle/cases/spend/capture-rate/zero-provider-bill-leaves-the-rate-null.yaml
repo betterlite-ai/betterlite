@@ -1,0 +1,20 @@
+name: b8663-capture-rate-zero-provider-bill-leaves-the-rate-null
+config: |
+  general_settings:
+    master_key: oracle-b8663-capture-zero
+env: {}
+capture_billing_fixture: zero_bill
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: cr-u1}
+    keys:
+      - {token: sk-b8663-capture-zero-u1, user_id: cr-u1}
+    daily_usage:
+      - {table: user, id: cr-z-1, entity_id: cr-u1, date: "2026-09-17", key_index: 0, model: gpt-4o, custom_llm_provider: openai, spend: 3, api_requests: 1, successful_requests: 1}
+steps:
+  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18", headers: {authorization: Bearer oracle-b8663-capture-zero}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-19&end_date=2026-09-19&threshold=1", headers: {authorization: Bearer oracle-b8663-capture-zero}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

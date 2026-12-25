@@ -4,11 +4,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use betterlite_router::routing_budgets::{BudgetPosition, BudgetStage};
 use betterlite_router::static_eligibility::optional::OptionalPreCallCheck;
 
-use crate::routing::routing_budgets::Slot;
 use crate::routing::routing_budgets::observer::ProviderBudgetGauge;
+use crate::routing::routing_budgets::slot::Slot;
 use crate::state::ServerState;
 
-// RouterBudgetLimiting as the router holds it: the slot startup or a later list fills, and its place in litellm.callbacks
+// RouterBudgetLimiting as the router holds it: the slot startup, a later list or the first budgeted deployment fills, and its place in litellm.callbacks
 pub(crate) struct RouterBudgets {
     slot: Arc<Slot>,
     gauge: ProviderBudgetGauge,
@@ -18,7 +18,7 @@ pub(crate) struct RouterBudgets {
 }
 
 impl RouterBudgets {
-    // Router.__init__ reads the config's list, and the slot is the one startup and a later list fill
+    // Router.__init__ reads the config's list, and the slot is the one the router owns
     pub(super) fn new(state: &Arc<ServerState>, affinity_after_listed: bool) -> Self {
         Self {
             slot: Arc::clone(&state.routing_budgets),
@@ -32,9 +32,9 @@ impl RouterBudgets {
         }
     }
 
-    // the check is appended after the listed ones unless listed ahead of prompt_caching, and a group-only affinity check lands after it
+    // each selection loads the slot, so a limiter started later is seen at once; the check is appended after the listed ones unless listed ahead of prompt_caching, and a group-only affinity check lands after it
     pub(super) fn stage(&self) -> Option<BudgetStage<'_>> {
-        let installed = self.slot.get()?;
+        let installed = self.slot.current.load_full()?;
         let position = if self.affinity_after_listed {
             BudgetPosition::BeforeAffinity
         } else if self.before_prompt_caching.load(Ordering::Relaxed) {
@@ -56,7 +56,7 @@ impl RouterBudgets {
         else {
             return false;
         };
-        if self.slot.initialized() {
+        if self.slot.current.load().is_some() {
             return false;
         }
         let caching = requested

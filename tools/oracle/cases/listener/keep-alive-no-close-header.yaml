@@ -1,0 +1,16 @@
+name: listener-keep-alive-no-close-header
+# uvicorn keeps the connection open for timeout_keep_alive, 5 seconds by default, so neither side sends a connection header
+config: |
+  model_list: []
+env: {}
+request:
+  method: GET
+  path: /health/liveliness
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: [connection]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

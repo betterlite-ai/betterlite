@@ -1,0 +1,39 @@
+name: b8663-legacy-logs-raw-key-user-and-call-id
+config: |
+  general_settings:
+    master_key: oracle-b8663-legacy-filters
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: lg-u1}
+      - {user_id: lg-u2}
+    keys:
+      - {token: sk-b8663-legacy-u1, user_id: lg-u1, role: internal_user}
+      - {token: sk-b8663-legacy-u2, user_id: lg-u2, role: internal_user_viewer}
+    dashboard:
+      logs:
+        - {request_id: lg-1, call_type: acompletion, start_time: "2026-07-20 01:00:00", end_time: "2026-07-20 01:00:01", key_index: 0, user: lg-u1, model: gpt-a, spend: 0.5, total_tokens: 12, prompt_tokens: 10, completion_tokens: 2}
+        - {request_id: lg-2, call_type: acompletion, start_time: "2026-07-20 02:00:00", end_time: "2026-07-20 02:00:01", key_index: 1, user: lg-u2, model: gpt-b, spend: 1.25, litellm_call_id: lg-1}
+        - {request_id: lg-3, call_type: aembedding, start_time: "2026-07-21 03:00:00", end_time: "2026-07-21 03:00:01", key_index: 0, user: lg-u1, model: emb-a, spend: 0.125}
+        - {request_id: lg-4, call_type: acompletion, start_time: "2026-07-22 04:00:00", end_time: "2026-07-22 04:00:01", key_index: 1, user: lg-u2, model: gpt-b, spend: 2}
+steps:
+  - request: {method: GET, path: /spend/logs, headers: {authorization: Bearer oracle-b8663-legacy-filters}, body: null}
+    compare: {headers: [content-type, x-litellm-spend-logs-truncated], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs?api_key=sk-b8663-legacy-u1", headers: {authorization: Bearer oracle-b8663-legacy-filters}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs?api_key=fef6274152ccc0c6a04f99dd110f6a67b6b34d373c46b06bd0d647c60feb1ae4", headers: {authorization: Bearer oracle-b8663-legacy-filters}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs?user_id=lg-u2", headers: {authorization: Bearer oracle-b8663-legacy-filters}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs?user_id=LG-U2", headers: {authorization: Bearer oracle-b8663-legacy-filters}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs?request_id=lg-1", headers: {authorization: Bearer oracle-b8663-legacy-filters}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs?user_id=lg-u2", headers: {authorization: Bearer sk-b8663-legacy-u1}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs?request_id=lg-1", headers: {authorization: Bearer sk-b8663-legacy-u2}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /spend/logs, headers: {}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}

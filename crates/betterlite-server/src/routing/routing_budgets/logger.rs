@@ -59,9 +59,9 @@ impl CallbackLogger for BudgetLogger {
     }
 }
 
-// RouterBudgetLimiting.__init__ adds itself to litellm.callbacks, at startup after load_config's callbacks and again when a later list builds it
+// RouterBudgetLimiting.__init__ adds itself to litellm.callbacks, at startup after load_config's callbacks and again when a later list or the first budgeted deployment builds it
 pub(crate) fn register_budget_logger(state: &ServerState, registry: &mut CallbackRegistry) {
-    let Some(installed) = state.routing_budgets.get() else {
+    let Some(installed) = state.routing_budgets.current.load_full() else {
         return;
     };
     let identity = CallbackIdentity {

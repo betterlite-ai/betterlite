@@ -6,6 +6,7 @@ use betterlite_core::operation::embedding::EmbeddingCall;
 use betterlite_logging::logging_service_events::middleware::ServiceEventState;
 use betterlite_logging::registry::live::set_live_loggers;
 use betterlite_openai::chat::execution::ChatExecutor;
+use jiff::tz::TimeZoneDatabase;
 use tokio_util::task::TaskTracker;
 
 use super::ServerError;
@@ -19,8 +20,10 @@ use crate::proxy_logging::adapters::prompt_cache::prompt_cache_hook;
 use crate::proxy_logging::adapters::skills::skills_hook;
 use crate::proxy_logging::session_hooks::{SessionHookInputs, session_hooks};
 use crate::routing::routing_baselines::AutoRouterBaselineCache;
+use crate::routing::routing_budgets;
+use crate::routing::routing_value_store::wall_clock;
 use crate::state::shared::Shared;
-use crate::state::{ServerState, audit_sink, logging_wiring};
+use crate::state::{ServerState, logging_wiring};
 
 type VertexEmbedding = Option<Arc<dyn EmbeddingCall>>;
 
@@ -38,9 +41,21 @@ pub(super) async fn build_state(
         Arc::clone(&executor),
         Arc::clone(shared),
     ));
-    // the audit writes run on the tracker the shutdown closes and waits, so they finish before the process does
-    audit_sink::Slot::install(&state, tasks).await;
+    start_limits(&state, tasks).await;
     Ok((state, executor, vertex))
+}
+
+// the routing budget limiter and the token limit counters run on the tracker the shutdown closes and waits
+#[cfg_attr(test, mutants::skip)]
+pub(crate) async fn start_limits(state: &Arc<ServerState>, tasks: &TaskTracker) {
+    let database = state.cost_service.service.as_ref().map_or_else(
+        |_error| TimeZoneDatabase::none(),
+        |service| service.database.clone(),
+    );
+    routing_budgets::install(state, tasks, database, wall_clock()).await;
+    if let Some(runtime) = &state.token_limits {
+        runtime.start(tasks, Arc::downgrade(state));
+    }
 }
 
 // the logging wiring reads the one registry start made, filled before the router is built

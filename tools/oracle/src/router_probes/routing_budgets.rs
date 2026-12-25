@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -117,11 +118,10 @@ pub(crate) fn run(
         .map_err(|error| OperationError::InvalidRequest {
             message: error.to_string(),
         })?;
-    let providers = Providers::default();
     let policy = Filter {
-        windows: &configured(input),
-        cache: input,
-        providers: &providers,
+        windows: Arc::new(configured(input)),
+        cache: Arc::new(input.clone()),
+        providers: Arc::new(Providers::default()),
         observer: None,
     };
     let selected = match block_on(policy.filter(CandidateSet { deployments }, &input.tags)) {

@@ -2,6 +2,7 @@
 
 mod logger;
 pub(crate) mod observer;
+mod registration;
 mod runtime_install;
 mod view;
 
@@ -21,7 +22,6 @@ use betterlite_router::routing_budget_state::spend_redis::{
     SpendRead, SpendRedis as _, set_local_spend,
 };
 use betterlite_router::routing_budgets::{BudgetExceeded, ProviderLookup as _};
-use chrono::DateTime;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use rstest::rstest;
@@ -33,9 +33,8 @@ use tokio_util::task::TaskTracker;
 use super::{Providers, install};
 use crate::cost_estimate_route::deployments::DeploymentSet;
 use crate::routes::tests::{empty_config, state_for};
-use crate::routing::budget_windows::PeriodParser;
+use crate::server::steps::start_limits;
 use crate::state::ServerState;
-use crate::state::audit_sink::Slot;
 
 pub(crate) async fn shutdown(tasks: &TaskTracker) {
     tasks.close();
@@ -47,12 +46,12 @@ async fn routing_budgets_shutdown() {
     let mut config = empty_config();
     let off = state_for(&config);
     let tasks = TaskTracker::new();
-    Slot::install(&off, &tasks).await;
-    assert!(off.routing_budgets.get().is_none());
+    start_limits(&off, &tasks).await;
+    assert!(off.routing_budgets.current.load().is_none());
     config.sections.routing_budgets.enabled = true;
     let state = state_for(&config);
-    Slot::install(&state, &tasks).await;
-    let installed = state.routing_budgets.get().unwrap();
+    start_limits(&state, &tasks).await;
+    let installed = state.routing_budgets.current.load_full().unwrap();
     let runtime = &installed.runtime;
     yield_now().await;
     assert!(!runtime.flushes.is_closed());
@@ -69,8 +68,8 @@ async fn redis_state(fixture: &RedisFixture, source: &str) -> (Arc<ServerState>,
     .unwrap();
     let state = state_for(&config);
     let tasks = TaskTracker::new();
-    Slot::install(&state, &tasks).await;
-    let installed = state.routing_budgets.get().unwrap();
+    start_limits(&state, &tasks).await;
+    let installed = state.routing_budgets.current.load_full().unwrap();
     installed.runtime.cancel_sync_task();
     (state, tasks)
 }
@@ -82,7 +81,7 @@ async fn routing_budgets_spend() {
         &fixture,
         "router_settings:\n  redis_url: os.environ/REDIS_URL\n  provider_budget_config:\n    openai: {budget_limit: 1, time_period: 1d}",
     ).await;
-    let installed = state.routing_budgets.get().unwrap();
+    let installed = state.routing_budgets.current.load_full().unwrap();
     let runtime = &installed.runtime;
     let redis = runtime.increments.cache.redis.as_ref().unwrap();
     let key = "provider_spend:openai:1d".to_owned();
@@ -136,7 +135,7 @@ async fn routing_budgets_failed_batch() {
         &fixture,
         "router_settings: {redis_url: os.environ/REDIS_URL}\nlitellm_settings:\n  tag_budget_config:\n    stale: {max_budget: 1, budget_duration: 1d}\n    missing: {max_budget: 1, budget_duration: 1d}",
     ).await;
-    let installed = state.routing_budgets.get().unwrap();
+    let installed = state.routing_budgets.current.load_full().unwrap();
     let runtime = &installed.runtime;
     let cache = runtime.increments.cache.as_ref();
     set_local_spend(cache, "tag_spend:stale:1d", Decimal::TWO).unwrap();
@@ -178,10 +177,11 @@ async fn routing_budgets_provider(
     let server = Arc::get_mut(&mut state).unwrap();
     Arc::get_mut(&mut server.executor).unwrap().clock = || 1_706_745_600;
     let tasks = TaskTracker::new();
-    Slot::install(&state, &tasks).await;
-    let installed = state.routing_budgets.get().unwrap();
+    start_limits(&state, &tasks).await;
+    let installed = state.routing_budgets.current.load_full().unwrap();
     let runtime = &installed.runtime;
-    let providers = runtime.windows.provider.as_ref().unwrap();
+    let windows = runtime.windows.load_full();
+    let providers = windows.provider.as_ref().unwrap();
     let budget = providers.get(provider).unwrap();
     assert_eq!(
         budget.period.as_ref().unwrap().seconds,
@@ -215,8 +215,8 @@ router_settings:
     .unwrap();
     let state = state_for(&config);
     let tasks = TaskTracker::new();
-    Slot::install(&state, &tasks).await;
-    let installed = state.routing_budgets.get().unwrap();
+    start_limits(&state, &tasks).await;
+    let installed = state.routing_budgets.current.load_full().unwrap();
     let cache = installed.runtime.increments.cache.as_ref();
     set_local_spend(cache, "provider_spend:acme:1d", Decimal::ONE).unwrap();
     let mut deployments = DeploymentSet::from_config(&config).unwrap().catalog.models;
@@ -357,13 +357,13 @@ pub(crate) async fn installed_at(source: &str) -> (Arc<ServerState>, TaskTracker
 // the install startup runs once the config loads, over the fixed clock and no time zone database
 pub(crate) async fn install_local(state: &Arc<ServerState>) -> TaskTracker {
     let tasks = TaskTracker::new();
-    let database = TimeZoneDatabase::none();
-    let parser = PeriodParser {
-        now: DateTime::UNIX_EPOCH,
-        timezone: None,
-        database: &database,
-    };
-    install(state, &tasks, parser, Arc::new(|| CLOCK_SECONDS)).await;
+    install(
+        state,
+        &tasks,
+        TimeZoneDatabase::none(),
+        Arc::new(|| CLOCK_SECONDS),
+    )
+    .await;
     tasks
 }
 

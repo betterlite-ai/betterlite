@@ -31,6 +31,7 @@ pub mod budget_admission_handoff;
 pub mod callback_loggers;
 pub mod central_auth_checks;
 pub mod cost_service;
+pub mod creation_defaults;
 pub mod credentials;
 pub mod current_spend;
 pub mod custom_auth;
@@ -88,7 +89,7 @@ pub struct ServerState {
     pub config: Config,
     pub executor: Arc<ChatExecutor>,
     pub routing: RoutingState,
-    pub routing_budgets: Arc<routing_budgets::Slot>,
+    pub routing_budgets: Arc<routing_budgets::slot::Slot>,
     pub token_limits: Option<io_token_limits::Runtime>,
     pub shared: Arc<Shared>,
     pub managed_batch_store: Mutex<Option<Option<Arc<PostgresStore>>>>,
@@ -124,6 +125,8 @@ pub struct ServerState {
     pub callback_loggers: callback_loggers::Slot,
     pub central_auth_checks: central_auth_checks::Slot,
     pub cost_service: cost_service::Slot,
+    // the user and team defaults every create reads, which a stored litellm_settings row replaces
+    pub creation_defaults: Arc<creation_defaults::CreationDefaults>,
     pub credentials: credentials::Slot,
     pub current_spend: current_spend::Slot,
     pub custom_auth: custom_auth::Slot,
@@ -180,7 +183,7 @@ impl ServerState {
             managed_batch_store: Mutex::new(None),
             // the loaded config's fallback_generalizations rules, which every route reads through the routing state
             routing: RoutingState::new(config),
-            routing_budgets: Arc::new(routing_budgets::Slot::new()),
+            routing_budgets: Arc::clone(&shared.router.budgets),
             token_limits: io_token_limits::Runtime::new(config, Arc::clone(&shared.router))
                 .inspect_err(|error| {
                     tracing::warn!(%error, "the routing counter cache is unavailable");
@@ -218,6 +221,7 @@ impl ServerState {
             callback_loggers: callback_loggers::Slot::new(config, &shared),
             central_auth_checks: central_auth_checks::Slot::new(config, &shared),
             cost_service: cost_service::Slot::new(config, &shared),
+            creation_defaults: Arc::new(creation_defaults::CreationDefaults::new(config, &shared)),
             credentials: credentials::Slot::new(config, &shared),
             current_spend: current_spend::Slot::new(config, &shared),
             custom_auth: custom_auth::Slot::new(config, &shared),

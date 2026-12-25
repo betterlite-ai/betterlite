@@ -710,8 +710,6 @@ fn noop_job_handles() -> BackgroundJobHandles {
         spend_logs_monitor: Some(start),
         periodic_reload: Arc::clone(&tick),
         fallback_stats: Arc::clone(&factory),
-        key_rotation: Arc::clone(&factory),
-        ui_session_cleanup: Arc::clone(&factory),
         cleanup: tick,
     }
 }

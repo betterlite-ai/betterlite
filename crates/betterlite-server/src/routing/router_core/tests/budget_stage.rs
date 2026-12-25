@@ -51,7 +51,7 @@ async fn budget_stage_takes_the_position_litellm_callbacks_give_it(
 #[tokio::test]
 async fn budget_stage_drops_a_spent_provider_over_the_installed_runtime() {
     let (state, tasks) = installed_at(BUDGETS).await;
-    let installed = state.routing_budgets.get().unwrap();
+    let installed = state.routing_budgets.current.load_full().unwrap();
     let cache = installed.runtime.increments.cache.as_ref();
     set_local_spend(cache, "provider_spend:openai:1d", Decimal::ONE).unwrap();
     let loaded = config(BUDGETS);
@@ -81,10 +81,27 @@ fn budget_stage_is_absent_without_an_installed_runtime() {
 }
 
 #[tokio::test]
+async fn budget_stage_appears_once_the_slot_installs_after_assembly() {
+    let (state, tasks) = installed_at(BUDGETS).await;
+    let loaded = config(BUDGETS);
+    let empty = state_for(&loaded);
+    let services = RouterServices::from_config(&loaded, prompt_inputs())
+        .unwrap()
+        .with_routing_budgets(&empty);
+    assert!(services.routing_budgets().is_none());
+    empty
+        .routing_budgets
+        .current
+        .store(state.routing_budgets.current.load_full());
+    assert!(services.routing_budgets().is_some());
+    shutdown(&tasks).await;
+}
+
+#[tokio::test]
 async fn budget_stage_sets_the_provider_gauge_while_prometheus_is_listed() {
     let (state, tasks) = installed_at(BUDGETS).await;
     list_callback(&state, "PrometheusLogger", CallbackList::Success);
-    let installed = state.routing_budgets.get().unwrap();
+    let installed = state.routing_budgets.current.load_full().unwrap();
     let cache = installed.runtime.increments.cache.as_ref();
     set_local_spend(cache, "provider_spend:openai:1d", Decimal::new(25, 2)).unwrap();
     let loaded = config(BUDGETS);

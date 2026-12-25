@@ -50,7 +50,7 @@ impl SpendRedis for SpentProvider {
 // a router with the budget callback registered at a position, beside the affinity checks a case pins
 struct Budgeted {
     position: Option<BudgetPosition>,
-    windows: BudgetWindows,
+    windows: Arc<BudgetWindows>,
     affinity: Option<DeploymentAffinity>,
     prompt: Option<PromptAffinity>,
 }
@@ -59,7 +59,7 @@ impl Budgeted {
     fn new(position: Option<BudgetPosition>) -> Self {
         Self {
             position,
-            windows: windows(Some(Decimal::ONE)),
+            windows: Arc::new(windows(Some(Decimal::ONE))),
             affinity: None,
             prompt: None,
         }
@@ -78,9 +78,9 @@ impl RouteServices for Budgeted {
     fn routing_budgets(&self) -> Option<BudgetStage<'_>> {
         Some(BudgetStage {
             filter: Filter {
-                windows: &self.windows,
-                cache: &SpentProvider,
-                providers: &ById,
+                windows: Arc::clone(&self.windows),
+                cache: Arc::new(SpentProvider),
+                providers: Arc::new(ById),
                 observer: None,
             },
             position: self.position?,

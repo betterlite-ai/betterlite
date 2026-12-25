@@ -2,6 +2,7 @@ mod cache;
 pub(crate) mod tests;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use rust_decimal::Decimal;
 use thiserror::Error;
@@ -23,7 +24,7 @@ pub trait BudgetObserver: Send + Sync {
     fn provider_budget(&self, provider: &str, spend: Decimal, limit: Decimal);
 }
 
-pub trait ProviderLookup: Sync {
+pub trait ProviderLookup: Send + Sync {
     fn lookup(&self, deployments: &[DeploymentSpec]) -> Vec<Option<String>>;
 }
 
@@ -46,9 +47,10 @@ pub struct BudgetStage<'call> {
 }
 
 pub struct Filter<'call> {
-    pub windows: &'call BudgetWindows,
-    pub cache: &'call dyn SpendRedis,
-    pub providers: &'call dyn ProviderLookup,
+    // the snapshot loaded for this selection, so a deployment sync mid-call changes nothing here
+    pub windows: Arc<BudgetWindows>,
+    pub cache: Arc<dyn SpendRedis>,
+    pub providers: Arc<dyn ProviderLookup>,
     pub observer: Option<&'call dyn BudgetObserver>,
 }
 

@@ -15,22 +15,17 @@ pub enum SettingsError {
     Config(#[from] ConfigError),
 }
 
-// The litellm globals and environment values the realtime HTTP configs read, with the SDK's REQUEST_TIMEOUT.
+// The litellm globals the realtime HTTP configs read, with the SDK's REQUEST_TIMEOUT; the environment names are read per call.
 #[derive(Debug, Clone)]
 pub struct RealtimeHttpCallSettings {
     pub api_base: Option<String>,
     pub api_key: Option<SecretString>,
     pub openai_key: Option<SecretString>,
-    pub openai_api_base: Option<String>,
-    pub openai_api_key: Option<SecretString>,
-    pub azure_api_base: Option<String>,
-    pub azure_api_key: Option<SecretString>,
-    pub azure_api_version: Option<String>,
     pub request_timeout_seconds: f64,
 }
 
 impl RealtimeHttpCallSettings {
-    // The globals and environment values a loaded config already holds, with the SDK's resolved timeout.
+    // The globals a loaded config already holds, with the SDK's resolved timeout.
     #[must_use]
     pub fn from_config(config: &Config, request_timeout_seconds: f64) -> Self {
         let resource = &config.sections.resource_sdk_settings;
@@ -38,20 +33,6 @@ impl RealtimeHttpCallSettings {
             api_base: resource.api_base.clone().filter(|text| !text.is_empty()),
             api_key: non_empty_secret(resource.api_key.as_ref()),
             openai_key: non_empty_secret(resource.openai_key.as_ref()),
-            openai_api_base: resource
-                .openai_api_base
-                .clone()
-                .filter(|text| !text.is_empty()),
-            openai_api_key: non_empty_secret(resource.openai_api_key.as_ref()),
-            azure_api_base: resource
-                .azure_api_base
-                .clone()
-                .filter(|text| !text.is_empty()),
-            azure_api_key: non_empty_secret(resource.azure_api_key.as_ref()),
-            azure_api_version: resource
-                .azure_api_version
-                .clone()
-                .filter(|text| !text.is_empty()),
             request_timeout_seconds,
         }
     }

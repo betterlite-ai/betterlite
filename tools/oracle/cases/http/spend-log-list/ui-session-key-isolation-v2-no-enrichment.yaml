@@ -1,0 +1,45 @@
+name: b8663-log-list-ui-session-key-isolation-v2-no-enrichment
+config: |
+  general_settings:
+    master_key: oracle-b8663-list-enrich
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: le-u1}
+    keys:
+      - {token: sk-b8663-list-enrich-a, user_id: le-u1}
+      - {token: sk-b8663-list-enrich-b, user_id: le-u1}
+    dashboard:
+      logs:
+        - {request_id: le-a1, call_type: acompletion, start_time: "2026-07-20 01:00:00", end_time: "2026-07-20 01:00:02", key_index: 0, user: le-u1, session_id: sess-shared, model: gpt-a, spend: 0.5, total_tokens: 10, prompt_tokens: 8, completion_tokens: 2, cache_hit: "True"}
+        - {request_id: le-a2, call_type: call_mcp_tool, start_time: "2026-07-20 01:10:00", end_time: "2026-07-20 01:10:01", request_duration_ms: 1500, key_index: 0, user: le-u1, session_id: sess-shared, model: tool-a, spend: 0.25}
+        - {request_id: le-a3, call_type: asend_message, start_time: "2026-07-20 01:20:00", end_time: "2026-07-20 01:20:03", key_index: 0, user: le-u1, session_id: sess-shared, model: agent-a, spend: 1}
+        - {request_id: le-a4, call_type: acreate_batch, start_time: "2026-07-20 01:30:00", end_time: "2026-07-20 01:30:01", key_index: 0, user: le-u1, session_id: sess-shared, model: gpt-a, spend: 2}
+        - {request_id: le-b1, call_type: acompletion, start_time: "2026-07-20 02:00:00", end_time: "2026-07-20 02:00:01", key_index: 1, user: le-u1, session_id: sess-shared, model: gpt-b, spend: 4, total_tokens: 20, prompt_tokens: 15, completion_tokens: 5}
+        - {request_id: le-solo, call_type: acompletion, start_time: "2026-07-20 03:00:00", end_time: "2026-07-20 03:00:01", key_index: 1, user: le-u1, model: gpt-b, spend: 8}
+        - {request_id: le-m01, call_type: acompletion, start_time: "2026-07-20 04:01:00", end_time: "2026-07-20 04:01:01", key_index: 1, user: le-u1, session_id: sess-models, model: model-01, spend: 0.01}
+        - {request_id: le-m02, call_type: acompletion, start_time: "2026-07-20 04:02:00", end_time: "2026-07-20 04:02:01", key_index: 1, user: le-u1, session_id: sess-models, model: model-02, spend: 0.02}
+        - {request_id: le-m03, call_type: acompletion, start_time: "2026-07-20 04:03:00", end_time: "2026-07-20 04:03:01", key_index: 1, user: le-u1, session_id: sess-models, model: model-03, spend: 0.03}
+        - {request_id: le-m04, call_type: acompletion, start_time: "2026-07-20 04:04:00", end_time: "2026-07-20 04:04:01", key_index: 1, user: le-u1, session_id: sess-models, model: model-04, spend: 0.04}
+        - {request_id: le-m05, call_type: acompletion, start_time: "2026-07-20 04:05:00", end_time: "2026-07-20 04:05:01", key_index: 1, user: le-u1, session_id: sess-models, model: model-05, spend: 0.05}
+        - {request_id: le-m06, call_type: acompletion, start_time: "2026-07-20 04:06:00", end_time: "2026-07-20 04:06:01", key_index: 1, user: le-u1, session_id: sess-models, model: model-06, spend: 0.06}
+        - {request_id: le-m07, call_type: acompletion, start_time: "2026-07-20 04:07:00", end_time: "2026-07-20 04:07:01", key_index: 1, user: le-u1, session_id: sess-models, model: model-07, spend: 0.07}
+        - {request_id: le-m08, call_type: acompletion, start_time: "2026-07-20 04:08:00", end_time: "2026-07-20 04:08:01", key_index: 1, user: le-u1, session_id: sess-models, model: model-08, spend: 0.08}
+        - {request_id: le-m09, call_type: acompletion, start_time: "2026-07-20 04:09:00", end_time: "2026-07-20 04:09:01", key_index: 1, user: le-u1, session_id: sess-models, model: model-09, spend: 0.09}
+        - {request_id: le-m10, call_type: acompletion, start_time: "2026-07-20 04:10:00", end_time: "2026-07-20 04:10:01", key_index: 1, user: le-u1, session_id: sess-models, model: model-10, spend: 0.10}
+        - {request_id: le-m11, call_type: acompletion, start_time: "2026-07-20 04:11:00", end_time: "2026-07-20 04:11:01", key_index: 1, user: le-u1, session_id: sess-models, model: model-11, spend: 0.11}
+steps:
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59", headers: {authorization: Bearer oracle-b8663-list-enrich}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/v2?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59", headers: {authorization: Bearer oracle-b8663-list-enrich}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&group_by_session=true", headers: {authorization: Bearer oracle-b8663-list-enrich}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/v2?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&group_by_session=true", headers: {authorization: Bearer oracle-b8663-list-enrich}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&session_id=sess-shared&api_key=sk-b8663-list-enrich-b", headers: {authorization: Bearer oracle-b8663-list-enrich}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-21%2000:00:00&end_date=2026-07-21%2023:59:59&request_id=le-a1", headers: {authorization: Bearer oracle-b8663-list-enrich}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

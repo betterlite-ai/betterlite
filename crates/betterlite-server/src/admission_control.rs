@@ -1,4 +1,4 @@
-mod body;
+pub(crate) mod body;
 pub mod in_flight;
 mod metrics;
 mod response;
@@ -23,7 +23,7 @@ use rust_decimal::Decimal;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
 
-use self::body::GuardedBody;
+use self::body::guard_body;
 use self::in_flight::{InFlightRequests, track_in_flight};
 use self::metrics::{AdmissionMetrics, Registration, RejectionReason};
 use self::response::overloaded;
@@ -243,7 +243,7 @@ fn single(headers: &HeaderMap, name: HeaderName) -> Option<&[u8]> {
 }
 
 // uvicorn reads the last Connection; the websockets handshake needs one Upgrade, a 16 byte key and version 13
-fn is_websocket_upgrade(request: &Request<Body>) -> bool {
+pub(crate) fn is_websocket_upgrade(request: &Request<Body>) -> bool {
     let headers = request.headers();
     let connection = headers.get_all(header::CONNECTION).iter().next_back();
     let key =
@@ -279,13 +279,5 @@ async fn admit_request(
         control: Arc::clone(&control),
         permit: Some(permit),
     };
-    let response = next.run(request).await;
-    let (parts, body) = response.into_parts();
-    Response::from_parts(
-        parts,
-        Body::new(GuardedBody {
-            inner: body,
-            guard: Some(slot),
-        }),
-    )
+    guard_body(next.run(request).await, slot)
 }

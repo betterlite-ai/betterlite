@@ -1,0 +1,40 @@
+name: b8663-log-payload-authorization-before-dates-and-null-row
+config: |
+  general_settings:
+    master_key: oracle-b8663-payload-dates
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: pd-u1}
+      - {user_id: pd-u2}
+    keys:
+      - {token: sk-b8663-payload-dates-u1, user_id: pd-u1, role: internal_user}
+      - {token: sk-b8663-payload-dates-u2, user_id: pd-u2, role: internal_user}
+    dashboard:
+      logs:
+        - {request_id: pd-1, call_type: acompletion, start_time: "2026-07-20 01:00:00", end_time: "2026-07-20 01:00:01", key_index: 0, user: pd-u1, model: gpt-a, messages: [{role: user, content: dated}], response: {id: resp-pd-1}, proxy_server_request: {model: gpt-a}}
+        - {request_id: pd-empty, call_type: acompletion, start_time: "2026-07-20 02:00:00", end_time: "2026-07-20 02:00:01", key_index: 0, user: pd-u1, model: gpt-a, messages: {}, response: {}, proxy_server_request: {}}
+        - {request_id: pd-blank, call_type: acompletion, start_time: "2026-07-20 03:00:00", end_time: "2026-07-20 03:00:01", key_index: 0, user: pd-u1, model: gpt-a, messages: [], response: "  ", proxy_server_request: {model: gpt-a}, metadata: {cold_storage_object_key: logs/pd-blank.json}}
+steps:
+  - request: {method: GET, path: "/spend/logs/ui/pd-1?start_date=not-a-date", headers: {authorization: Bearer sk-b8663-payload-dates-u2}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui/pd-missing?end_date=not-a-date", headers: {authorization: Bearer sk-b8663-payload-dates-u1}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui/pd-1?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59", headers: {authorization: Bearer sk-b8663-payload-dates-u1}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui/pd-1?start_date=2025-01-01%2000:00:00", headers: {authorization: Bearer sk-b8663-payload-dates-u1}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /spend/logs/ui/pd-empty, headers: {authorization: Bearer sk-b8663-payload-dates-u1}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /spend/logs/ui/pd-blank, headers: {authorization: Bearer oracle-b8663-payload-dates}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /spend/logs/ui/pd-missing, headers: {authorization: Bearer oracle-b8663-payload-dates}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /spend/logs/ui/pd-empty, headers: {authorization: Bearer sk-b8663-payload-dates-u2}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui/pd-1?start_date=2026-07-20", headers: {authorization: Bearer sk-b8663-payload-dates-u1}, body: null}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}
+  - request: {method: GET, path: "/spend/logs/ui/pd-missing?end_date=2026-07-20T00:00:00", headers: {authorization: Bearer oracle-b8663-payload-dates}, body: null}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}

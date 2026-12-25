@@ -1,0 +1,36 @@
+name: b8663-spend-session-page-size-100-and-lean-row-fields
+config: |
+  general_settings:
+    master_key: oracle-b8663-session-pages
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: sp-u1}
+    keys:
+      - {token: sk-b8663-session-pages-u1, user_id: sp-u1, role: internal_user}
+    dashboard:
+      logs:
+        - {request_id: sp-1, call_type: acompletion, start_time: "2026-07-20 01:00:00", end_time: "2026-07-20 01:00:02", completion_start_time: "2026-07-20 01:00:01", request_duration_ms: 2000, key_index: 0, user: sp-u1, session_id: sess-p, litellm_call_id: call-sp-1, model: gpt-a, model_id: dep-a, model_group: group-a, custom_llm_provider: openai, status: success, cache_hit: "False", spend: 0.5, total_tokens: 12, prompt_tokens: 10, completion_tokens: 2, metadata: {user_api_key_alias: pages, nested: {depth: 1}}, request_tags: [tag-a], messages: [{role: user, content: heavy body}], response: {id: heavy-response}, proxy_server_request: {model: gpt-a}}
+        - {request_id: sp-2, call_type: acompletion, start_time: "2026-07-20 02:00:00", end_time: "2026-07-20 02:00:01", key_index: 0, user: sp-u1, session_id: sess-p, model: gpt-a, status: failure, spend: 0.25, metadata: "not json"}
+        - {request_id: sp-3, call_type: call_mcp_tool, start_time: "2026-07-20 03:00:00", end_time: "2026-07-20 03:00:01", key_index: 0, user: sp-u1, session_id: sess-p, model: tool-a, spend: 0.125, metadata: "7"}
+        - {request_id: sp-4, call_type: acompletion, start_time: "2026-07-20 04:00:00", end_time: "2026-07-20 04:00:01", key_index: 0, user: sp-u1, session_id: sess-p, model: gpt-b, spend: 1}
+        - {request_id: sp-5, call_type: acompletion, start_time: "2026-07-20 05:00:00", end_time: "2026-07-20 05:00:01", key_index: 0, user: sp-u1, session_id: sess-p, model: gpt-b, spend: 2}
+steps:
+  - request: {method: GET, path: "/spend/logs/session/ui?session_id=sess-p", headers: {authorization: Bearer sk-b8663-session-pages-u1}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/session/ui?session_id=sess-p&page=2&page_size=2", headers: {authorization: Bearer sk-b8663-session-pages-u1}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/session/ui?session_id=sess-p&page=4&page_size=2", headers: {authorization: Bearer oracle-b8663-session-pages}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/session/ui?session_id=sess-p&page_size=100", headers: {authorization: Bearer oracle-b8663-session-pages}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/session/ui?session_id=sess-p&page_size=101", headers: {authorization: Bearer oracle-b8663-session-pages}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/session/ui?session_id=sess-p&page_size=0", headers: {authorization: Bearer oracle-b8663-session-pages}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/session/ui?session_id=sess-p&page=0", headers: {authorization: Bearer oracle-b8663-session-pages}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/session/ui?session_id=sp-1", headers: {authorization: Bearer oracle-b8663-session-pages}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

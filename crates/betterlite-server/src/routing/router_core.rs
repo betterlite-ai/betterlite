@@ -108,7 +108,7 @@ impl RouterServices {
         self
     }
 
-    // Router.__init__ appends RouterBudgetLimiting over the runtime startup installed, and every call reads the slot a later list may fill
+    // Router.__init__ appends RouterBudgetLimiting over the router's slot, and every call reads the slot startup, a later list or the first budgeted deployment may fill
     #[must_use]
     pub fn with_routing_budgets(mut self, state: &Arc<ServerState>) -> Self {
         let after_listed = self.optional.affinity_after_listed;

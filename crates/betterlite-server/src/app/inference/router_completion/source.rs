@@ -38,7 +38,7 @@ impl RouterSource for CheckedSource {
             .zip(self.services.budgets.as_ref())
             .is_some_and(|(listed, budgets)| budgets.wants_install(listed));
         if adds_budgets && let Some(state) = self.state.upgrade() {
-            install_applied(&state, router.catalog_snapshot(), &self.runtime);
+            install_applied(&state, &self.runtime);
         }
         Ok(router)
     }

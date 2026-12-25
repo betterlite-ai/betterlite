@@ -1,0 +1,50 @@
+name: b8663-log-list-cache-oauth-health-and-span-filters
+config: |
+  general_settings:
+    master_key: oracle-b8663-list-filters
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: lf-u1}
+      - {user_id: lf-health}
+    keys:
+      - {token: sk-b8663-list-filters-u1, user_id: lf-u1}
+      - {token: litellm-internal-health-check, user_id: lf-health}
+    dashboard:
+      logs:
+        - {request_id: lf-1, call_type: acompletion, start_time: "2026-07-20 01:00:00", end_time: "2026-07-20 01:00:01", key_index: 0, user: lf-u1, cache_hit: "True", model: gpt-a, spend: 0.5, metadata: {used_client_oauth_token: true}}
+        - {request_id: lf-2, call_type: acompletion, start_time: "2026-07-20 02:00:00", end_time: "2026-07-20 02:00:01", key_index: 0, user: lf-u1, cache_hit: "true", model: gpt-a, spend: 0.25, metadata: {used_client_oauth_token: false}}
+        - {request_id: lf-3, call_type: acompletion, start_time: "2026-07-20 03:00:00", end_time: "2026-07-20 03:00:01", key_index: 0, user: lf-u1, cache_hit: "False", model: gpt-a, spend: 1, metadata: {used_client_oauth_token: "true"}}
+        - {request_id: lf-4, call_type: acompletion, start_time: "2026-07-20 04:00:00", end_time: "2026-07-20 04:00:01", key_index: 0, user: lf-u1, cache_hit: "", model: gpt-a, spend: 2, metadata: {used_client_oauth_token: null}}
+        - {request_id: lf-5, call_type: call_mcp_tool, start_time: "2026-07-20 05:00:00", end_time: "2026-07-20 05:00:01", key_index: 0, user: lf-u1, model: tool-a, spend: 4}
+        - {request_id: lf-6, call_type: list_mcp_tools, start_time: "2026-07-20 06:00:00", end_time: "2026-07-20 06:00:01", key_index: 0, user: lf-u1, model: tool-a, spend: 0}
+        - {request_id: lf-7, call_type: asend_message, start_time: "2026-07-20 07:00:00", end_time: "2026-07-20 07:00:01", key_index: 0, user: lf-u1, model: agent-a, spend: 8}
+        - {request_id: lf-8, call_type: acreate_batch, start_time: "2026-07-20 08:00:00", end_time: "2026-07-20 08:00:01", key_index: 0, user: lf-u1, model: gpt-a, spend: 16}
+        - {request_id: lf-9, call_type: acompletion, start_time: "2026-07-20 09:00:00", end_time: "2026-07-20 09:00:01", key_index: 1, user: lf-health, model: gpt-a, spend: 0}
+steps:
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&cache_hit_filter=hit", headers: {authorization: Bearer oracle-b8663-list-filters}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&cache_hit_filter=miss", headers: {authorization: Bearer oracle-b8663-list-filters}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&cache_hit_filter=HIT", headers: {authorization: Bearer oracle-b8663-list-filters}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&used_client_oauth_token=true", headers: {authorization: Bearer oracle-b8663-list-filters}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&used_client_oauth_token=false", headers: {authorization: Bearer oracle-b8663-list-filters}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&used_client_oauth_token=perhaps", headers: {authorization: Bearer oracle-b8663-list-filters}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&exclude_internal_health_checks=true", headers: {authorization: Bearer oracle-b8663-list-filters}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&span_type=mcp", headers: {authorization: Bearer oracle-b8663-list-filters}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&span_type=agent", headers: {authorization: Bearer oracle-b8663-list-filters}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&span_type=batch", headers: {authorization: Bearer oracle-b8663-list-filters}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/v2?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&span_type=llm&min_spend=0.25&max_spend=1", headers: {authorization: Bearer oracle-b8663-list-filters}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&span_type=tool", headers: {authorization: Bearer oracle-b8663-list-filters}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}
