@@ -135,7 +135,10 @@ impl RouterGeneric {
             String::from(ORIGINAL_GENERIC_FUNCTION),
             Json::Text(call_type.to_owned()),
         );
-        let (attempt_name, walker) = calls::attempt_for(self, call_type, executor, attempt);
+        // async_function_with_fallbacks keeps one compaction state per call, which every retry and fallback hop shares
+        let compaction = self.parts.completion.parts.compaction.begin(call_type);
+        let (attempt_name, walker) =
+            calls::attempt_for(self, call_type, executor, attempt, compaction);
         request.insert(
             String::from(ORIGINAL_FUNCTION),
             Json::Text(attempt_name.to_owned()),

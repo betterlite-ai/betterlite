@@ -418,7 +418,7 @@ fn pre_call_refuses_over_limit() {
     };
     let router = two_deployments();
     let deployment = first_deployment(&router);
-    let error = PreCallChecksPort::check(&adapter, &deployment).unwrap_err();
+    let error = PreCallChecksPort::check(&adapter, &deployment, &RequestMap::new()).unwrap_err();
     assert_eq!(error.to_string(), "deployment dep-a is over its limit");
     assert_eq!(class_name(&error.class), "RateLimitError");
     let ErrorClass::RateLimit(details) = error.class else {
@@ -433,14 +433,14 @@ fn pre_call_refuses_over_limit() {
             checks: vec![refusing],
         }),
     };
-    let failure = PreCallChecksPort::check(&refused, &deployment).unwrap_err();
+    let failure = PreCallChecksPort::check(&refused, &deployment, &RequestMap::new()).unwrap_err();
     assert_eq!(failure.to_string(), "the deployment refused the request");
     assert_eq!(class_name(&failure.class), "Exception");
     let clear = PreCallChecksAdapter {
         source: Arc::new(two_deployments()),
         config: Arc::new(PreCallConfig::default()),
     };
-    PreCallChecksPort::check(&clear, &deployment).unwrap();
+    PreCallChecksPort::check(&clear, &deployment, &RequestMap::new()).unwrap();
 }
 
 #[tokio::test]
@@ -594,7 +594,8 @@ async fn no_router_attempt_checks() {
         source: Arc::new(Absent),
         config: Arc::new(PreCallConfig::default()),
     };
-    let check_error = PreCallChecksPort::check(&pre_call, &deployment).unwrap_err();
+    let check_error =
+        PreCallChecksPort::check(&pre_call, &deployment, &RequestMap::new()).unwrap_err();
     assert_eq!(check_error.to_string(), NO_ROUTER);
     let attempt_error = MessagesAttempt::attempt(
         &messages_attempt(Arc::new(Absent)),
