@@ -192,7 +192,7 @@ async fn the_generator_pings_at_the_configured_interval(
             limits.max_event_bytes,
             limits.max_items
         ),
-        (16_777_216, 1_048_576, 65_536)
+        (0x0100_0000, 0x0010_0000, 0x0001_0000)
     );
 }
 
