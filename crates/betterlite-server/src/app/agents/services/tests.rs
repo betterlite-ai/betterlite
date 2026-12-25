@@ -1,14 +1,21 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, ready};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
-use betterlite_auth::agent_access::reads::TargetAgents as _;
+use betterlite_auth::admitted_key::key_identity;
+use betterlite_auth::agent_access::error::AgentAccessError;
+use betterlite_auth::agent_access::reads::{GrantSources as _, TargetAgents as _};
+use betterlite_auth::agent_access_groups::access::AgentAccess;
+use betterlite_auth::agent_access_groups::ceiling::AgentAccessGroups;
 use betterlite_auth::agent_access_groups::reads::AccessGroupReads as _;
 use betterlite_auth::agent_caller::reads::CallerReads as _;
+use betterlite_auth::agent_permission_handler::AgentGrantsApi;
+use betterlite_auth::agent_permission_handler::error::GrantError;
+use betterlite_auth::agent_permission_handler::reads::AgentTableReads as _;
 use betterlite_auth::agent_policy::AgentResponse;
 use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _};
 use betterlite_auth::agent_store::AgentIdentityStore;
@@ -23,6 +30,7 @@ use betterlite_auth::auth_user_lookup::cache::UserCache;
 use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
 use betterlite_auth::auth_user_lookup::error::UserLookupError;
 use betterlite_auth::identity::FailureCode;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMObjectPermissionTable};
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -33,13 +41,15 @@ use betterlite_provider::a2a_chat::registry::A2aAgentLookup as _;
 
 use super::a2a_lookup::RegistryA2aLookup;
 use super::access_groups::ServerAccessGroupReads;
+use super::agent_table::ServerAgentTable;
 use super::callers::ServerCallerReads;
+use super::grants::ServerGrantSources;
 use super::targets::{StoreTargets, identity_store};
-use crate::registry_read_through::resyncs::AgentResync;
+use super::{AgentServices, SharedAccessGroups};
 use crate::registry_read_through::{RegistryReadThrough, Resync, ResyncError};
 use crate::routes::tests::{empty_config, state_for};
 use crate::server::shared_state::shared;
-use crate::shared_ports::agents::{ProxyDbObjects, RegistryAgentSync};
+use crate::shared_ports::tests::support::AgentDatabase;
 use crate::state::ServerState;
 use crate::state::end_user_identity::user_lookup;
 use crate::state::shared::Shared;
@@ -238,10 +248,8 @@ impl Resync for LoadingResync {
     }
 }
 
-type SharedReads = ServerAccessGroupReads<AgentResync<RegistryAgentSync, ProxyDbObjects>>;
-
 // the shared registry and read-through, with no database behind the read-through
-fn access_reads(state: &ServerState, groups: &Arc<Groups>) -> SharedReads {
+fn access_reads(state: &ServerState, groups: &Arc<Groups>) -> SharedAccessGroups {
     ServerAccessGroupReads {
         registry: Arc::clone(&state.shared.agents.registry),
         read_through: Arc::clone(&state.shared.agents.read_through),
@@ -454,4 +462,254 @@ async fn a2a_lookup_maps_the_agent_maps_by_name() {
     assert!(plain.litellm_params.is_empty());
     assert!(lookup.agent_by_name("agent-1").is_none());
     assert!(lookup.agent_by_name("ghost-agent").is_none());
+}
+
+const GROUPED_AGENTS: &str = r#"INSERT INTO "LiteLLM_AgentsTable"
+    (agent_id, agent_name, agent_card_params, agent_access_groups, created_by, updated_by)
+    VALUES ('agent-1', 'one', '{}'::jsonb, ARRAY['g1', 'g2'], 'creator', 'creator'),
+           ('agent-2', 'two', '{}'::jsonb, ARRAY['g2'], 'creator', 'creator'),
+           ('agent-3', 'three', '{}'::jsonb, ARRAY['g3'], 'creator', 'creator')"#;
+
+fn key(fields: &str) -> UserAPIKeyAuth {
+    UserAPIKeyAuth::construct(AuthInput::Dict(serde_json::from_str(fields).unwrap())).unwrap()
+}
+
+fn ids(values: &[&str]) -> BTreeSet<String> {
+    values.iter().map(|value| (*value).to_owned()).collect()
+}
+
+// B4779's AgentGrants as a script: each method records its name, the caller's user id and the strict flag
+#[derive(Default)]
+struct FakeGrants {
+    calls: Mutex<Vec<String>>,
+}
+
+impl FakeGrants {
+    fn answer(
+        &self,
+        method: &str,
+        auth: Option<&UserAPIKeyAuth>,
+        strict: bool,
+    ) -> Result<AgentAccess, GrantError> {
+        let user = auth
+            .and_then(|caller| key_identity(caller).user_id)
+            .unwrap_or_default();
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(format!("{method} {user} strict={strict}"));
+        match user {
+            "outage" => Err(GrantError::PolicyUnavailable(Box::new(GrantError::Lookup(
+                String::from("down"),
+            )))),
+            "broken" => Err(GrantError::Lookup(String::from("down"))),
+            _ => Ok(AgentAccess::Restricted(ids(&[method]))),
+        }
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl AgentGrantsApi for FakeGrants {
+    fn get_allowed_agents_for_key(
+        &self,
+        auth: Option<&UserAPIKeyAuth>,
+        strict: bool,
+    ) -> impl Future<Output = Result<AgentAccess, GrantError>> + Send {
+        ready(self.answer("key", auth, strict))
+    }
+
+    fn get_allowed_agents_for_team(
+        &self,
+        auth: Option<&UserAPIKeyAuth>,
+        strict: bool,
+    ) -> impl Future<Output = Result<AgentAccess, GrantError>> + Send {
+        ready(self.answer("team", auth, strict))
+    }
+
+    fn resolve_key_team_agent_access(
+        &self,
+        auth: Option<&UserAPIKeyAuth>,
+        strict: bool,
+    ) -> impl Future<Output = Result<AgentAccess, GrantError>> + Send {
+        ready(self.answer("key_team", auth, strict))
+    }
+
+    fn agent_caller_access(
+        &self,
+        auth: Option<&UserAPIKeyAuth>,
+        strict: bool,
+    ) -> impl Future<Output = Result<AgentAccess, GrantError>> + Send {
+        ready(self.answer("caller", auth, strict))
+    }
+
+    fn agent_access_group_ceiling(
+        &self,
+        auth: Option<&UserAPIKeyAuth>,
+        strict: bool,
+    ) -> impl Future<Output = Result<Option<BTreeSet<String>>, GrantError>> + Send {
+        let ceiling = self
+            .answer("ceiling", auth, strict)
+            .map(|access| match access {
+                AgentAccess::Restricted(granted) => Some(granted),
+                AgentAccess::Unrestricted => None,
+            });
+        ready(ceiling)
+    }
+
+    fn agent_ids_for_groups(
+        &self,
+        _groups: &[String],
+        _check_db_only: bool,
+    ) -> impl Future<Output = Result<BTreeSet<String>, GrantError>> + Send {
+        ready(Ok(BTreeSet::new()))
+    }
+}
+
+fn grant_sources(
+    state: &ServerState,
+    fake: &Arc<FakeGrants>,
+    groups: &Arc<Groups>,
+) -> ServerGrantSources<FakeGrants, SharedAccessGroups> {
+    let mut reads = access_reads(state, groups);
+    // the ceilings read groups only when a database exists, and the fake store stands in for it
+    reads.has_database = true;
+    ServerGrantSources {
+        grants: Arc::clone(fake),
+        ceilings: Arc::new(AgentAccessGroups { reads }),
+    }
+}
+
+#[tokio::test]
+async fn grant_sources_forward_each_method_with_its_strict_flag() {
+    let state = state_for(&empty_config());
+    let fake = Arc::new(FakeGrants::default());
+    let sources = grant_sources(&state, &fake, &Arc::new(Groups::default()));
+    let caller = key(r#"{"user_id": "user-1"}"#);
+    let key_team = sources.key_team_access(Some(&caller), false).await;
+    assert_eq!(
+        key_team.unwrap(),
+        AgentAccess::Restricted(ids(&["key_team"]))
+    );
+    let own = sources.caller_access(Some(&caller), true).await;
+    assert_eq!(own.unwrap(), AgentAccess::Restricted(ids(&["caller"])));
+    let strict_key = sources.key_access_strict(&caller).await;
+    assert_eq!(strict_key.unwrap(), AgentAccess::Restricted(ids(&["key"])));
+    let ceiling = sources.access_group_ceiling(None, false).await;
+    assert_eq!(ceiling.unwrap(), Some(ids(&["ceiling"])));
+    assert_eq!(
+        fake.asked(),
+        [
+            "key_team user-1 strict=false",
+            "caller user-1 strict=true",
+            "key user-1 strict=true",
+            "ceiling  strict=false",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn grant_sources_keep_the_status_and_message_of_a_grant_failure() {
+    let state = state_for(&empty_config());
+    let fake = Arc::new(FakeGrants::default());
+    let sources = grant_sources(&state, &fake, &Arc::new(Groups::default()));
+    let outage = key(r#"{"user_id": "outage"}"#);
+    let unavailable = sources.key_access_strict(&outage).await.unwrap_err();
+    assert!(matches!(unavailable, AgentAccessError::PolicyUnavailable));
+    assert_eq!(unavailable.status(), 503);
+    assert_eq!(
+        unavailable.to_string(),
+        "Agent invocation policy is unavailable"
+    );
+    let broken = key(r#"{"user_id": "broken"}"#);
+    let failed = sources
+        .caller_access(Some(&broken), false)
+        .await
+        .unwrap_err();
+    assert_eq!(failed.status(), 500);
+    assert_eq!(failed.to_string(), "agent grant lookup failed: down");
+}
+
+#[tokio::test]
+async fn managed_ceilings_read_the_record_groups_from_the_writer() {
+    let state = state_for(&empty_config());
+    let groups = Arc::new(Groups::default());
+    let sources = grant_sources(&state, &Arc::new(FakeGrants::default()), &groups);
+    assert!(
+        sources
+            .managed_ceilings("agent-1", &[])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(groups.reads().is_empty());
+    let record = vec![String::from("group-1")];
+    let ceilings = sources.managed_ceilings("agent-1", &record).await.unwrap();
+    assert_eq!(ceilings, vec![ids(&["agent-2"])]);
+    assert_eq!(groups.reads(), vec![(String::from("group-1"), true)]);
+}
+
+#[tokio::test]
+async fn agent_table_without_a_database_reads_nothing() {
+    let table = ServerAgentTable { database: None };
+    assert!(!table.has_database());
+    let groups = vec![String::from("g1")];
+    let found = table.agent_ids_with_access_groups(&groups, false).await;
+    assert!(found.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn agent_table_finds_the_agents_whose_groups_overlap() {
+    let database = AgentDatabase::start().await;
+    database.run(GROUPED_AGENTS).await;
+    let table = ServerAgentTable {
+        database: Some(Arc::new(database.store())),
+    };
+    assert!(table.has_database());
+    let groups = vec![String::from("g1"), String::from("g3")];
+    let mut found = table
+        .agent_ids_with_access_groups(&groups, true)
+        .await
+        .unwrap();
+    found.sort();
+    assert_eq!(found, ["agent-1", "agent-3"]);
+    let none = vec![String::from("g9")];
+    let missing = table.agent_ids_with_access_groups(&none, false).await;
+    assert!(missing.unwrap().is_empty());
+    database.close().await;
+}
+
+#[tokio::test]
+async fn agent_services_share_the_one_registry_and_read_through() {
+    let state = state_for(&empty_config());
+    let first = AgentServices::new(&state.config, &state.shared).unwrap();
+    let second = AgentServices::new(&state.config, &state.shared).unwrap();
+    assert!(Arc::ptr_eq(&first.agents, &second.agents));
+    assert!(Arc::ptr_eq(&first.agents, &state.shared.agents));
+    let reads = &first.access_groups;
+    assert!(Arc::ptr_eq(&reads.registry, &state.shared.agents.registry));
+    assert!(Arc::ptr_eq(
+        &reads.read_through,
+        &state.shared.agents.read_through
+    ));
+    assert!(Arc::ptr_eq(&reads.teams, &first.callers.teams));
+    let ceilings = &first.grants.ceilings.reads;
+    assert!(Arc::ptr_eq(&ceilings.read_through, &reads.read_through));
+    assert!(first.store.is_none());
+    assert!(!reads.has_database);
+}
+
+#[tokio::test]
+async fn agent_services_build_the_identity_store_only_with_a_database() {
+    let state = state_for(&empty_config());
+    let with_database = shared_with_database(&state);
+    let services = AgentServices::new(&state.config, &with_database).unwrap();
+    assert!(services.store.is_some());
+    assert!(services.access_groups.has_database);
+    assert!(Arc::ptr_eq(&services.agents, &with_database.agents));
 }
