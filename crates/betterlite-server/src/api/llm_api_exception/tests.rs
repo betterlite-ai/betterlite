@@ -584,6 +584,7 @@ fn a_call_failure_carries_its_fields_and_cooldown() {
             headers: pairs(&[("x-own", "1")]),
             timeout: Some(3.0_f64),
             cooldown: Some(12.5_f64),
+            provider_headers: None,
         })),
     });
     let LlmApiFailure::Other(plain) = failure else {
