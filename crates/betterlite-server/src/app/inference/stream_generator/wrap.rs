@@ -78,6 +78,7 @@ pub(super) fn guarded_items(input: WrapInput, items: ItemStream) -> ItemStream {
             tool_calls: &input.tool_calls,
             request_route: parts.route.as_deref(),
             logging: input.parking.as_deref().map(|parking| -> &dyn ParkedStreamLogging { parking }),
+            live_data: input.parking.as_deref().map(|parking| &parking.request_data),
         };
         let mut guarded = pin!(wrapper.wrap(upstream, &parts.key_fields, &mut parts.data));
         while let Some(item) = guarded.next().await {

@@ -1,0 +1,21 @@
+name: you-com
+# You.com uses /v1/search with X-API-Key and Accept-Encoding identity, concatenates web then news and takes the first snippet.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: parity-you, litellm_params: {search_provider: you_com, api_key: sk-you-fixture, api_base: "{{upstream}}"}}
+env: {}
+request:
+  method: POST
+  path: /v1/search/parity-you
+  headers: {authorization: Bearer search-parity, content-type: application/json}
+  body: {query: you.com search, max_results: 2}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      results:
+        web: [{title: You.com web result, url: "https://you.example.test/web", snippets: [First web snippet., Second web snippet.], description: Unused description., page_age: "2025-01-03T00:00:00"}]
+        news: [{title: You.com news result, url: "https://you.example.test/news", description: News description., page_age: "2025-01-04T00:00:00"}]
+compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [x-api-key, accept-encoding, content-type], ignore: []}

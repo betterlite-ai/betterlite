@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use betterlite_config::sections::logging_privacy::Settings;
 
@@ -9,7 +9,7 @@ use crate::registry::CallbackRegistry;
 // Everything a success callback run borrows, owned so a queued job or a settled poll outlives its request
 #[derive(Clone)]
 pub struct OwnedSuccessHandler {
-    pub registry: Arc<CallbackRegistry>,
+    pub registry: Arc<RwLock<CallbackRegistry>>,
     pub payload_builder: Arc<dyn StandardPayloadBuilder>,
     pub stream_assembler: Arc<dyn StreamAssembler>,
     pub clock: Arc<dyn SuccessClock>,

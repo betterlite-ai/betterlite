@@ -112,7 +112,7 @@ fn sovereign_authority_and_proxy() {
         ),
     ]);
     let provider = super::provider(&credentials, &original).unwrap();
-    let env = &provider.0.environment;
+    let env = &provider.tokens.environment;
     assert_eq!(
         env.get("AZURE_AUTHORITY_HOST"),
         original.get("AZURE_AUTHORITY_HOST")

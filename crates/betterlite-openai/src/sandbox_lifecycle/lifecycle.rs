@@ -7,6 +7,9 @@ use thiserror::Error;
 use super::cache_operations::SandboxCache;
 use super::resolution::{self, SandboxToolParams, SandboxToolRegistry};
 
+// The container handle a sandbox call returns; LiteLLM passes it between create, run and delete untyped
+pub type Container = Value;
+
 pub trait SandboxConfig: Send + Sync {
     type Error: StdError + Send + Sync + 'static;
 

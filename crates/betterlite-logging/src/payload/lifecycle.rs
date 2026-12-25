@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use betterlite_models::decisions::Json;
 use uuid::Uuid;
@@ -29,7 +29,7 @@ pub const CANCELLED_LOG_MARKER: &str = "lifecycle_cancelled";
 pub const TERMINAL_PAYLOAD_MARKER: &str = "lifecycle_terminal_payload";
 
 pub struct LoggingLifecycleConfig {
-    pub registry: Arc<CallbackRegistry>,
+    pub registry: Arc<RwLock<CallbackRegistry>>,
     pub payload: PayloadBuilder,
     pub stream_assembler: Arc<dyn StreamAssembler>,
     pub success_clock: Arc<dyn SuccessClock>,
@@ -48,7 +48,7 @@ pub struct LoggingLifecycleConfig {
 
 // The success and failure dispatches of one logging track, in the order LiteLLM's Logging runs them.
 pub struct LoggingLifecycle {
-    registry: Arc<CallbackRegistry>,
+    registry: Arc<RwLock<CallbackRegistry>>,
     payload: PayloadBuilder,
     stream_assembler: Arc<dyn StreamAssembler>,
     success_clock: Arc<dyn SuccessClock>,
