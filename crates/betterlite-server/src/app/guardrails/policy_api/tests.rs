@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Router;
@@ -8,8 +9,14 @@ use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::guardrail_params::records::GuardrailDefinitionLocation;
 use betterlite_guardrails::guardrail_registry::handler::locked::initialize_guardrail;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request as ProviderRequest;
+use betterlite_http_fixture::server::serve_each;
+use betterlite_openai::chat::{ChatRequest, MessageContent, Role};
+use betterlite_policy::competitor_enrich::prompts::build_variations_prompt;
 use betterlite_policy::records::db::PolicyListDBResponse;
 use betterlite_policy::records::inspection::{
     PolicyInfoResponse, PolicyListResponse, PolicyTestResponse,
@@ -21,6 +28,7 @@ use tower::ServiceExt as _;
 
 use super::{GuardrailRouteState, mount};
 use crate::app::guardrails::policy_mount;
+use crate::app::inference::router_completion::tests::state_from;
 use crate::auth::route_match::admit;
 use crate::routes::key_auth::with_key_auth;
 use crate::routes::tests::router;
@@ -235,4 +243,151 @@ async fn stream_checks_template_first() {
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
     assert!(!response.headers().contains_key(header::CACHE_CONTROL));
     assert!(!response.headers().contains_key("x-accel-buffering"));
+}
+
+const DISCOVERED: &str = "Skyline\nAeroJet\n";
+const VARIATIONS: &str = "Skyline: Sky Line, Skyliner\nAeroJet: Aero Jet";
+
+// the airlines deployment on the local provider; OPENAI_BASE_URL points at its /wrong path, so a call past the deployment fails there
+fn airline_state(address: SocketAddr) -> Arc<ServerState> {
+    let source = format!(
+        "general_settings: {{master_key: oracle-master}}\nmodel_list:\n  - model_name: airlines\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://{address}/v1\n      api_key: oracle-key\nrouter_settings:\n  num_retries: 0\n"
+    );
+    let environment = BTreeMap::from([
+        (
+            String::from("OPENAI_BASE_URL"),
+            format!("http://{address}/wrong"),
+        ),
+        (String::from("MAX_COMPETITOR_NAMES"), String::from("1")),
+        (
+            String::from("COMPETITOR_LLM_TEMPERATURE"),
+            String::from("0.7"),
+        ),
+    ]);
+    state_from(&source, &environment)
+}
+
+fn install(state: &ServerState) {
+    let construction = RouterConstruction::default();
+    let router = &state.shared.router;
+    assert!(
+        router
+            .install_from_config(&state.config, false, construction)
+            .unwrap()
+    );
+}
+
+// a second choice rides on every answer, and its text must never reach the result
+fn completion(content: &str) -> Vec<u8> {
+    let text = serde_json::to_string(content).unwrap();
+    let body = format!(
+        r#"{{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"gpt-4o","choices":[{{"index":0,"message":{{"role":"assistant","content":{text}}},"finish_reason":"stop"}},{{"index":1,"message":{{"role":"assistant","content":"Decoy Air\nSkyline: Decoy"}},"finish_reason":"stop"}}]}}"#
+    );
+    reply("200 OK", &[("content-type", "application/json")], &body)
+}
+
+fn streamed(parts: &[&str]) -> Vec<u8> {
+    let mut frames: Vec<String> = parts
+        .iter()
+        .map(|part| {
+            let text = serde_json::to_string(part).unwrap();
+            format!(
+                "data: {{\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4o\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":{text}}},\"finish_reason\":null}},{{\"index\":1,\"delta\":{{\"content\":\"Decoy Air\\n\"}},\"finish_reason\":null}}]}}\n\n"
+            )
+        })
+        .collect();
+    frames.push(String::from("data: [DONE]\n\n"));
+    reply(
+        "200 OK",
+        &[("content-type", "text/event-stream")],
+        &frames.concat(),
+    )
+}
+
+fn variations() -> BTreeMap<String, Vec<String>> {
+    let spellings = vec![String::from("Sky Line"), String::from("Skyliner")];
+    BTreeMap::from([(String::from("Skyline"), spellings)])
+}
+
+// one call through the airlines deployment: its base and key, its own model, the configured temperature and one user message
+fn user_prompt(sent: &ProviderRequest, stream: bool) -> String {
+    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("authorization: bearer oracle-key"), "{head}");
+    let call: ChatRequest = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(call.model.as_deref(), Some("gpt-4o"));
+    let temperature = call.temperature.as_ref().map(ToString::to_string);
+    assert_eq!(temperature.as_deref(), Some("0.7"));
+    assert_eq!(call.stream, stream);
+    let [message] = call.messages.as_slice() else {
+        panic!("one message: {}", sent.body);
+    };
+    assert_eq!(message.role, Role::User);
+    let Some(MessageContent::Text(prompt)) = &message.content else {
+        panic!("a text prompt: {}", sent.body);
+    };
+    prompt.clone()
+}
+
+#[tokio::test]
+async fn enrichment_uses_deployment() {
+    let upstream = serve_each(vec![completion(DISCOVERED), completion(VARIATIONS)]).unwrap();
+    let state = airline_state(upstream.address);
+    install(&state);
+    let app = application(&state);
+    let enriched: Enriched =
+        serde_json::from_slice(&success(&app, ENRICH, DISCOVER).await).unwrap();
+    assert_eq!(enriched.competitors, ["Skyline"]);
+    assert_eq!(enriched.competitor_variations, variations());
+    let sent = upstream.finish().unwrap();
+    let [discovery, spellings] = sent.as_slice() else {
+        panic!("two provider calls, got {}", sent.len());
+    };
+    user_prompt(discovery, false);
+    let prompt = user_prompt(spellings, false);
+    assert_eq!(prompt, build_variations_prompt(&[String::from("Skyline")]));
+}
+
+#[tokio::test]
+async fn router_reload_is_observed() {
+    let discovery = streamed(&["Sky", "line\nAero", "Jet\n"]);
+    let upstream = serve_each(vec![discovery, completion(VARIATIONS)]).unwrap();
+    let state = airline_state(upstream.address);
+    let app = application(&state);
+    assert_eq!(success(&app, STREAM, DISCOVER).await, ROUTER_ERROR);
+    install(&state);
+    let response = send(&app, STREAM, DISCOVER).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let headers = response.headers();
+    let content_type = headers[header::CONTENT_TYPE].to_str().unwrap();
+    assert!(
+        content_type.starts_with("text/event-stream"),
+        "{content_type}"
+    );
+    assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
+    assert_eq!(headers["x-accel-buffering"], "no");
+    let body = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
+    let text = String::from_utf8(body.to_vec()).unwrap();
+    let events: Vec<&str> = text
+        .split("\n\n")
+        .filter_map(|frame| frame.strip_prefix("data: "))
+        .collect();
+    let named: Vec<&str> = events
+        .iter()
+        .copied()
+        .filter(|event| event.starts_with(r#"{"type":"competitor""#))
+        .collect();
+    assert_eq!(named, [r#"{"type":"competitor","name":"Skyline"}"#]);
+    let last = events.last().unwrap();
+    assert!(last.starts_with(r#"{"type":"done""#), "{text}");
+    let done: Enriched = serde_json::from_str(last).unwrap();
+    assert_eq!(done.competitors, ["Skyline"]);
+    assert_eq!(done.competitor_variations, variations());
+    let sent = upstream.finish().unwrap();
+    let [names, spellings] = sent.as_slice() else {
+        panic!("two provider calls, got {}", sent.len());
+    };
+    user_prompt(names, true);
+    let prompt = user_prompt(spellings, false);
+    assert_eq!(prompt, build_variations_prompt(&[String::from("Skyline")]));
 }
