@@ -40,7 +40,7 @@ use crate::auth::auth_identity::AuthContext;
 use crate::pass_through_logging::vertex_batch_logging::testing::logging_state;
 use crate::pre_call::failure::PreCallError;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput};
+use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 
 pub(super) const VERSION: &str = "1.105.1";
 pub(super) const FILE: &str = r#"{"id":"f","object":"file","bytes":3,"created_at":1,"filename":"a.txt","purpose":"assistants"}"#;
