@@ -86,7 +86,7 @@ enum History {
 // every row reads back as the fixture seeds it, in the order of ids
 fn check_rows(page: &Page, ids: &[&str]) {
     assert_eq!(page.requests.len(), ids.len());
-    let seeded = ROWS.iter().filter(|row| ids.contains(&row.0));
+    let seeded = ROWS.iter().filter(|seed| ids.contains(&seed.0));
     for (row, &(id, injected, reads, writes, spend)) in page.requests.iter().zip(seeded) {
         let tokens = (row.cache_read_tokens, row.cache_creation_tokens);
         let found = (row.request_id.as_str(), row.gateway_injected, tokens);

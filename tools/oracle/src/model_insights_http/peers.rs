@@ -53,7 +53,7 @@ pub(crate) fn seeded() -> Result<FixtureGuard, ModelInsightsHttpError> {
     )
     .map_err(|source| ModelInsightsHttpError::Provision(Box::new(source)))?;
     let prepared = prepare(&guard);
-    kept(guard, prepared).map(|(guard, ())| guard)
+    kept(guard, prepared).map(|(ready, ())| ready)
 }
 
 // a failed setup step still drops its databases before its error surfaces
@@ -116,12 +116,12 @@ impl InsightsPeers {
                 .map(|client| (pair, client, configs))
                 .map_err(|source| ModelInsightsHttpError::Request(Box::new(source)))
         });
-        let (databases, (pair, client, configs)) = kept(databases, booted)?;
+        let (guard, (pair, client, configs)) = kept(databases, booted)?;
         Ok(Self {
             pair,
             client,
             configs,
-            databases,
+            databases: guard,
         })
     }
 
