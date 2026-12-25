@@ -98,7 +98,7 @@ test("the internal user chats twice in /ui/chat, rotates its key and finds both 
   await page.getByRole("button", { name: CHAT_MODEL, exact: true }).last().click();
   for (const [index, prompt] of PROMPTS.entries()) {
     const turn = nextCall(page, "POST", "/responses");
-    await page.getByPlaceholder("How can I help you today?").fill(prompt);
+    await page.getByPlaceholder(/^(How can I help you today\?|Send a message\.\.\.)$/).fill(prompt);
     await page.getByRole("button", { name: "Send", exact: true }).click();
     await succeeded(turn);
     await expect(page.getByText(RESPONSES_REPLY)).toHaveCount(index + 1);

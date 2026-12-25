@@ -1,10 +1,13 @@
 #![cfg(test)]
 
-use super::super::fim::resolve;
-use betterlite_config::loader::ConfigLoader;
-use betterlite_openai::text_completion_transport::call::TextCompletionRequest;
-use rstest::rstest;
 use std::collections::BTreeMap;
+
+use betterlite_config::loader::ConfigLoader;
+use rstest::rstest;
+use secrecy::ExposeSecret;
+
+use super::resolve;
+use crate::text_completion_transport::call::TextCompletionRequest;
 
 #[rstest]
 #[case::explicit(
@@ -66,10 +69,7 @@ fn fim_short_circuits_aliases_and_isolates_keys(
     .unwrap();
     assert_eq!(request.api_base.as_deref(), Some(endpoint));
     assert_eq!(
-        request
-            .api_key
-            .as_ref()
-            .map(secrecy::ExposeSecret::expose_secret),
+        request.api_key.as_ref().map(ExposeSecret::expose_secret),
         inherits.then_some("global-key")
     );
     assert_eq!(

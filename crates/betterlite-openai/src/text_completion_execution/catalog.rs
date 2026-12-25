@@ -7,9 +7,13 @@ use betterlite_models::source::CatalogSnapshot;
 
 use crate::chat::deployment::{ChatDeployment, Provider};
 
-// text-completion-openai always takes the text endpoint, and these openai_text_completion_compatible_providers do since the route sets text_completion
-const TEXT_PROVIDERS: [(&str, ProviderId); 3] = [
+// text-completion-openai and text-completion-inception always take the text endpoint, and these openai_text_completion_compatible_providers do since the route sets text_completion
+const TEXT_PROVIDERS: [(&str, ProviderId); 4] = [
     ("text-completion-openai", ProviderId::TextCompletionOpenai),
+    (
+        "text-completion-inception",
+        ProviderId::TextCompletionInception,
+    ),
     ("together_ai", ProviderId::TogetherAi),
     ("fireworks_ai", ProviderId::FireworksAi),
 ];
@@ -61,7 +65,7 @@ pub enum CompletionRoute {
 }
 
 impl CompletionRoute {
-    // the chat route's text bridge sends codestral and inception models with main.py's OpenAI text config
+    // the chat route's text bridge sends codestral models with main.py's OpenAI text config
     #[must_use]
     pub const fn text_provider(&self) -> ProviderId {
         match self {

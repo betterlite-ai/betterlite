@@ -13,7 +13,7 @@ use betterlite_server::spend::runtime::SpendRuntimeSlot;
 use betterlite_server_ops::coord_redis_boot::settings::{
     CoordinationGeneralSettings, CoordinationRedisSettings,
 };
-use betterlite_server_ops::periodic_reloads::sources::JitterFactory as _;
+use betterlite_server_ops::periodic_reloads::sources::{CatalogJitter, JitterFactory as _};
 use jiff::tz::TimeZoneDatabase;
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
@@ -36,7 +36,6 @@ use crate::lifespan::ports::{
     AgentGrantMigration, DatabaseSetupInputs, Db, Env, ModelInfoRefreshRequest, StartupSteps,
     StepFuture, StepResult, StepUnit, TracingSession, UsageRedisInputs,
 };
-use crate::lifespan::sync_wiring::reload_sources::CatalogJitter;
 use crate::startup_checks::database_steps::{
     OpenDatabase, migrate_agent_grants, migrate_passwords,
 };
