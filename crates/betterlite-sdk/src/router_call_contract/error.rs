@@ -51,6 +51,22 @@ pub enum FailureCause {
     },
 }
 
+impl FailureCause {
+    // the class a retry, a cooldown or a route reads; a pass-through or argument failure is a bare Exception, so a plain class
+    #[must_use]
+    pub fn class(&self) -> ErrorClass {
+        match self {
+            Self::Class(class) | Self::Messages { class, .. } | Self::Hop { class, .. } => {
+                class.clone()
+            }
+            Self::Passthrough(error) => plain_error(&error.to_string()),
+            Self::Argument { key, expected } => {
+                plain_error(&format!("the {key} argument is not {expected}"))
+            }
+        }
+    }
+}
+
 impl From<ErrorClass> for GenericError {
     fn from(class: ErrorClass) -> Self {
         Self::Failed(Box::new(GenericFailure {
@@ -84,8 +100,19 @@ impl From<FailureCause> for GenericError {
     }
 }
 
+impl GenericError {
+    // the class the failure is raised as, which the deployment hooks and the route's answer read
+    #[must_use]
+    pub fn class(&self) -> ErrorClass {
+        match self {
+            Self::Failed(failure) => failure.cause.class(),
+            Self::UnknownCallType(_) => plain_error(&self.to_string()),
+        }
+    }
+}
+
 impl FailureCause {
-    // the exception the router, the messages steps and the attempt's failure log read; a cause LiteLLM raises as a bare Exception is a plain error
+    // a cause with no class of its own is a plain Exception carrying its message
     #[must_use]
     pub fn class(&self) -> ErrorClass {
         match self {

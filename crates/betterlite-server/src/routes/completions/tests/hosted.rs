@@ -226,3 +226,53 @@ async fn hosted_text_completion_streams_carry_usage_when_asked(
         answered.raw
     );
 }
+
+// main.py's inception branch moves the OpenAI text call to the /fim base with the deployment's own key
+#[rstest]
+#[case::v1(
+    "/v1/completions",
+    r#"{"model":"hosted-fim","prompt":"def f(","suffix":"return 1"}"#
+)]
+#[case::streamed(
+    "/completions",
+    r#"{"model":"hosted-fim","prompt":"def f(","suffix":"return 1","stream":true}"#
+)]
+#[tokio::test]
+async fn inception_fim_reaches_the_fim_endpoint(#[case] path: &str, #[case] body: &str) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let source = format!(
+        "model_list:\n  - model_name: hosted-fim\n    litellm_params: {{model: text-completion-inception/mercury-coder, api_base: 'http://{address}/v1', api_key: oracle-key}}\n"
+    );
+    let answered = answered(
+        state_for(&config(&source)),
+        listener,
+        path,
+        body,
+        (200, HOSTED_TEXT_REPLY),
+    )
+    .await;
+    assert!(
+        answered.sent.starts_with("POST /v1/fim/completions "),
+        "{path}: {}",
+        answered.sent
+    );
+    assert!(
+        answered
+            .sent
+            .to_ascii_lowercase()
+            .contains("authorization: bearer oracle-key"),
+        "{path}: {}",
+        answered.sent
+    );
+    assert!(
+        answered.sent.contains("\"model\":\"mercury-coder\""),
+        "{path}: {}",
+        answered.sent
+    );
+    assert!(
+        answered.sent.contains("\"suffix\":\"return 1\""),
+        "{path}: {}",
+        answered.sent
+    );
+}

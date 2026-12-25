@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::agent_host_settings::Settings;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo, ProxyTrust};
 use betterlite_error::envelope::WireField;
 use betterlite_http::proxy::ProxiedClient;
@@ -773,7 +774,12 @@ async fn crossed_send(
     let request = completion(r#""hi""#);
     let transport_streamed = matches!(transport_shape, Shape::Streamed);
     let transport = executor
-        .text_transport(&deployment, &request, transport_streamed)
+        .text_transport(
+            &deployment,
+            &request,
+            transport_streamed,
+            &Settings::default(),
+        )
         .await
         .expect("transport");
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("redactor");

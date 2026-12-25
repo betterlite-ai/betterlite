@@ -2,6 +2,7 @@
 
 pub(crate) mod applied_checks;
 mod budget_selection;
+pub(crate) mod check_loggers;
 mod compaction;
 mod cooldown_selection;
 mod runtime_settings;

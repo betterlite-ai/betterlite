@@ -215,10 +215,7 @@ impl Mounted {
             paths.insert(document.as_str());
             self.docs_pages(urls, &mut paths);
         }
-        if urls.docs_url.as_deref() != Some("/")
-            && urls.root_redirect_url.is_some()
-            && paths.insert("/")
-        {
+        if urls.root_redirect().is_some() && paths.insert("/") {
             self.add("GET", "/", "root_redirect", "root_redirect");
         }
         if let Some(document) = &urls.openapi_url {

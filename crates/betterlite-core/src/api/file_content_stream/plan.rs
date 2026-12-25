@@ -7,11 +7,13 @@ use betterlite_azure::endpoints::projection::LiteLlmParams;
 use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::{DateTime, FixedOffset};
 use secrecy::ExposeSecret as _;
 use serde_json::Number;
 
 use crate::api::fine_tuning_read::{ReadTimeout, ReadTimeoutValue};
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
 use crate::api::resource_sdk_settings::timeout::{
     FineTuningTimeout, StructuredTimeout, TimeoutValue, resolve_fine_tuning_timeout,
 };
@@ -44,26 +46,26 @@ impl Plan<'_> {
         }
     }
 
-    // get_azure_credentials' endpoint, key and version, each read from the call, then the settings, then the environment
-    pub(super) fn azure(
+    // get_azure_credentials' endpoint, version and key, each read from the call, then the settings, then get_secret_str
+    pub(super) async fn azure(
         &self,
         client: Option<SuppliedSdk>,
         trusted: Option<&TrustedCredentials>,
-    ) -> AzureContent {
-        let settings = &self.settings;
-        let options = &self.options;
-        let api_base = settings.azure_base(options).map(str::to_owned);
-        let api_key = settings.azure_api_key(options).cloned();
-        let api_version = settings.azure_version(options).map(str::to_owned);
-        AzureContent {
-            api_base,
-            api_key,
-            api_version,
+        secrets: &LiveSecrets,
+    ) -> Result<AzureContent, LiveChainError> {
+        let credentials = self
+            .settings
+            .azure_credentials(&self.options, secrets)
+            .await?;
+        Ok(AzureContent {
+            api_base: credentials.api_base,
+            api_key: credentials.api_key,
+            api_version: credentials.api_version,
             max_retries: self.kwargs.max_retries,
             params: self.azure_params(trusted),
             mode: self.mode,
             client,
-        }
+        })
     }
 
     fn azure_params(&self, trusted: Option<&TrustedCredentials>) -> LiteLlmParams {

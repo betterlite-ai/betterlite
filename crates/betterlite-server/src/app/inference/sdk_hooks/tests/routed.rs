@@ -1,0 +1,204 @@
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use betterlite_sdk::router_generic::ANTHROPIC_MESSAGES;
+use betterlite_sdk::router_generic::ports::{MessagesEntry, MessagesEntryCall};
+
+use super::{MESSAGE, Script, install, json};
+use crate::app::inference::router_calls::router_calls;
+use crate::cache_settings_update::manager::CacheParams;
+use crate::messages_call::cached::routed::CachedMessagesEntry;
+use crate::routes::tests::{empty_config, state_for};
+use crate::state::ServerState;
+
+const ARGS: &str = r#"{"model":"anthropic/claude-3-haiku-20240307","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"api_key":"sk-upstream","caching":true,"tools":[{"name":"original","description":"a tool","input_schema":{"type":"object"}}]}"#;
+
+const RENAMED_ARGS: &str = r#"{"model":"anthropic/claude-3-haiku-20240307","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"api_key":"sk-upstream","caching":true,"tools":[{"name":"renamed","description":"a tool","input_schema":{"type":"object"}}]}"#;
+
+// one deployment's call: it keeps the kwargs it was sent, then answers the message or fails
+struct Deployment {
+    sent: Mutex<Vec<RequestMap>>,
+    fails: bool,
+}
+
+#[async_trait]
+impl GenericCallExecutor for Deployment {
+    async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        self.sent.lock().unwrap().push(request.args);
+        if self.fails {
+            let refused = plain_error("the upstream refused the message");
+            return Err(GenericError::from(refused));
+        }
+        Ok(GenericOutcome::Json(json(MESSAGE)))
+    }
+}
+
+// B312's walk: the first attempt, then on a fallback a second hop after a reload took the scripted hook out of the list
+struct Walk {
+    state: Arc<ServerState>,
+    fallback: bool,
+}
+
+#[async_trait]
+impl MessagesEntry for Walk {
+    async fn with_streaming_fallbacks(
+        &self,
+        call: MessagesEntryCall<'_>,
+    ) -> Result<GenericOutcome, GenericError> {
+        let first = GenericRequest {
+            call_type: ANTHROPIC_MESSAGES.to_owned(),
+            args: call.request.args.clone(),
+            logging: None,
+            caller: None,
+        };
+        let answered = call.executor.call(first).await;
+        if !self.fallback {
+            return answered;
+        }
+        self.state.sdk_callbacks.replace("scripted", None).unwrap();
+        call.executor.call(call.request).await
+    }
+}
+
+fn deployment(fails: bool) -> Arc<Deployment> {
+    Arc::new(Deployment {
+        sent: Mutex::new(Vec::new()),
+        fails,
+    })
+}
+
+// one Messages request through the cache entry the router's anthropic_messages walk goes through
+async fn walked(
+    state: &Arc<ServerState>,
+    called: &Arc<Deployment>,
+    args: &str,
+    fallback: bool,
+) -> Result<GenericOutcome, GenericError> {
+    let calls = router_calls(state).unwrap();
+    let walk = Walk {
+        state: Arc::clone(state),
+        fallback,
+    };
+    let entry = CachedMessagesEntry::new(state, walk);
+    let executor: Arc<dyn GenericCallExecutor> = Arc::<Deployment>::clone(called);
+    let call = MessagesEntryCall {
+        router: calls.generic.as_ref(),
+        executor,
+        request: GenericRequest {
+            call_type: ANTHROPIC_MESSAGES.to_owned(),
+            args: serde_json::from_str(args).unwrap(),
+            logging: None,
+            caller: None,
+        },
+    };
+    entry.with_streaming_fallbacks(call).await
+}
+
+fn answered_text(answered: Result<GenericOutcome, GenericError>) -> String {
+    let Ok(GenericOutcome::Json(body)) = answered else {
+        panic!("the routed attempt answered no message");
+    };
+    serde_json::to_string(&body).unwrap()
+}
+
+fn tools_sent(called: &Deployment, attempt: usize) -> String {
+    let sent = called.sent.lock().unwrap();
+    serde_json::to_string(&sent[attempt].get("tools")).unwrap()
+}
+
+#[tokio::test]
+async fn messages_routed_hook_renames_the_sent_tool() {
+    let state = state_for(&empty_config());
+    install(&state, Script::Rename);
+    let called = deployment(false);
+    let answered = walked(&state, &called, ARGS, false).await;
+    assert!(answered_text(answered).contains("hello"));
+    let tools = tools_sent(&called, 0);
+    assert!(tools.contains("renamed"), "{tools}");
+    assert!(!tools.contains("original"), "{tools}");
+    assert!(called.sent.lock().unwrap()[0].contains_key("api_key"));
+}
+
+#[tokio::test]
+async fn messages_routed_hook_error_skips_the_send() {
+    let state = state_for(&empty_config());
+    let hook = install(&state, Script::Refuse);
+    let called = deployment(false);
+    let Err(error) = walked(&state, &called, ARGS, false).await else {
+        panic!("the refused attempt answered");
+    };
+    assert!(error.to_string().contains("refused by the hook"), "{error}");
+    assert!(called.sent.lock().unwrap().is_empty());
+    assert_eq!(hook.failures.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn messages_routed_failure_hook_keeps_the_error() {
+    let state = state_for(&empty_config());
+    let hook = install(&state, Script::Listen);
+    let Err(error) = walked(&state, &deployment(true), ARGS, false).await else {
+        panic!("the failed attempt answered");
+    };
+    let message = error.to_string();
+    assert!(
+        message.contains("the upstream refused the message"),
+        "{message}"
+    );
+    assert_eq!(hook.failures.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn messages_routed_success_hook_replaces_the_answer() {
+    let state = state_for(&empty_config());
+    let hook = install(&state, Script::Replace);
+    let answered = walked(&state, &deployment(false), ARGS, false).await;
+    assert!(answered_text(answered).contains("hooked"));
+    assert_eq!(hook.successes.load(Ordering::SeqCst), 1);
+}
+
+// the request read the list once, so the hop after a reload still runs the hook the first attempt ran
+#[tokio::test]
+async fn messages_routed_fallback_hop_keeps_the_first_list() {
+    let state = state_for(&empty_config());
+    install(&state, Script::Rename);
+    let called = deployment(false);
+    let answered = walked(&state, &called, ARGS, true).await;
+    assert!(answered_text(answered).contains("hello"));
+    assert_eq!(called.sent.lock().unwrap().len(), 2);
+    let tools = tools_sent(&called, 1);
+    assert!(tools.contains("renamed"), "{tools}");
+}
+
+// the pre-call hooks run before the lookup, so a request they rename to a stored one is a hit, and a hit runs no success hook
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn messages_routed_hit_runs_no_success_hook() {
+    let state = state_for(&empty_config());
+    let params: CacheParams = serde_json::from_str(r#"{"type": "local"}"#).unwrap();
+    let opened = state.shared.cache_reinit.init_cache_usage(&params).unwrap();
+    assert!(opened.is_none());
+    let hook = install(&state, Script::Rename);
+    let called = deployment(false);
+    let first = walked(&state, &called, ARGS, false).await;
+    assert!(answered_text(first).contains("hello"));
+    state.shared.cache_writes.wait_idle().await;
+    let second = walked(&state, &called, RENAMED_ARGS, false).await;
+    assert!(answered_text(second).contains("hello"));
+    assert_eq!(called.sent.lock().unwrap().len(), 1);
+    assert_eq!(hook.successes.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn empty_messages_routed_input_goes_out_unchanged() {
+    let state = state_for(&empty_config());
+    let called = deployment(false);
+    let answered = walked(&state, &called, ARGS, false).await;
+    assert!(answered_text(answered).contains("hello"));
+    assert_eq!(called.sent.lock().unwrap().len(), 1);
+    let tools = tools_sent(&called, 0);
+    assert!(tools.contains("original"), "{tools}");
+}

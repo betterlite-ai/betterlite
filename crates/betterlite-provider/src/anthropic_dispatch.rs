@@ -105,7 +105,7 @@ pub mod fixtures;
 pub mod gateway;
 pub mod native;
 pub mod operations;
-mod tests;
+pub(crate) mod tests;
 
 use betterlite_anthropic::batches::config::BatchesConfig as _;
 use betterlite_anthropic::batches::error::BatchesError;

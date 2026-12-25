@@ -37,6 +37,7 @@ mod live_azure;
 mod mapping;
 mod stream;
 mod studio_media;
+mod system_messages_first;
 
 const OWN_KEY: &str = ", api_key: own-key";
 const PLAIN: &str = r#"{"model":"g","messages":[]}"#;

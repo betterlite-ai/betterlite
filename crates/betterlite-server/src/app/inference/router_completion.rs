@@ -1,5 +1,6 @@
 pub(crate) mod assemble;
 mod chat_target;
+mod check_loggers;
 mod inputs;
 mod settings;
 mod source;
@@ -13,16 +14,19 @@ use betterlite_router::router_compaction::armings::ArmingsError;
 use betterlite_router_ports::completion_ports::compaction::summary::RouterSummary;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_completion::RouterCompletion;
+use betterlite_tokenizer::count::error::CountError;
 use thiserror::Error;
 
 use self::assemble::parts;
 use self::chat_target::{ChatTarget, Leg};
+use self::check_loggers::register_check_loggers;
 use self::settings::router_settings;
 use crate::app::inference::attempt_logging::AttemptLogging;
 use crate::app::inference::completion_target::{Client, SetupError};
 use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::router_calls::slot::chat_calls;
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
+use crate::routing::router_core::RouterServices;
 use crate::routing::router_core::startup::StartupServicesError;
 use crate::routing::routing_timeouts::RoutingTimeoutError;
 use crate::server::chat_setup::entry::RowInputs;
@@ -40,6 +44,8 @@ pub enum RouterPortError {
     MissingTokenLimits,
     #[error("the router services cannot be built: {0}")]
     Services(#[source] Box<StartupServicesError>),
+    #[error("the token counter cannot be built: {0}")]
+    Counter(#[source] Box<CountError>),
     #[error("the chat calls cannot be built: {0}")]
     Calls(#[source] Box<ChatCallsError>),
     #[error("the compaction arming table cannot be built: {0}")]
@@ -62,17 +68,34 @@ pub struct AssembledCompletion {
     pub attempts: Arc<AttemptLogging>,
 }
 
+// the assembled parts and the router services its selection reads, whose checks log only once the slot keeps the completion
+struct Assembled {
+    completion: RouterCompletion,
+    summary: Arc<RouterSummary>,
+    services: Arc<RouterServices>,
+    attempts: Arc<AttemptLogging>,
+}
+
 pub fn router_completion(state: &Arc<ServerState>) -> Result<AssembledCompletion, RouterPortError> {
     let slot = &state.shared.router_completion;
     if let Some(kept) = slot.get() {
         return Ok(kept.clone());
     }
     let built = build(state)?;
-    Ok(slot.get_or_init(|| built).clone())
+    // add_optional_pre_call_checks puts the checks into litellm.callbacks once; a build that loses the race registers nothing
+    let kept = slot.get_or_init(|| {
+        register_check_loggers(state, &built.services);
+        AssembledCompletion {
+            completion: built.completion,
+            summary: built.summary,
+            attempts: built.attempts,
+        }
+    });
+    Ok(kept.clone())
 }
 
 // one ChatTarget type serves both legs, over the process's ChatCalls and the startup inputs a later row resolves with
-fn build(state: &Arc<ServerState>) -> Result<AssembledCompletion, RouterPortError> {
+fn build(state: &Arc<ServerState>) -> Result<Assembled, RouterPortError> {
     let runtime = routing_runtime(state)?;
     let calls = chat_calls(state).map_err(|source| RouterPortError::Calls(Box::new(source)))?;
     let client = Arc::new(
@@ -118,19 +141,20 @@ fn assemble_with_targets(
     async_target: Arc<dyn CallTarget>,
     sync_target: Arc<dyn CallTarget>,
     attempts: Arc<AttemptLogging>,
-) -> Result<AssembledCompletion, RouterPortError> {
+) -> Result<Assembled, RouterPortError> {
     let settings = Arc::new(router_settings(state)?);
     let summary = Arc::new(RouterSummary::default());
-    let built_parts = parts(state, runtime, async_target, sync_target, &summary)?;
+    let (built_parts, services) = parts(state, runtime, async_target, sync_target, &summary)?;
     let completion = RouterCompletion {
         parts: Arc::new(built_parts),
         settings,
         counters: Arc::new(Mutex::new(BTreeMap::new())),
     };
     summary.bind(&completion);
-    Ok(AssembledCompletion {
+    Ok(Assembled {
         completion,
         summary,
+        services,
         attempts,
     })
 }

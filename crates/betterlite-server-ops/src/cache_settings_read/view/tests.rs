@@ -6,10 +6,10 @@ use serde_json::Value;
 use super::{carries_value, effective_values, fill_field_values};
 use crate::cache_settings::REDACTED_VALUE;
 use crate::cache_settings_read::fields::catalog;
-use crate::cache_settings_read::test_support::{environment, obj, parse};
+use crate::cache_settings_read::test_support::{obj, overlaid, parse};
 
 fn view(stored: &str, entries: &[(&str, &str)]) -> Value {
-    Value::Object(effective_values(&obj(stored), &environment(entries)))
+    Value::Object(effective_values(&overlaid(&obj(stored), entries)))
 }
 
 #[test]
@@ -148,12 +148,9 @@ fn an_environment_credential_is_redacted_too() {
 
 #[test]
 fn field_values_come_from_the_redacted_current_values() {
-    let current_values = effective_values(
-        &obj(
-            r#"{"type": "redis", "password": "secret", "sentinel_nodes": [["localhost", 26379]]}"#,
-        ),
-        &environment(&[]),
-    );
+    let current_values = effective_values(&obj(
+        r#"{"type": "redis", "password": "secret", "sentinel_nodes": [["localhost", 26379]]}"#,
+    ));
     let mut fields = catalog();
     fill_field_values(&mut fields, &current_values);
     let value_of = |name: &str| {

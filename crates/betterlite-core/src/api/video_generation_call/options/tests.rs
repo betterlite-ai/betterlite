@@ -28,6 +28,7 @@ fn empty_options() -> VideoCreateOptionalRequestParams {
         user: None,
         extra_headers: None,
         extra_body: None,
+        extra: Params::new(),
     }
 }
 
@@ -89,6 +90,24 @@ fn a_loose_keyword_beats_the_named_argument() {
     let options = requested_optional_params(&mut call).unwrap().video;
     assert_eq!(options.size.as_deref(), Some("1080x1920"));
     assert_eq!(options.user.as_deref(), Some("loose-user"));
+}
+
+#[test]
+fn a_keyword_the_record_does_not_name_stays_an_option() {
+    let mut call = request();
+    call.kwargs
+        .insert("width".to_owned(), Json::Number(Number::from(1280_u64)));
+    call.kwargs
+        .insert("generate_sound".to_owned(), Json::Bool(false));
+
+    let options = requested_optional_params(&mut call).unwrap().video;
+    assert_eq!(
+        options.extra,
+        Params::from([
+            ("width".to_owned(), Json::Number(Number::from(1280_u64))),
+            ("generate_sound".to_owned(), Json::Bool(false)),
+        ])
+    );
 }
 
 #[test]

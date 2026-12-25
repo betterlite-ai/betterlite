@@ -18,7 +18,7 @@ use tokio_postgres::NoTls;
 use super::{DatabaseCacheConfigStore, StoredSettingsError, stored_from_raw, stored_settings};
 use crate::cache_settings_read::route::{CacheSettingsReadState, router, stored_cipher};
 use crate::cache_settings_read::test_support::{
-    FakeCacheConfigStore, StoreReply, cipher_settings, get, lookup, obj, parse,
+    FakeCacheConfigStore, StoreReply, cipher_settings, get, obj, overlaid, parse, secrets,
 };
 use crate::cache_settings_read::view::effective_values;
 use betterlite_server_base::auth_context::testing::master_caller;
@@ -131,10 +131,7 @@ fn a_stored_encrypted_value_decrypts_before_the_environment_overlay() {
     let host = sealed(&cipher, "stored-host");
     let raw = raw_settings(&format!(r#"{{"host": "{host}"}}"#));
     let stored = stored_from_raw(&raw, &cipher).unwrap();
-    let current = effective_values(
-        &stored,
-        lookup(&[("REDIS_HOST", "environment-host")]).as_ref(),
-    );
+    let current = effective_values(&overlaid(&stored, &[("REDIS_HOST", "environment-host")]));
     assert_eq!(
         current.get("host"),
         Some(&Value::String("stored-host".to_owned()))
@@ -146,7 +143,7 @@ fn the_environment_is_never_decrypted() {
     let cipher = stored_cipher(cipher_settings(Some("sk-test")));
     let host = sealed(&cipher, "environment-host");
     let stored = stored_from_raw(&raw_settings("{}"), &cipher).unwrap();
-    let current = effective_values(&stored, lookup(&[("REDIS_HOST", &host)]).as_ref());
+    let current = effective_values(&overlaid(&stored, &[("REDIS_HOST", &host)]));
     assert_eq!(current.get("host"), Some(&Value::String(host)));
 }
 
@@ -176,7 +173,7 @@ async fn a_stored_settings_failure_answers_500_with_the_error_prefix(#[case] rep
     let state = CacheSettingsReadState::new(
         Some(Arc::new(FakeCacheConfigStore::new(reply))),
         cipher_settings(None),
-        lookup(&[]),
+        secrets(&[]),
     );
     let (status, body) = get(router(state), Some(master_caller())).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);

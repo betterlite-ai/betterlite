@@ -1,7 +1,6 @@
 use betterlite_error::envelope::WireField;
 use betterlite_error::error::{ErrorClass, class_message};
-use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_sdk::router_call_contract::error::{GenericError, GenericFailure};
+use betterlite_sdk::router_call_contract::error::GenericError;
 
 use crate::messages_call::{CallFailure, MessagesCallError};
 use crate::sse_data_generator::types::{FailureKind, FailureParam, FailureType, StreamFailure};
@@ -61,19 +60,9 @@ fn router_cooldown(class: &ErrorClass) -> Option<f64> {
 // What the router raised, as the messages steps answer it: a class keeps its status, anything else is a 500, and the provider's headers ride along.
 #[must_use]
 pub fn generic_failure(error: GenericError) -> MessagesCallError {
-    let message = error.to_string();
-    let GenericError::Failed(failure) = error else {
-        return class_failure(&plain_error(&message));
-    };
-    let GenericFailure {
-        cause,
-        response_headers,
-        ..
-    } = *failure;
-    // a cause without a class is a bare Exception on LiteLLM's side, so the proxy answers it as a 500
-    let mut answer = class_failure(&cause.class());
-    if let MessagesCallError::Call(call) = &mut answer {
-        call.provider_headers = response_headers;
+    let mut answer = class_failure(&error.class());
+    if let (MessagesCallError::Call(call), GenericError::Failed(failure)) = (&mut answer, error) {
+        call.provider_headers = failure.response_headers;
     }
     answer
 }

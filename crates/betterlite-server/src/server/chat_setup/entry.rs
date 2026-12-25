@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use betterlite_config::loader::ConfigError;
 use betterlite_config::sections::Section as _;
+use betterlite_config::sections::anthropic_credentials::Settings as Credentials;
 use betterlite_config::sections::deployment_request_params::{self, DeploymentRequestParams};
 use betterlite_config::sections::drop_params::{self, DeploymentDropPolicy};
 use betterlite_config::sections::provider_resolution;
@@ -33,6 +34,7 @@ pub(crate) struct EntryInputs<'inputs> {
     pub(crate) resolution: &'inputs ResolutionContext<'inputs>,
     pub(crate) azure: &'inputs Arc<Composition>,
     pub(crate) bases: &'inputs AnthropicBases,
+    pub(crate) credentials: &'inputs Credentials,
 }
 
 // the entry's custom_llm_provider, drop policy and request params, which the config sections keep by model_list index
@@ -136,7 +138,13 @@ pub(crate) fn resolve_entry(
     prefix_provider(&mut chat, custom_llm_provider);
     let provider = Provider::from_deployment(&chat, inputs.azure);
     if let Ok(Provider::Anthropic(adapter)) = &provider {
-        apply_anthropic_defaults(&mut chat, deployment, inputs.bases, adapter.surface)?;
+        apply_anthropic_defaults(
+            &mut chat,
+            deployment,
+            inputs.bases,
+            inputs.credentials,
+            adapter.surface,
+        )?;
     }
     if matches!(provider, Ok(Provider::AiohttpOpenAi(_))) {
         apply_aiohttp_defaults(&mut chat, deployment, inputs.defaults)?;
@@ -152,6 +160,7 @@ pub(crate) struct RowInputs {
     pub(crate) catalog: Arc<ModelCatalog>,
     pub(crate) azure: Arc<Composition>,
     pub(crate) bases: AnthropicBases,
+    pub(crate) credentials: Credentials,
 }
 
 impl RowInputs {
@@ -168,6 +177,7 @@ impl RowInputs {
             catalog,
             azure,
             bases: AnthropicBases::new(config),
+            credentials: config.sections.anthropic_credentials.clone(),
         }
     }
 
@@ -191,6 +201,7 @@ impl RowInputs {
             resolution: &resolution,
             azure: &self.azure,
             bases: &self.bases,
+            credentials: &self.credentials,
         };
         Ok(resolve_entry(&inputs, deployment, sections)?)
     }

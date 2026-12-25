@@ -269,6 +269,7 @@ impl ServerState {
             subscription: Some(&self.subscription_runtime),
             azure: &self.azure_runtime.composition,
             legacy: Some(&self.shared.legacy_providers),
+            system_messages_first: false,
         }
     }
 }
