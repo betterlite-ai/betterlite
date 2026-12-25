@@ -126,7 +126,6 @@ impl StartupOutputs {
             auth_cache: values.auth_cache,
             cache: values.cache,
             cache_writes: values.cache_writes,
-            secrets: Arc::clone(&values.services.live_secrets.lookup),
             plugins: Arc::default(),
             jwt_signer: values.services.jwt_signer,
             guardrails: values.services.guards,
@@ -155,6 +154,7 @@ impl StartupOutputs {
             live_secrets: values.services.live_secrets,
             tool_calls: values.services.tool_calls,
             audit: Arc::default(),
+            spend_logs_row_count: Arc::new(|| 0_i64),
         })
     }
 }
