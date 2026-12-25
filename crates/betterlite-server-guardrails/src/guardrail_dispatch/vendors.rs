@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use super::callback::LiveCallback;
 use super::live::LiveGuardrail;
 use super::ports::ClassPorts;
 use super::semantic::LazyRouter;
@@ -11,6 +12,7 @@ use super::{
 use betterlite_config::sections::vigil_runtime::{API_KEY_VARIABLE, Settings, URL_VARIABLE};
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_initializers::presidio::PresidioArgs;
+use betterlite_guardrails::guardrail_registry::callback::CallbackScoping;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::hook_registry::{kind::HookKind, wire};
 use betterlite_guardrails::presidio_runtime::{
@@ -93,6 +95,23 @@ impl ClassPorts {
         Dynamoai => dynamoai,
         Enkryptai => enkryptai,
         Javelin => javelin,
+    }
+    // a held class and a legacy callback built over these ports share the process's pre-call token, stream parts and clock
+    #[must_use]
+    pub fn live_callback(
+        &self,
+        live: LiveGuardrail,
+        base: GuardrailBase,
+        scoping: CallbackScoping,
+    ) -> LiveCallback {
+        LiveCallback {
+            live: Arc::new(live),
+            base: Arc::new(base),
+            token: self.token.clone(),
+            scoping,
+            stream_parts: Arc::clone(&self.stream_parts),
+            clock: Arc::clone(&self.clock),
+        }
     }
     fn fallback_secret(&self, present: bool, key: &str) -> Option<SecretString> {
         if present {
