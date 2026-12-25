@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::url_policy::origin::assert_same_origin;
 use http::Method;
 use http::header::HeaderMap;
@@ -70,6 +71,19 @@ pub trait ImageClientConstructor: Sync {
     type Client: ImageTransport;
 
     fn construct(&self, timeout: TimeoutPhases) -> Self::Client;
+}
+
+// the pooled client stands in for the SDK client LiteLLM builds per call: only its read deadline follows the phases
+impl ImageClientConstructor for ProxiedClient {
+    type Client = Self;
+
+    fn construct(&self, timeout: TimeoutPhases) -> Self {
+        let mut client = self.clone();
+        if let Ok(read) = Duration::try_from_secs_f64(timeout.read) {
+            client.limits.read_timeout = read;
+        }
+        client
+    }
 }
 
 pub struct Call<'data> {

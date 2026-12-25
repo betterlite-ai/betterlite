@@ -1,0 +1,20 @@
+kind: http_scenario
+name: rag-query-missing-store-id
+config: |-
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {}
+steps:
+  - name: query-missing-store-id
+    request:
+      method: POST
+      path: /rag/query
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {model: gpt-4o-mini, messages: [{role: user, content: hi}], retrieval_config: {top_k: 2}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      body: whole
