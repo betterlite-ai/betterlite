@@ -28,7 +28,6 @@ use betterlite_logging::registry::CallbackRegistry;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
@@ -81,8 +80,7 @@ pub struct StartupOutputs {
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     pub cache: CacheRuntime,
     pub cache_writes: Arc<CacheWriteTracker>,
-    pub secrets: Arc<SecretLookup>,
-    // start's secret lookup and the environment map the overlay writes, which Shared copies once
+    // start's secret lookup and the environment map the overlay writes, which Shared copies once; Shared.secrets is its lookup
     pub live_secrets: LiveSecrets,
     pub plugins: Arc<PluginRegistry>,
     pub jwt_signer: Arc<JwtSignerSlot>,
@@ -111,6 +109,8 @@ pub struct StartupOutputs {
     pub shutdown: Arc<ShutdownState>,
     pub tool_calls: Arc<ToolCallStore>,
     pub audit: Arc<AuditServiceSlot>,
+    // ui_sso.py reads proxy_state's spend_logs_row_count on each request, so this reads the lifespan's live count
+    pub spend_logs_row_count: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
 pub struct ServerInputs {

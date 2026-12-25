@@ -54,7 +54,6 @@ impl Started {
             auth_cache: Arc::clone(&self.auth_cache.cache),
             cache: self.cache.clone(),
             cache_writes: Arc::clone(&self.cache_writes),
-            secrets: Arc::clone(&self.secrets),
             live_secrets: LiveSecrets::from(self),
             plugins: Arc::clone(&self.plugins),
             jwt_signer: Arc::clone(&self.jwt_signer),
@@ -83,6 +82,7 @@ impl Started {
             shutdown: Arc::clone(&self.shutdown),
             tool_calls: Arc::clone(&self.tool_calls),
             audit: Arc::new(AuditServiceSlot::from(Arc::clone(&self.stop.audit))),
+            spend_logs_row_count: Arc::clone(&self.spend_logs_row_count),
         }
     }
 }
