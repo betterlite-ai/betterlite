@@ -93,8 +93,8 @@ fn identity(
 ) -> Result<Value, Box<HelperError>> {
     Ok(match host {
         IdentityHost::Clarifai => {
-            let (base, key) = attempt("clarifai", api_base, api_key, env)?;
-            let (resolved, key) = resolve(base.as_deref(), key.as_ref(), CLARIFAI);
+            let (attempt_base, attempt_key) = attempt("clarifai", api_base, api_key, env)?;
+            let (resolved, key) = resolve(attempt_base.as_deref(), attempt_key.as_ref(), CLARIFAI);
             json!({
                 "host": "clarifai",
                 "api_base": resolved,
@@ -109,8 +109,8 @@ fn identity(
             json!({"host": "compactifai", "api_base": resolved, "api_key": key.as_ref().map(ExposeSecret::expose_secret)})
         }
         IdentityHost::Datarobot => {
-            let (base, key) = attempt("datarobot", api_base, api_key, env)?;
-            let (resolved, key) = resolve(base.as_deref(), key.as_ref(), DATAROBOT);
+            let (attempt_base, attempt_key) = attempt("datarobot", api_base, api_key, env)?;
+            let (resolved, key) = resolve(attempt_base.as_deref(), attempt_key.as_ref(), DATAROBOT);
             json!({
                 "host": "datarobot",
                 "api_base": resolved,
