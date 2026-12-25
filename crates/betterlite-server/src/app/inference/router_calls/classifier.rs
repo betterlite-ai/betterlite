@@ -23,10 +23,10 @@ pub struct SlotClassifierRouter {
 
 impl SlotClassifierRouter {
     fn calls(&self) -> Result<RouterCalls, ClassifierRouterError> {
-        match self.state.upgrade() {
-            Some(state) => router_calls(&state).map_err(ClassifierRouterError::Calls),
-            None => Err(ClassifierRouterError::StateGone),
-        }
+        self.state.upgrade().map_or_else(
+            || Err(ClassifierRouterError::StateGone),
+            |state| router_calls(&state).map_err(ClassifierRouterError::Calls),
+        )
     }
 }
 
