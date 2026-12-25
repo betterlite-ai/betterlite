@@ -150,7 +150,8 @@ pub mod error_body;
 mod tests;
 
 // Same result as posixpath.normpath for a path that starts with a slash.
-fn normalize_path(path: &str) -> String {
+#[must_use]
+pub fn normalize_path(path: &str) -> String {
     let root = if path.starts_with("//") && !path.starts_with("///") {
         "//"
     } else {

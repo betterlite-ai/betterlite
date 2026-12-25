@@ -7,6 +7,8 @@ use std::time::Duration;
 use axum::body::{Body, to_bytes};
 use axum::http::Request;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::output_limits::RejectedFieldsError;
 use betterlite_provider::operation::OperationError;
 use rand::SeedableRng as _;
@@ -23,6 +25,7 @@ use crate::routes::chat::streaming::ChatCalls;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
+use crate::state::shared::Shared;
 
 use super::embedding::embedding_error;
 use super::{CallError, chat_error};
@@ -30,6 +33,7 @@ use super::{CallError, chat_error};
 mod defaults;
 mod embedding_mapping;
 mod errors;
+mod live_azure;
 mod mapping;
 mod stream;
 mod studio_media;
@@ -71,7 +75,8 @@ async fn upstream(listener: TcpListener, reply: (u16, &str)) -> String {
     String::from_utf8(received).unwrap().to_lowercase()
 }
 
-fn chat_calls(source: &str, environment: &BTreeMap<String, String>) -> ChatCalls {
+// the config, its executor and an in-memory Shared, which a test may change before the server state reads it
+fn parts(source: &str, environment: &BTreeMap<String, String>) -> (Config, ChatExecutor, Shared) {
     let config = ConfigLoader {
         lookup: environment.clone(),
     }
@@ -84,6 +89,11 @@ fn chat_calls(source: &str, environment: &BTreeMap<String, String>) -> ChatCalls
         BTreeMap::new(),
     )
     .unwrap();
+    (config, executor, shared)
+}
+
+fn chat_calls(source: &str, environment: &BTreeMap<String, String>) -> ChatCalls {
+    let (config, executor, shared) = parts(source, environment);
     let state = ServerState::new(&config, Arc::new(executor), Arc::new(shared));
     ChatCalls::new(&config, Arc::clone(&state.executor), &state).unwrap()
 }
@@ -127,16 +137,23 @@ async fn call(
     (status, body, sent, forwarded)
 }
 
-// the server's config names the Azure base and version, and only the startup environment holds the key
+// the server's config names the Azure base and version, and only the live environment holds the key the chat reads
 #[tokio::test]
-async fn azure_chat_uses_the_startup_composition() {
+async fn azure_chat_reads_the_key_from_the_live_environment() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let source = format!(
         "litellm_settings:\n  api_base: '{base}'\n  api_version: '2024-06-01'\n  headers: {{x-gateway: gateway-value}}\nmodel_list:\n  - {{model_name: g, litellm_params: {{model: azure/up}}, model_info: {{id: dep-1}}}}\n"
     );
-    let environment = BTreeMap::from([("AZURE_API_KEY".to_owned(), "startup-key".to_owned())]);
-    let calls = chat_calls(&source, &environment);
+    let (config, executor, shared) = parts(&source, &BTreeMap::new());
+    shared
+        .live_secrets
+        .environment
+        .lock()
+        .await
+        .insert("AZURE_API_KEY".to_owned(), "live-key".to_owned());
+    let state = ServerState::new(&config, Arc::new(executor), Arc::new(shared));
+    let calls = ChatCalls::new(&config, Arc::clone(&state.executor), &state).unwrap();
     let request = Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
         .body(Body::from(PLAIN))
@@ -148,7 +165,7 @@ async fn azure_chat_uses_the_startup_composition() {
         sent.starts_with("post /openai/deployments/up/chat/completions?api-version=2024-06-01 "),
         "{sent}"
     );
-    assert!(sent.contains("api-key: startup-key"), "{sent}");
+    assert!(sent.contains("api-key: live-key"), "{sent}");
     assert!(sent.contains("x-gateway: gateway-value"), "{sent}");
 }
 

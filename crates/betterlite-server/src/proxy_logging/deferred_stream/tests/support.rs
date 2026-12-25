@@ -9,6 +9,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_core::cost::recording::PortFailure;
 use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, StreamItem};
 use betterlite_core::guardrails::streaming_rewrite::traits::UserApiKey;
@@ -70,6 +71,7 @@ use crate::guardrails::unified_guardrail::hooks::{
 use crate::guardrails::unified_guardrail::recorder::MetadataGuardrailRecorder;
 use crate::pass_through_logging::response_costing::{ResponseCostRequest, ResponseCostService};
 use crate::pre_call::route_type::RouteType;
+use crate::proxy_logging::session_hooks::fields::CallerToolCallStore;
 use crate::proxy_logging::stream_guardrails::{CallbackContract, StreamParts, StreamTranslations};
 
 pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -535,6 +537,10 @@ pub(super) fn installed_parts(hooks: &Arc<HookExecution>) -> StreamParts {
         pipelines: Arc::new(PipelineExecution {
             executor: Arc::new(executor),
             hooks: Arc::clone(hooks),
+            tool_calls: Arc::new(CallerToolCallStore {
+                store: Arc::new(ToolCallStore::new(Arc::new(|| 0.0_f64)).unwrap()),
+                master_key: false,
+            }),
         }),
         translations: Arc::new(OwnHooksOnly),
         deployments: None,

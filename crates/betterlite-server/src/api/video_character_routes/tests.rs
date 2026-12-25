@@ -42,7 +42,7 @@ use rstest::rstest;
 use tower::ServiceExt as _;
 
 use super::input::{self, Resolver};
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::{empty_config, state_for};
 
 const HERO: &str = r#"{"id":"char_abc","object":"character","created_at":12,"name":"hero"}"#;

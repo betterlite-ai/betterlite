@@ -1,0 +1,62 @@
+# RouterSettingsAccordion's unscoped fallback picker calls fetchAvailableModels, which GETs /model_group/info
+# with no query and no body and reads data[].model_group, mode, supports_reasoning, supports_fast_mode and
+# supported_reasoning_efforts. The config is B156's fixed model metadata: every row takes its mode, limits
+# and capabilities from the cost map (gpt-4o a chat row, text-embedding-3-small an embedding row, chat-latest
+# a reasoning row with its declared effort levels). The caller is an admin session key from the database,
+# not the master key and not the VS Code extension's user-agent. With a team_id the picker calls /models,
+# which models-ui-flags-and-team-scope.yaml covers.
+name: ui-management-selectors-model-groups-for-router-fallbacks
+config: |
+  model_list:
+    - model_name: oracle-chat
+      litellm_params:
+        model: openai/gpt-4o
+        api_key: oracle-key
+    - model_name: oracle-embed
+      litellm_params:
+        model: openai/text-embedding-3-small
+        api_key: oracle-key
+    - model_name: oracle-reasoning
+      litellm_params:
+        model: openai/chat-latest
+        api_key: oracle-key
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: ui-management-selectors-model-groups-for-router-fallbacks}
+upstream: []
+database:
+  seed:
+    users: [{user_id: admin-user, user_email: admin@example.com}]
+    keys: [{token: sk-admin, user_id: admin-user, role: proxy_admin}]
+steps:
+  - request:
+      method: GET
+      path: /model_group/info
+      headers: {authorization: Bearer sk-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /data/0/model_group
+          reference: oracle-chat
+          rust: oracle-chat
+          why: the picker's option is model_group, listed in the order the caller may use the groups
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L16466-L16520
+        - pointer: /data/0/mode
+          reference: chat
+          rust: chat
+          why: toModelGroup keeps mode, which comes from the cost map entry of the deployment
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/llm_calls/fetch_models.tsx#L1-L35
+        - pointer: /data/1/mode
+          reference: embedding
+          rust: embedding
+          why: an embedding group is listed too, with its own mode
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/llm_calls/fetch_models.tsx#L1-L35
+        - pointer: /data/2/model_group
+          reference: oracle-reasoning
+          rust: oracle-reasoning
+          why: the reasoning group carries the supports_reasoning and effort fields the accordion reads
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/llm_calls/fetch_models.tsx#L1-L35
