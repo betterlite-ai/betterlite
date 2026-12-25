@@ -1,0 +1,20 @@
+name: brave
+# Brave answers a GET with X-Subscription-Token; result_filter=web,news selects both sections and page_age/age become dates.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: parity-brave, litellm_params: {search_provider: brave, api_key: sk-brave-fixture, api_base: "{{upstream}}/res/v1/web/search"}}
+env: {}
+request:
+  method: POST
+  path: /v1/search/parity-brave
+  headers: {authorization: Bearer search-parity, content-type: application/json}
+  body: {query: rust release notes, max_results: 3, result_filter: "web,news"}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      web: {results: [{title: Brave web result, url: "https://brave.example.test/web", description: Rust 1.84 release notes., page_age: "2025-01-09T10:00:00"}]}
+      news: {results: [{title: Brave news result, url: "https://brave.example.test/news", description: Rust ships a new edition., age: "2025-01-10T08:30:00"}]}
+compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [x-subscription-token, accept, content-type], ignore: []}

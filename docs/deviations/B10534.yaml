@@ -1,0 +1,12 @@
+task: B10534
+deviations:
+  - what: >-
+      A Stability or Bedrock image edit through the proxy answers without the llm_provider-x-litellm-response-cost
+      header the provider's reply transform sets. The transform still prices the image, and the edit route drops the
+      additional headers it returns.
+    why: >-
+      The image routes build their response headers from the deployment's model_id and api_base only, and the edit's
+      result has no hidden params to carry provider headers in. B10420 gives the edit executor _hidden_params with
+      additional_headers and answers the route's headers from them, so the header comes back with that task.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/stability/image_edit/transformations.py#L302-L311
+kept_bugs: []

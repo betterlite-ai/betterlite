@@ -1,5 +1,5 @@
 use std::io::{Result as IoResult, Write};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::{ThreadId, current};
 use std::time::Duration;
 
@@ -605,7 +605,7 @@ pub(super) fn callbacks(
     let registration = registry.register(identity, sink, CallbackList::Success);
     assert_ne!(registration, Registration::SkippedCapacity);
     Arc::new(OwnedSuccessHandler {
-        registry: Arc::new(registry),
+        registry: Arc::new(RwLock::new(registry)),
         payload_builder: Arc::new(FixedBuilder),
         stream_assembler: Arc::new(NoAssembler),
         clock: Arc::new(FixedClock),

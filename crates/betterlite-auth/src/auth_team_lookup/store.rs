@@ -1,5 +1,6 @@
 use std::convert::Infallible;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
 use betterlite_db::auxiliary_repository::bindings::AccessGroupTable;
@@ -110,7 +111,7 @@ impl AuthTable for LookupTable {
     }
 }
 
-// TeamRepository picks client.db or writer_db; AccessGroupRepository also follows B714's reader outage
+// TeamRepository and AccessGroupRepository read client.db, which B714 sends to the writer while the reader is down
 pub struct DatabaseTeamStore {
     pub reader: PostgresStore,
     pub writer: PostgresStore,
@@ -138,9 +139,14 @@ impl DatabaseTeamStore {
         adapter.open(Arc::new(table), label.to_owned(), context)
     }
 
-    const fn team_handle(&self, use_writer: bool) -> &PostgresStore {
+    fn team_handle(&self, use_writer: bool) -> &PostgresStore {
+        let db = if self.availability.reader_unavailable.load(Ordering::SeqCst) {
+            &self.writer
+        } else {
+            &self.reader
+        };
         let database = TeamDatabase {
-            db: &self.reader,
+            db,
             writer_db: &self.writer,
         };
         TeamRepository {
