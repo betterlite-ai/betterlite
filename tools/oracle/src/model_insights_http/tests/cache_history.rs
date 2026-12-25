@@ -168,9 +168,8 @@ fn paged(peers: InsightsPeers) {
         .iter()
         .map(|page| (page.requests.len(), page.page_size, page.has_more))
         .collect();
-    let mut expected_sizes: Vec<(usize, u64, bool)> = vec![(2, 2, true); 4];
-    expected_sizes.push((1, 2, false));
-    assert_eq!(sizes, expected_sizes);
+    let full: (usize, u64, bool) = (2, 2, true);
+    assert_eq!(sizes, [full, full, full, full, (1, 2, false)]);
     for page in pages.iter().filter(|page| page.has_more) {
         let last = page.requests.last().unwrap();
         let from_last = Cursor {
