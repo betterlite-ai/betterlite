@@ -1,3 +1,4 @@
+mod assistants;
 pub mod batch_create;
 pub mod batch_retrieve;
 pub mod decisions;
@@ -7,7 +8,13 @@ mod executors;
 mod ports;
 pub(crate) mod stream_facts;
 mod tests;
+mod vector;
 
+use self::assistants::AssistantAdapter;
+use betterlite_router_ports::call_ports::call_types::vector::VectorAdapter;
+use betterlite_router_ports::call_ports::call_types::{Owners, call_types};
+use betterlite_router_ports::router_source::RouterSource;
+use betterlite_sdk::router_call_types::RouterCallTypes;
 use std::sync::Arc;
 
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
@@ -35,6 +42,7 @@ pub struct RouterCalls {
     // the call without a router; the adecisions and asystemone executors hold this same instance
     pub decisions: Arc<ServerDecisions>,
     pub generic: Arc<RouterGeneric>,
+    pub call_types: Arc<RouterCallTypes>,
     pub single: Arc<RouterSingleCalls>,
 }
 
@@ -57,14 +65,37 @@ fn assemble(
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
     let mut listed = decisions_executors(&decisions);
     listed.extend(executors);
-    let generic =
-        RouterGeneric::new(ports.generic, listed.clone()).map_err(RouterCallsError::Executors)?;
-    let single = RouterSingleCalls::new(completion.clone(), ports.blocking, ports.checks, listed)
+    let router = RouterGeneric::new(ports.generic.clone(), listed.clone())
+        .map_err(RouterCallsError::Executors)?;
+    let single_calls = RouterSingleCalls::new(
+        completion.clone(),
+        ports.blocking,
+        ports.checks,
+        listed.clone(),
+    )
+    .map_err(RouterCallsError::Executors)?;
+    let single = Arc::new(single_calls);
+    let generic = Arc::new(router);
+    let handle = Arc::clone(&state.shared.router);
+    let source: Arc<dyn RouterSource> = handle;
+    let weak = Arc::downgrade(state);
+    let owners = Owners {
+        fallbacks: ports.fallbacks,
+        assistants: Arc::new(AssistantAdapter(Arc::downgrade(state))),
+        embeddings: Arc::new(VectorAdapter {
+            source: Arc::clone(&source),
+            single: Arc::clone(&single),
+            direct: Arc::new(move || vector::direct(&weak)),
+        }),
+    };
+    let engine = Arc::clone(&generic);
+    let table = call_types(source, engine, &ports.generic, listed, owners)
         .map_err(RouterCallsError::Executors)?;
     Ok(RouterCalls {
+        call_types: table,
         completion: Arc::new(completion),
         decisions,
-        generic: Arc::new(generic),
-        single: Arc::new(single),
+        generic,
+        single,
     })
 }

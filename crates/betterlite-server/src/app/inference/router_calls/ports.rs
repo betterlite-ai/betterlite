@@ -34,6 +34,7 @@ use crate::state::ServerState;
 
 // B10552's adapters over the startup router: the generic call's parts and the single calls' blocking walk.
 pub(super) struct CallPorts {
+    pub(super) fallbacks: Arc<FallbacksConfig>,
     pub(super) generic: RouterGenericParts,
     pub(super) blocking: Arc<dyn BlockingFallbacks>,
     pub(super) checks: Arc<dyn PreCallChecks>,
@@ -50,8 +51,7 @@ pub(super) fn call_ports(
     state: &Arc<ServerState>,
     completion: &RouterCompletion,
 ) -> Result<CallPorts, RouterCallsError> {
-    let router_handle = Arc::clone(&state.shared.router);
-    let source: Arc<dyn RouterSource> = router_handle;
+    let source: Arc<dyn RouterSource> = Arc::clone(&state.shared.router);
     let fallbacks = Arc::new(fallbacks_config(state)?);
     let messages = messages_ports(state, &source, Arc::clone(&fallbacks))?;
     let generic = RouterGenericParts {
@@ -83,9 +83,10 @@ pub(super) fn call_ports(
     });
     let blocking = Arc::new(BlockingFallbacksAdapter {
         source,
-        config: fallbacks,
+        config: Arc::clone(&fallbacks),
     });
     Ok(CallPorts {
+        fallbacks,
         generic,
         blocking,
         checks,

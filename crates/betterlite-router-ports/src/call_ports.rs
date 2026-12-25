@@ -1,4 +1,5 @@
 pub mod batch_retrieve;
+pub mod call_types;
 mod chains;
 pub mod controls;
 pub mod deployments;
