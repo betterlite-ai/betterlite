@@ -9,12 +9,13 @@ mod worker;
 use std::collections::BTreeMap;
 use std::sync::{self, Arc, Mutex, PoisonError};
 
+use betterlite_config::collector::TracebackPolicy;
 use betterlite_config::loader::ConfigError;
 use betterlite_config::spend::statement_limits as load_statement_limits;
 use betterlite_config::spend_queue::{
     SpendQueueError as QueueSettingsError, SpendQueueSettings, load_spend_queue_settings,
 };
-use betterlite_config::spend_storage::{Settings as SpendStorageSettings, SpendUpdates};
+use betterlite_config::spend_storage::{Settings as SpendStorageSettings, SpendUpdates, logs_url};
 use betterlite_db::baseline::flush::queue::QueueError as BaselineQueueError;
 use betterlite_db::queues::pod_lock::PodLockManager;
 use betterlite_db::queues::pod_lock::cache::RedisLockCache;
@@ -41,7 +42,7 @@ use betterlite_db::window_queue::WindowQueueError;
 use betterlite_db::window_queue::queue::WindowSpendUpdateQueue;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_BUDGET_NAME;
 use tokio::sync::Mutex as WriteLock;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -116,7 +117,8 @@ impl SpendRuntimeSettings {
             dequeue_count: policy.max_redis_buffer_dequeue_count,
             statement_limits: load_statement_limits(environment)
                 .map_err(SpendRuntimeError::StatementLimits)?,
-            spend_logs_url: policy.spend_logs_url.clone(),
+            // the spend log flush reads SPEND_LOGS_URL after environment_variables apply, so the resolved environment decides
+            spend_logs_url: logs_url(environment),
         })
     }
 }
@@ -138,6 +140,8 @@ pub struct SpendRuntime {
     pub usage: SpendUsageQueues,
     pub pricing: Arc<dyn SpendPricingSource>,
     pub failures: Arc<dyn SpendWriterFailureSink>,
+    // the lifespan's one traceback channel, which the environment writers send to, so every spend reader follows a reload
+    pub tracebacks: watch::Receiver<TracebackPolicy>,
     pub sender: Mutex<Option<mpsc::Sender<SpendAccounting>>>,
     pub tasks: TaskTracker,
     pub shutdown_signal: CancellationToken,
@@ -177,6 +181,7 @@ impl SpendRuntime {
             usage: queues.usage,
             pricing: parts.pricing,
             failures: parts.failures,
+            tracebacks: parts.tracebacks,
             sender: Mutex::new(Some(sender)),
             tasks,
             shutdown_signal,
