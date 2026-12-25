@@ -145,7 +145,7 @@ impl PipelineExecution {
 }
 
 // The authenticated key as B732's principal, the way the identity seam projects any key
-fn request_principal(key: &UserAPIKeyAuth) -> Principal {
+pub(crate) fn request_principal(key: &UserAPIKeyAuth) -> Principal {
     principal_from_key(
         key,
         Projection {
