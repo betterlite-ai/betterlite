@@ -6,6 +6,7 @@ use betterlite_core::routes::CallType;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::ErrorContext;
 use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use rstest::rstest;
 
@@ -357,6 +358,7 @@ async fn deployment_hook_converted_stream_takes_a_replacement() {
         model_response: Json::Text(String::from("original")),
         json_mode: true,
         converted_from_mock: true,
+        additional_headers: AdditionalHeaders::new(),
     });
 
     run_success_hook_on_stream(&hooks, &mut outcome, &request("{}"), "completion")
@@ -391,6 +393,7 @@ async fn deployment_hook_converted_stream_skips_a_non_mock_stream() {
         model_response: Json::Text(String::from("original")),
         json_mode: false,
         converted_from_mock: false,
+        additional_headers: AdditionalHeaders::new(),
     });
 
     run_success_hook_on_stream(&hooks, &mut outcome, &request("{}"), "completion")
@@ -407,6 +410,7 @@ async fn deployment_hook_converted_stream_skips_an_unknown_call_type() {
         model_response: Json::Text(String::from("original")),
         json_mode: false,
         converted_from_mock: true,
+        additional_headers: AdditionalHeaders::new(),
     });
 
     run_success_hook_on_stream(&hooks, &mut outcome, &request("{}"), "some_new_call")

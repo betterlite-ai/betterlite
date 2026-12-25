@@ -10,16 +10,20 @@ use betterlite_db::queues::pod_lock::owner::PodId;
 use betterlite_db::queues::pod_lock::{
     LockCache, LockCacheError, LockScript, NoPodLockEventSink, PodLockManager,
 };
+use betterlite_models::model_registration::JsonObject;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server_management::jobs::ptu::PTU_ROLLUP_SCHEDULE;
 use betterlite_server_management::jobs::ptu::attribution::PtuAttribution;
-use betterlite_server_management::jobs::ptu::snapshot::CatalogSnapshot;
+use betterlite_server_management::jobs::ptu::snapshot::{CatalogSnapshot, PtuDeployments as _};
 use betterlite_server_management::jobs::ptu::task::{PtuRollupInputs, ScheduledPtuRollup};
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
 use uuid::Uuid;
 
-use super::super::ptu_rollup::PtuRollup;
+use super::super::ptu_rollup::{PtuRollup, RouterDeployments};
 use super::support::lock;
+use super::tuning_baseline::router_handle;
 use crate::background_jobs::ports::PtuRollupJobs as _;
 use crate::config_boot::test_support::capture_logs;
 
@@ -153,4 +157,32 @@ async fn registration_returns_the_daily_schedule_with_ptu_config() {
         logs.contents()
             .contains("PTU rollup job scheduled at 00:15 UTC daily")
     );
+}
+
+#[test]
+fn router_deployments_are_empty_before_a_router_is_installed() {
+    let deployments = RouterDeployments {
+        router: Arc::new(RouterHandle::default()),
+    };
+    assert!(deployments.snapshot().entries.is_empty());
+}
+
+#[tokio::test]
+async fn router_deployments_read_the_installed_router_model_list() {
+    let spec = DeploymentSpec::new(
+        "ptu-model".to_owned(),
+        JsonObject::new(),
+        JsonObject::new(),
+        JsonObject::new(),
+        || "ptu-id".to_owned(),
+    )
+    .unwrap();
+    let deployments = RouterDeployments {
+        router: router_handle(vec![spec]),
+    };
+
+    let entries = deployments.snapshot().entries;
+
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].model_name, "ptu-model");
 }
