@@ -15,13 +15,6 @@ use crate::api::anthropic_messages_routes::hooks::{
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::pre_call::route_type::RouteType;
 
-fn message_reply(model: &str) -> DispatchReply {
-    DispatchReply::Message {
-        body: message_body(model),
-        hidden: hidden(),
-    }
-}
-
 async fn answer_message(harness: &Harness) -> Answer {
     let answer = send(
         &harness.router(),

@@ -3,16 +3,9 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 
 use super::support::{
-    CALL_ID, DispatchReply, DuringReply, FakeHooks, Harness, config, harness, harness_with, hidden,
-    message_body, new_events, posted, settings, settings_from,
+    CALL_ID, DispatchReply, DuringReply, FakeHooks, Harness, config, harness, harness_with,
+    message_reply, new_events, posted, settings, settings_from,
 };
-
-fn answered() -> DispatchReply {
-    DispatchReply::Message {
-        body: message_body("gpt-4o"),
-        hidden: hidden(),
-    }
-}
 
 // the pre-call's state carries CALL_ID, so the hook got the request's own state and not a fresh one
 fn handed_the_requests_state(harness: &Harness) {
@@ -51,7 +44,7 @@ async fn messages_failure_log_a_during_call_hook_error_hands_the_hook_the_reques
         DuringReply::Other("hook failed".to_owned()),
     );
     let harness = harness_with(
-        answered(),
+        message_reply("gpt-4o"),
         hooks,
         settings(&events),
         None,
@@ -67,7 +60,7 @@ async fn messages_failure_log_an_oversized_answer_hands_the_hook_the_requests_st
     let loaded =
         config("general_settings:\n  master_key: sk-route-test\n  max_response_size_mb: 0\n");
     let harness = harness_with(
-        answered(),
+        message_reply("gpt-4o"),
         FakeHooks::passthrough(Arc::clone(&events)),
         settings_from(&loaded, &events),
         None,

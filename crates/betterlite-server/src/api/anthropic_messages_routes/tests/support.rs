@@ -191,6 +191,13 @@ pub(crate) fn hidden() -> JsonMap {
     hidden
 }
 
+pub(crate) fn message_reply(model: &str) -> DispatchReply {
+    DispatchReply::Message {
+        body: message_body(model),
+        hidden: hidden(),
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum DispatchReply {
     Message {
