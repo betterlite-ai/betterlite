@@ -105,6 +105,7 @@ pub(super) async fn chat_bridge(
     }
     let mut chat = chat_input(call.request)?;
     let control = ControlOptions::default();
+    let content = &calls.state.config.sections.openai_chat_content;
     let runtimes = Runtimes {
         anthropic: Some(calls.anthropic()?),
         regional: Some(regional),
@@ -112,6 +113,7 @@ pub(super) async fn chat_bridge(
         subscription: Some(&calls.state.subscription_runtime),
         azure: &calls.state.azure_runtime.composition,
         legacy: Some(&calls.state.shared.legacy_providers),
+        system_messages_first: content.openai_system_messages_first,
     };
     mark_text_stream_absent(&mut chat, call, runtimes);
     if matches!(mode, ChatCallMode::Streamed) {
