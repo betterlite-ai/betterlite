@@ -156,11 +156,9 @@ fn the_provider_lookup_refuses_an_unknown_provider_as_a_bad_request() {
     let ErrorClass::BadRequest(details) = error.class else {
         panic!("expected a BadRequestError");
     };
-    assert!(details.message.starts_with("GetLLMProvider Exception - "));
-    assert!(
-        details
-            .message
-            .ends_with("original model: no-such-provider/mystery")
+    assert_eq!(
+        details.message,
+        "LLM Provider NOT provided. Pass in the LLM provider you are trying to call. You passed model=no-such-provider/mystery\n Pass model as E.g. For 'Huggingface' inference endpoints pass in `completion(model='huggingface/starcoder',..)` Learn more: https://docs.litellm.ai/docs/providers"
     );
 }
 

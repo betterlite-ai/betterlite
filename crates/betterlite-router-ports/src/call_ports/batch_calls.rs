@@ -30,7 +30,7 @@ impl DeploymentCredentials for BatchCredentialsAdapter {
     }
 }
 
-// B014's get_llm_provider over the serving router's resolution context; a failure is the BadRequestError it wraps every error in.
+// B014's get_llm_provider over the serving router's resolution context; a failure is the BadRequestError it raises.
 pub struct LlmProviderAdapter {
     pub source: Arc<dyn RouterSource>,
 }
@@ -49,8 +49,8 @@ impl LlmProviderLookup for LlmProviderAdapter {
             api_key: None,
         };
         resolve(&request, &router.lookup.resolution()).map_err(|error| {
-            let message = format!("GetLLMProvider Exception - {error}\n\noriginal model: {model}");
-            let details = ResponseDetails::for_provider(message, Some(model.to_owned()), "");
+            let failure = error.get_llm_provider_failure(model);
+            let details = ResponseDetails::for_provider(failure.message, Some(failure.model), "");
             RouterError::from(ErrorClass::BadRequest(Box::new(details)))
         })
     }

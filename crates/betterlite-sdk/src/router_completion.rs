@@ -6,7 +6,7 @@ mod batch;
 mod completion;
 mod mirror;
 mod stream_fallback;
-mod support;
+pub(crate) mod support;
 
 pub(crate) mod tests;
 
