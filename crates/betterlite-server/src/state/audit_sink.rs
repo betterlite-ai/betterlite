@@ -18,8 +18,6 @@ use betterlite_server_management::audit::repository::PostgresAuditLogRepository;
 use betterlite_server_management::key_events::audit::{
     KeyAuditScheduler, KeyEventAudit, SinkScheduler,
 };
-use chrono::DateTime;
-use jiff::tz::TimeZoneDatabase;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
@@ -184,14 +182,7 @@ impl Slot {
     // The composition root installs the pipeline over the server's tracker, off the async thread since opening the store's pool blocks; every route then shares what it built.
     #[cfg_attr(test, mutants::skip)]
     pub(crate) async fn install(state: &Arc<ServerState>, tasks: &TaskTracker) {
-        let now = i64::try_from((state.executor.clock)())
-            .ok()
-            .and_then(DateTime::from_timestamp_secs)
-            .unwrap_or(DateTime::UNIX_EPOCH);
-        let database = state.cost_service.service.as_ref().map_or_else(
-            |_error| TimeZoneDatabase::none(),
-            |service| service.database.clone(),
-        );
+        let (now, database) = routing_budgets::period_inputs(state);
         let parser = PeriodParser {
             now,
             timezone: None,
