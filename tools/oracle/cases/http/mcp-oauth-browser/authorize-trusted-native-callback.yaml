@@ -1,0 +1,26 @@
+# B8702: MCP_TRUSTED_NATIVE_REDIRECT_URIS lists myapp://host/oauth/*, so the native callback passes the shape check and /authorize answers 307 to the IdP
+name: mcp-oauth-browser-authorize-trusted-native-callback
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-browser-master
+  mcp_servers:
+    github:
+      url: https://mcp.example.test/mcp
+      transport: http
+      auth_type: oauth2
+      client_id: oracle-client
+      authorization_url: https://idp.example.test/authorize
+      token_url: https://idp.example.test/token
+env: {MCP_TRUSTED_NATIVE_REDIRECT_URIS: "myapp://host/oauth/*"}
+request:
+  method: GET
+  path: /github/authorize?redirect_uri=myapp%3A%2F%2Fhost%2Foauth%2Fcallback&state=oracle-state&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: []
+  headers_present: [location]
+  upstream_headers: []
+  ignore: []

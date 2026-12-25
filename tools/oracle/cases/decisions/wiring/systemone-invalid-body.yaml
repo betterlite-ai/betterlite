@@ -1,0 +1,22 @@
+# A SystemOne body without questions fails the body validator with a 400 before any routing.
+name: decisions-wiring-systemone-invalid-body
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /systemone
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+  body:
+    model: decider
+    state: Customer wrote that the order arrived broken.
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: "the text after Invalid Decisions request: is pydantic's, betterlite writes B3510's validator text"}
