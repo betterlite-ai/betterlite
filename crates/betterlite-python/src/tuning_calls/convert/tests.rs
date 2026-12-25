@@ -13,6 +13,8 @@ use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::fine_tuning::error::FineTuneError;
 use betterlite_provider::api::fine_tuning_dispatch::error::FineTuningDispatchError;
+use betterlite_vertex::token_cache::error::CredentialCacheError;
+use betterlite_vertex::vertex_fine_tuning::execution::TuningExecutionError;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use secrecy::ExposeSecret as _;
@@ -214,12 +216,20 @@ fn error_an_unknown_wire_failure_is_an_exception() {
 }
 
 #[test]
-fn error_vertex_names_the_task() {
+fn error_a_vertex_tuning_failure_is_an_exception_with_its_text() {
     let failure = failure_of(wire_failure(WireError::Dispatch(
-        FineTuningDispatchError::Vertex,
+        FineTuningDispatchError::VertexTuning {
+            source: Box::new(TuningExecutionError::Credentials(
+                CredentialCacheError::MissingToken,
+            )),
+        },
     )));
     assert_eq!(failure.kind, "Exception");
-    assert!(failure.message.contains("B1384"));
+    assert!(
+        failure
+            .message
+            .contains("Could not resolve credentials token")
+    );
 }
 
 #[test]

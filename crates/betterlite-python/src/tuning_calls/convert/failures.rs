@@ -15,7 +15,6 @@ const UNSUPPORTED_BODY: &str = "Unsupported provider";
 const OPENAI_KEY_MESSAGE: &str = "Missing credentials. Please pass an `api_key`, `workload_identity`, `admin_api_key`, or set the `OPENAI_API_KEY` or `OPENAI_ADMIN_KEY` environment variable.";
 const AZURE_KEY_MESSAGE: &str = "Missing credentials. Please pass one of `api_key`, `azure_ad_token`, `azure_ad_token_provider`, or the `AZURE_OPENAI_API_KEY` or `AZURE_OPENAI_AD_TOKEN` environment variables.";
 const AZURE_BASE_MESSAGE: &str = "Must provide one of the `base_url` or `azure_endpoint` arguments, or the `AZURE_OPENAI_ENDPOINT` environment variable";
-const VERTEX_MESSAGE: &str = "the vertex_ai fine-tuning call is not implemented yet (B1384)";
 
 // the class the openai SDK raises for a response status; 409 and the rest fall to APIError
 pub(crate) const fn class_for(status: u16) -> &'static str {
@@ -96,7 +95,6 @@ fn dispatch_failure(source: FineTuningDispatchError, text: String) -> Raised {
         FineTuningDispatchError::MissingAzureKey => {
             failure("Exception", String::from(AZURE_KEY_MESSAGE))
         }
-        FineTuningDispatchError::Vertex => failure("Exception", String::from(VERTEX_MESSAGE)),
         FineTuningDispatchError::Transport { .. } => failure("APIConnectionError", text),
         FineTuningDispatchError::Decode { .. } => failure("APIResponseValidationError", text),
         FineTuningDispatchError::JobId(_) => {
@@ -105,7 +103,9 @@ fn dispatch_failure(source: FineTuningDispatchError, text: String) -> Raised {
         FineTuningDispatchError::Body { .. }
         | FineTuningDispatchError::Encode { .. }
         | FineTuningDispatchError::Url { .. }
-        | FineTuningDispatchError::Header { .. } => failure("Exception", text),
+        | FineTuningDispatchError::Header { .. }
+        | FineTuningDispatchError::VertexCredentials { .. }
+        | FineTuningDispatchError::VertexTuning { .. } => failure("Exception", text),
     };
     Raised::Failure(Box::new(payload))
 }

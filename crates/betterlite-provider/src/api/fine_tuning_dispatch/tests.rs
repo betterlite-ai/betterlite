@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod dispatch;
+mod vertex;
 
 use std::time::Duration;
 

@@ -9,13 +9,16 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_provider::api::fine_tuning_dispatch::send::WireDispatch;
+use betterlite_provider::api::fine_tuning_dispatch::vertex::VertexTuning;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::TuningCore;
+use crate::rag_calls::deps::{resolve_environment, vertex_cache};
 use crate::tuning_calls::convert::{CreateCall, NativeCall, ReadCall};
 
 const JOB: &str = r#"{"id":"ft_a","object":"fine_tuning.job","created_at":1720000000,"model":"gpt-4o-mini","status":"queued","training_file":"file_train","organization_id":"org_a","result_files":[],"seed":3,"hyperparameters":{"n_epochs":3}}"#;
@@ -26,7 +29,13 @@ fn build_core() -> TuningCore {
     let policy =
         ProxyPolicy::resolve(&ProxyTrust::default(), &environment).expect("the proxy resolves");
     let client = ProxiedClient::outbound(&Arc::new(policy)).expect("the outbound client builds");
+    let ((_pool, _tls, _proxy, stack), chain, vertex_settings, _url_policy) =
+        resolve_environment(&environment).expect("the session environment resolves");
     TuningCore {
+        vertex: VertexTuning {
+            cache: vertex_cache(&stack, &chain, &vertex_settings),
+            catalog: Arc::new(ModelCatalog::default()),
+        },
         secrets: LiveSecrets {
             lookup: Arc::new(SecretLookup::environment_only()),
             environment: Arc::new(AsyncMutex::new(environment.clone())),
