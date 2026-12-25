@@ -17,14 +17,6 @@ deviations:
       default handler sends no stream key; its experimental handler sends the same false betterlite does.
     link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L673-L675"
   - what: >-
-      A streamed chatgpt or github_copilot request that leaves stream_options out carries
-      "stream_options": {"include_usage": true} upstream.
-    why: >-
-      betterlite's shared chat body builder (B024's chat_fields) adds stream_options include_usage true to every
-      stream. LiteLLM adds that default only when the call has no api_base or an api.openai.com base, so a
-      subscription deployment with its own base sends no stream_options.
-    link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L1189-L1197"
-  - what: >-
       A github_copilot chat call under the default handler sends one content-type header and one user-agent
       header, where LiteLLM sends "application/json, application/json" and "AsyncOpenAI/Python <version>,
       GitHubCopilotChat/0.26.7" as single comma-joined values.

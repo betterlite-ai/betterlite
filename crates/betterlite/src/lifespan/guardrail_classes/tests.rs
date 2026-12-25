@@ -312,11 +312,11 @@ fn check_outputs(started: &Started) {
     ));
     assert!(Arc::ptr_eq(&outputs.policies, &started.policies));
     assert!(Arc::ptr_eq(
-        &outputs.policy_registry,
+        &outputs.policies.policies,
         &started.policy_registry
     ));
     assert!(Arc::ptr_eq(
-        &outputs.attachment_registry,
+        &outputs.policies.attachments,
         &started.attachment_registry
     ));
 }
