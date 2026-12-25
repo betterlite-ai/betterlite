@@ -24,7 +24,7 @@ use betterlite_vertex::token_cache::record::{CacheRecord, CredentialSnapshot};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::azure::Sources;
+use super::azure::{Grant, Sources};
 use super::{Vertex, client};
 use crate::routes::tests::state_for;
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
@@ -253,4 +253,64 @@ async fn azure_providers_use_sdk() {
         default.token().unwrap_err().class,
         "ClientAuthenticationError"
     );
+}
+
+#[tokio::test]
+async fn azure_grants_are_isolated() {
+    let server = state();
+    let environment = server.shared.live_secrets.environment.lock().await.clone();
+    let sources = Sources {
+        server,
+        environment,
+    };
+    let service = sources.provider(Grant::Client(&ClientSecretRecord {
+        client_id: "service".to_owned(),
+        tenant_id: "tenant".to_owned(),
+        scope: "service-scope".to_owned(),
+        client_secret: SecretString::from("service-secret"),
+    }));
+    let user = sources.provider(Grant::User(&UsernamePasswordRecord {
+        client_id: "personal".to_owned(),
+        tenant_id: None,
+        scope: "user-scope".to_owned(),
+        username: "user".to_owned(),
+        password: SecretString::from("password"),
+    }));
+    assert_eq!(service.scope, "service-scope");
+    let client = service.tokens.environment;
+    assert_eq!(client["AZURE_CREDENTIAL"], "ClientSecretCredential");
+    assert_eq!(client["AZURE_CLIENT_ID"], "service");
+    assert_eq!(client["AZURE_CLIENT_SECRET"], "service-secret");
+    assert_eq!(client["AZURE_TENANT_ID"], "tenant");
+    assert!(!client.contains_key("AZURE_PASSWORD"));
+    assert_eq!(user.scope, "user-scope");
+    let account = user.tokens.environment;
+    assert_eq!(account["AZURE_CREDENTIAL"], "UsernamePasswordCredential");
+    assert_eq!(account["AZURE_CLIENT_ID"], "personal");
+    assert_eq!(account["AZURE_USERNAME"], "user");
+    assert_eq!(account["AZURE_PASSWORD"], "password");
+    assert!(!account.contains_key("AZURE_CLIENT_SECRET"));
+}
+
+#[tokio::test]
+async fn azure_refresh_preserves_chain() {
+    let server = state();
+    let mut environment = server.shared.live_secrets.environment.lock().await.clone();
+    environment.insert(
+        "AZURE_CREDENTIAL".to_owned(),
+        "ManagedIdentityCredential".to_owned(),
+    );
+    let sources = Sources {
+        server,
+        environment,
+    };
+    let fallback = sources.provider(Grant::Default("fallback"));
+    let refresh = sources.provider(Grant::Refresh("refresh"));
+    assert_eq!(fallback.scope, "fallback");
+    assert_eq!(refresh.scope, "refresh");
+    assert_eq!(
+        fallback.tokens.environment["AZURE_CREDENTIAL"],
+        "DefaultAzureCredential"
+    );
+    assert_eq!(refresh.tokens.environment, sources.environment);
 }

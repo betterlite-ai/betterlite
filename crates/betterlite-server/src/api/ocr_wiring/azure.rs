@@ -9,6 +9,7 @@ use betterlite_azure::credentials::source::{
     CallableTokenProvider, CredentialSources, ProviderFailure, SourceFailure, TokenReply,
 };
 use betterlite_azure::oidc_exchange::{AzureOidcExchange, OidcExchangeInput};
+use betterlite_config::sections::azure_default_chain::AzureCredentialType;
 use betterlite_foundry::credentials::params::EntraParams;
 use betterlite_ocr::ocr_auth::AzureTokenSource;
 use betterlite_ocr::ocr_config::PreparedOcrRequest;
@@ -76,9 +77,9 @@ pub(super) struct Sources {
     pub(super) environment: BTreeMap<String, String>,
 }
 
-struct Provider {
-    tokens: ProductionAzureTokens,
-    scope: String,
+pub(super) struct Provider {
+    pub(super) tokens: ProductionAzureTokens,
+    pub(super) scope: String,
 }
 
 impl CallableTokenProvider for Provider {
@@ -105,78 +106,82 @@ impl SecretResolver for Sources {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Grant<'input> {
+    Client(&'input ClientSecretRecord),
+    User(&'input UsernamePasswordRecord),
+    Refresh(&'input str),
+    Default(&'input str),
+}
+
+impl Sources {
+    pub(super) fn provider(&self, grant: Grant<'_>) -> Provider {
+        let mut environment = self.environment.clone();
+        let (scope, credential) = match grant {
+            Grant::Client(record) => {
+                environment.insert("AZURE_TENANT_ID".to_owned(), record.tenant_id.clone());
+                environment.insert("AZURE_CLIENT_ID".to_owned(), record.client_id.clone());
+                environment.insert(
+                    "AZURE_CLIENT_SECRET".to_owned(),
+                    record.client_secret.expose_secret().to_owned(),
+                );
+                (
+                    record.scope.as_str(),
+                    Some(AzureCredentialType::ClientSecretCredential),
+                )
+            }
+            Grant::User(record) => {
+                environment.insert("AZURE_CLIENT_ID".to_owned(), record.client_id.clone());
+                environment.insert("AZURE_USERNAME".to_owned(), record.username.clone());
+                environment.insert(
+                    "AZURE_PASSWORD".to_owned(),
+                    record.password.expose_secret().to_owned(),
+                );
+                (
+                    record.scope.as_str(),
+                    Some(AzureCredentialType::UsernamePasswordCredential),
+                )
+            }
+            Grant::Refresh(scope) => (scope, None),
+            Grant::Default(scope) => (scope, Some(AzureCredentialType::DefaultAzureCredential)),
+        };
+        if let Some(kind) = credential {
+            environment.insert("AZURE_CREDENTIAL".to_owned(), kind.as_str().to_owned());
+        }
+        Provider {
+            tokens: ProductionAzureTokens { environment },
+            scope: scope.to_owned(),
+        }
+    }
+}
+
 impl CredentialSources for Sources {
     fn client_secret<'source>(
         &'source self,
         record: &ClientSecretRecord,
     ) -> Result<Arc<dyn CallableTokenProvider + 'source>, SourceFailure> {
-        let mut environment = self.environment.clone();
-        environment.extend([
-            (
-                "AZURE_CREDENTIAL".to_owned(),
-                "ClientSecretCredential".to_owned(),
-            ),
-            ("AZURE_TENANT_ID".to_owned(), record.tenant_id.clone()),
-            ("AZURE_CLIENT_ID".to_owned(), record.client_id.clone()),
-            (
-                "AZURE_CLIENT_SECRET".to_owned(),
-                record.client_secret.expose_secret().to_owned(),
-            ),
-        ]);
-        Ok(Arc::new(Provider {
-            tokens: ProductionAzureTokens { environment },
-            scope: record.scope.clone(),
-        }))
+        Ok(Arc::new(self.provider(Grant::Client(record))))
     }
 
     fn username_password<'source>(
         &'source self,
         record: &UsernamePasswordRecord,
     ) -> Result<Arc<dyn CallableTokenProvider + 'source>, SourceFailure> {
-        let mut environment = self.environment.clone();
-        environment.extend([
-            (
-                "AZURE_CREDENTIAL".to_owned(),
-                "UsernamePasswordCredential".to_owned(),
-            ),
-            ("AZURE_CLIENT_ID".to_owned(), record.client_id.clone()),
-            ("AZURE_USERNAME".to_owned(), record.username.clone()),
-            (
-                "AZURE_PASSWORD".to_owned(),
-                record.password.expose_secret().to_owned(),
-            ),
-        ]);
-        Ok(Arc::new(Provider {
-            tokens: ProductionAzureTokens { environment },
-            scope: record.scope.clone(),
-        }))
+        Ok(Arc::new(self.provider(Grant::User(record))))
     }
 
     fn sdk_refresh<'source>(
         &'source self,
         scope: &str,
     ) -> Result<Arc<dyn CallableTokenProvider + 'source>, SourceFailure> {
-        Ok(Arc::new(Provider {
-            tokens: ProductionAzureTokens {
-                environment: self.environment.clone(),
-            },
-            scope: scope.to_owned(),
-        }))
+        Ok(Arc::new(self.provider(Grant::Refresh(scope))))
     }
 
     fn default_credential<'source>(
         &'source self,
         scope: &'source str,
     ) -> Option<Arc<dyn CallableTokenProvider + 'source>> {
-        let mut environment = self.environment.clone();
-        environment.insert(
-            "AZURE_CREDENTIAL".to_owned(),
-            "DefaultAzureCredential".to_owned(),
-        );
-        Some(Arc::new(Provider {
-            tokens: ProductionAzureTokens { environment },
-            scope: scope.to_owned(),
-        }))
+        Some(Arc::new(self.provider(Grant::Default(scope))))
     }
 
     fn oidc(&self, input: &OidcExchangeInput) -> Result<SecretString, SourceFailure> {
