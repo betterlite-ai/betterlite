@@ -28,7 +28,7 @@ use thiserror::Error;
 
 use super::ServerError;
 use crate::proxy_logging::startup::register_callback_loggers;
-use crate::routing::routing_budgets::logger::register;
+use crate::routing::routing_budgets::logger::register_budget_logger;
 use crate::state::ServerState;
 use crate::state::sdk_callbacks::names::InterceptionName;
 
@@ -160,12 +160,5 @@ fn payload_sources(state: &ServerState) -> PayloadSources {
         clock: Arc::new(SystemPayloadClock),
         // without B906's conversion a usage with input_tokens and output_tokens fails the payload, so a native Responses reply never logs
         responses_converter: Arc::new(logging_usage),
-    }
-}
-
-// Router.__init__ builds RouterBudgetLimiting after load_config's callbacks and before the proxy hooks, and it adds itself to litellm.callbacks
-fn register_budget_logger(state: &ServerState, registry: &mut CallbackRegistry) {
-    if let Some(installed) = state.routing_budgets.current.load_full() {
-        register(&installed.runtime, registry);
     }
 }

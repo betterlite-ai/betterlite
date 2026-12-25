@@ -1,8 +1,8 @@
 pub mod decode;
 
 pub(crate) mod direct;
-mod failure;
-mod handler;
+pub(crate) mod failure;
+pub(crate) mod handler;
 mod operations;
 pub(crate) mod success;
 mod tests;
@@ -55,10 +55,20 @@ pub(crate) trait RerankHooks: Send + Sync {
     async fn update_request_status(&self, call_id: &str, status: RequestStatus);
 }
 
-// LiteLLM's route_request with route_type="arerank": B8636 supplies the model-list router later
+// litellm.arerank(**data), the call route_request makes when the proxy has no router
 #[async_trait]
 pub(crate) trait RerankRouter: Send + Sync {
     async fn arerank(&self, args: AsyncRerankArgs) -> Result<RerankResponse, RerankException>;
+}
+
+// LiteLLM's route_request with route_type="arerank" over the router; the caller's role picks the team public model branch
+#[async_trait]
+pub(crate) trait RerankRouting: Send + Sync {
+    async fn route(
+        &self,
+        args: AsyncRerankArgs,
+        is_proxy_admin: bool,
+    ) -> Result<RerankResponse, RerankFailure>;
 }
 
 #[derive(Clone)]
@@ -66,14 +76,14 @@ pub(crate) struct RerankRouteState {
     pub(crate) preparation: Arc<dyn RerankPreparation>,
     pub(crate) hooks: Arc<dyn RerankHooks>,
     pub(crate) sdk: Arc<dyn RerankRouter>,
-    pub(crate) router: Option<Arc<dyn RerankRouter>>,
+    pub(crate) router: Option<Arc<dyn RerankRouting>>,
     pub(crate) detailed_timing: DetailedTiming,
     pub(crate) limits: ApiLimits,
 }
 
 pub(crate) fn routes(
     state: &Arc<ServerState>,
-    optional_router: Option<Arc<dyn RerankRouter>>,
+    optional_router: Option<Arc<dyn RerankRouting>>,
 ) -> Router {
     let preparation: Arc<dyn RerankPreparation> = Arc::new(ProxyPreparation {
         server: Arc::clone(state),

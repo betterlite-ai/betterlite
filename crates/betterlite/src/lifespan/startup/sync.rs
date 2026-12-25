@@ -9,6 +9,7 @@ use betterlite_server::state::shared::SharedConfigSync;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
+use betterlite_server_ops::reload_routes::ports::ReloadConfigStore;
 use betterlite_server_ops::server_registries::PassThroughState;
 // ast-grep-ignore: no-long-names
 use betterlite_server_passthrough::passthrough::route_registration::initialize_pass_through_endpoints;
@@ -107,6 +108,11 @@ fn build_sync(
 ) -> ConfigSync {
     let (prompts, values) = (&loaders.loaded.prompts, &loaders.loaded.values);
     let router = loaders.shared.router.get();
+    let store = database.map(|handle| loaders.store(handle, &overlay));
+    // DbObjectSync keeps the store as a trait object, so the routes take the timer's rows before it does
+    let reload_config = store.as_ref().map(|built| -> Arc<dyn ReloadConfigStore> {
+        Arc::new(built.reloads.reload_config_rows())
+    });
     let object_sync = build_object_sync(ObjectSyncInputs {
         overlay: &overlay.state,
         environment: &loaders.shared.environment,
@@ -118,7 +124,7 @@ fn build_sync(
         },
         search_tool_router: router.map(|installed| Arc::clone(&installed.search_tools)),
         reconcile_lock: &loaders.shared.model_reconcile_lock,
-        store: database.map(|handle| loaders.store(handle, &overlay)),
+        store,
     });
     ConfigSync {
         overlay: overlay.state,
@@ -133,6 +139,7 @@ fn build_sync(
             config_cache: Arc::clone(&values.config_cache),
             config_ttl_seconds: values.config_ttl_seconds,
         },
+        reload_config,
     }
 }
 

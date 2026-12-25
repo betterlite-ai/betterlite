@@ -1,6 +1,6 @@
 use std::sync::{Arc, PoisonError};
 
-use super::logger::register;
+use super::logger::register_budget_logger;
 use super::router_windows;
 use super::slot::Context;
 use super::start::{finish, launch};
@@ -13,14 +13,14 @@ pub(super) async fn install_later(context: Arc<Context>) {
     // the list names the check, so the limiter is built even when no budget exists yet
     let windows = router_windows(&state, context.parser(), false).unwrap_or_default();
     let built = launch(&state, &context.tasks, windows, Arc::clone(&context.clock)).await;
-    let Some(installed) = finish(&state.routing_budgets, built) else {
+    if finish(&state.routing_budgets, built).is_none() {
         return;
-    };
+    }
     let mut registry = state
         .shared
         .callbacks
         .write()
         .unwrap_or_else(PoisonError::into_inner);
-    register(&installed.runtime, &mut registry);
+    register_budget_logger(&state, &mut registry);
     drop(registry);
 }

@@ -53,13 +53,10 @@ fn dispatch(
     VertexDispatchSettings {
         project: None,
         location: None,
-        credentials: None,
         generic_api_base: generic_base.map(str::to_owned),
-        vertex_api_base: None,
         gemini_api_base: gemini_base.map(str::to_owned),
         generic_api_key: None,
         environment_key: environment_key.map(secret),
-        palm_api_key: None,
         thinking: thinking(),
     }
 }

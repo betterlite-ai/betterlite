@@ -4,6 +4,7 @@ pub mod fixtures;
 mod later;
 mod limits;
 pub mod logger;
+pub mod observer;
 mod providers;
 mod shared;
 pub mod slot;

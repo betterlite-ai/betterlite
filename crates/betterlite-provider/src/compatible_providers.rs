@@ -138,7 +138,7 @@ impl Adapter for Compatible {
         }))
     }
 
-    // GDC, Bytez, CometAPI and Compactifai read their provider variables here; with no gateway runtime nothing is read
+    // GDC, Bytez, CometAPI, Compactifai and the m_z hosts with their own main.py arm read their provider variables here; with no gateway runtime nothing is read
     async fn credentials<'call>(
         &'call self,
         request: &'call OperationRequest,

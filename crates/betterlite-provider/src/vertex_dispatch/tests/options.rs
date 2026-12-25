@@ -87,13 +87,10 @@ fn the_configured_thinking_budget_reaches_the_mapped_options() {
         },
         project: None,
         location: None,
-        credentials: None,
         generic_api_base: None,
-        vertex_api_base: None,
         gemini_api_base: None,
         generic_api_key: None,
         environment_key: None,
-        palm_api_key: None,
     };
     let mapped = mapped(
         br#"{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"low"}"#,
@@ -253,13 +250,10 @@ fn the_configured_default_low_flag_reaches_the_thinking_level() {
         },
         project: None,
         location: None,
-        credentials: None,
         generic_api_base: None,
-        vertex_api_base: None,
         gemini_api_base: None,
         generic_api_key: None,
         environment_key: None,
-        palm_api_key: None,
     };
     let mapped = mapped_options(
         &options(br#"{"messages":[{"role":"user","content":"hi"}],"thinking":{"type":"enabled"}}"#),

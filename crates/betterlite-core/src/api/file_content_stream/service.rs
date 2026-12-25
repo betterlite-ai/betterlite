@@ -71,7 +71,7 @@ where
         if call.stream && should_stream_file_content(selection.provider.as_deref()) {
             return self.streamed(call, &selection, context).await;
         }
-        let target = self.buffered_target(call, &selection, context)?;
+        let target = self.buffered_target(call, &selection, context).await?;
         let reply = self
             .dispatch
             .content(
@@ -86,7 +86,7 @@ where
     }
 
     // file_content's provider branch: the xai batch shortcut, then the provider's config, then the named fallbacks
-    fn buffered_target<'call>(
+    async fn buffered_target<'call>(
         &self,
         call: &ContentCall<'call>,
         selection: &Selection,
@@ -125,26 +125,30 @@ where
                 },
             ))));
         }
-        self.named(call, selection, sdk, trusted)
+        self.named(call, selection, sdk, trusted).await
     }
 
     // without a provider config: the OpenAI-compatible names, then azure, then the 400 LiteLLM raises
-    fn named<'call>(
+    async fn named<'call>(
         &self,
         call: &ContentCall<'call>,
         selection: &Selection,
         client: Option<SuppliedSdk>,
         trusted: Option<&TrustedCredentials>,
-    ) -> Reply<ContentTarget<'call, Dispatch::Config, Dispatch::Client>, Dispatch> {
+    ) -> Reply<ContentTarget<'call, Dispatch::Config, Dispatch::Client>, Dispatch>
+    where
+        Dispatch::Client: 'call,
+    {
         let name = selection.provider.as_deref().unwrap_or_default();
         match name {
             compatible if COMPATIBLE_PROVIDERS.contains(&compatible) => Ok(
                 ContentTarget::Compatible(self.plan(call.kwargs, selection.mode).compatible(None)),
             ),
-            "azure" => Ok(ContentTarget::Azure(Box::new(
-                self.plan(call.kwargs, selection.mode)
-                    .azure(client, trusted),
-            ))),
+            "azure" => {
+                let plan = self.plan(call.kwargs, selection.mode);
+                let azure = plan.azure(client, trusted, &self.secrets).await?;
+                Ok(ContentTarget::Azure(Box::new(azure)))
+            }
             other => Err(FileContentError::Unsupported {
                 provider: other.to_owned(),
             }),

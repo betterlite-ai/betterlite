@@ -13,6 +13,7 @@ use betterlite_router::routing_budget_state::event::{CallType, SuccessEvent};
 use indexmap::IndexMap;
 
 use super::Runtime;
+use crate::state::ServerState;
 
 // LiteLLM's class name, which keys the registry entry and /callbacks/list shows
 pub const CALLBACK_NAME: &str = "RouterBudgetLimiting";
@@ -20,20 +21,6 @@ pub const CALLBACK_NAME: &str = "RouterBudgetLimiting";
 // RouterBudgetLimiting's logging half; the class overrides no failure hook, so failures keep the trait's no-op
 pub struct BudgetLogger {
     pub runtime: Arc<Runtime>,
-}
-
-// RouterBudgetLimiting.__init__ adds itself to litellm.callbacks, at the end of the list
-pub fn register(runtime: &Arc<Runtime>, registry: &mut CallbackRegistry) {
-    let identity = CallbackIdentity {
-        class_name: CALLBACK_NAME.to_owned(),
-        attributes: IndexMap::new(),
-    };
-    let logger = BudgetLogger {
-        runtime: Arc::clone(runtime),
-    };
-    let sink = CallbackSink::Logger(Arc::new(logger));
-    let registration = registry.register(identity, sink, CallbackList::Callbacks);
-    tracing::debug!(?registration, "router budget limiter registration");
 }
 
 #[async_trait]
@@ -70,4 +57,21 @@ impl CallbackLogger for BudgetLogger {
                 message: error.to_string(),
             })
     }
+}
+
+// RouterBudgetLimiting.__init__ adds itself to litellm.callbacks, at startup after load_config's callbacks and again when a later list or the first budgeted deployment builds it
+pub(crate) fn register_budget_logger(state: &ServerState, registry: &mut CallbackRegistry) {
+    let Some(installed) = state.routing_budgets.current.load_full() else {
+        return;
+    };
+    let identity = CallbackIdentity {
+        class_name: CALLBACK_NAME.to_owned(),
+        attributes: IndexMap::new(),
+    };
+    let logger = BudgetLogger {
+        runtime: Arc::clone(&installed.runtime),
+    };
+    let sink = CallbackSink::Logger(Arc::new(logger));
+    let registration = registry.register(identity, sink, CallbackList::Callbacks);
+    tracing::debug!(?registration, "router budget limiter registration");
 }
