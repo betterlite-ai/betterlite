@@ -53,7 +53,7 @@ struct RouteEditProviders<'call> {
 }
 
 impl<'call> RouteEditProviders<'call> {
-    fn new(
+    const fn new(
         calls: &'call ImageCalls,
         deployment: &'call ChatDeployment,
         azure: Option<&'call AzureCredentials>,

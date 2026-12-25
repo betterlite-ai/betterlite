@@ -191,10 +191,10 @@ fn failed(error: &BedrockImageError) -> ImageEditError {
     {
         return upstream(*status, provider.error.message.clone());
     }
-    match error.status() {
-        Some(status) => upstream(status, error.to_string()),
-        None => ImageEditError::Raised(error.to_string()),
-    }
+    error.status().map_or_else(
+        || ImageEditError::Raised(error.to_string()),
+        |status| upstream(status, error.to_string()),
+    )
 }
 
 // the config the model picked, with that config's own supported names and map_openai_params
