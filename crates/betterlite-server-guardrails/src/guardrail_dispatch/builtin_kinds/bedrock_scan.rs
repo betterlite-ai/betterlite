@@ -64,11 +64,19 @@ pub(super) async fn apply_batch_guardrail(
     input_type: GuardrailInputType,
     log: Option<&mut GuardrailLogTarget>,
 ) -> Result<GuardrailApiInputs, GuardrailFailure> {
+    let environment =
+        runtime
+            .aws_environment(data)
+            .await
+            .map_err(|error| GuardrailFailure::Http {
+                status: 500,
+                detail: error.to_string(),
+            })?;
     let cache = UsageScanCache {
         cache: Arc::clone(&runtime.usage_cache),
     };
     let mut invocation = BatchInvocation {
-        api: runtime.invocation(data, log),
+        api: runtime.invocation(data, log, &environment),
         cache: &cache,
         cache_ttl_seconds: SCAN_CACHE_TTL_SECONDS,
         tool_results_only: false,
@@ -113,7 +121,11 @@ pub(super) async fn scan_call(
         response: wire_response.as_ref(),
         logging_event_type: Some(call.event),
     };
-    let mut invocation = runtime.invocation(call.request_data, None);
+    let environment = runtime
+        .aws_environment(call.request_data)
+        .await
+        .map_err(|error| failed(&error.to_string()))?;
+    let mut invocation = runtime.invocation(call.request_data, None, &environment);
     let scanned = Box::pin(make_bedrock_api_request(
         &mut invocation,
         scan,
