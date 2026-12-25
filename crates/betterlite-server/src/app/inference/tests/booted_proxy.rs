@@ -47,7 +47,7 @@ pub(crate) const HELLO: &str =
 pub(crate) const CHAT: &str = "/v1/chat/completions";
 pub(crate) const ANSWER: &str = r#"{"id":"chatcmpl-priority-parity","object":"chat.completion","created":1700000000,"model":"gpt-4o-mini-2024-07-18","choices":[{"index":0,"message":{"role":"assistant","content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}"#;
 // the oracle cases' deployment, with retries off so every refusal is the hook's
-pub(crate) const CONFIG: &str = "general_settings:\n  master_key: sk-priority-master\nmodel_list:\n  - model_name: limited-chat\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: '{upstream}'\n      api_key: oracle-key\nrouter_settings:\n  num_retries: 0\n";
+pub(crate) const CONFIG: &str = "general_settings:\n  master_key: sk-priority-master\nmodel_list:\n  - model_name: limited-chat\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: '{{upstream}}'\n      api_key: oracle-key\nrouter_settings:\n  num_retries: 0\n";
 // the success log runs on the server's tracker, which also holds long-lived waiters, so the wait polls the cache for at most 10 s
 pub(crate) const POLL: Duration = Duration::from_millis(20);
 pub(crate) const POLLS: u16 = 500;
@@ -101,7 +101,6 @@ pub(crate) fn hashed(auth: &UserAPIKeyAuth) -> String {
 }
 
 // a provider that gives every chat call the same completion
-#[must_use]
 pub(crate) fn answering(answer: &'static str) -> Router {
     Router::new().route(
         CHAT,
@@ -144,7 +143,7 @@ fn install_legacy(shared: &Shared, tasks: &TaskTracker) {
         .unwrap();
 }
 
-// the config names the provider as {upstream}; the key answers every bearer the test sends
+// the config names the provider as {{upstream}}; the key answers every bearer the test sends
 pub(crate) async fn boot(
     config: &str,
     environment: &[(&str, &str)],
@@ -156,7 +155,7 @@ pub(crate) async fn boot(
         .iter()
         .map(|&(name, value)| (name.to_owned(), value.to_owned()))
         .collect();
-    let source = config.replace("{upstream}", &format!("http://{}/v1", upstream.address));
+    let source = config.replace("{{upstream}}", &format!("http://{}/v1", upstream.address));
     let loaded = ConfigLoader {
         lookup: lookup.clone(),
     }

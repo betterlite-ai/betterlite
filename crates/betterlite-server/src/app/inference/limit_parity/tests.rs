@@ -13,6 +13,7 @@ use chrono::{NaiveDateTime, TimeDelta, Utc};
 use futures_util::StreamExt as _;
 use indexmap::IndexMap;
 use rstest::rstest;
+use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
 use self::providers::{First, Hold, first_then_answer, held_provider, streamed_provider};
@@ -33,10 +34,10 @@ const CHILD_RESPONSE: &str =
 const RESET_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 const MESSAGES: &str = "/v1/messages";
 // the oracle case's two aliases, with summary-chat as compact_20260112's summary model
-const SUMMARY_CONFIG: &str = "general_settings:\n  master_key: sk-priority-master\n  context_management_summary_model: summary-chat\n  context_management_summary_max_tokens: 16\nlitellm_settings:\n  use_chat_completions_url_for_anthropic_messages: true\nmodel_list:\n  - model_name: limited-chat\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: '{upstream}'\n      api_key: oracle-key\n  - model_name: summary-chat\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: '{upstream}'\n      api_key: oracle-key\nrouter_settings:\n  num_retries: 0\n";
+const SUMMARY_CONFIG: &str = "general_settings:\n  master_key: sk-priority-master\n  context_management_summary_model: summary-chat\n  context_management_summary_max_tokens: 16\nlitellm_settings:\n  use_chat_completions_url_for_anthropic_messages: true\nmodel_list:\n  - model_name: limited-chat\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: '{{upstream}}'\n      api_key: oracle-key\n  - model_name: summary-chat\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: '{{upstream}}'\n      api_key: oracle-key\nrouter_settings:\n  num_retries: 0\n";
 // about 120000 tokens, as the gateway's own compaction test sends, far past 50000, the smallest trigger compact_20260112 accepts
 const HISTORY_REPEATS: usize = 60_000;
-const COMPACTION: &str = r#"{"model":"limited-chat","max_tokens":32,"context_management":{"edits":[{"type":"compact_20260112","trigger":{"type":"input_tokens","value":50000}}]},"messages":[{"role":"user","content":"{history}"},{"role":"assistant","content":"Noted."},{"role":"user","content":"What did I say?"}]}"#;
+const COMPACTION: &str = r#"{"model":"limited-chat","max_tokens":32,"context_management":{"edits":[{"type":"compact_20260112","trigger":{"type":"input_tokens","value":50000}}]},"messages":[{"role":"user","content":"{{history}}"},{"role":"assistant","content":"Noted."},{"role":"user","content":"What did I say?"}]}"#;
 const SUMMARY_CHAT: &str =
     r#"{"model":"summary-chat","messages":[{"role":"user","content":"Say hello."}]}"#;
 const IN_SESSION: &str = r#"{"model":"limited-chat","messages":[{"role":"user","content":"In the session."}],"max_tokens":150,"metadata":{"session_id":"refused-session"}}"#;
@@ -77,7 +78,8 @@ async fn admitted(proxy: &Proxy) -> Answer {
 async fn held_request_releases_slot() {
     let hold = Hold::default();
     let proxy = Box::pin(boot(CONFIG, &[], key(SINGLE_SLOT), held_provider(&hold))).await;
-    let first = tokio::spawn(open(proxy.router.clone(), CHAT, HELLO));
+    let mut first = JoinSet::new();
+    first.spawn(open(proxy.router.clone(), CHAT, HELLO));
     timeout(WAIT, hold.arrived.notified()).await.unwrap();
     // the held call still owns the key's one slot
     let refused = chat(&proxy, HELLO).await;
@@ -92,8 +94,9 @@ async fn held_request_releases_slot() {
         Some("max_parallel_requests")
     );
     hold.release.notify_one();
-    let held = read(timeout(WAIT, first).await.unwrap().unwrap()).await;
-    assert_eq!(held.status, StatusCode::OK, "{}", held.text);
+    let joined = timeout(WAIT, first.join_next()).await.unwrap().unwrap();
+    let finished = read(joined.unwrap()).await;
+    assert_eq!(finished.status, StatusCode::OK, "{}", finished.text);
     let third = chat(&proxy, HELLO).await;
     assert_eq!(third.status, StatusCode::OK, "{}", third.text);
     assert_eq!(provider_calls(&proxy), 2_usize);
@@ -254,7 +257,8 @@ async fn child_keeps_parent_stash() {
     let hash = hashed(&auth);
     let tokens = tokens_key(&auth);
     let proxy = Box::pin(boot(CONFIG, &[], auth, held_provider(&hold))).await;
-    let parent = tokio::spawn(open(proxy.router.clone(), CHAT, HELLO));
+    let mut parent = JoinSet::new();
+    parent.spawn(open(proxy.router.clone(), CHAT, HELLO));
     timeout(WAIT, hold.arrived.notified()).await.unwrap();
     let reserved = count(&proxy, &tokens).await.unwrap();
     let Some(InstalledLimiter::V3(set)) = proxy.state.shared.proxy_logging.limiter.inner.get()
@@ -280,7 +284,8 @@ async fn child_keeps_parent_stash() {
         refused.text
     );
     hold.release.notify_one();
-    let answered = read(timeout(WAIT, parent).await.unwrap().unwrap()).await;
+    let joined = timeout(WAIT, parent.join_next()).await.unwrap().unwrap();
+    let answered = read(joined.unwrap()).await;
     assert_eq!(answered.status, StatusCode::OK, "{}", answered.text);
     // the parent's own settlement swaps its untouched reservation for its 7 tokens beside the child's 20
     settles_to(&proxy, &tokens, Stored::Count(27_i64)).await;
@@ -306,8 +311,8 @@ async fn proxy_rejection_refunds() {
     settles_to(&proxy, &tokens, Stored::Count(0_i64)).await;
     assert_eq!(provider_calls(&proxy), 0_usize);
     // a stranded slot, or a stranded reservation beside this call's own under 200, would refuse it
-    let admitted = chat(&proxy, WITHOUT_SESSION).await;
-    assert_eq!(admitted.status, StatusCode::OK, "{}", admitted.text);
+    let served = chat(&proxy, WITHOUT_SESSION).await;
+    assert_eq!(served.status, StatusCode::OK, "{}", served.text);
     settles_to(&proxy, &tokens, Stored::Count(7_i64)).await;
     assert_eq!(provider_calls(&proxy), 1_usize);
     stop(&proxy).await;
@@ -325,7 +330,7 @@ async fn summary_usage_is_charged() {
         first_then_answer(First::Summary),
     ))
     .await;
-    let body = COMPACTION.replace("{history}", &"hello world ".repeat(HISTORY_REPEATS));
+    let body = COMPACTION.replace("{{history}}", &"hello world ".repeat(HISTORY_REPEATS));
     let compacted = read(open(proxy.router.clone(), MESSAGES, &body).await).await;
     assert_eq!(compacted.status, StatusCode::OK, "{}", compacted.text);
     // the parent's answer leads with the compaction block the summary call wrote
