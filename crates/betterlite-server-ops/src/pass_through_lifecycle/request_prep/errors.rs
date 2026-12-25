@@ -3,6 +3,7 @@ use std::time::TryFromFloatSecsError;
 use betterlite_core::api::request_body::RequestBodyError;
 use betterlite_http::proxy::pool::PoolError;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_logging::dynamic_callbacks::error::DynamicCallbackError;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_logging::private_json::error::PrivateJsonError;
@@ -92,6 +93,9 @@ pub enum LoggingFailure {
     PreCall { source: PrePostError },
     #[error("the logging redactor could not be built")]
     Redactor { source: RedactionError },
+    // boxed, since the registry error it may carry would grow every PassThroughError past result_large_err's limit
+    #[error("the team's callback variables could not be read into the logging object")]
+    CallbackParams { source: Box<DynamicCallbackError> },
 }
 
 // the context is boxed to keep the error under result_large_err's 128-byte limit

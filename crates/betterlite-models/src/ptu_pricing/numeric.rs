@@ -5,13 +5,27 @@ use crate::price_fields::decimal_lexeme::parse_decimal_lexeme;
 use crate::tiered_pricing::Scalar;
 
 pub(super) fn ptu_count(value: &Scalar) -> Option<u32> {
-    let parsed = match value {
-        Scalar::Number(number) => count_number(&number.to_string())?,
-        Scalar::Text(text) => count_text(text)?,
-        Scalar::Bool(_) | Scalar::Null | Scalar::Array(_) | Scalar::Object(_) => return None,
-    };
-    let count = u32::try_from(parsed).ok()?;
-    (count > 0 && count <= super::MAX_PTU_COUNT).then_some(count)
+    u32::try_from(signed_count(value)?)
+        .ok()
+        .filter(|count| *count > 0 && *count <= super::MAX_PTU_COUNT)
+}
+
+fn signed_count(value: &Scalar) -> Option<i128> {
+    match value {
+        Scalar::Number(number) => count_number(&number.to_string()),
+        Scalar::Text(text) => count_text(text),
+        Scalar::Bool(_) | Scalar::Null | Scalar::Array(_) | Scalar::Object(_) => None,
+    }
+}
+
+// ModelInfo's int field refuses a float with a fraction, where ptu_terms' int() truncates it.
+pub(super) fn whole_count(value: &Scalar) -> Option<i64> {
+    if let Scalar::Number(number) = value
+        && parse_decimal_lexeme(&number.to_string()).is_ok_and(|decimal| !decimal.fract().is_zero())
+    {
+        return None;
+    }
+    i64::try_from(signed_count(value)?).ok()
 }
 
 pub(super) fn ptu_rate(value: &Scalar) -> Option<Decimal> {
