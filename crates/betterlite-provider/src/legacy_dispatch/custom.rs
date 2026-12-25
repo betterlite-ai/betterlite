@@ -290,3 +290,5 @@ pub(super) fn decode(call: &Call, upstream: Upstream) -> Result<OperationResult,
         Upstream::Anthropic(_) => Err(unsupported("provider endpoint")),
     }
 }
+
+mod tests;

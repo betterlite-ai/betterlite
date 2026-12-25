@@ -2,21 +2,49 @@ mod tests;
 
 use std::sync::Arc;
 
+use betterlite_config::sections::embedding_provider_settings::Headers;
 use betterlite_config::sections::proxy_custom_dispatch::Settings as DispatchSettings;
+use betterlite_config::sections::proxy_provider_options::Settings as ProxyOptions;
+use betterlite_config::types::Config;
 use secrecy::SecretString;
 
 use super::error::LegacyError;
 use crate::operation::OperationError;
 
-// What main.py's Aleph Alpha and custom arms fall back to; ChatDeployment::resolve_with already applies get_llm_provider's two litellm_proxy variables
+// The process settings main.py's legacy, custom and aiohttp arms fall back to when a deployment sets no value itself
 #[derive(Debug, Clone, Default)]
 pub struct LegacySettings {
-    // litellm.aleph_alpha_key and the Aleph Alpha variables
+    // litellm.aleph_alpha_key, the Aleph Alpha variables and the custom_provider_map entries
     pub dispatch: DispatchSettings,
+    // LITELLM_PROXY_API_BASE and LITELLM_PROXY_API_KEY, which ChatDeployment::resolve_with already applies as get_llm_provider does
+    pub proxy: ProxyOptions,
     // litellm.api_base
     pub api_base: Option<String>,
     // litellm.api_key
     pub api_key: Option<SecretString>,
+    // litellm.openai_key
+    pub openai_key: Option<SecretString>,
+    // litellm.headers, which a custom handler gets when the call sends none
+    pub headers: Headers,
+    // TlsPolicy's resolved litellm.http2, which the aiohttp arm warns about
+    pub http2: bool,
+}
+
+impl LegacySettings {
+    #[must_use]
+    pub fn from_config(config: &Config, http2: bool) -> Self {
+        let sections = &config.sections;
+        let sdk = &sections.resource_sdk_settings;
+        Self {
+            dispatch: sections.proxy_custom_dispatch.clone(),
+            proxy: sections.proxy_provider_options.clone(),
+            api_base: sdk.api_base.clone(),
+            api_key: sdk.api_key.clone(),
+            openai_key: sdk.openai_key.clone(),
+            headers: sections.embedding_provider_settings.headers.clone(),
+            http2,
+        }
+    }
 }
 
 // A deployment's resolved base and key may come from the OpenAI fallbacks, so the flags say what its litellm_params set itself
