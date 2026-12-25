@@ -4449,6 +4449,7 @@ dependencies = [
  "betterlite-context",
  "betterlite-core",
  "betterlite-cost",
+ "betterlite-db",
  "betterlite-env",
  "betterlite-error",
  "betterlite-foundry",

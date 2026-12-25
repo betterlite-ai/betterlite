@@ -75,7 +75,7 @@ impl ProxyRouter {
         let bytes = (BundledCatalog::default().asset)()?;
         let bundled_cost_map = ModelCostMap::parse(&bytes)?;
         // the lookup resolves against every config entry's name, before the update names any deployment
-        let lookup = Arc::new(model_cost_lookup(&bytes, &parts.entries)?);
+        let lookup = Arc::new(model_cost_lookup(&bytes, &parts)?);
         let mut registry = seeded_registry(&bytes)?;
         let hf = hf_client();
         let model_info_cache = ModelInfoCache::new(MODEL_INFO_CAPACITY);
