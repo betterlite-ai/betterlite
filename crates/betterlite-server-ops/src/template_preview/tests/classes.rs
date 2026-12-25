@@ -153,6 +153,13 @@ fn tool_calls() -> Arc<dyn CallerToolCalls> {
     Arc::new(OpenToolCalls(store))
 }
 
+fn no_secrets() -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+    }
+}
+
 fn ports() -> ClassPorts {
     let (client, aws, tls) = outbound();
     ClassPorts {
@@ -160,10 +167,7 @@ fn ports() -> ClassPorts {
         client,
         tls,
         token: PreCallToken("preview".to_owned()),
-        secrets: LiveSecrets {
-            lookup: Arc::new(SecretLookup::environment_only()),
-            environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
-        },
+        secrets: no_secrets(),
         embedder: Arc::default(),
         tool_calls: tool_calls(),
         presidio: presidio_runtime::Settings::default(),
