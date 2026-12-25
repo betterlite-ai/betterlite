@@ -98,7 +98,7 @@ fn build_operations<'settings>(
             .map_err(|error| SdkHttpError::Invalid(error.to_string()))?,
     })
 }
-fn build_plan<'borrow, Identity>(
+const fn build_plan<'borrow, Identity>(
     identity: &'borrow Identity,
     operations: &'borrow Operations<'borrow>,
     settings: &'borrow RerankSettings,
