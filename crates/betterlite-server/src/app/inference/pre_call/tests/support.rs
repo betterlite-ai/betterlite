@@ -42,6 +42,7 @@ use crate::proxy_router::router::ProxyRouter;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
+use crate::state::shared::SharedCli;
 
 pub(super) const BLOCKED_DETAIL: &str = "the test guardrail blocked the request";
 pub(super) const TWO_MODELS: &str = "model_list:\n  - {model_name: first, litellm_params: {model: openai/up-first, api_base: 'http://127.0.0.1:9/v1', api_key: deployment-key}}\n  - {model_name: second, litellm_params: {model: openai/up-second, api_base: 'http://127.0.0.1:9/v1', api_key: deployment-key}}\n";
@@ -67,6 +68,11 @@ pub(super) fn parts() -> Parts {
 
 // a server over the given config, with the startup router left empty as the binary leaves it
 pub(super) fn server_state(yaml: &str) -> Arc<ServerState> {
+    cli_server_state(yaml, SharedCli::default())
+}
+
+// the same server with the --model quick start's values that the lifespan hands over
+pub(super) fn cli_server_state(yaml: &str, cli: SharedCli) -> Arc<ServerState> {
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
@@ -74,12 +80,13 @@ pub(super) fn server_state(yaml: &str) -> Arc<ServerState> {
     .expect("the config loads");
     let executor =
         chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(7)).expect("the executor");
-    let state_shared = shared(
+    let mut state_shared = shared(
         Arc::clone(&executor.bundled_catalog),
         executor.client.clone(),
         BTreeMap::new(),
     )
     .expect("the shared state");
+    state_shared.cli = cli;
     Arc::new(ServerState::new(
         &config,
         Arc::new(executor),

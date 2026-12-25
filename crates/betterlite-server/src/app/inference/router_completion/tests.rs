@@ -327,7 +327,12 @@ async fn acompletion_returns_the_target_answer() {
     assert!(install_router(&state, false));
     let target = stand_in(None);
     let completion = assembled(&state, &target);
-    let body = response_body(completion.acompletion(chat_request()).await.unwrap());
+    let body = response_body(
+        completion
+            .acompletion(chat_request(), None, None)
+            .await
+            .unwrap(),
+    );
     assert_eq!(
         object_fields(&body).get("id"),
         Some(&Json::Text(String::from("answer")))
@@ -350,7 +355,12 @@ async fn failure_on_first_deployment_retries_on_the_second() {
     assert!(install_router(&state, false));
     let target = stand_in(Some("openai/gpt-4o"));
     let completion = assembled(&state, &target);
-    let body = response_body(completion.acompletion(chat_request()).await.unwrap());
+    let body = response_body(
+        completion
+            .acompletion(chat_request(), None, None)
+            .await
+            .unwrap(),
+    );
     assert_eq!(hidden_model_id(&body), Some("dep-two"));
     let headers = response_headers(&body);
     assert_eq!(
@@ -374,7 +384,12 @@ async fn failure_uses_the_configured_default_fallback() {
     assert!(install_router(&state, false));
     let target = stand_in(Some("openai/gpt-4o"));
     let completion = assembled(&state, &target);
-    let body = response_body(completion.acompletion(chat_request()).await.unwrap());
+    let body = response_body(
+        completion
+            .acompletion(chat_request(), None, None)
+            .await
+            .unwrap(),
+    );
     assert_eq!(hidden_model_id(&body), Some("dep-backup"));
     assert_eq!(
         target.seen_models(),
@@ -391,7 +406,10 @@ async fn stream_request_returns_the_wrapped_stream() {
     assert!(install_router(&state, false));
     let target = stand_in(None);
     let completion = assembled(&state, &target);
-    let AsyncAnswer::Stream(stream) = completion.acompletion(stream_request()).await.unwrap()
+    let AsyncAnswer::Stream(stream) = completion
+        .acompletion(stream_request(), None, None)
+        .await
+        .unwrap()
     else {
         panic!("the completion answered a response");
     };
@@ -422,7 +440,7 @@ async fn empty_router_fails_with_no_models_configured_on_proxy() {
     let state = base_state();
     let target = stand_in(None);
     let completion = assembled(&state, &target);
-    let Err(error) = completion.acompletion(chat_request()).await else {
+    let Err(error) = completion.acompletion(chat_request(), None, None).await else {
         panic!("the completion answered without a router");
     };
     assert_eq!(error.to_string(), "No models configured on proxy");
@@ -446,12 +464,17 @@ async fn router_installed_after_assembly_is_read_on_the_next_call() {
     let state = base_state();
     let target = stand_in(None);
     let completion = assembled(&state, &target);
-    let Err(error) = completion.acompletion(chat_request()).await else {
+    let Err(error) = completion.acompletion(chat_request(), None, None).await else {
         panic!("the completion answered without a router");
     };
     assert_eq!(error.to_string(), "No models configured on proxy");
     assert!(install_router(&state, false));
-    let body = response_body(completion.acompletion(chat_request()).await.unwrap());
+    let body = response_body(
+        completion
+            .acompletion(chat_request(), None, None)
+            .await
+            .unwrap(),
+    );
     assert_eq!(hidden_model_id(&body), Some("dep-one"));
     assert_eq!(target.seen_models(), vec![String::from("openai/gpt-4o")]);
 }
@@ -462,7 +485,12 @@ async fn integer_priority_runs_through_the_scheduler_queue() {
     assert!(install_router(&state, false));
     let target = stand_in(None);
     let completion = assembled(&state, &target);
-    let body = response_body(completion.acompletion(priority_request()).await.unwrap());
+    let body = response_body(
+        completion
+            .acompletion(priority_request(), None, None)
+            .await
+            .unwrap(),
+    );
     let headers = response_headers(&body);
     assert_eq!(headers.get(PRIORITIZATION_HEADER), Some(&Json::Bool(true)));
     assert_eq!(
@@ -850,6 +878,59 @@ fn default_fallbacks_count_as_a_content_policy_target() {
     assert!(!plain_adapter.blocks("chat", &json(CONTENT_FILTER_RESPONSE), &request));
 }
 
+#[tokio::test]
+async fn metadata_keys_reach_the_assembled_answer() {
+    let state = base_state();
+    assert!(install_router(&state, false));
+    let target = stand_in(None);
+    let completion = assembled(&state, &target);
+    let body = response_body(
+        completion
+            .acompletion(chat_request(), None, None)
+            .await
+            .unwrap(),
+    );
+    let hidden = response_hidden(&body);
+    assert_eq!(
+        hidden.get("litellm_model_name"),
+        Some(&Json::Text(String::from("openai/gpt-4o")))
+    );
+    assert!(matches!(hidden.get("_response_ms"), Some(Json::Number(_))));
+    assert!(matches!(
+        hidden.get("callback_duration_ms"),
+        Some(Json::Number(_))
+    ));
+    assert!(hidden.contains_key("litellm_call_id"));
+    assert!(matches!(hidden.get("response_cost"), Some(Json::Number(_))));
+    assert_eq!(hidden_model_id(&body), Some("dep-one"));
+}
+
+#[tokio::test]
+async fn metadata_keys_reach_the_stream_seed() {
+    let state = base_state();
+    assert!(install_router(&state, false));
+    let target = stand_in(None);
+    let completion = assembled(&state, &target);
+    let AsyncAnswer::Stream(stream) = completion
+        .acompletion(stream_request(), None, None)
+        .await
+        .unwrap()
+    else {
+        panic!("the completion answered a response");
+    };
+    let hidden = stream.hidden_params();
+    assert_eq!(
+        hidden.get("litellm_model_name"),
+        Some(&Json::Text(String::from("openai/gpt-4o")))
+    );
+    assert!(matches!(hidden.get("_response_ms"), Some(Json::Number(_))));
+    assert!(matches!(hidden.get("response_cost"), Some(Json::Number(_))));
+    assert_eq!(
+        hidden.get("model_id"),
+        Some(&Json::Text(String::from("dep-one")))
+    );
+}
+
 // BASE_CONFIG weighs dep-one alone, so only the request's scoped weights can send a call to dep-two
 #[tokio::test]
 async fn scoped_weights_send_the_call_to_the_weighted_deployment() {
@@ -862,7 +943,7 @@ async fn scoped_weights_send_the_call_to_the_weighted_deployment() {
         String::from("_router_weights"),
         json(r#"{"chat":{"dep-two":1}}"#),
     );
-    let body = response_body(completion.acompletion(request).await.unwrap());
+    let body = response_body(completion.acompletion(request, None, None).await.unwrap());
     assert_eq!(hidden_model_id(&body), Some("dep-two"));
     assert_eq!(
         target.seen_models(),
