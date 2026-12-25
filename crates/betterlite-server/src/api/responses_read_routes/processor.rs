@@ -185,7 +185,7 @@ impl ServerProcessor {
         }
     }
 
-    fn env(redactor: &Redactor) -> PrePostEnv<'_> {
+    pub(crate) fn env(redactor: &Redactor) -> PrePostEnv<'_> {
         PrePostEnv {
             debug: DebugSettings::default(),
             globals: GlobalFlags::default(),

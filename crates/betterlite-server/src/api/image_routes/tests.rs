@@ -51,6 +51,7 @@ use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::request_form::decode_request_form;
 use crate::server::chat_setup::chat_executor;
 
+use super::operations::tests::offline_setup;
 use super::success::ImageHooks;
 use super::{ImageCalls, ImageState, mount};
 
@@ -341,7 +342,10 @@ impl Fixture {
         let state_hooks: Arc<dyn ImageHooks> = Arc::<RecordingHooks>::clone(&hooks);
         let deployments = executor.deployments.clone();
         let state = Arc::new(ImageState {
-            calls: Arc::new(ImageCalls { executor }),
+            calls: Arc::new(ImageCalls {
+                executor,
+                generation: offline_setup(config, BTreeMap::new()),
+            }),
             dispatch: Arc::new(Dispatch::new(
                 deployments,
                 Arc::new(NoRules),
