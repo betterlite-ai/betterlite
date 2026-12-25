@@ -23,6 +23,8 @@ use betterlite_logging::otel::legacy_lifecycle::lifecycle::{
     LegacyLifecycle, LegacyLifecycleOptions,
 };
 use betterlite_logging::otel::legacy_policy::config::OpenTelemetryConfig;
+use betterlite_logging::otel::logger_runtime::LoggerRuntime;
+use betterlite_logging::otel::logger_runtime::publish::publish_global_v2_provider;
 use betterlite_logging::otel::plumbing::exporters::HttpClients;
 use betterlite_logging::otel::proxy_runtime::error::ProxyRuntimeError;
 use betterlite_logging::otel::service::management::{
@@ -37,9 +39,11 @@ use betterlite_logging::otel_provider_assembly::legacy_otel_init::{
 use betterlite_logging::otel_provider_assembly::opentelemetry_legacy_provider::GlobalProviders;
 use betterlite_logging::otel_provider_assembly::proxy_registry::ProxyRegistry;
 use betterlite_logging::registry::catalog::CatalogError;
+use betterlite_logging::registry::catalog::LoggerCatalog;
 use betterlite_logging::registry::catalog::otel::attributes;
 use futures_util::FutureExt as _;
-use opentelemetry_sdk::trace::InMemorySpanExporter;
+use opentelemetry::global;
+use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
 use thiserror::Error;
 
 use crate::management_payload::otel_span::ManagementSpanTransport;
@@ -122,6 +126,31 @@ pub fn otel_v2_enabled(environment: &BTreeMap<String, String>) -> bool {
         tracing::warn!(%error, "LITELLM_OTEL_V2 is not a boolean; treating OTEL V2 as off");
         false
     })
+}
+
+// what start reads: the catalog init_callbacks filled and the one runtime its V2 arms were built over
+pub struct TelemetryInputs<'inputs> {
+    pub otel_v2_enabled: bool,
+    pub catalog: &'inputs LoggerCatalog,
+    pub runtime: &'inputs LoggerRuntime,
+}
+
+// proxy_server.py publishes after init_callbacks, so the server span reuses the preset logger's provider instead of a second generic one
+pub fn start(inputs: &TelemetryInputs<'_>) {
+    if !inputs.otel_v2_enabled {
+        return;
+    }
+    let constructed = inputs.catalog.in_memory_loggers();
+    let published = publish_global_v2_provider(
+        inputs.runtime,
+        &constructed,
+        &|provider: &SdkTracerProvider| {
+            global::set_tracer_provider(provider.clone());
+        },
+    );
+    if let Err(error) = published {
+        tracing::debug!(%error, "Skipping OTel V2 provider setup");
+    }
 }
 
 // LiteLLM emits management spans only when its legacy otel logger exists, and never under V2

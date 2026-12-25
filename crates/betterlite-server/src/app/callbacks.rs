@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use axum::Router;
 
+use self::telemetry::TelemetryInputs;
 use crate::proxy_logging::hooks_service::install_hooks;
 use crate::proxy_logging::startup::init_callbacks;
 use crate::server::ServerError;
@@ -44,6 +45,14 @@ pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
     // init_callbacks must find the alert loggers installed, so it runs after the bindings
     let configured = hooks::booted(state).await?;
     init_callbacks(&state.shared.proxy_logging, configured)?;
+    // a failed runtime build already stopped startup in build_state, so Err only reaches tests that skip it
+    if let Ok(runtime) = state.callback_loggers.runtime.as_ref() {
+        telemetry::start(&TelemetryInputs {
+            otel_v2_enabled: state.callback_loggers.otel_v2_enabled,
+            catalog: &state.callback_loggers.catalog,
+            runtime,
+        });
+    }
     install_hooks(state).await?;
     state.sdk_callbacks.install(&state.config, &state.shared)
 }
