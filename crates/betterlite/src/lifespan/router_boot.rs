@@ -15,8 +15,11 @@ use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_env::EnvError;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router_ports::proxy_router::error::ProxyRouterError;
+use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -60,6 +63,7 @@ pub struct RouterBootInputs<'inputs> {
     pub references: &'inputs BTreeMap<String, String>,
     pub environment: &'inputs BTreeMap<String, String>,
     pub timezones: &'inputs TimeZoneDatabase,
+    pub client: &'inputs ProxiedClient,
     pub cache: &'inputs CacheBoot,
     pub handle: &'inputs RouterHandle,
     pub plugins: BootPlugins,
@@ -143,6 +147,7 @@ pub fn boot_router(inputs: RouterBootInputs<'_>) -> Result<(), RouterBootError> 
         references,
         environment,
         timezones,
+        client,
         cache,
         handle,
         plugins: resolved,
@@ -156,14 +161,12 @@ pub fn boot_router(inputs: RouterBootInputs<'_>) -> Result<(), RouterBootError> 
     parts.generated_ids = generated_ids;
     parts.search_tools = search_tools;
     parts.timezones = timezones.clone();
-    let mut router = ProxyRouter::build(parts)?;
-    router.routing_plugins = resolved.router;
-    // keyed by the model id startup pinned on every complexity router deployment
-    for (entry, tier) in config.model_list.iter().zip(resolved.tiers) {
-        if let (Some(id), Some(own)) = (&entry.model_info.id, tier) {
-            router.tier_plugins.insert(id.clone(), own);
-        }
-    }
+    let lookups = SelfHostedLookups {
+        client: client.clone(),
+        credentials: SelfHostedCredentials::from_config(config),
+    };
+    let mut router = ProxyRouter::build_live(parts, lookups)?;
+    attach_plugins(config, resolved, &mut router);
     if !handle.install(router) {
         warn!("RouterHandle already holds a router; startup router was not installed");
     }
@@ -174,4 +177,14 @@ pub fn boot_router(inputs: RouterBootInputs<'_>) -> Result<(), RouterBootError> 
         debug!("router already had a Redis cache attached");
     }
     Ok(())
+}
+
+// The startup plugins the router carries: routing plugins in order and each complexity router's own by its deployment id.
+fn attach_plugins(config: &Config, resolved: BootPlugins, router: &mut ProxyRouter) {
+    router.routing_plugins = resolved.router;
+    for (entry, tier) in config.model_list.iter().zip(resolved.tiers) {
+        if let (Some(id), Some(own)) = (&entry.model_info.id, tier) {
+            router.tier_plugins.insert(id.clone(), own);
+        }
+    }
 }

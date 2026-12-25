@@ -1,0 +1,84 @@
+kind: http_scenario
+name: generation-provider-aliases
+config: |-
+  model_list:
+    - model_name: recraft-image
+      litellm_params:
+        model: recraft/recraftv3
+        api_base: "{{upstream}}"
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env:
+  RECRAFT_API_KEY: sk-recraft-env
+steps:
+  # no deployment key, so the Recraft config reads RECRAFT_API_KEY at the call and posts the prompt, the model and the mapped params
+  - name: recraft-v1-images-generations
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: recraft-image, prompt: a lighthouse, n: 1, size: "1024x1024", style: digital_illustration}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {data: [{url: "https://images.example/recraft-1.png"}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each proxy stamps the image reply from its own clock}
+  - name: recraft-images-generations-alias
+    request:
+      method: POST
+      path: /images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: recraft-image, prompt: a lighthouse}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {data: [{b64_json: aGVsbG8=}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each proxy stamps the image reply from its own clock}
+  - name: recraft-deployment-path
+    request:
+      method: POST
+      path: /openai/deployments/recraft-image/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: recraft-image, prompt: a lighthouse, size: "1024x1024"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {data: [{url: "https://images.example/recraft-2.png"}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each proxy stamps the image reply from its own clock}
+  # an upstream error keeps its status through both proxies
+  - name: recraft-upstream-error
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: recraft-image, prompt: a lighthouse}
+    upstream:
+      - status: 429
+        headers: {content-type: application/json}
+        body: {code: rate_limited, message: slow down}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}

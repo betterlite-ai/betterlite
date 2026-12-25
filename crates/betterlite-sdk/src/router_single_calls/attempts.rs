@@ -77,7 +77,7 @@ fn start(
     bump(calls, call, bound, data_model.as_deref(), CountKind::Total);
     let checks = calls.checks.as_ref();
     if matches!(call.selection, SelectionMode::Sync)
-        && let Err(error) = PreCallChecks::check(checks, deployment)
+        && let Err(error) = PreCallChecks::check(checks, deployment, &bound.request)
     {
         let report = generic_from_router(error, None);
         return Err(failed(calls, call, bound, data_model.as_deref(), report));
@@ -241,7 +241,7 @@ pub(crate) async fn run_async_call(
         call,
         executor,
     });
-    let run = calls.completion.fallback_run(request);
+    let run = calls.completion.fallback_run(request, None);
     let chains = calls.completion.parts.fallbacks.as_ref();
     let answered = FallbackRuns::run(chains, Box::new(run), attempt).await;
     answered.map_err(|error| generic_from_router(error, retry_skip))
