@@ -520,10 +520,7 @@ impl Harness {
             audit,
             config,
             cache_is_redis: parts.cache_is_redis.0,
-            secrets: LiveSecrets {
-                lookup: Arc::new(SecretLookup::environment_only()),
-                environment: Arc::new(AsyncMutex::new(parts.environment)),
-            },
+            secrets: environment_secrets(parts.environment),
             timeline,
         }
     }
@@ -574,6 +571,14 @@ impl Harness {
             cache_is_redis: self.cache_is_redis,
             secrets: self.secrets.clone(),
         }
+    }
+}
+
+// the route reads the harness environment through an environment-only lookup, as a deployment with no secret manager does
+fn environment_secrets(environment: BTreeMap<String, String>) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(environment)),
     }
 }
 
