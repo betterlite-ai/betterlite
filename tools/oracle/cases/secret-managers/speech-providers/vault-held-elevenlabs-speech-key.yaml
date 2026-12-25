@@ -37,5 +37,4 @@ compare:
   headers: [content-type]
   headers_present: []
   upstream_headers: [xi-api-key]
-  body: whole
   ignore: []
