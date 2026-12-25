@@ -838,7 +838,7 @@ fn swap_cost_map(state: &ServerState) {
 async fn model_info_follows_a_swapped_cost_map() {
     let state = state_for(&empty_config());
     let before = model_info::lookup(&state, SWAPPED_MODEL, Some("openai")).await;
-    assert!(before.is_err());
+    before.unwrap_err();
     swap_cost_map(&state);
     let answer = model_info::lookup(&state, SWAPPED_MODEL, Some("openai"))
         .await
@@ -857,7 +857,7 @@ async fn model_info_follows_a_swapped_cost_map() {
 async fn supported_params_follow_a_swapped_cost_map() {
     let state = state_for(&empty_config());
     let before = supported_params::lookup(&state, SWAPPED_MODEL);
-    assert!(before.is_err());
+    before.unwrap_err();
     swap_cost_map(&state);
     let params = supported_params::lookup(&state, SWAPPED_MODEL)
         .expect("the swapped map resolves the model to openai")
