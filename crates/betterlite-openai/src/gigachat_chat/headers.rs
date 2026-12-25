@@ -10,8 +10,6 @@ const CONTENT_TYPE: &str = "Content-Type";
 
 pub struct HeaderInput<'request> {
     pub api_key: Option<&'request SecretString>,
-    pub credentials: Option<&'request SecretString>,
-    pub fallback_key: Option<&'request SecretString>,
     pub caller_headers: &'request Headers,
 }
 
@@ -19,10 +17,10 @@ pub async fn validate_environment(
     input: &HeaderInput<'_>,
     bearer: &dyn GigachatBearer,
 ) -> Result<Headers, GigaChatError> {
-    let credentials = [input.api_key, input.credentials, input.fallback_key]
-        .into_iter()
-        .flatten()
-        .find(|value| !value.expose_secret().is_empty());
+    // the authenticator reads GIGACHAT_CREDENTIALS, then GIGACHAT_API_KEY, when no key is passed
+    let credentials = input
+        .api_key
+        .filter(|value| !value.expose_secret().is_empty());
     let token = bearer.access_token(credentials).await?;
     let mut headers = input.caller_headers.clone();
     headers.insert(String::from(ACCEPT), String::from("application/json"));

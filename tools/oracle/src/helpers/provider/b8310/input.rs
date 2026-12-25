@@ -5,6 +5,7 @@ use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::message_content::Message;
+use betterlite_provider::hosted_platform_dispatch::gateway::HostedPlatform;
 use serde::Deserialize;
 
 #[derive(Clone, Copy, Deserialize)]
@@ -48,6 +49,15 @@ impl Provider {
             Self::TogetherAi => ProviderId::TogetherAi,
             Self::Groq => ProviderId::Groq,
             Self::Cloudflare => ProviderId::Cloudflare,
+        }
+    }
+
+    pub(super) const fn platform(self) -> HostedPlatform {
+        match self {
+            Self::FireworksAi => HostedPlatform::FireworksAi,
+            Self::TogetherAi => HostedPlatform::TogetherAi,
+            Self::Groq => HostedPlatform::Groq,
+            Self::Cloudflare => HostedPlatform::Cloudflare,
         }
     }
 }
