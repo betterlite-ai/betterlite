@@ -45,7 +45,7 @@ async fn stream_close_interrupts_chat_read_and_keeps_last_hidden_params() {
         delivered: false,
         closed: Arc::clone(&closed),
     };
-    let stream = NativeRouterChatStream::new(ChatSource::Async(Box::new(source)));
+    let stream = NativeRouterChatStream::from(ChatSource::Async(Box::new(source)));
     assert_eq!(stream.hidden_params().unwrap(), r#"{"model_id":"first"}"#);
     let response = next_json(&stream.source, &stream.hidden, &stream.cancel)
         .await

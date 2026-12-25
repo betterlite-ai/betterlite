@@ -24,7 +24,6 @@ use betterlite_sdk::router_completion::ports::{
 use betterlite_sdk::router_completion::{RouterCompletion, RouterCompletionParts};
 use betterlite_sdk::silent_experiment::SilentExperiments;
 
-use super::super::BuildError;
 use super::Wiring;
 use super::config::{clients_config, routing_config};
 
@@ -209,15 +208,11 @@ fn parts_from(
 }
 
 #[cfg_attr(test, mutants::skip)]
-pub(crate) fn build(
-    wiring: &Wiring,
-    target: Arc<dyn CallTarget>,
-) -> Result<Arc<RouterCompletion>, BuildError> {
-    let ports = completion_ports(wiring);
-    let parts = parts_from(wiring, ports, target);
-    Ok(Arc::new(RouterCompletion {
+pub(crate) fn build(wiring: &Wiring, target: Arc<dyn CallTarget>) -> Arc<RouterCompletion> {
+    let parts = parts_from(wiring, completion_ports(wiring), target);
+    Arc::new(RouterCompletion {
         parts: Arc::new(parts),
         settings: Arc::clone(&wiring.settings),
         counters: Arc::new(Mutex::new(BTreeMap::new())),
-    }))
+    })
 }

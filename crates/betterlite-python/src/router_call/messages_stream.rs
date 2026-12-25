@@ -11,7 +11,7 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use super::convert::{ConvertError, NativeErrorPayload};
-use super::error::{convert_error, native};
+use super::error::native;
 
 mod tests;
 
@@ -46,9 +46,9 @@ pub(crate) struct NativeRouterMessagesStream {
     cancel: CancellationToken,
 }
 
-impl NativeRouterMessagesStream {
+impl From<MessagesStream> for NativeRouterMessagesStream {
     #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn new(stream: MessagesStream) -> Self {
+    fn from(stream: MessagesStream) -> Self {
         let facts = facts_of(&stream);
         Self {
             stream: Arc::new(Mutex::new(Some(stream))),
@@ -93,7 +93,7 @@ impl NativeRouterMessagesStream {
         };
         let hidden = facts.hidden;
         serde_json::to_string(&Json::Object(hidden))
-            .map_err(|source| convert_error(ConvertError::Encode { source }))
+            .map_err(|source| PyErr::from(ConvertError::Encode { source }))
     }
 
     #[cfg_attr(test, mutants::skip)]
@@ -172,7 +172,7 @@ fn chunks_text(chunks: Option<Vec<Json>>) -> PyResult<Option<String>> {
     chunks
         .map(|items| {
             serde_json::to_string(&Json::List(items))
-                .map_err(|source| convert_error(ConvertError::Encode { source }))
+                .map_err(|source| PyErr::from(ConvertError::Encode { source }))
         })
         .transpose()
 }

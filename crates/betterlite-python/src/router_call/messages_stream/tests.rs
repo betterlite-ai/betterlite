@@ -61,7 +61,7 @@ async fn stream_refreshes_fallback_metadata_and_cancels_pending_read() {
         switched: false,
         closes: Arc::clone(&closes),
     };
-    let stream = NativeRouterMessagesStream::new(MessagesStream::new(Box::new(source)));
+    let stream = NativeRouterMessagesStream::from(MessagesStream::new(Box::new(source)));
     assert!(stream.has_buffered_provider_output());
     assert!(!stream.fallback_headers_adopted());
     let first = next_bytes(&stream.stream, &stream.facts, &stream.cancel)

@@ -1,20 +1,45 @@
 #[test]
 fn settings_defaults_follow_litellm() {
     let config = parse_settings("{}");
+    assert_router_defaults(&config);
+    assert_sdk_defaults(&config);
+}
+
+fn assert_router_defaults(config: &RouterConfig) {
     assert!(config.config.model_list.is_empty());
     assert!(config.config.router_settings.routing_strategy.is_none());
     assert!(config.config.router_settings.num_retries.is_none());
     assert!(config.config.router_settings.timeout.is_none());
+    assert!(config.config.router_settings.allowed_fails.is_none());
+    assert!(config.config.router_settings.cooldown_time.is_none());
     assert!(config.config.router_settings.fallbacks.is_empty());
+    assert_eq!(config.routing_strategy, RoutingStrategy::SimpleShuffle);
+    assert!(config.retry_policy.is_none());
+}
+
+fn assert_sdk_defaults(config: &RouterConfig) {
+    assert!(!config.settings.cache_responses);
+    assert_eq!(config.settings.default_priority, None);
+    assert!(!config.settings.expose_router_debug_in_errors);
+    assert_eq!(config.settings.fallbacks, Json::Null);
+    assert_eq!(config.settings.context_window_fallbacks, Json::Null);
+    assert_eq!(config.settings.content_policy_fallbacks, Json::Null);
+    assert_eq!(
+        config.settings.default_litellm_params,
+        object(r#"{"timeout": null, "max_retries": 0, "metadata": {"caching_groups": null}}"#)
+    );
+}
+
+#[test]
+fn settings_default_limits_and_fallbacks() {
+    let config = parse_settings("{}");
     assert_eq!(config.config.sections.retry_policy.num_retries, 2_i64);
     assert_eq!(
         config.config.sections.cooldown_decisions.allowed_fails,
         3_u32
     );
-    assert_eq!(
-        config.config.sections.cooldown_decisions.cooldown_time,
-        5.0_f64
-    );
+    let seconds = config.config.sections.cooldown_decisions.cooldown_time;
+    assert!((seconds - 5.0_f64).abs() < f64::EPSILON);
     assert_eq!(config.config.sections.fallback_plans.max_fallbacks, 5_i64);
     assert!(config.config.sections.fallback_plans.fallbacks.is_empty());
     assert!(
@@ -32,8 +57,11 @@ fn settings_defaults_follow_litellm() {
             .default_priority
             .is_none()
     );
-    assert_eq!(config.routing_strategy, RoutingStrategy::SimpleShuffle);
-    assert!(config.retry_policy.is_none());
+}
+
+#[test]
+fn settings_default_router_parts() {
+    let config = parse_settings("{}");
     assert!(config.environment.is_empty());
     assert!(config.parts.entries.is_empty());
     assert!(config.parts.settings.routing_strategy.is_none());
@@ -42,16 +70,6 @@ fn settings_defaults_follow_litellm() {
     assert!(config.parts.model_group_alias.is_empty());
     assert!(config.parts.routing_groups.is_none());
     assert!(config.parts.search_tools.is_empty());
-    assert!(!config.settings.cache_responses);
-    assert_eq!(config.settings.default_priority, None);
-    assert!(!config.settings.expose_router_debug_in_errors);
-    assert_eq!(config.settings.fallbacks, Json::Null);
-    assert_eq!(config.settings.context_window_fallbacks, Json::Null);
-    assert_eq!(config.settings.content_policy_fallbacks, Json::Null);
-    assert_eq!(
-        config.settings.default_litellm_params,
-        object(r#"{"timeout": null, "max_retries": 0, "metadata": {"caching_groups": null}}"#)
-    );
 }
 
 #[test]
@@ -74,25 +92,8 @@ fn settings_null_values_take_defaults() {
             "cooldown_time": null
         }"#,
     );
-    assert!(config.config.model_list.is_empty());
-    assert!(config.config.router_settings.routing_strategy.is_none());
-    assert!(config.config.router_settings.num_retries.is_none());
-    assert!(config.config.router_settings.timeout.is_none());
-    assert!(config.config.router_settings.allowed_fails.is_none());
-    assert!(config.config.router_settings.cooldown_time.is_none());
-    assert!(config.config.router_settings.fallbacks.is_empty());
-    assert_eq!(config.routing_strategy, RoutingStrategy::SimpleShuffle);
-    assert!(config.retry_policy.is_none());
-    assert_eq!(config.settings.fallbacks, Json::Null);
-    assert_eq!(config.settings.context_window_fallbacks, Json::Null);
-    assert_eq!(config.settings.content_policy_fallbacks, Json::Null);
-    assert_eq!(config.settings.default_priority, None);
-    assert!(!config.settings.cache_responses);
-    assert!(!config.settings.expose_router_debug_in_errors);
-    assert_eq!(
-        config.settings.default_litellm_params,
-        object(r#"{"timeout": null, "max_retries": 0, "metadata": {"caching_groups": null}}"#)
-    );
+    assert_router_defaults(&config);
+    assert_sdk_defaults(&config);
 }
 
 #[test]
@@ -109,20 +110,8 @@ fn settings_every_known_key_is_read() {
         raw.litellm_params.get("api_base"),
         Some(&Json::Text(String::from("https://example.test")))
     );
-    assert_eq!(
-        raw.extra.get("tag"),
-        Some(&Json::Text(String::from("first")))
-    );
     assert_eq!(raw.extra, object(r#"{"tag": "first"}"#));
-    assert_eq!(config.config.model_list.len(), 1);
-    let deployment = &config.config.model_list[0];
-    assert_eq!(deployment.model_name, "gpt-group");
-    assert_eq!(
-        deployment.litellm_params.model.as_deref(),
-        Some("openai/gpt-4o")
-    );
-    assert!(deployment.litellm_params.api_base.is_none());
-    assert!(deployment.model_info.id.is_none());
+    assert_config_deployment(&config);
     assert_eq!(config.routing_strategy, RoutingStrategy::SimpleShuffle);
     assert_eq!(
         config.config.router_settings.routing_strategy,
@@ -136,48 +125,23 @@ fn settings_every_known_key_is_read() {
     );
 }
 
+fn assert_config_deployment(config: &RouterConfig) {
+    assert_eq!(config.config.model_list.len(), 1);
+    let deployment = &config.config.model_list[0];
+    assert_eq!(deployment.model_name, "gpt-group");
+    assert_eq!(
+        deployment.litellm_params.model.as_deref(),
+        Some("openai/gpt-4o")
+    );
+    assert!(deployment.litellm_params.api_base.is_none());
+    assert!(deployment.model_info.id.is_none());
+}
+
 #[test]
 fn settings_router_keys_reach_config() {
     let config = parse_settings(EVERY_SETTING);
-    assert_eq!(config.config.router_settings.num_retries, Some(4_u32));
-    assert_eq!(config.config.router_settings.timeout, Some(12.5_f64));
-    assert_eq!(config.config.router_settings.allowed_fails, Some(6_u32));
-    assert_eq!(config.config.router_settings.cooldown_time, Some(9.5_f64));
-    assert_eq!(config.config.router_settings.fallbacks.len(), 1);
-    assert!(config.config.router_settings.fallbacks[0].contains_key("gpt-group"));
-    assert_eq!(config.config.sections.retry_policy.num_retries, 4_i64);
-    assert_eq!(
-        config.config.sections.cooldown_decisions.allowed_fails,
-        6_u32
-    );
-    assert_eq!(
-        config.config.sections.cooldown_decisions.cooldown_time,
-        9.5_f64
-    );
-    assert_eq!(
-        config.config.sections.request_scheduler.default_priority,
-        Some(7_u8)
-    );
-    assert_eq!(config.config.sections.fallback_plans.fallbacks.len(), 1);
-    assert_eq!(config.parts.settings.num_retries, Some(4_u32));
-    assert_eq!(config.parts.settings.timeout, Some(12.5_f64));
-    assert_eq!(config.parts.settings.allowed_fails, Some(6_u32));
-    assert_eq!(config.parts.settings.cooldown_time, Some(9.5_f64));
-    assert_eq!(config.parts.settings.fallbacks.len(), 1);
-    assert_eq!(
-        config.retry_policy,
-        Some(RetryPolicy {
-            bad_request: Some(2_i64),
-            authentication: None,
-            timeout: None,
-            rate_limit: None,
-            content_policy: None,
-            internal_server: None,
-            service_unavailable: None,
-            not_found: None,
-            fallback: None,
-        })
-    );
+    assert_loaded_config(&config);
+    assert_parts_settings(&config);
     assert!(config.settings.cache_responses);
     assert_eq!(config.settings.default_priority, Some(7_i64));
     assert!(config.settings.expose_router_debug_in_errors);
@@ -199,6 +163,49 @@ fn settings_router_keys_reach_config() {
     assert_eq!(
         defaults.get("metadata"),
         Some(&Json::Object(object(r#"{"caching_groups": null}"#)))
+    );
+}
+
+fn assert_loaded_config(config: &RouterConfig) {
+    assert_eq!(config.config.router_settings.num_retries, Some(4_u32));
+    assert_eq!(config.config.router_settings.timeout, Some(12.5_f64));
+    assert_eq!(config.config.router_settings.allowed_fails, Some(6_u32));
+    assert_eq!(config.config.router_settings.cooldown_time, Some(9.5_f64));
+    assert_eq!(config.config.router_settings.fallbacks.len(), 1);
+    assert!(config.config.router_settings.fallbacks[0].contains_key("gpt-group"));
+    assert_eq!(config.config.sections.retry_policy.num_retries, 4_i64);
+    assert_eq!(
+        config.config.sections.cooldown_decisions.allowed_fails,
+        6_u32
+    );
+    let seconds = config.config.sections.cooldown_decisions.cooldown_time;
+    assert!((seconds - 9.5_f64).abs() < f64::EPSILON);
+    assert_eq!(
+        config.config.sections.request_scheduler.default_priority,
+        Some(7_u8)
+    );
+    assert_eq!(config.config.sections.fallback_plans.fallbacks.len(), 1);
+}
+
+fn assert_parts_settings(config: &RouterConfig) {
+    assert_eq!(config.parts.settings.num_retries, Some(4_u32));
+    assert_eq!(config.parts.settings.timeout, Some(12.5_f64));
+    assert_eq!(config.parts.settings.allowed_fails, Some(6_u32));
+    assert_eq!(config.parts.settings.cooldown_time, Some(9.5_f64));
+    assert_eq!(config.parts.settings.fallbacks.len(), 1);
+    assert_eq!(
+        config.retry_policy,
+        Some(RetryPolicy {
+            bad_request: Some(2_i64),
+            authentication: None,
+            timeout: None,
+            rate_limit: None,
+            content_policy: None,
+            internal_server: None,
+            service_unavailable: None,
+            not_found: None,
+            fallback: None,
+        })
     );
 }
 
@@ -258,6 +265,12 @@ fn settings_wrongly_typed_values_name_the_field() {
             "model_info",
             "a JSON object",
         ),
+    ]);
+}
+
+#[test]
+fn settings_invalid_fallbacks_and_defaults_name_the_field() {
+    assert_field_errors(&[
         (r#"{"fallbacks": {}}"#, "fallbacks", "a list"),
         (
             r#"{"context_window_fallbacks": 1}"#,
@@ -569,6 +582,12 @@ fn settings_model_list_preserves_raw_and_sanitizes_config() {
         config.parts.entries[0].litellm_params.get("api_base"),
         Some(&Json::Text(String::from("https://example.test")))
     );
+    assert!(config.parts.entries[1].extra.is_empty());
+    assert!(config.parts.entries[1].model_info.is_empty());
+    assert_sanitized_models(&config);
+}
+
+fn assert_sanitized_models(config: &RouterConfig) {
     assert_eq!(config.config.model_list.len(), 2);
     let first = &config.config.model_list[0];
     assert_eq!(first.model_name, "gpt-group");
@@ -581,8 +600,6 @@ fn settings_model_list_preserves_raw_and_sanitizes_config() {
         second.litellm_params.model.as_deref(),
         Some("anthropic/claude")
     );
-    assert!(config.parts.entries[1].extra.is_empty());
-    assert!(config.parts.entries[1].model_info.is_empty());
 }
 
 #[test]

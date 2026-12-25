@@ -25,7 +25,7 @@ use super::convert::{
     ConvertError, NativeErrorPayload, OBJECT, REQUEST, VALUE_ERROR, batch_answer, generic_request,
     object_text,
 };
-use super::error::{convert_error, native};
+use super::error::native;
 use super::messages_stream::NativeRouterMessagesStream;
 use super::settings;
 use super::streams::{ChatSource, NativeRouterChatStream};
@@ -48,8 +48,7 @@ impl NativeRouter {
     #[new]
     #[cfg_attr(test, mutants::skip)]
     fn new(settings_json: &str) -> PyResult<Self> {
-        let parsed = settings::parse_with_environment(settings_json, process_environment())
-            .map_err(convert_error)?;
+        let parsed = settings::parse_with_environment(settings_json, process_environment())?;
         let client = outbound_client(&parsed.environment)
             .map_err(|error| native(NativeErrorPayload::plain("Exception", error.to_string())))?;
         let wall: Clock = Arc::new(system_now);
@@ -80,7 +79,7 @@ impl NativeRouter {
 
     #[cfg_attr(test, mutants::skip)]
     fn completion(&self, py: Python<'_>, request: &str) -> PyResult<Py<PyAny>> {
-        let arguments = object_text(request, REQUEST, OBJECT).map_err(convert_error)?;
+        let arguments = object_text(request, REQUEST, OBJECT)?;
         let completion = Arc::clone(&self.completion);
         let outcome =
             py.detach(move || get_runtime().block_on(completion.completion(arguments, None, None)));
@@ -91,7 +90,7 @@ impl NativeRouter {
 
     #[cfg_attr(test, mutants::skip)]
     fn acompletion<'py>(&self, py: Python<'py>, request: &str) -> PyResult<Bound<'py, PyAny>> {
-        let arguments = object_text(request, REQUEST, OBJECT).map_err(convert_error)?;
+        let arguments = object_text(request, REQUEST, OBJECT)?;
         let completion = Arc::clone(&self.completion);
         future_into_py(py, async move {
             let answer = completion
@@ -108,7 +107,7 @@ impl NativeRouter {
         py: Python<'py>,
         request: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let arguments = object_text(request, REQUEST, OBJECT).map_err(convert_error)?;
+        let arguments = object_text(request, REQUEST, OBJECT)?;
         let generic = Arc::clone(&self.generic);
         future_into_py(py, async move {
             let outcome = generic
@@ -121,7 +120,7 @@ impl NativeRouter {
 
     #[cfg_attr(test, mutants::skip)]
     fn generic_call<'py>(&self, py: Python<'py>, request: &str) -> PyResult<Bound<'py, PyAny>> {
-        let call = generic_request(request).map_err(convert_error)?;
+        let call = generic_request(request)?;
         let generic = Arc::clone(&self.generic);
         future_into_py(py, async move {
             let outcome = generic
@@ -135,14 +134,14 @@ impl NativeRouter {
     #[pyo3(name = "batch_one_model_multiple_requests")]
     #[cfg_attr(test, mutants::skip)]
     fn batch_multi<'py>(&self, py: Python<'py>, request: &str) -> PyResult<Bound<'py, PyAny>> {
-        let arguments = object_text(request, REQUEST, OBJECT).map_err(convert_error)?;
+        let arguments = object_text(request, REQUEST, OBJECT)?;
         let completion = Arc::clone(&self.completion);
         future_into_py(py, async move {
             let answers = completion
                 .batch_one_model_multiple_requests(&arguments, None, None)
                 .await
                 .map_err(|error| native(NativeErrorPayload::from_router_error(&error)))?;
-            batch_answer(&answers).map_err(convert_error)
+            batch_answer(&answers).map_err(PyErr::from)
         })
     }
 
@@ -152,7 +151,7 @@ impl NativeRouter {
         py: Python<'py>,
         request: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let arguments = object_text(request, REQUEST, OBJECT).map_err(convert_error)?;
+        let arguments = object_text(request, REQUEST, OBJECT)?;
         let completion = Arc::clone(&self.completion);
         future_into_py(py, async move {
             let answer = completion
@@ -169,11 +168,11 @@ fn sync_answer(py: Python<'_>, answer: SyncAnswer) -> PyResult<Py<PyAny>> {
     match answer {
         SyncAnswer::Response(body) => {
             let text = serde_json::to_string(body.as_ref())
-                .map_err(|source| convert_error(ConvertError::Encode { source }))?;
+                .map_err(|source| ConvertError::Encode { source })?;
             Ok(PyString::new(py, &text).into_any().unbind())
         }
         SyncAnswer::Stream(stream) => {
-            Ok(Py::new(py, NativeRouterChatStream::new(ChatSource::Sync(stream)))?.into_any())
+            Ok(Py::new(py, NativeRouterChatStream::from(ChatSource::Sync(stream)))?.into_any())
         }
     }
 }
@@ -183,11 +182,11 @@ fn async_answer(py: Python<'_>, answer: AsyncAnswer) -> PyResult<Py<PyAny>> {
     match answer {
         AsyncAnswer::Response(body) => {
             let text = serde_json::to_string(body.as_ref())
-                .map_err(|source| convert_error(ConvertError::Encode { source }))?;
+                .map_err(|source| ConvertError::Encode { source })?;
             Ok(PyString::new(py, &text).into_any().unbind())
         }
         AsyncAnswer::Stream(stream) => {
-            Ok(Py::new(py, NativeRouterChatStream::new(ChatSource::Async(stream)))?.into_any())
+            Ok(Py::new(py, NativeRouterChatStream::from(ChatSource::Async(stream)))?.into_any())
         }
     }
 }
@@ -196,14 +195,14 @@ fn async_answer(py: Python<'_>, answer: AsyncAnswer) -> PyResult<Py<PyAny>> {
 fn generic_answer(py: Python<'_>, outcome: GenericOutcome) -> PyResult<Py<PyAny>> {
     match outcome {
         GenericOutcome::Json(body) => {
-            let text = serde_json::to_string(&body)
-                .map_err(|source| convert_error(ConvertError::Encode { source }))?;
+            let text =
+                serde_json::to_string(&body).map_err(|source| ConvertError::Encode { source })?;
             Ok(PyString::new(py, &text).into_any().unbind())
         }
         GenericOutcome::Stream(stream) => {
             let handle = Py::new(
                 py,
-                NativeRouterMessagesStream::new(MessagesStream::new(stream)),
+                NativeRouterMessagesStream::from(MessagesStream::new(stream)),
             )?;
             Ok(handle.into_any())
         }

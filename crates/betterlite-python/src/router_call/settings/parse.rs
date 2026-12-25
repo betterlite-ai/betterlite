@@ -62,11 +62,8 @@ pub(super) fn read_settings(text: &str) -> Result<JsonObject, ConvertError> {
 }
 
 pub(super) fn routing_strategy(fields: &JsonObject) -> Result<RoutingStrategy, ConvertError> {
-    let name = match field::<TextValue>(fields, "routing_strategy")? {
-        Some(name) => name,
-        None => String::from(DEFAULT_ROUTING_STRATEGY),
-    };
-    let strategy = RoutingStrategy::parse(&name)?;
+    let name = field::<TextValue>(fields, "routing_strategy")?;
+    let strategy = RoutingStrategy::parse(name.as_deref().unwrap_or(DEFAULT_ROUTING_STRATEGY))?;
     accepted(strategy)?;
     Ok(strategy)
 }

@@ -146,46 +146,18 @@ fn request_list_and_object_fields_round_trip() {
         field::<ObjectValue>(&fields, "nested").unwrap(),
         Some(object(r#"{"a": false}"#))
     );
-    assert_request_field(
-        field::<ListValue>(&object(r#"{"items": 1}"#), "items"),
-        "items",
-        "a list",
-    );
-    assert_request_field(
-        field::<ListValue>(&object(r#"{"items": "x"}"#), "items"),
-        "items",
-        "a list",
-    );
-    assert_request_field(
-        field::<ListValue>(&object(r#"{"items": true}"#), "items"),
-        "items",
-        "a list",
-    );
-    assert_request_field(
-        field::<ListValue>(&object(r#"{"items": {}}"#), "items"),
-        "items",
-        "a list",
-    );
-    assert_request_field(
-        field::<ObjectValue>(&object(r#"{"nested": 1}"#), "nested"),
-        "nested",
-        "a JSON object",
-    );
-    assert_request_field(
-        field::<ObjectValue>(&object(r#"{"nested": "x"}"#), "nested"),
-        "nested",
-        "a JSON object",
-    );
-    assert_request_field(
-        field::<ObjectValue>(&object(r#"{"nested": true}"#), "nested"),
-        "nested",
-        "a JSON object",
-    );
-    assert_request_field(
-        field::<ObjectValue>(&object(r#"{"nested": []}"#), "nested"),
-        "nested",
-        "a JSON object",
-    );
+    for value in ["1", r#""x""#, "true", "{}"] {
+        let input = object(&format!(r#"{{"items": {value}}}"#));
+        assert_request_field(field::<ListValue>(&input, "items"), "items", "a list");
+    }
+    for value in ["1", r#""x""#, "true", "[]"] {
+        let input = object(&format!(r#"{{"nested": {value}}}"#));
+        assert_request_field(
+            field::<ObjectValue>(&input, "nested"),
+            "nested",
+            "a JSON object",
+        );
+    }
 }
 
 #[test]
@@ -288,27 +260,26 @@ fn request_batch_answer_keeps_router_error_fields() {
     assert_eq!(failure.get("max_retries"), Some(&number(2)));
 }
 
+const MOCK_MESSAGES_REQUEST: &str = r#"{
+    "request": {
+        "model": "anthropic/claude-sonnet-4-5",
+        "messages": [{"role":"user","content":"hi"}],
+        "max_tokens": 12,
+        "api_base": "https://example.test"
+    },
+    "forwarded": {
+        "mock_response": "test answer",
+        "litellm_metadata": {"model_info":{"id":"primary"}}
+    }
+}"#;
+
 #[tokio::test]
 async fn request_executors_dispatch_messages_with_deployment_metadata() {
     let environment = BTreeMap::new();
     let client = outbound_client(&environment).unwrap();
     let executors = generic_executors(&client).unwrap();
     assert!(executors.additional.is_empty());
-    let input = serde_json::from_str(
-        r#"{
-            "request": {
-                "model": "anthropic/claude-sonnet-4-5",
-                "messages": [{"role":"user","content":"hi"}],
-                "max_tokens": 12,
-                "api_base": "https://example.test"
-            },
-            "forwarded": {
-                "mock_response": "test answer",
-                "litellm_metadata": {"model_info":{"id":"primary"}}
-            }
-        }"#,
-    )
-    .unwrap();
+    let input = serde_json::from_str(MOCK_MESSAGES_REQUEST).unwrap();
     let answer = executors.messages.dispatch(input).await.unwrap();
     let hidden = answer.source.hidden_params();
     let MessagesNativeCallResult::Native(entry) = answer.result else {

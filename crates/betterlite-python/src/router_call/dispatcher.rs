@@ -32,16 +32,14 @@ impl MessagesDispatcher for MessagesCore {
             .as_ref()
             .and_then(|request| request.api_base.as_deref());
         let hidden = hidden_params_of(&input.forwarded, typed_base);
-        let outcome = MessagesCore::dispatch(self, &input)
-            .await
-            .map_err(|error| {
-                let context = FailureContext {
-                    model: model.as_deref().unwrap_or_default(),
-                    provider: Some(ANTHROPIC),
-                    redactor: &self.host.redactor,
-                };
-                context.dispatch(&error)
-            })?;
+        let outcome = self.dispatch_native(&input).await.map_err(|error| {
+            let context = FailureContext {
+                model: model.as_deref().unwrap_or_default(),
+                provider: Some(ANTHROPIC),
+                redactor: &self.host.redactor,
+            };
+            context.dispatch(&error)
+        })?;
         let result = stamp_hidden(outcome, &hidden)?;
         Ok(MessagesDispatchResult {
             result,

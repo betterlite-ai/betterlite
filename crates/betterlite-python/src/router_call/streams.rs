@@ -9,7 +9,7 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use super::convert::{ConvertError, NativeErrorPayload};
-use super::error::{convert_error, native};
+use super::error::native;
 
 mod tests;
 
@@ -53,9 +53,9 @@ pub(crate) struct NativeRouterChatStream {
     cancel: CancellationToken,
 }
 
-impl NativeRouterChatStream {
+impl From<ChatSource> for NativeRouterChatStream {
     #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn new(source: ChatSource) -> Self {
+    fn from(source: ChatSource) -> Self {
         let hidden = source.hidden_params();
         Self {
             source: Arc::new(Mutex::new(Some(source))),
@@ -122,7 +122,7 @@ impl NativeRouterChatStream {
             Err(poisoned) => poisoned.into_inner().clone(),
         };
         serde_json::to_string(&Json::Object(current))
-            .map_err(|source| convert_error(ConvertError::Encode { source }))
+            .map_err(|source| PyErr::from(ConvertError::Encode { source }))
     }
 }
 
@@ -169,5 +169,5 @@ fn chunk_text(outcome: Result<Option<Json>, RouterError>) -> PyResult<Option<Str
     };
     serde_json::to_string(&chunk)
         .map(Some)
-        .map_err(|source| convert_error(ConvertError::Encode { source }))
+        .map_err(|source| PyErr::from(ConvertError::Encode { source }))
 }

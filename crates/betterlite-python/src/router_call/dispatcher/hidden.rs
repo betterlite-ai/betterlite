@@ -16,10 +16,10 @@ pub(super) fn hidden_params_of(forwarded: &RequestMap, typed_base: Option<&str>)
         .and_then(|fields| fields.get("id"))
         .cloned()
         .unwrap_or(Json::Null);
-    let api_base = match forwarded.get("api_base") {
-        Some(value) => value.clone(),
-        None => typed_base.map_or(Json::Null, |base| Json::Text(base.to_owned())),
-    };
+    let api_base = forwarded
+        .get("api_base")
+        .cloned()
+        .unwrap_or_else(|| typed_base.map_or(Json::Null, |base| Json::Text(base.to_owned())));
     let mut hidden = HiddenParams::new();
     hidden.insert(String::from("api_base"), api_base);
     hidden.insert(String::from("model_id"), model_id);

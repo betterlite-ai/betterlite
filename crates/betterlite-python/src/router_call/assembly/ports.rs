@@ -100,7 +100,7 @@ impl Wiring {
             settings,
             routing_strategy,
             retry_policy,
-            environment: _,
+            ..
         } = parsed;
         let router = Arc::new(
             ProxyRouter::build(parts).map_err(|source| BuildError::Router(Box::new(source)))?,
@@ -158,13 +158,13 @@ fn backing_of(
 fn router_state(
     config: &Config,
     client: &ProxiedClient,
-    source: &Arc<dyn RouterSource>,
+    router: &Arc<dyn RouterSource>,
 ) -> Result<RouterState, BuildError> {
     let params: Arc<dyn ParamSupport + Send + Sync> = Arc::new(RouterParams {
-        source: Arc::clone(source),
+        source: Arc::clone(router),
     });
     let limits: Arc<dyn TokenLimits + Send + Sync> = Arc::new(RouterTokenLimits {
-        source: Arc::clone(source),
+        source: Arc::clone(router),
     });
     let client_handle = Arc::new(client.clone());
     let mut bundled = BundledCatalog::default();
