@@ -7,13 +7,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tracing::subscriber::set_default;
 
+use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
 
-use super::{BudgetExceeded, BudgetObserver, Filter, ProviderLookup};
+use super::{BudgetExceeded, BudgetObserver, Filter, ProviderLookup, WindowSource};
 use crate::budget_windows::budget::{BudgetPeriod, DeploymentLimits, ProviderBudget, TagBudget};
 use crate::budget_windows::service::BudgetWindows;
 use crate::deployment_affinity::tests::support::{ids, pool, text};
@@ -225,4 +226,25 @@ async fn routing_budgets_boundaries() {
         policy.filter(candidates(), &[]).await.unwrap(),
         candidates()
     );
+}
+
+#[tokio::test]
+async fn callback_filter_reads_the_live_windows_once_per_call() {
+    let source = ArcSwap::from_pointee(windows(Some(Decimal::ONE)));
+    let spend = Read(SpendRead::Values(BTreeMap::from([(
+        DEPLOYMENT.to_owned(),
+        Some(Decimal::ONE),
+    )])));
+    let stage: Filter<'_, &dyn WindowSource> = Filter {
+        windows: &source,
+        providers: &ById,
+        cache: &spend,
+        observer: None,
+    };
+    let tags = ["paid".to_owned()];
+    let kept = stage.filter(candidates(), &tags).await.unwrap();
+    assert_eq!(ids(&kept.deployments), ["b"]);
+    source.store(Arc::default());
+    let updated = stage.filter(candidates(), &tags).await.unwrap();
+    assert_eq!(updated, candidates());
 }

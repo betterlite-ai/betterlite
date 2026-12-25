@@ -218,3 +218,13 @@ async fn pending_edits_replace_or_remove_an_earlier_limit() {
     assert_eq!(limits.len(), 1);
     assert_eq!(limits.get("kept").unwrap().max_budget, Decimal::TWO);
 }
+
+#[tokio::test]
+async fn debug_reports_installation_without_budget_or_credential_details() {
+    let (state, tasks) = installed_at("").await;
+    let slot = &state.routing_budgets;
+    assert_eq!(format!("{slot:?}"), "Slot { installed: false, .. }");
+    slot.registered(&budgeted("private-deployment"));
+    shutdown(&tasks).await;
+    assert_eq!(format!("{slot:?}"), "Slot { installed: true, .. }");
+}
