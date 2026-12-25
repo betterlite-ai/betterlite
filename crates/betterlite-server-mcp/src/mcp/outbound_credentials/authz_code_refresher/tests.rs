@@ -47,7 +47,7 @@ struct FakeLookup {
 }
 
 impl ServerLookup for FakeLookup {
-    fn server(&self, _server_id: &str) -> Option<Arc<MCPServer>> {
+    async fn server(&self, _server_id: &str) -> Option<Arc<MCPServer>> {
         self.server.clone()
     }
 }

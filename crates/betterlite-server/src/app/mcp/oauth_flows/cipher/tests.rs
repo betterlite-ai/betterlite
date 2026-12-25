@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_mcp::oauth_state::SealCipher as _;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
@@ -10,16 +12,16 @@ use super::StoredSealCipher;
 
 const STATE: &str = r#"{"code_challenge":"abc","original_state":"xyz"}"#;
 
-fn sealing(signing_key: Option<&str>) -> StoredSealCipher {
+pub(crate) fn sealing(signing_key: Option<&str>) -> StoredSealCipher {
     StoredSealCipher {
-        cipher: DbCipher {
+        cipher: Arc::new(DbCipher {
             settings: CipherSettings {
                 signing_key: signing_key.map(SecretString::from),
                 algorithm: Algorithm::XSalsa20Poly1305,
             },
             nonces: OsNonces,
             diagnostics: TracingDiagnostics,
-        },
+        }),
     }
 }
 

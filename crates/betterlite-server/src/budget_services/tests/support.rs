@@ -86,7 +86,7 @@ pub(crate) fn cache() -> Arc<DualCache<LocalMemoryOps>> {
     ))
 }
 
-pub(super) async fn redis_cache(fixture: &RedisFixture) -> Arc<RedisCache> {
+pub(crate) async fn redis_cache(fixture: &RedisFixture) -> Arc<RedisCache> {
     let url = serde_json::to_string(fixture.as_ref()).expect("the fixture url");
     let overrides: RedisOverrides =
         serde_json::from_str(&format!(r#"{{"url":{url}}}"#)).expect("the redis overrides");

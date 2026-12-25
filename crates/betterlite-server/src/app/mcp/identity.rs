@@ -6,6 +6,8 @@ mod tests;
 use std::sync::Arc;
 
 use betterlite_auth::oauth_tokens::transport::TOKEN_INFO_TIMEOUT;
+use betterlite_mcp::oauth_identity_binding::IdentityClock;
+use betterlite_mcp::oauth_identity_binding::enforce::IdentityBinder;
 use betterlite_mcp::oauth_identity_binding::jwks::IssuerJwks;
 use betterlite_secrets::secret_codec::OsNonces;
 use betterlite_server_mcp::mcp::active_subjects::ActiveSubjects;
@@ -18,11 +20,14 @@ use crate::app::mcp::core::McpCore;
 use crate::app::mcp::oauth_flows::upstream::UpstreamOauthClient;
 use crate::state::ServerState;
 
+// B4659's enforce_oauth_identity_binding and credential_binding_matches over the server's ports
+pub type McpBinder = IdentityBinder<UpstreamOauthClient, SubjectEmails, StoredCredentials>;
+
 // MCPRequestHandler's globals as one value per process, which the OAuth and route wiring borrow
 pub struct McpIdentity {
     pub settings: IdentitySettings,
-    // built once, so its JWKS cache spans every identity binding check
-    pub issuer_jwks: Arc<IssuerJwks<UpstreamOauthClient>>,
+    // built once and owner of the one IssuerJwks, so its JWKS cache spans every identity binding check
+    pub binder: Arc<McpBinder>,
     pub credentials: Arc<StoredCredentials>,
     pub subjects: Arc<ActiveSubjects<ServerSubjects>>,
     pub emails: Arc<SubjectEmails>,
@@ -46,14 +51,7 @@ impl McpIdentity {
             nonces: Arc::new(OsNonces),
         });
         Self {
-            issuer_jwks: Arc::new(IssuerJwks::new(
-                UpstreamOauthClient {
-                    client: state.shared.http.clone(),
-                    // the Oauth2Check client's default timeout
-                    deadline: TOKEN_INFO_TIMEOUT,
-                },
-                Arc::new(Utc::now),
-            )),
+            binder: Arc::new(binder(core, state, &subjects)),
             credentials: Arc::new(StoredCredentials {
                 table: core.credentials.clone(),
             }),
@@ -64,4 +62,28 @@ impl McpIdentity {
             settings,
         }
     }
+}
+
+// the binding checks own the one IssuerJwks over an Oauth2Check client and read the same subjects and credential table
+fn binder(
+    core: &McpCore,
+    state: &ServerState,
+    subjects: &Arc<ActiveSubjects<ServerSubjects>>,
+) -> McpBinder {
+    let clock: IdentityClock = Arc::new(Utc::now);
+    let client = UpstreamOauthClient {
+        client: state.shared.http.clone(),
+        // the Oauth2Check client's default timeout
+        deadline: TOKEN_INFO_TIMEOUT,
+    };
+    IdentityBinder::new(
+        IssuerJwks::new(client, Arc::clone(&clock)),
+        SubjectEmails {
+            subjects: Arc::clone(subjects),
+        },
+        StoredCredentials {
+            table: core.credentials.clone(),
+        },
+        clock,
+    )
 }

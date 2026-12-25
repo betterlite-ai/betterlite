@@ -69,7 +69,9 @@ impl<Memory: MemoryCacheOps> DualCache<Memory> {
         }
     }
 
-    pub(crate) fn redis(&self) -> Option<Arc<RedisCache>> {
+    // the Redis tier attached right now, which a reload may attach or drop after startup
+    #[must_use]
+    pub fn redis(&self) -> Option<Arc<RedisCache>> {
         match self.redis_cache.read() {
             Ok(guard) => guard.clone(),
             Err(poisoned) => poisoned.into_inner().clone(),
