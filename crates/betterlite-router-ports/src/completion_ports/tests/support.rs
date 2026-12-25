@@ -107,6 +107,7 @@ pub(crate) fn entry(group: &str, id: &str, model: &str) -> ModelEntry {
 pub(crate) fn parts(entries: Vec<ModelEntry>) -> RouterParts {
     RouterParts {
         entries,
+        generated_ids: Vec::new(),
         settings: ConfigSettings::default(),
         model_group_alias: IndexMap::new(),
         routing_groups: None,
@@ -246,15 +247,19 @@ pub(crate) struct OverLimit;
 
 #[async_trait]
 impl DeploymentPreCallCheck for OverLimit {
-    fn check(&self, deployment: &DeploymentSpec) -> Result<(), PreCallError> {
+    fn check(&self, deployment: &DeploymentSpec, _: &RequestMap) -> Result<(), PreCallError> {
         Err(PreCallError::RateLimited {
             deployment_id: deployment.id().unwrap_or_default().to_owned(),
             status: 429,
         })
     }
 
-    async fn async_check(&self, deployment: &DeploymentSpec) -> Result<(), PreCallError> {
-        self.check(deployment)
+    async fn async_check(
+        &self,
+        deployment: &DeploymentSpec,
+        request: &RequestMap,
+    ) -> Result<(), PreCallError> {
+        self.check(deployment, request)
     }
 }
 

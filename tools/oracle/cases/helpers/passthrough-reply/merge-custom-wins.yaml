@@ -1,0 +1,14 @@
+kind: helper
+name: passthrough-reply-merge-custom-wins
+call:
+  b8694:
+    upstream:
+      - [x-litellm-call-id, upstream-call]
+      - [X-Other, kept]
+    custom:
+      - [x-litellm-call-id, proxy-call]
+      - [X-Litellm-Call-Id, second-spelling]
+      - [x-litellm-model-id, first]
+      - [x-litellm-model-id, last]
+env: {}
+compare: {ignore: []}
