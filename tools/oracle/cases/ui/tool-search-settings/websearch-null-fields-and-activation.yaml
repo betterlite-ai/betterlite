@@ -41,7 +41,7 @@ steps:
           reference: false
           rust: false
           why: No interception callback is registered before enabling or after clearing.
-          link: &callback https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1565-L1571
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1565-L1571
   - request:
       method: PATCH
       path: /update/websearch_interception_settings
