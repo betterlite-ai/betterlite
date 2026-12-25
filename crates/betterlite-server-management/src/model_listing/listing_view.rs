@@ -161,11 +161,11 @@ pub fn retrieve_target(
         .into_iter()
         .map(|(response_id, _lookup_id)| response_id)
         .collect();
-    let aliased = alias_target(model_id, aliases, &listed);
-    let requested = aliased.as_deref().unwrap_or(model_id);
+    let via_alias = alias_target(model_id, aliases, &listed);
+    let requested = via_alias.as_deref().unwrap_or(model_id);
     let resolved = resolve_public_name(requested, available, teams.deployments, teams.enabled);
     validate_model_access(&resolved, available)?;
-    let response_id = if aliased.is_some() {
+    let response_id = if via_alias.is_some() {
         model_id.to_owned()
     } else {
         internal_to_public(teams.deployments, teams.enabled)

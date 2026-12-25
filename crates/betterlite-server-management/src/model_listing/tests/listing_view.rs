@@ -176,9 +176,9 @@ fn an_undiscoverable_name_stays_retrievable_but_leaves_the_alias_guard() {
         .expect("a listed name keeps its own row");
     assert_eq!(listed.resolved, "hidden");
     let undiscoverable = BTreeSet::from(["hidden".to_owned()]);
-    let aliased = retrieve_target("hidden", &available, &undiscoverable, &aliases, teams)
+    let via_alias = retrieve_target("hidden", &available, &undiscoverable, &aliases, teams)
         .expect("the alias resolves");
-    assert_eq!(aliased.resolved, "first");
+    assert_eq!(via_alias.resolved, "first");
 }
 
 #[test]
