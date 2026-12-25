@@ -304,28 +304,32 @@ fn two_servers(first: &str, second: &str) -> String {
     )
 }
 
-// One listing over both servers once start installed the router from the same config: the slot, the joined list and the request heads, the first server's first.
-async fn rows_listed() -> (Slot, Vec<String>, Vec<String>) {
-    let (first, first_base) = loopback().await;
-    let (second, second_base) = loopback().await;
-    let source = two_servers(&first_base, &second_base);
+// The slot once start installed the router from the same config; the loaded Config drops here, not across the listing's awaits.
+fn routed(source: &str) -> Slot {
     let environment = env_map(&[("OLLAMA_API_KEY", "sk-ambient")]);
     let config = ConfigLoader {
         lookup: environment.clone(),
     }
-    .load(&source)
+    .load(source)
     .expect("the config");
-    let routed = slot(&source, &environment, CATALOG);
-    let installed =
-        routed
-            .router
-            .install_from_config(&config, false, RouterConstruction::default());
+    let built = slot(source, &environment, CATALOG);
+    let installed = built
+        .router
+        .install_from_config(&config, false, RouterConstruction::default());
     assert!(installed.expect("the router builds"));
+    built
+}
+
+// One listing over both servers: the routed slot, the joined list and the request heads, the first server's first.
+async fn rows_listed() -> (Slot, Vec<String>, Vec<String>) {
+    let (first, first_base) = loopback().await;
+    let (second, second_base) = loopback().await;
+    let listing = routed(&two_servers(&first_base, &second_base));
     let mut mocks = JoinSet::new();
     mocks.spawn(serve_once(first, TAGS_REPLY));
     mocks.spawn(serve_once(second, PRIVATE_REPLY));
     let groups = IndexMap::new();
-    let models = routed
+    let models = listing
         .authorized_models(&request(&groups))
         .expect("the listing");
     let mut heads = Vec::new();
@@ -333,7 +337,7 @@ async fn rows_listed() -> (Slot, Vec<String>, Vec<String>) {
         heads.push(joined.expect("the mock server").to_lowercase());
     }
     heads.sort();
-    (routed, models, heads)
+    (listing, models, heads)
 }
 
 #[tokio::test(flavor = "multi_thread")]
