@@ -156,6 +156,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         plugins: values.startup.plugins,
         jwt_signer: values.startup.jwt_signer,
         proxy_logging: values.startup.proxy_logging,
+        callbacks: values.startup.callbacks,
         semantic_filter,
         guardrails: values.startup.guardrails,
         policies: values.startup.policies,

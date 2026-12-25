@@ -5,7 +5,7 @@ mod cost_ports;
 use std::collections::BTreeMap;
 use std::ptr::addr_eq;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -392,7 +392,7 @@ fn fixtures() -> Fixtures {
         Arc::new(FixedPayload(AtomicUsize::new(0)));
     let assembler: Arc<dyn StreamAssembler> = Arc::new(FixedAssembler(AtomicUsize::new(0)));
     let success = Arc::new(OwnedSuccessHandler {
-        registry: Arc::new(CallbackRegistry::new(64)),
+        registry: Arc::new(RwLock::new(CallbackRegistry::new(64))),
         payload_builder: Arc::clone(&payload_builder),
         stream_assembler: Arc::clone(&assembler),
         clock: Arc::new(FixedClock),

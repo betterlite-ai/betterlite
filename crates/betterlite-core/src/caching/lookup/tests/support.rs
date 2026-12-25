@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -698,7 +698,7 @@ impl Fixture {
         let registration = registry.register(identity, sink, CallbackList::Callbacks);
         assert_ne!(registration, Registration::SkippedCapacity);
         Arc::new(OwnedSuccessHandler {
-            registry: Arc::new(registry),
+            registry: Arc::new(RwLock::new(registry)),
             payload_builder: Arc::new(FakeBuilder {
                 payload: Some(serde_json::from_str(PAYLOAD).expect("the payload fixture decodes")),
                 calls: Arc::clone(&self.calls),
