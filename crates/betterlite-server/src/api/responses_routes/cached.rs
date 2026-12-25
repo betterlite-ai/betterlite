@@ -16,6 +16,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_sdk::call_setup::RequestMap;
 
 use super::dispatch::Dispatched;
 use super::stream::cache::StreamWrite;
@@ -24,6 +25,8 @@ use crate::app::inference::response_cache::Found;
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::replay::{AnswerShape, CachedAnswer};
 use crate::app::inference::response_cache::step::{AttemptInput, CallTarget, ResponseCacheStep};
+use crate::app::inference::sdk_hooks::SdkHooks;
+use crate::app::inference::sdk_hooks::responses::settle;
 
 // CachedResponsesAPIStreamingIterator's custom_llm_provider
 const CACHED_PROVIDER: &str = "cached_response";
@@ -158,18 +161,20 @@ fn stream_hit(body: &JsonObject) -> Result<ResponsesResult, ResponseRewriteError
     Ok(ResponsesResult::Synthetic(Box::new(replayed)))
 }
 
-// aresponses under the client decorator: a hit answers without the provider, and a body miss is stored as the call returns, before the route restamps it
+// aresponses under the client decorator: a hit answers without the provider or the exit hooks, and a body miss is stored after the success hooks, before the route restamps it
 pub(super) async fn create(
     looked: Looked,
     dispatched: &Dispatched,
     call: ResponsesCreateCall,
+    hooks: &SdkHooks,
+    request: &RequestMap,
 ) -> Result<ResponsesResult, DispatchError> {
     let attempt = match looked {
         Looked::Hit(created, _) => return Ok(*created),
         Looked::Call(attempt) => attempt,
         Looked::Stream(_) => None,
     };
-    let answered = dispatched.execute(call).await;
+    let answered = settle(hooks, request, dispatched.execute(call).await).await;
     if let (Some(cache), Ok(ResponsesResult::Responses(stamped))) = (&attempt, &answered) {
         match transcode::<_, Json>(&stamped.response) {
             Ok(body) => cache.store(&CacheableResult::Responses(body)),

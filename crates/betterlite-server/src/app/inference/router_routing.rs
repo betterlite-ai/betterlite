@@ -157,13 +157,7 @@ impl MessagesRouting for RouterRouting {
 fn routed(outcome: GenericOutcome) -> Result<MessagesOutcome, MessagesCallError> {
     match outcome {
         GenericOutcome::Json(Json::Object(mut fields)) => {
-            let hidden = match fields.shift_remove(HIDDEN_PARAMS) {
-                Some(Json::Object(params)) => params,
-                None
-                | Some(
-                    Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_),
-                ) => HiddenParams::new(),
-            };
+            let hidden = take_hidden_params(&mut fields);
             Ok(MessagesOutcome::Message {
                 body: converted(fields).map_err(|class| class_failure(&class))?,
                 hidden: converted(hidden).map_err(|class| class_failure(&class))?,
@@ -188,6 +182,18 @@ fn routed(outcome: GenericOutcome) -> Result<MessagesOutcome, MessagesCallError>
         | GenericOutcome::Http(_) => Err(class_failure(&plain_error(
             "the router answered with neither a JSON object nor a stream",
         ))),
+    }
+}
+
+// get_hidden_params_dict: the response object's _hidden_params, taken off the body the route sends; any other value carries none
+#[must_use]
+pub fn take_hidden_params(fields: &mut HiddenParams) -> HiddenParams {
+    match fields.shift_remove(HIDDEN_PARAMS) {
+        Some(Json::Object(params)) => params,
+        None
+        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+            HiddenParams::new()
+        }
     }
 }
 
