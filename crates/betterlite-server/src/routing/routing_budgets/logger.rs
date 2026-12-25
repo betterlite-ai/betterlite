@@ -4,10 +4,16 @@ use async_trait::async_trait;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
 use betterlite_router::routing_budget_state::event::{CallType, SuccessEvent};
+use indexmap::IndexMap;
 
 use super::Runtime;
+use crate::state::ServerState;
 
 // LiteLLM's class name, which keys the registry entry and /callbacks/list shows
 pub const CALLBACK_NAME: &str = "RouterBudgetLimiting";
@@ -51,4 +57,21 @@ impl CallbackLogger for BudgetLogger {
                 message: error.to_string(),
             })
     }
+}
+
+// RouterBudgetLimiting.__init__ adds itself to litellm.callbacks, at startup after load_config's callbacks and again when a later list builds it
+pub(crate) fn register_budget_logger(state: &ServerState, registry: &mut CallbackRegistry) {
+    let Some(installed) = state.routing_budgets.get() else {
+        return;
+    };
+    let identity = CallbackIdentity {
+        class_name: CALLBACK_NAME.to_owned(),
+        attributes: IndexMap::new(),
+    };
+    let logger = BudgetLogger {
+        runtime: Arc::clone(&installed.runtime),
+    };
+    let sink = CallbackSink::Logger(Arc::new(logger));
+    let registration = registry.register(identity, sink, CallbackList::Callbacks);
+    tracing::debug!(?registration, "router budget limiter registration");
 }

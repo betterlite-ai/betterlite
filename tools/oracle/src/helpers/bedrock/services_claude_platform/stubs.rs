@@ -14,6 +14,7 @@ use betterlite_prompts::media_fetch::error::ImageFetchError;
 use serde_json::{Value, json};
 
 use super::input::PlatformMaps;
+use crate::claude_platform_inputs::platform_environment;
 
 pub(super) fn invalid<E>(error: E) -> Box<HelperError>
 where
@@ -106,7 +107,7 @@ where
     Ok(PlatformInputsCase {
         deployment: section.deployments.first().cloned().unwrap_or_default(),
         global: section.litellm_settings,
-        environment: section.environment,
+        environment: platform_environment(maps.environment()),
     })
 }
 

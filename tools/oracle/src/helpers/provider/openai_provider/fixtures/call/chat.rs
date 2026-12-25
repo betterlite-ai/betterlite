@@ -22,5 +22,6 @@ pub(super) fn chat_call(case: &Case) -> Result<ChatCall, Box<HelperError>> {
         extra_headers: case.extra_headers.clone(),
         timeout: None,
         metadata: metadata(case.metadata.as_ref())?,
+        openai_system_messages_first: false,
     })
 }
