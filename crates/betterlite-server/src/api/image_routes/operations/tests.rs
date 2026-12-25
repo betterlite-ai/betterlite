@@ -35,7 +35,8 @@ use super::GenerationSetup;
 const OPENAI_REPLY: &str = r#"{"created":7,"data":[{"url":"https://images.example/1.png"}]}"#;
 const DASHSCOPE_REPLY: &str = r#"{"output":{"choices":[{"message":{"content":[{"image":"https://images.example/2.png"}]}}]}}"#;
 const DASHSCOPE_PATH: &str = "/api/v1/services/aigc/multimodal-generation/generation";
-const STABILITY_REPLY: &str = r#"{"image":"aGVsbG8=","finish_reason":"SUCCESS","seed":1}"#;
+pub(crate) const STABILITY_REPLY: &str =
+    r#"{"image":"aGVsbG8=","finish_reason":"SUCCESS","seed":1}"#;
 const AZURE_REPLY: &str = r#"{"created":7,"data":[{"url":"https://images.example/3.png"}]}"#;
 const TITAN_REPLY: &str = r#"{"images":["aGVsbG8="]}"#;
 
@@ -78,7 +79,7 @@ pub(crate) fn parsed(source: &str) -> Config {
     .expect("the config loads")
 }
 
-pub(crate) fn calls(config: &Config, environment: BTreeMap<String, String>) -> ImageCalls {
+fn calls(config: &Config, environment: BTreeMap<String, String>) -> ImageCalls {
     let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(7))
         .expect("the executor builds");
     ImageCalls {

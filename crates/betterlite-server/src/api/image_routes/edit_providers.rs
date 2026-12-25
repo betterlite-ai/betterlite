@@ -28,22 +28,27 @@ use secrecy::ExposeSecret as _;
 use serde::de::DeserializeOwned;
 
 use self::openai::OpenAiEdits;
+use self::stability::StabilityEdits;
 use super::answer::generated;
 use super::operations::{count, text};
 use super::{ImageCalls, error};
 
+mod handler;
 mod openai;
+mod stability;
 mod tests;
 
 // one provider per edit config the route has a send for; every other tag answers B999's missing-config error and sends nothing
 struct RouteEditProviders<'call> {
     openai: OpenAiEdits<'call>,
+    stability: StabilityEdits<'call>,
 }
 
 impl ImageEditProviderSource for RouteEditProviders<'_> {
     fn provider(&self, tag: &ImageEditConfigTag) -> Option<&dyn ImageEditProvider> {
         match tag {
             ImageEditConfigTag::OpenAi(_model) => Some(&self.openai),
+            ImageEditConfigTag::Stability(_model) => Some(&self.stability),
             // B046 adds the hosted vLLM, Recraft, Black Forest Labs and fal.ai edits; the studio and Vertex ports serve theirs
             ImageEditConfigTag::HostedVllm(_)
             | ImageEditConfigTag::Azure
@@ -54,7 +59,6 @@ impl ImageEditProviderSource for RouteEditProviders<'_> {
             | ImageEditConfigTag::Gemini(_)
             | ImageEditConfigTag::LiteLlmProxy
             | ImageEditConfigTag::VertexAi(_)
-            | ImageEditConfigTag::Stability(_)
             | ImageEditConfigTag::Bedrock(_)
             | ImageEditConfigTag::OpenRouter(_) => None,
         }
@@ -139,6 +143,7 @@ pub(super) async fn edit(
             deployment,
             kept: &kept,
         },
+        stability: StabilityEdits { calls },
     };
     let edits = ImageEdits {
         settings: &setup.edit_settings,
