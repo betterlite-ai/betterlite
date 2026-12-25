@@ -1,4 +1,4 @@
-mod assemble;
+pub(crate) mod assemble;
 mod chat_target;
 mod inputs;
 mod settings;

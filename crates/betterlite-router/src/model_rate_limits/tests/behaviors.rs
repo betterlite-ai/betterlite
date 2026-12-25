@@ -3,6 +3,7 @@ use std::sync::Arc;
 use betterlite_models::decisions::Json;
 use serde_json::Number;
 
+use crate::io_token_reservations::usage::ReconcileUsage;
 use crate::model_rate_limits::error::RateLimitChannel;
 use crate::model_rate_limits::service::{IoTokenReservationHook, SuccessUsage};
 
@@ -12,11 +13,18 @@ use super::support::{
     tiers, tpm_cache, tpm_key, with_info, with_param,
 };
 
+// the check hands a success's reported usage to its io hook unchanged
+const USED: ReconcileUsage = ReconcileUsage {
+    billable_input: 12,
+    completion_tokens: 5,
+    usage_resolved: true,
+};
+
 pub(super) fn run(name: &str) {
     run_case_table(name, &CASES);
 }
 
-const CASES: [(&str, fn()); 21] = [
+const CASES: [(&str, fn()); 23] = [
     ("limits_disabled_allows", || {
         super::runtime().block_on(limits_disabled_allows());
     }),
@@ -53,6 +61,9 @@ const CASES: [(&str, fn()); 21] = [
     ("failure_event_refunds", || {
         super::runtime().block_on(failure_event_refunds());
     }),
+    ("success_reconcile_reaches_the_hook", || {
+        super::runtime().block_on(success_reconcile_reaches_the_hook());
+    }),
     ("io_reservation_before_the_checks", || {
         super::runtime().block_on(io_reservation_before_the_checks());
     }),
@@ -74,6 +85,10 @@ const CASES: [(&str, fn()); 21] = [
         sync_success_event_counts_local_only,
     ),
     ("sync_failure_event_refunds", sync_failure_event_refunds),
+    (
+        "sync_success_reconcile_reaches_the_hook",
+        sync_success_reconcile_reaches_the_hook,
+    ),
     ("rpm_rejection_carries_error_fields", || {
         super::runtime().block_on(rpm_rejection_carries_error_fields());
     }),
@@ -240,6 +255,12 @@ async fn failure_event_refunds() {
     assert_eq!(recorder.calls.lock().unwrap().refunds, 1);
 }
 
+async fn success_reconcile_reaches_the_hook() {
+    let (check, recorder) = hooked_check();
+    check.async_reconcile_success(&mut request(), USED).await;
+    assert_eq!(recorder.calls.lock().unwrap().reconciled, vec![USED]);
+}
+
 async fn io_reservation_before_the_checks() {
     let io = Arc::new(FakeIo::new());
     let cache = Arc::new(
@@ -328,9 +349,16 @@ fn sync_failure_event_refunds() {
         *recorder.calls.lock().unwrap(),
         HookCalls {
             reserved: vec![],
-            refunds: 1
+            refunds: 1,
+            reconciled: vec![]
         }
     );
+}
+
+fn sync_success_reconcile_reaches_the_hook() {
+    let (check, recorder) = hooked_check();
+    check.reconcile_success(&mut request(), USED);
+    assert_eq!(recorder.calls.lock().unwrap().reconciled, vec![USED]);
 }
 
 fn sync_facade_tpm_rejects_at_limit() {

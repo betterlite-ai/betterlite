@@ -51,7 +51,12 @@ pub fn chat_executor(
     // the bundled model cost map lets a deployment without a provider prefix resolve like LiteLLM's
     let catalog = BundledCatalog::default().get();
     let known_names = BTreeSet::new();
-    let custom_providers = BTreeSet::new();
+    // custom_llm_setup registers each custom_provider_map name, so my-provider/my-model resolves to that provider
+    let custom_map = &config.sections.proxy_custom_dispatch.custom_provider_map;
+    let custom_providers = custom_map
+        .iter()
+        .map(|item| item.provider.clone())
+        .collect();
     let resolution = resolution_context(
         GlobalCredentials::from(config),
         &catalog,
@@ -211,6 +216,7 @@ fn outbound_client(
 
 mod anthropic_defaults;
 pub(crate) mod entry;
+pub mod legacy_providers;
 mod mock;
 pub(crate) mod provider_call;
 mod tests;

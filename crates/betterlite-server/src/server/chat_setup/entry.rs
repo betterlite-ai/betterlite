@@ -14,10 +14,9 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::chat::deployment::{
     ChatDeployment, OpenAiDefaults, Provider as DeploymentProvider,
 };
-use betterlite_provider::aiohttp_openai_dispatch::{DEFAULT_AIOHTTP_BASE, complete_url};
+use betterlite_provider::aiohttp_openai_dispatch::{DISPATCH_AIOHTTP_BASE, complete_url};
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicBases;
 use betterlite_provider::azure_dispatch::call::Composition;
-use betterlite_provider::legacy_dispatch::Legacy;
 use betterlite_provider::provider::Provider;
 use secrecy::ExposeSecret as _;
 use serde::Serialize;
@@ -136,14 +135,11 @@ pub(crate) fn resolve_entry(
     chat.request_params = sections.request_params;
     prefix_provider(&mut chat, custom_llm_provider);
     let provider = Provider::from_deployment(&chat, inputs.azure);
-    if let Ok(Provider::Legacy(legacy)) = &provider {
-        refuse_unbuilt_chain(&chat, deployment, *legacy)?;
-    }
     if let Ok(Provider::Anthropic(adapter)) = &provider {
         apply_anthropic_defaults(&mut chat, deployment, inputs.bases, adapter.surface)?;
     }
     if matches!(provider, Ok(Provider::AiohttpOpenAi(_))) {
-        apply_aiohttp_defaults(&mut chat, deployment)?;
+        apply_aiohttp_defaults(&mut chat, deployment, inputs.defaults)?;
     }
     Ok(chat)
 }
@@ -200,30 +196,6 @@ impl RowInputs {
     }
 }
 
-// B10006 adds the process-wide chains these three providers fall back to, so until then a deployment needs its own values
-fn refuse_unbuilt_chain(
-    resolved: &ChatDeployment,
-    deployment: &ModelDeployment,
-    legacy: Legacy,
-) -> Result<(), ChatSetupError> {
-    let params = &deployment.litellm_params;
-    let key_missing = params
-        .api_key
-        .as_ref()
-        .is_none_or(|key| key.expose_secret().is_empty());
-    let base_missing = params.api_base.as_deref().is_none_or(str::is_empty);
-    let field = match legacy {
-        Legacy::AlephAlpha | Legacy::LitellmProxy if key_missing => "api_key",
-        Legacy::AlephAlpha | Legacy::LitellmProxy | Legacy::Custom if base_missing => "api_base",
-        Legacy::AlephAlpha | Legacy::LitellmProxy | Legacy::Custom => return Ok(()),
-    };
-    Err(ChatSetupError::UnbuiltChain {
-        model_name: resolved.model_group.clone(),
-        provider: legacy.slug(),
-        field,
-    })
-}
-
 // the resolver keeps only the model, so the provider LiteLLM took from custom_llm_provider goes back on as a prefix
 fn prefix_provider(resolved: &mut ChatDeployment, custom_llm_provider: Option<&str>) {
     if let (Some(slug), DeploymentProvider::Unsupported { model }) =
@@ -234,21 +206,41 @@ fn prefix_provider(resolved: &mut ChatDeployment, custom_llm_provider: Option<&s
     }
 }
 
-// the aiohttp transformation defaults to the bare OpenAI host and appends /chat/completions itself (B010's deviation)
+// _complete_aiohttp_openai: the deployment's base, litellm.api_base, OPENAI_BASE_URL, OPENAI_API_BASE, then the /v1 host, and the key in OpenAiDefaults' order; the organization stays unset
 fn apply_aiohttp_defaults(
     resolved: &mut ChatDeployment,
     deployment: &ModelDeployment,
+    defaults: &OpenAiDefaults,
 ) -> Result<(), ChatSetupError> {
-    let base = deployment
-        .litellm_params
+    let params = &deployment.litellm_params;
+    let fallback = defaults
+        .api_bases
+        .iter()
+        .map(String::as_str)
+        .find(|base| !base.is_empty());
+    let base = params
         .api_base
         .as_deref()
-        .unwrap_or(DEFAULT_AIOHTTP_BASE);
+        .filter(|base| !base.is_empty())
+        .or(fallback)
+        .unwrap_or(DISPATCH_AIOHTTP_BASE);
     resolved.endpoint =
         Url::parse(&complete_url(base)).map_err(|source| ChatSetupError::AiohttpBase {
             model_name: resolved.model_group.clone(),
             source,
         })?;
     base.clone_into(&mut resolved.api_base);
+    let own_key = params
+        .api_key
+        .as_ref()
+        .filter(|key| !key.expose_secret().is_empty());
+    resolved.api_key = own_key
+        .or_else(|| {
+            defaults
+                .api_keys
+                .iter()
+                .find(|key| !key.expose_secret().is_empty())
+        })
+        .cloned();
     Ok(())
 }
