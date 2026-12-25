@@ -130,6 +130,10 @@ impl MessagesCallSteps {
             MessagesRoute::Router {
                 specific_deployment,
             } => {
+                // router.py L7157-L7173: the Router's agent methods only default the provider and call the SDK function
+                if input.skips_model_routing.0 {
+                    return self.dispatch.dispatch(data, logging.cloned()).await;
+                }
                 let routing = self.routing.as_deref().ok_or_else(routing_missing)?;
                 call_router(routing, data, input, specific_deployment, logging).await
             }

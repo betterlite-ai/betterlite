@@ -1,0 +1,67 @@
+# a perplexity/preset/ model sends preset instead of model to {api_base}/v1/responses, and an input item without a type gets type message
+kind: http_scenario
+name: http-aggregator-structured-perplexity-responses-preset
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: pplx-fast-search
+      litellm_params:
+        model: perplexity/preset/fast-search
+        api_key: oracle-perplexity-key
+        api_base: "{{upstream}}"
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: preset-body
+    request:
+      method: POST
+      path: /responses
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: pplx-fast-search
+        input:
+          - {role: user, content: When did the Rust 2024 edition ship?}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_pplx_preset
+          object: response
+          created_at: 1741476600
+          status: completed
+          model: sonar
+          output:
+            - type: message
+              id: msg_pplx_preset
+              status: completed
+              role: assistant
+              content: [{type: output_text, text: It shipped with Rust 1.85 in February 2025., annotations: []}]
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage: {input_tokens: 12, output_tokens: 11, total_tokens: 23}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /id, why: the gateway wraps the provider response id with its own deployment and nonce}
+  - name: provider-error
+    request:
+      method: POST
+      path: /responses
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: pplx-fast-search
+        input: When did the Rust 2021 edition ship?
+    upstream:
+      - status: 404
+        headers: {content-type: application/json}
+        body: {error: {message: Preset fast-search was not found., type: not_found_error, param: preset, code: preset_not_found}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error message}

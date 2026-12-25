@@ -183,8 +183,10 @@ fn take_text(data: &mut Object, name: &'static str) -> Result<Option<String>, Ex
 
 fn chat_state(state: &ServerState) -> Result<ChatRouteState, ExecutionError> {
     let calls = state.chat_calls().map_err(ExecutionError::Calls)?;
+    let counter = Arc::clone(&calls.counter);
     Ok(ChatRouteState {
         executor: Arc::clone(&state.executor),
+        counter,
         calls,
         include_call_id: state
             .config
