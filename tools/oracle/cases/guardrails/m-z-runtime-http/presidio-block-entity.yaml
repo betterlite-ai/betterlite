@@ -1,0 +1,38 @@
+# a CREDIT_CARD: BLOCK entity stops the request at the analyzer's answer: LiteLLM's blocked entity error, no anonymize call and no model call
+name: guardrails-m-z-runtime-http-presidio-block-entity
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: presidio-card
+      litellm_params:
+        guardrail: presidio
+        mode: pre_call
+        presidio_analyzer_api_base: "{{upstream}}"
+        presidio_anonymizer_api_base: "{{upstream}}"
+        pii_entities_config: {CREDIT_CARD: BLOCK}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: chat
+    guardrails: [presidio-card]
+    messages:
+      - {role: user, content: Charge card 4111 1111 1111 1111 please.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: [{entity_type: CREDIT_CARD, start: 12, end: 31, score: 1.0}]
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [content-type]
+  ignore: []

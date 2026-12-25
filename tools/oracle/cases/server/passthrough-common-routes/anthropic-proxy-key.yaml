@@ -1,0 +1,40 @@
+name: passthrough-common-routes-anthropic-proxy-key
+# With ANTHROPIC_API_KEY set the proxy sends it as x-api-key, keeps the caller's anthropic-version header and never forwards the proxy key in authorization.
+config: |
+  general_settings:
+    master_key: oracle-master
+env:
+  ANTHROPIC_API_BASE: "{{upstream}}"
+  ANTHROPIC_API_KEY: oracle-anthropic-proxy-key
+request:
+  method: POST
+  path: /anthropic/v1/messages
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    anthropic-version: "2023-06-01"
+  body:
+    model: claude-3-5-haiku-20241022
+    max_tokens: 16
+    messages:
+      - role: user
+        content: Say hello.
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: msg_oracle_anthropic
+      type: message
+      role: assistant
+      model: claude-3-5-haiku-20241022
+      content:
+        - type: text
+          text: Hello!
+      stop_reason: end_turn
+      stop_sequence: null
+      usage: {input_tokens: 3, output_tokens: 2}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, x-api-key, anthropic-version]
+  ignore: []
