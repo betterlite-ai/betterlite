@@ -90,12 +90,13 @@ async fn the_reset_time_counts_what_is_left_of_the_window(
 ) {
     let (state, tasks) = installed_at(BUDGETS).await;
     let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
-    let mut memory = installed.runtime.increments.cache.memory.lock().unwrap();
-    memory.delete(PROVIDER_KEY);
+    let memory = &installed.runtime.increments.cache.memory;
+    memory.lock().unwrap().delete(PROVIDER_KEY);
     memory
+        .lock()
+        .unwrap()
         .set(PROVIDER_KEY, CacheValue::Integer(0), Some(ttl))
         .unwrap();
-    drop(memory);
     let reads = provider_reads(&state).unwrap();
     let now = DateTime::<Utc>::from_timestamp(NOW_SECONDS, 0).unwrap();
     assert_eq!(
