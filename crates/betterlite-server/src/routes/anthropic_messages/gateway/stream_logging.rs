@@ -1,6 +1,6 @@
 use std::convert::Infallible;
 use std::mem::{replace, take};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use async_trait::async_trait;
 use betterlite_core::api::messages_native_execute::entry::{
@@ -11,12 +11,15 @@ use betterlite_core::api::messages_stream_logging::seams::{
     ChunkProcessorCall, LoggingFuture, ReportedFailure, RouteStreamingLogging, StreamSeams,
 };
 use betterlite_core::api::messages_stream_logging::slots::StreamSlots;
-use betterlite_core::api::messages_stream_logging::{MessagesStreamLogging, StreamDeps};
+use betterlite_core::api::messages_stream_logging::{Logged, MessagesStreamLogging, StreamDeps};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::CorrelationContext;
 use betterlite_logging::logging_state::events::update_completion_start_time;
 use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
 use betterlite_logging::logging_success::ports::SuccessClock;
+use betterlite_logging::passthrough_stream_lifecycle::ports::{
+    DeferredStreamLogging, StreamJobKind, StreamLoggingJob,
+};
 use betterlite_logging::passthrough_stream_logging::build::StreamLoggingInput;
 use betterlite_logging::passthrough_stream_logging::object::{
     StreamLoggingObject, StreamLoggingState, SuccessHandlerDispatch,
@@ -53,9 +56,11 @@ impl NativeStreams {
         let Some(runtime) = self.shared.pass_through_logging.get() else {
             return MessagesEntryResult::Stream(inner);
         };
+        let slots = Arc::new(StreamSlots::default());
         MessagesEntryResult::Stream(Box::new(LoggedStream {
             inner,
-            logging: self.stream_logging(runtime, request),
+            logging: self.stream_logging(runtime, request, &slots),
+            slots,
             request: Arc::clone(request),
             clock: Arc::clone(&runtime.clock),
             chunks: Vec::new(),
@@ -68,6 +73,7 @@ impl NativeStreams {
         &self,
         runtime: &PassThroughRuntime,
         request: &Arc<Mutex<LoggingState>>,
+        slots: &Arc<StreamSlots>,
     ) -> MessagesStreamLogging<GatewayStreamSeams> {
         let deps = StreamDeps {
             seams: Arc::new(GatewayStreamSeams {
@@ -76,7 +82,7 @@ impl NativeStreams {
                 redactor: Arc::clone(&self.redactor),
             }),
             worker: Arc::clone(&runtime.messages_worker),
-            slots: Arc::new(StreamSlots::default()),
+            slots: Arc::clone(slots),
             clock: Arc::clone(&runtime.clock),
             success_handler: Arc::clone(&runtime.passthrough),
         };
@@ -173,6 +179,8 @@ impl StreamSeams for GatewayStreamSeams {
 struct LoggedStream {
     inner: Box<dyn MessagesExecuteStream>,
     logging: MessagesStreamLogging<GatewayStreamSeams>,
+    // the iterator's own slots, where an armed end of stream leaves its log for the request's Job slot
+    slots: Arc<StreamSlots>,
     request: Arc<Mutex<LoggingState>>,
     clock: Arc<dyn SuccessClock>,
     chunks: Vec<Vec<u8>>,
@@ -206,14 +214,46 @@ impl LoggedStream {
         self.chunks.push(bytes.to_vec());
     }
 
+    // with post-call guardrails armed, the log waits until the stream hooks fire it after the end-of-stream guardrails
     fn finish(&mut self) {
         self.ended = true;
-        if let Err(failure) = self
-            .logging
-            .handle_streaming_logging(take(&mut self.chunks), false)
-        {
-            tracing::warn!(%failure, "the messages stream was not logged");
+        let armed = armed_slot(&self.request);
+        if armed.is_some() {
+            let mut fields = self
+                .slots
+                .fields
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            fields.deferred_callback = Some(Box::new(parked_unchanged));
         }
+        let logged = self
+            .logging
+            .handle_streaming_logging(take(&mut self.chunks), false);
+        match logged {
+            Ok(Logged::Parked) => {
+                if let Some(slot) = armed {
+                    self.park(slot.as_ref());
+                }
+            }
+            Ok(Logged::Enqueued(_)) => {}
+            Err(failure) => tracing::warn!(%failure, "the messages stream was not logged"),
+        }
+    }
+
+    // LiteLLM's _deferred_stream_complete_args: the parked coroutine moves to the request's Job slot as one success Job
+    fn park(&self, slot: &dyn DeferredStreamLogging) {
+        let Some((callback, parked)) = self.slots.take_pending() else {
+            return;
+        };
+        let logging = callback(parked);
+        slot.park(StreamLoggingJob {
+            kind: StreamJobKind::Success,
+            work: Box::pin(async move {
+                if let Err(failure) = logging.await {
+                    tracing::warn!(%failure, "the deferred messages stream log failed");
+                }
+            }),
+        });
     }
 }
 
@@ -226,4 +266,23 @@ impl Drop for LoggedStream {
                 .bill_collected_chunks(take(&mut self.chunks), true);
         }
     }
+}
+
+// the request's Job slot when post-call guardrails armed its completion; without one the stream logs at its end
+fn armed_slot(request: &Mutex<LoggingState>) -> Option<Arc<dyn DeferredStreamLogging>> {
+    let state = request.lock().unwrap_or_else(PoisonError::into_inner);
+    state.parked.on_complete.as_ref()?;
+    let slot = state.parked.job_slot.as_ref().and_then(Weak::upgrade);
+    drop(state);
+    slot
+}
+
+// _on_deferred_stream_complete's native shape answers the one parked logging coroutine as it is
+fn parked_unchanged(parked: Vec<LoggingFuture>) -> LoggingFuture {
+    Box::pin(async move {
+        for logging in parked {
+            logging.await?;
+        }
+        Ok(())
+    })
 }

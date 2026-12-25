@@ -39,7 +39,7 @@ use crate::api::anthropic_messages_routes::hooks::{
 };
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{
-    MessagesRouteParts, MessagesRouteServices, MessagesSettings, MessagesStreams,
+    MessagesRouteParts, MessagesRouteServices, MessagesSettings, MessagesStreams, StreamLog,
 };
 use crate::app::inference::success_logging::SuccessExit;
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
@@ -688,6 +688,7 @@ impl MessagesStreams for SharedStreamGenerator<UserAPIKeyAuth, StreamPassThrough
         &self,
         call: SharedCall<UserAPIKeyAuth>,
         client_model: Option<&str>,
+        _log: Option<StreamLog>,
     ) -> BoxStream<'static, Result<Emitted, StreamAbort>> {
         self.messages_stream(call, client_model)
     }

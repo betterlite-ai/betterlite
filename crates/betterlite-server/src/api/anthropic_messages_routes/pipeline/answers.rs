@@ -17,6 +17,7 @@ use crate::api::anthropic_messages_routes::errors::{FailureKind, MessagesFailure
 use crate::api::anthropic_messages_routes::hooks::{HookError, SuccessfulCall};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::restamp;
+use crate::api::anthropic_messages_routes::state::StreamLog;
 use crate::api::response_tail;
 use crate::app::inference::success_logging::FullReply;
 use crate::custom_headers::custom_headers;
@@ -92,9 +93,13 @@ async fn open_stream(
         request_data: decision_object(&inputs.data),
         request: Some(parts),
     };
+    let log = StreamLog {
+        state: inputs.log.state,
+        exit: inputs.log.exit,
+    };
     let body = pipeline
         .streams
-        .serve(call, inputs.client_model.as_deref())
+        .serve(call, inputs.client_model.as_deref(), Some(log))
         .await;
     first_chunk_answer(
         body,

@@ -1,11 +1,11 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::parked_stream::{ParkedArgs, StreamCompletion};
 use betterlite_logging::passthrough_stream_lifecycle::ports::{
-    StreamLoggingJob, StreamLoggingQueue, StreamWork,
+    DeferredStreamLogging, StreamLoggingJob, StreamLoggingQueue, StreamWork,
 };
 use betterlite_logging::worker::Admission;
 use tokio_util::task::TaskTracker;
@@ -143,13 +143,13 @@ pub async fn arm_request(arm: RequestArm) -> Option<Arc<RequestParking>> {
     if !post_call_guardrails_active(&arm.logging).await {
         return None;
     }
-    let parking = RequestParking {
+    let parking = Arc::new(RequestParking {
         state: arm.state,
         parked_job: Mutex::new(None),
         costs: arm.costs,
         request_data: SharedRequestData(Arc::new(Mutex::new(arm.request_data))),
         tasks: arm.tasks,
-    };
+    });
     let guardrails: Arc<dyn DeferredGuardrailSource> = arm.logging;
     arm_deferred_stream_dispatch(StreamArm {
         producer: arm.producer,
@@ -160,5 +160,13 @@ pub async fn arm_request(arm: RequestArm) -> Option<Arc<RequestParking>> {
         success: arm.success,
         parking: &parking,
     });
-    Some(Arc::new(parking))
+    // the native iterator finds the request's Job slot through its state, since it was built before the arming
+    let slot: Weak<dyn DeferredStreamLogging> = Arc::<RequestParking>::downgrade(&parking);
+    parking
+        .state
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .parked
+        .job_slot = Some(slot);
+    Some(parking)
 }

@@ -1,7 +1,7 @@
 mod assembly;
 pub(crate) mod end_of_stream;
 pub(crate) mod logging;
-mod parking;
+pub(crate) mod parking;
 pub(crate) mod snapshot;
 mod tests;
 

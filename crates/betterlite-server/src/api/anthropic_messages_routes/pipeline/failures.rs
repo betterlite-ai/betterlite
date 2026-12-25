@@ -86,7 +86,7 @@ async fn blocked(
             request_data: guardrail_object(&block.request_data),
             request: None,
         };
-        let body = pipeline.streams.serve(call, None).await;
+        let body = pipeline.streams.serve(call, None, None).await;
         return first_chunk_answer(body, HeaderMap::new(), None, false).await;
     }
     ProducedResponse::Plain((StatusCode::OK, AxumJson(blocked_message(&block))).into_response())

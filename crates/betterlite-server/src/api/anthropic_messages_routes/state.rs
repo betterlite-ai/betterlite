@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_anthropic::api::messages_errors::decode::WireDecodeLimits;
@@ -8,6 +8,7 @@ use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_config::types::Config;
 use betterlite_core::api::claude_gateway_policy::ClaudeGatewayPolicyInput;
+use betterlite_logging::logging_state::LoggingState;
 use futures_util::stream::BoxStream;
 
 use crate::api::anthropic_messages_routes::errors::diagnostics::MessagesDiagnostics;
@@ -78,6 +79,12 @@ impl MessagesSettings {
     }
 }
 
+// The request's own state and the exit its success reaches, which a stream arms its deferred log over
+pub(crate) struct StreamLog {
+    pub(crate) state: Arc<Mutex<LoggingState>>,
+    pub(crate) exit: SuccessExit,
+}
+
 // The shared generator a stream answer runs through; production builds one per stream, since its hooks read the callbacks when the stream starts
 #[async_trait]
 pub(crate) trait MessagesStreams: Send + Sync {
@@ -85,6 +92,7 @@ pub(crate) trait MessagesStreams: Send + Sync {
         &self,
         call: SharedCall<UserAPIKeyAuth>,
         client_model: Option<&str>,
+        log: Option<StreamLog>,
     ) -> BoxStream<'static, Result<Emitted, StreamAbort>>;
 }
 
