@@ -82,6 +82,7 @@ use crate::cache_settings_update::manager::CacheSettingsManager;
 use crate::credentials::registry::CredentialRegistry;
 use crate::health_readiness::shutdown_state::ShutdownState;
 use crate::passthrough_runtime::PassThroughRuntime;
+use crate::pre_call::rewrites::CliOverrides;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_router::handle::RouterHandle;
 use crate::router_views::RouterViews;
@@ -119,6 +120,13 @@ pub struct SharedSso {
     pub public: Router,
 }
 
+// the --model quick start's values, which LiteLLM keeps in proxy_server's user_model and user_* globals
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SharedCli {
+    pub user_model: Option<String>,
+    pub cli_overrides: CliOverrides,
+}
+
 pub struct SharedGuardrails {
     pub runtime: Arc<GuardrailRuntime<DatabaseGuardrailRows>>,
     pub router_list: Arc<Vec<RouterGuardrail>>,
@@ -141,6 +149,7 @@ pub struct Shared {
     pub routed_db: Option<RoutedStores>,
     pub redis: SharedRedis,
     pub model_sync: SharedModelSync,
+    pub cli: SharedCli,
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     pub cache: Arc<DualCache<LocalMemoryOps>>,
     pub tool_calls: Arc<ToolCallStore>,

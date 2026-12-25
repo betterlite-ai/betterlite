@@ -11,6 +11,7 @@ use betterlite_models::model_registration::JsonObject;
 use thiserror::Error;
 
 use super::acompletion::{RouterAsyncAttempt, finish_outcome};
+use super::answer_metadata::{ASYNC_CALL, timed_call};
 use super::ports::CallCompaction;
 use super::support::{AttemptContext, message_list, text_field};
 use super::{CHAT_SURFACE, CountKind, ORIGINAL_FUNCTION, RouterCompletion};
@@ -200,13 +201,13 @@ impl PromptCalls<'_> {
             request,
             scope: self.1.clone(),
         };
-        let compaction = self.0.parts.compaction.begin(CHAT_SURFACE);
-        let outcome = self
-            .0
-            .parts
-            .async_target
-            .call(context.request.clone(), self.1.logging.as_ref());
-        finish_outcome(self.0, &context, &compaction, None, outcome.await?)
+        let parts = self.0.parts.as_ref();
+        let compaction = parts.compaction.begin(CHAT_SURFACE);
+        let arguments = context.request.clone();
+        let target = parts.async_target.as_ref();
+        let logging = self.1.logging.as_ref();
+        let answered = timed_call(parts, target, ASYNC_CALL, arguments, logging).await?;
+        finish_outcome(self.0, &context, &compaction, None, answered).await
     }
 
     // async_function_with_fallbacks: B310 walking an attempt that runs one deployment.
