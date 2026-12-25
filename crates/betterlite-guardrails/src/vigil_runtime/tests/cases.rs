@@ -4,12 +4,12 @@ use std::collections::BTreeMap;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
-use betterlite_config::sections::vigil_runtime::Settings as EnvironmentDefaults;
 
 use crate::generic_guardrail_contracts::{GuardrailInputType, UnreachableFallback};
 use crate::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
 use crate::third_party_init_b::vigil_guard::VigilGuardArgs;
 use crate::vigil_guard::handler_protocol::{HttpResponse, RequestTimeout};
+use crate::vigil_runtime::VigilDefaults;
 
 pub(crate) enum Case {
     Build(Box<BuildCase>),
@@ -18,7 +18,7 @@ pub(crate) enum Case {
 
 pub(crate) struct BuildCase {
     pub(crate) args: VigilGuardArgs,
-    pub(crate) defaults: EnvironmentDefaults,
+    pub(crate) defaults: VigilDefaults,
     pub(crate) hooks: Option<Vec<GuardrailEventHooks>>,
     pub(crate) strict_modes: bool,
     pub(crate) expected: BuildExpectation,
@@ -27,7 +27,7 @@ pub(crate) struct BuildCase {
 impl BuildCase {
     pub(crate) fn new(
         args: VigilGuardArgs,
-        defaults: EnvironmentDefaults,
+        defaults: VigilDefaults,
         expected: BuildExpectation,
     ) -> Self {
         Self {
