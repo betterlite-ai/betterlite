@@ -152,12 +152,13 @@ pub fn boot_router(inputs: RouterBootInputs<'_>) -> Result<(), RouterBootError> 
         handle,
         plugins: resolved,
     } = inputs;
-    let entries = models::run(config, secrets, references, timezones)?;
+    let (entries, generated_ids) = models::run(config, secrets, references, timezones)?;
     let search_tools = search::entries(config, secrets, references)?;
     let cache_enabled = cache.runtime.slot.get().is_some();
     let construction = RouterConstruction::read(secrets, environment);
     let mut parts = RouterParts::from_config(config, cache_enabled, construction);
     parts.entries = entries;
+    parts.generated_ids = generated_ids;
     parts.search_tools = search_tools;
     parts.timezones = timezones.clone();
     let lookups = SelfHostedLookups {
