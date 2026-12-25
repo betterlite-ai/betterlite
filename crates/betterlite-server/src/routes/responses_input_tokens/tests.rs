@@ -22,7 +22,8 @@ use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCall as _, PreCallInput, PreCallSettings, PreCallStep};
+use crate::pre_call::step_port::{PreCall as _, PreCallInput};
+use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::routes::tests::state_for;
 
 const ROUTE_CONFIG: &str = "model_list:\n  - model_name: compact-test\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: https://upstream.mock\n      api_key: sk-upstream\ngeneral_settings:\n  master_key: sk-route-test\n";

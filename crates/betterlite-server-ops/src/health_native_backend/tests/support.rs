@@ -117,6 +117,7 @@ impl FakeChat {
             model_response: Json::Null,
             json_mode: false,
             converted_from_mock: false,
+            additional_headers: IndexMap::new(),
         });
     }
 
