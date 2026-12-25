@@ -1,0 +1,19 @@
+name: passthrough-config-get-endpoints-team-not-found
+# The team path of the config read route answers 404 Team not found for a team id the database does not hold.
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+database: {seed: {}}
+request:
+  method: GET
+  path: /config/pass_through_endpoint/team/config-missing-team
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

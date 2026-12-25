@@ -8,6 +8,7 @@ use serde::Serialize;
 use super::files::GatewayFiles;
 use crate::OracleError;
 use crate::case::Case;
+use crate::http::saml_idp::driver::{METADATA_MARKER, idp_metadata};
 
 #[derive(Serialize)]
 struct ArtifactMarker {
@@ -32,12 +33,25 @@ pub(super) fn child_environment(
             path: files_directory.to_owned(),
             source: Error::other("the files directory is not UTF-8"),
         })?;
+    let metadata = if case
+        .env
+        .values()
+        .any(|value| value.contains(METADATA_MARKER))
+    {
+        idp_metadata().map_err(OracleError::SamlIdpMetadata)?
+    } else {
+        String::new()
+    };
     let mut environment = case
         .env
         .iter()
         .map(|(name, value)| {
             let upstream_text = value.replace("{{upstream}}", upstream);
-            (name.clone(), upstream_text.replace("{{files}}", files_text))
+            let files_value = upstream_text.replace("{{files}}", files_text);
+            (
+                name.clone(),
+                files_value.replace(METADATA_MARKER, &metadata),
+            )
         })
         .collect::<BTreeMap<_, _>>();
     if case.native_feature_eligibility && litellm_child {

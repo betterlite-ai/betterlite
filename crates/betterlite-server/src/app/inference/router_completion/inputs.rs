@@ -22,6 +22,7 @@ use betterlite_router_ports::proxy_router::pre_call_inputs::{
     RouterParams, RouterTokenCounter, RouterTokenLimits,
 };
 use betterlite_router_ports::router_source::RouterSource;
+use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 
 use super::RouterPortError;
@@ -38,10 +39,14 @@ use crate::state::ServerState;
 
 pub(super) struct Inputs {
     pub(super) services: Arc<dyn RouteServices>,
+    // the same services, whose optional checks the routing port reconciles against the router's applied list
+    pub(super) router_services: Arc<RouterServices>,
     pub(super) scheduler: Option<Arc<RequestScheduler>>,
     pub(super) limits: Arc<dyn TokenLimits + Send + Sync>,
     pub(super) params: Arc<dyn ParamSupport + Send + Sync>,
     pub(super) tokens: Arc<dyn TokenCounter + Send + Sync>,
+    // the tokenizer the router counts with, which the attempt's cost step prices with too
+    pub(super) counter: Arc<Counter>,
     pub(super) tool_calls: Arc<dyn ToolCallViews>,
     pub(super) timeouts: RouterTimeouts,
     pub(super) armings: Arc<Armings>,
@@ -64,16 +69,15 @@ impl Inputs {
             runtime_counter(&state.config, &client, &state.shared.bundled_catalog)
                 .map_err(|source| RouterPortError::Counter(Box::new(source)))?,
         );
-        let services = started_services(state)?;
+        let services = Arc::new(started_services(state)?);
         let scheduler = services.scheduler();
-        let route_services: Arc<dyn RouteServices> = Arc::new(services);
+        let route_services: Arc<dyn RouteServices> = Arc::<RouterServices>::clone(&services);
         let limits: Arc<dyn TokenLimits + Send + Sync> = Arc::new(RouterTokenLimits {
             source: Arc::clone(&router_source),
         });
         let params: Arc<dyn ParamSupport + Send + Sync> = Arc::new(RouterParams {
             source: Arc::clone(&router_source),
         });
-        let tokens: Arc<dyn TokenCounter + Send + Sync> = Arc::new(RouterTokenCounter { counter });
         let tool_calls: Arc<dyn ToolCallViews> = Arc::new(CallerToolCalls {
             store: Arc::clone(&state.shared.tool_calls),
             master_key: state.config.general_settings.master_key.is_some(),
@@ -87,10 +91,14 @@ impl Inputs {
             turn_off_message_logging: sections.logging_privacy.turn_off_message_logging,
             enable_pre_call_checks: sections.static_eligibility.enable_pre_call_checks,
             services: route_services,
+            router_services: services,
             scheduler,
             limits,
             params,
-            tokens,
+            tokens: Arc::new(RouterTokenCounter {
+                counter: Arc::clone(&counter),
+            }),
+            counter,
             tool_calls,
             timeouts,
         })
@@ -189,8 +197,12 @@ impl Inputs {
 
 // Router.__init__ hands the cooldown service to the route's cooldown stage, and with no routing Runtime nothing cools
 fn started_services(state: &ServerState) -> Result<RouterServices, RouterPortError> {
-    let started =
-        startup_services(state).map_err(|source| RouterPortError::Services(Box::new(source)))?;
+    let started = startup_services(state)
+        .map_err(|source| RouterPortError::Services(Box::new(source)))?
+        .with_routing_budgets(
+            state.routing_budgets.get().cloned().flatten(),
+            &state.config,
+        );
     let Some(runtime) = &state.token_limits else {
         return Ok(started);
     };

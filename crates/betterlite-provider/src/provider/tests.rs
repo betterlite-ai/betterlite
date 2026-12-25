@@ -231,6 +231,7 @@ fn a_custom_deployment_strips_its_prefix() {
     assert_eq!(Deployment::from_chat(&chat).model, "my-model");
 }
 
+mod credentials;
 mod foreign_operation;
 mod openai;
 mod resolution;

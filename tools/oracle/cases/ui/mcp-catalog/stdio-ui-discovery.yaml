@@ -1,0 +1,12 @@
+# StdioAvailability reads mcp_stdio_enabled from a bare public GET of /.well-known/litellm-ui-config, no auth header and
+# no body; with LITELLM_ENABLE_MCP_STDIO set to true the flag is on and the form offers the stdio transport.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/mcp-servers/_components/StdioAvailability.tsx#L13
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/discovery_endpoints/ui_discovery_endpoints.py#L16-L46
+name: ui-mcp-catalog-stdio-ui-discovery
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-mcp-catalog-stdio-ui-discovery, LITELLM_ENABLE_MCP_STDIO: "true"}
+upstream: []
+steps:
+  - request: {method: GET, path: /.well-known/litellm-ui-config, headers: {}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
