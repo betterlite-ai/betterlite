@@ -2,7 +2,7 @@ mod error;
 mod reply;
 mod tests;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, State};
@@ -10,6 +10,7 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use axum::{Json, Router};
+use betterlite_auth::auth_admission::input::{CentralChecksGate as _, CommonChecksRun};
 use betterlite_auth::auth_model_patterns::decision::ModelAccessContext;
 use betterlite_auth::auth_request_models::RequestedModels;
 use betterlite_auth::entity_model_access::resolved::{ResolvedDeps, can_key_call_resolved_model};
@@ -26,19 +27,20 @@ use betterlite_server_inference::router_preview_validation::error::PreviewError;
 use betterlite_server_inference::router_preview_validation::{Access, MAX_BYTES, authorize, parse};
 use betterlite_server_management::member_router_writes::error::MemberRouterError;
 use betterlite_server_management::model_write_fields::teams::{TeamRows, WriterTeamRows};
+use chrono::Utc;
 
 use self::error::TestRoutingError;
 use self::reply::answer;
 use super::router_preview_validation::member_actor;
 use super::with_request_timeout;
 use crate::app::inference::pre_call::router_view::RouterRows;
+use crate::auth::auth_admission::rule::AuthAdmissionRule;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_budgets::{KeyBudgetRule, budget_admission};
-use crate::auth::central_auth_checks::rule::CentralAuthChecksRule;
-use crate::auth::central_auth_checks::{ChecksFacts, run_checks};
 use crate::error_body::unauthenticated;
 use crate::state::ServerState;
 use crate::state::entity_model_access::content::production_rule;
+use crate::state::shared::routed_stores;
 
 const TEST_ROUTING: &str = "/auto_router/test_routing";
 
@@ -49,10 +51,9 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     with_request_timeout(router)
 }
 
-// the rules the auth service resolved for this request, which the dry run re-runs for its scoped actor
+// the admission the auth service installed for this request, whose central checks the dry run re-runs for its scoped actor
 struct Rules {
-    budget: Arc<KeyBudgetRule>,
-    checks: Option<Arc<CentralAuthChecksRule>>,
+    admission: Option<Arc<AuthAdmissionRule>>,
     headers: HeaderMap,
 }
 
@@ -80,8 +81,7 @@ struct Turn {
 async fn handle(
     State(state): State<Arc<ServerState>>,
     auth: Option<Extension<AuthContext>>,
-    budget: Option<Extension<Arc<KeyBudgetRule>>>,
-    checks: Option<Extension<Arc<CentralAuthChecksRule>>>,
+    admission: Option<Extension<Arc<AuthAdmissionRule>>>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -89,11 +89,7 @@ async fn handle(
         return unauthenticated();
     };
     let rules = Rules {
-        budget: budget.map_or_else(
-            || Arc::new(KeyBudgetRule::default()),
-            |Extension(rule)| rule,
-        ),
-        checks: checks.map(|Extension(rule)| rule),
+        admission: admission.map(|Extension(rule)| rule),
         headers,
     };
     match Box::pin(run(&state, &key, rules, body)).await {
@@ -218,29 +214,48 @@ async fn admitted(
     grants: &Grants<'_>,
 ) -> Result<(), TestRoutingError> {
     let config = &turn.test.complexity_router_config;
-    let member = matches!(caller.access, Access::Member(_));
-    if let Some(rule) = caller.rules.checks.as_deref()
-        && member
-        && !billable_models(config).is_empty()
-    {
-        let state = caller.state;
-        let facts = ChecksFacts {
+    if matches!(caller.access, Access::Member(_)) && !billable_models(config).is_empty() {
+        // _run_centralized_common_checks through the gate the auth service installed; without one the member cannot be checked
+        let admission = caller
+            .rules
+            .admission
+            .as_deref()
+            .ok_or(PreviewError::NoAccess)?;
+        let run = CommonChecksRun {
+            token: &mut *actor,
             route: TEST_ROUTING,
             method: Some("POST"),
             headers: &caller.rules.headers,
             query: &JsonObject::new(),
-            settings: &state.central_auth_checks.settings,
-            database: state.auth_tenant_budgets.database,
-            force_virtual_key_checks: rule.force_virtual_key_checks.0,
+            body: &mut turn.kwargs,
+            force_virtual_key_checks: admission.force_virtual_key_checks,
         };
-        run_checks(rule, actor, &mut turn.kwargs, &facts).await?;
+        admission.checks.run(run).await?;
     }
+    let limits = key_budget(caller.state)?;
     let settings = &caller.state.auth_key_budgets.settings;
-    let budget = budget_admission(
-        &caller.rules.budget,
-        settings,
-        (caller.rules.budget.clock)(),
-    );
+    let budget = budget_admission(&limits, settings, Utc::now());
     authorize_calls(config, actor, grants.models, grants.deps, &budget).await?;
     Ok(())
+}
+
+// _virtual_key_max_budget_check over the spend counters, alerts and window parser the serving checks read
+fn key_budget(state: &Arc<ServerState>) -> Result<KeyBudgetRule, PreviewError> {
+    let tasks = &state.auth_key_lookup.tasks;
+    let central = state
+        .virtual_key_auth
+        .central_ports
+        .install(state, || routed_stores(state), tasks)
+        .ok_or(PreviewError::NoAccess)?;
+    let shared = &central.collaborators;
+    Ok(KeyBudgetRule {
+        auth: None,
+        user_email: None,
+        reader: Some(Arc::clone(&shared.spend)),
+        alerts: shared.teams.member_alerts.clone(),
+        durations: shared.teams.durations.clone(),
+        throttle_pct: state.auth_key_validation.throttle_pct,
+        clock: Utc::now,
+        applied: Mutex::new(None),
+    })
 }

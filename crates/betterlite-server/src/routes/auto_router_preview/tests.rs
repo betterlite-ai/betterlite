@@ -1,15 +1,19 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::sync::Arc;
 
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{Request, header};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_models::decisions::Json;
 use betterlite_server_inference::auto_router_preview::RoutingAnswer;
+use betterlite_server_inference::router_preview_validation::MAX_BYTES;
+use futures_util::stream;
 use rstest::rstest;
+use tokio::time;
 use tower::ServiceExt as _;
 
 use super::{TEST_ROUTING, routes};
@@ -28,6 +32,12 @@ const CONFIG: &str = r#"{"general_settings": {"master_key": "sk-test"}, "model_l
 const TIERS: &str =
     r#""complexity_router_config": {"tiers": {"SIMPLE": "small", "MEDIUM": "middle"}}"#;
 
+// the body up to it is stretched to exactly MAX_BYTES, so a byte after it is the first one past the bound
+const PADDING: &str = "PADDING";
+
+// a body that never arrives
+const STALLED: &str = "STALLED";
+
 // the proxy as startup leaves it: the router installed from the config and the strategies registered
 async fn served(installed: bool) -> Arc<ServerState> {
     let lookup = BTreeMap::<String, String>::new();
@@ -45,11 +55,11 @@ async fn served(installed: bool) -> Arc<ServerState> {
     state
 }
 
-async fn post(state: &Arc<ServerState>, body: String) -> (u16, String) {
+async fn post(state: &Arc<ServerState>, body: Body) -> (u16, String) {
     let request = Request::post(TEST_ROUTING)
         .header(header::CONTENT_TYPE, "application/json")
         .extension(master_caller())
-        .body(Body::from(body))
+        .body(body)
         .unwrap();
     let response = routes(state).oneshot(request).await.unwrap();
     let status = response.status().as_u16();
@@ -75,6 +85,17 @@ async fn post(state: &Arc<ServerState>, body: String) -> (u16, String) {
     "middle",
     "saved-router"
 )]
+// get_model_for_tier's fallbacks when the classified tier has no model: default_model first, then MEDIUM
+#[case::default_model_fallback(
+    r#"{"prompt": "hello", "default_model": "middle", "complexity_router_config": {"tiers": {"MEDIUM": "small"}}}"#,
+    "middle",
+    "auto_router_routing_test"
+)]
+#[case::medium_fallback(
+    r#"{"prompt": "hello", "complexity_router_config": {"tiers": {"MEDIUM": "middle"}}}"#,
+    "middle",
+    "auto_router_routing_test"
+)]
 #[tokio::test]
 async fn auto_router_preview_behaviors(
     #[case] body: &str,
@@ -82,7 +103,7 @@ async fn auto_router_preview_behaviors(
     #[case] router: &str,
 ) {
     let state = served(true).await;
-    let (status, text) = post(&state, body.replace("TIERS", TIERS)).await;
+    let (status, text) = post(&state, Body::from(body.replace("TIERS", TIERS))).await;
     assert_eq!(status, 200, "{text}");
     let answer: RoutingAnswer = serde_json::from_str(&text).unwrap();
     assert_eq!(answer.routed_model, model);
@@ -94,7 +115,7 @@ async fn auto_router_preview_behaviors(
     assert_eq!(decision.get("routed_model").cloned(), named(model));
 }
 
-// the validators' 422s, the saved router's 404 and 400, the plugin refusal, the byte bound and the missing router
+// the validators' 422s, the saved router's 404 and 400, the plugin refusals, the byte bound, the timeout and the missing router
 #[rstest]
 #[case::both_carriers(
     r#"{"prompt": "hi", "messages": [{"role": "user", "content": "hi"}], TIERS}"#,
@@ -150,11 +171,36 @@ async fn auto_router_preview_behaviors(
     400,
     r#"{"detail":"Saved deployment is not a complexity auto router"}"#
 )]
+#[case::scalar_system(
+    r#"{"prompt": "hi", "system": true, TIERS}"#,
+    true,
+    422,
+    r#"{"detail":[{"type":"value_error","loc":["body","system"],"msg":"Input should be a valid string"}]}"#
+)]
+#[case::text_in_system_blocks(
+    r#"{"prompt": "hi", "system": [{"type": "text", "text": "be brief"}, "be brief"], TIERS}"#,
+    true,
+    422,
+    r#"{"detail":[{"type":"value_error","loc":["body","system"],"msg":"Input should be a valid string"}]}"#
+)]
 #[case::plugins(
     r#"{"prompt": "hi", "complexity_router_config": {"plugins": ["budget"]}}"#,
     true,
     422,
-    r#"{"detail":"plugins is not settable over HTTP"}"#
+    r#"{"detail":[{"type":"value_error","loc":["body","complexity_router_config","plugins"],"msg":"Input should be None"}]}"#
+)]
+#[case::classifier_plugin(
+    r#"{"prompt": "hi", "complexity_router_config": {"classifier_plugin": "judge"}}"#,
+    true,
+    422,
+    r#"{"detail":[{"type":"value_error","loc":["body","complexity_router_config","classifier_plugin"],"msg":"Input should be None"}]}"#
+)]
+// the body's plugins are refused while it parses, before the saved router's config replaces them
+#[case::saved_with_plugins(
+    r#"{"prompt": "hi", "saved_model_id": "saved", "complexity_router_config": {"plugins": []}}"#,
+    true,
+    422,
+    r#"{"detail":[{"type":"value_error","loc":["body","complexity_router_config","plugins"],"msg":"Input should be None"}]}"#
 )]
 #[case::cache_aware(
     r#"{"prompt": "hi", "complexity_router_config": {"tiers": {"SIMPLE": "small"}, "cache_aware_routing": true}}"#,
@@ -168,6 +214,24 @@ async fn auto_router_preview_behaviors(
     500,
     r#"{"detail":{"error":"No models configured on proxy"}}"#
 )]
+#[case::at_byte_bound(
+    r#"{"prompt": " ", TIERS}PADDING"#,
+    true,
+    422,
+    r#"{"detail":[{"type":"value_error","loc":["body"],"msg":"Value error, prompt must not be blank"}]}"#
+)]
+#[case::past_byte_bound(
+    r#"{"prompt": "hi", TIERS}PADDING "#,
+    true,
+    422,
+    r#"{"detail":"request exceeds 1 MiB"}"#
+)]
+#[case::cancelled(
+    "STALLED",
+    false,
+    408,
+    r#"{"error":{"message":"request timed out","type":"invalid_request_error","param":null,"code":"408"}}"#
+)]
 #[tokio::test]
 async fn auto_router_preview_boundaries(
     #[case] body: &str,
@@ -176,16 +240,18 @@ async fn auto_router_preview_boundaries(
     #[case] expected: &str,
 ) {
     let state = served(installed).await;
-    let answer = post(&state, body.replace("TIERS", TIERS)).await;
+    let text = body.replace("TIERS", TIERS);
+    let fill = text
+        .find(PADDING)
+        .map_or(0, |start| MAX_BYTES.saturating_sub(start));
+    let sized = text.replace(PADDING, &" ".repeat(fill));
+    let request = if sized == STALLED {
+        // the route's 30 s timeout cancels the request, which paused time reaches at once
+        time::pause();
+        Body::from_stream(stream::pending::<Result<Bytes, Infallible>>())
+    } else {
+        Body::from(sized)
+    };
+    let answer = post(&state, request).await;
     assert_eq!(answer, (status, expected.to_owned()));
-}
-
-// a body one byte past 1 MiB stops before decoding
-#[tokio::test]
-async fn auto_router_preview_boundaries_byte_bound() {
-    let state = served(true).await;
-    let body = format!("{{\"prompt\": \"hi\", {TIERS}}}{}", " ".repeat(0x0010_0000));
-    let answer = post(&state, body).await;
-    let expected = r#"{"detail":"request exceeds 1 MiB"}"#.to_owned();
-    assert_eq!(answer, (422, expected));
 }

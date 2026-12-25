@@ -14,6 +14,7 @@ use crate::router_preview_validation::error::PreviewError;
 use crate::router_preview_validation::validate;
 
 pub mod error;
+mod tests;
 
 // DEFAULT_ROUTING_TEST_ROUTER_NAME, the router name the decision reports when the body names none
 pub const ROUTER_NAME: &str = "auto_router_routing_test";
@@ -102,6 +103,7 @@ impl RoutingTest {
             let detail = "Input should be a valid string".to_owned();
             return Err(BodyError::value_error(&["body", "system"], detail));
         }
+        runtime_objects(&self.complexity_router_config)?;
         if let Some(error) = validate(self.complexity_router_config.clone()).error {
             let location = ["body", "complexity_router_config"];
             return Err(BodyError::value_error(&location, error));
@@ -165,6 +167,18 @@ impl RoutingTest {
         self.router_name.clone_from(&deployment.model_name);
         Ok(())
     }
+}
+
+// RequestComplexityRouterConfig types plugins and classifier_plugin as None: runtime objects are not settable over HTTP
+fn runtime_objects(config: &JsonObject) -> Result<(), BodyError> {
+    for field in ["plugins", "classifier_plugin"] {
+        if !matches!(config.get(field), None | Some(Json::Null)) {
+            let location = ["body", "complexity_router_config", field];
+            let detail = "Input should be None".to_owned();
+            return Err(BodyError::value_error(&location, detail));
+        }
+    }
+    Ok(())
 }
 
 // str | Sequence[Mapping[str, object]]
