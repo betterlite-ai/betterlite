@@ -122,12 +122,12 @@ async fn a_violating_input_is_a_400_with_the_detail() {
         panic!("Hate 4 meets the default threshold");
     };
     assert_eq!(status, 400);
-    let detail: JsonValue = serde_json::from_str(&detail).unwrap();
+    let parsed: JsonValue = serde_json::from_str(&detail).unwrap();
     let expected: JsonValue = serde_json::from_str(
         r#"{"error": "Violated content safety policy", "source": "input", "category": "Hate", "severity": 4}"#,
     )
     .unwrap();
-    assert_eq!(detail, expected);
+    assert_eq!(parsed, expected);
     assert!(serving.finish().unwrap().body.contains("hello"));
 }
 
