@@ -3,6 +3,7 @@ pub mod callback_failure;
 pub mod delivery;
 pub mod dispatch;
 pub mod handler;
+mod logging_hooks;
 pub mod owned;
 pub mod payload_state;
 pub mod ports;

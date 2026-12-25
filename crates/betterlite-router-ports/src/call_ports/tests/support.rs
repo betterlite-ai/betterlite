@@ -124,6 +124,7 @@ pub(super) fn entry(group: &str, id: &str, model: &str) -> ModelEntry {
 pub(super) fn parts(entries: Vec<ModelEntry>) -> RouterParts {
     RouterParts {
         entries,
+        generated_ids: Vec::new(),
         settings: ConfigSettings::default(),
         model_group_alias: IndexMap::new(),
         routing_groups: None,
@@ -284,6 +285,7 @@ pub(super) fn fallback_run(request: RequestMap, chain: &str) -> FallbackRun {
         context_window_fallbacks: Json::Null,
         content_policy_fallbacks: Json::Null,
         include_fallback_errors: false,
+        caller: None,
     }
 }
 

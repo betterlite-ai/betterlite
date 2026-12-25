@@ -1,3 +1,4 @@
+mod admin;
 pub mod error;
 pub mod parts;
 pub mod ports;

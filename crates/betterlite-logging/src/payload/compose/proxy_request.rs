@@ -6,12 +6,15 @@ use crate::logging_metadata::tags::{ProxyHeaders, TagSettings, get_request_tags}
 use crate::payload::compose::PayloadComposition;
 use crate::payload::compose::inputs::optional_text;
 use crate::payload::error::PayloadError;
+use crate::spend_metadata::as_object;
 
-// litellm_params.proxy_server_request: the headers the tags read and the body's legacy user fallback
+// litellm_params.proxy_server_request: the tags' headers, the body's legacy user and a classifier's parent request
 #[derive(Default)]
 pub(crate) struct ProxyRequest {
     pub headers: Option<ProxyHeaders>,
     pub body_user: Option<String>,
+    // the masked parent request a classifier call carries, which only the classifier audit logs
+    pub originating_request_masked: Option<IndexMap<String, Json>>,
 }
 
 impl ProxyRequest {
@@ -46,7 +49,12 @@ impl ProxyRequest {
                 });
             }
         };
-        Ok(Self { headers, body_user })
+        let originating = request.get("originating_request_masked");
+        Ok(Self {
+            headers,
+            body_user,
+            originating_request_masked: originating.and_then(as_object).cloned(),
+        })
     }
 }
 

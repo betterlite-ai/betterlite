@@ -364,6 +364,15 @@ async fn inputs_model_sync_offline_catalog_reload_reads_the_offline_cost_map() {
 }
 
 #[tokio::test]
+async fn inputs_spend_runtime_shares_the_lifespan_slot() {
+    let outputs = StartupOutputs::in_memory().unwrap();
+    let slot = Arc::clone(&outputs.spend_runtime);
+    assert!(slot.get().is_none());
+    let shared = shared_over(outputs).await;
+    assert!(Arc::ptr_eq(&shared.spend_runtime, &slot));
+}
+
+#[tokio::test]
 async fn inputs_routed_db_reaches_shared() {
     let mut outputs = StartupOutputs::in_memory().unwrap();
     assert!(outputs.routed_db.is_none());

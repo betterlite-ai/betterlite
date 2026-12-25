@@ -116,6 +116,7 @@ async fn scenario(
         retry,
         access: Some(&checks),
         budget: Some(&checks),
+        caller: None,
         observers: &[],
         cooldown: None,
     };
