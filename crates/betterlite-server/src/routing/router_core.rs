@@ -12,6 +12,7 @@ use betterlite_router::deployment_affinity::DeploymentAffinity;
 use betterlite_router::model_rate_limits::service::ModelRateLimits;
 use betterlite_router::prompt_affinity::service::PromptAffinity;
 use betterlite_router::request_scheduler::service::RequestScheduler;
+use betterlite_router::responses_affinity::config::AffinitySettings;
 use betterlite_router::router_core::attempt::AttemptResult;
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::router_core::pipeline::{self, Resolved};
@@ -175,6 +176,10 @@ impl RouteServices for RouterServices {
 
     fn prompt_affinity(&self) -> Option<&PromptAffinity> {
         self.optional.prompt_affinity()
+    }
+
+    fn responses_affinity(&self) -> Option<&AffinitySettings> {
+        self.optional.responses_affinity()
     }
 
     fn model_rate_limits(&self) -> Option<&ModelRateLimits> {

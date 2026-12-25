@@ -17,6 +17,10 @@ use crate::routing::router_core::RouterServices;
 
 const PROMPT_CACHING: [OptionalPreCallCheck; 1] = [OptionalPreCallCheck::PromptCaching];
 const RATE_LIMITS: [OptionalPreCallCheck; 1] = [OptionalPreCallCheck::EnforceModelRateLimits];
+const ENCRYPTED: [OptionalPreCallCheck; 1] = [OptionalPreCallCheck::EncryptedContentAffinity];
+// a group naming the check, with and without a list for Router.__init__ to hand add_optional_pre_call_checks
+const GROUPED: &str = "model_list: []\nrouter_settings:\n  model_group_affinity_config:\n    gpt-4o: [encrypted_content_affinity]\n";
+const GROUPED_LISTED: &str = "model_list: []\nrouter_settings:\n  optional_pre_call_checks: [encrypted_content_affinity]\n  model_group_affinity_config:\n    gpt-4o: [encrypted_content_affinity]\n";
 
 fn services(checks: &[&str]) -> RouterServices {
     RouterServices::from_config(&loaded(checks), inputs(cache_at(clock())))
@@ -175,4 +179,73 @@ fn a_marker_stamping_router_registers_the_affinity_check() {
         "model_list:\n  - model_name: router\n    litellm_params:\n      model: openai/gpt-4o\n      complexity_router_config:\n        deployment_affinity: true\n        plugins: [policy.plugins.budget]\n",
     );
     assert!(plugins.deployment_affinity().is_none());
+}
+
+// add_optional_pre_call_checks builds EncryptedContentAffinityCheck with the global switch on when the config list names it
+#[test]
+fn encrypted_affinity_a_config_list_naming_it_builds_the_check() {
+    let services = services(&["encrypted_content_affinity"]);
+    let settings = services
+        .responses_affinity()
+        .expect("the list builds the check");
+    assert!(settings.enable_global_affinity);
+    assert!(settings.model_group_affinity_config.is_empty());
+    let grouped = sourced(GROUPED_LISTED);
+    let settings = grouped
+        .responses_affinity()
+        .expect("the list builds the check");
+    assert!(settings.enable_global_affinity);
+    assert!(settings.has_group_affinity_enabled());
+}
+
+// Router.__init__ calls add_optional_pre_call_checks only for a set list, so a group naming the check builds nothing on its own
+#[test]
+fn encrypted_affinity_a_group_only_config_without_a_list_builds_nothing() {
+    let services = sourced(GROUPED);
+    assert!(services.responses_affinity().is_none());
+    assert!(!services.optional.reconcile(None));
+    assert!(services.responses_affinity().is_none());
+    // the first applied list runs add_optional_pre_call_checks, which builds the check for the group alone
+    assert!(reconciled(&services, &PROMPT_CACHING));
+    let settings = services
+        .responses_affinity()
+        .expect("the group builds the check once a list is applied");
+    assert!(!settings.enable_global_affinity);
+    assert!(settings.enabled_for_group("gpt-4o"));
+    assert!(!settings.enabled_for_group("claude"));
+}
+
+// set_optional_pre_call_checks removes the check when the applied list leaves it out, and a group naming it builds it again with the global switch off
+#[test]
+fn encrypted_affinity_an_applied_list_without_it_drops_the_check() {
+    let services = services(&["encrypted_content_affinity"]);
+    assert!(reconciled(&services, &PROMPT_CACHING));
+    assert!(services.responses_affinity().is_none());
+    let grouped = sourced(GROUPED_LISTED);
+    assert!(reconciled(&grouped, &PROMPT_CACHING));
+    let settings = grouped
+        .responses_affinity()
+        .expect("the group builds the check again");
+    assert!(!settings.enable_global_affinity);
+    assert!(settings.enabled_for_group("gpt-4o"));
+}
+
+// a later list naming the check builds it again with the global switch on, and an existing check only ORs the switch in
+#[test]
+fn encrypted_affinity_a_list_naming_it_again_rebuilds_the_check() {
+    let services = services(&["encrypted_content_affinity"]);
+    assert!(reconciled(&services, &RATE_LIMITS));
+    assert!(services.responses_affinity().is_none());
+    assert!(reconciled(&services, &ENCRYPTED));
+    let settings = services
+        .responses_affinity()
+        .expect("the list builds the check again");
+    assert!(settings.enable_global_affinity);
+    let grouped = sourced(GROUPED);
+    assert!(reconciled(&grouped, &PROMPT_CACHING));
+    assert!(reconciled(&grouped, &ENCRYPTED));
+    let settings = grouped
+        .responses_affinity()
+        .expect("the list turns the global switch on");
+    assert!(settings.enable_global_affinity);
 }
