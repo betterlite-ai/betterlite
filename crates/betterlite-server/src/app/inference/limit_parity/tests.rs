@@ -15,9 +15,9 @@ use indexmap::IndexMap;
 use rstest::rstest;
 use tokio::time::{sleep, timeout};
 
-use self::providers::{Hold, held_provider, stream_provider, streamed_provider};
+use self::providers::{First, Hold, first_then_answer, held_provider, streamed_provider};
 use crate::app::inference::tests::booted_proxy::{
-    ANSWER, Answer, CONFIG, HELLO, POLL, POLLS, Proxy, Stored, answering, boot, chat, count,
+    ANSWER, Answer, CHAT, CONFIG, HELLO, POLL, POLLS, Proxy, Stored, answering, boot, chat, count,
     hashed, header_text, key, open, provider_calls, read, settles_to, stop,
 };
 use crate::proxy_logging::adapters::limiter::legacy::slot::InstalledLimiter;
@@ -31,6 +31,16 @@ const STREAM: &str = r#"{"model":"limited-chat","messages":[{"role":"user","cont
 const CHILD_RESPONSE: &str =
     r#"{"usage":{"prompt_tokens":5,"completion_tokens":15,"total_tokens":20}}"#;
 const RESET_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
+const MESSAGES: &str = "/v1/messages";
+// the oracle case's two aliases, with summary-chat as compact_20260112's summary model
+const SUMMARY_CONFIG: &str = "general_settings:\n  master_key: sk-priority-master\n  context_management_summary_model: summary-chat\n  context_management_summary_max_tokens: 16\nlitellm_settings:\n  use_chat_completions_url_for_anthropic_messages: true\nmodel_list:\n  - model_name: limited-chat\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: '{upstream}'\n      api_key: oracle-key\n  - model_name: summary-chat\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: '{upstream}'\n      api_key: oracle-key\nrouter_settings:\n  num_retries: 0\n";
+// each "1," counts two tokens, so the history passes 50000, the smallest trigger compact_20260112 accepts
+const HISTORY_REPEATS: usize = 25_250;
+const COMPACTION: &str = r#"{"model":"limited-chat","max_tokens":32,"context_management":{"edits":[{"type":"compact_20260112","trigger":{"type":"input_tokens","value":50000}}]},"messages":[{"role":"user","content":"{history}"},{"role":"assistant","content":"Noted."},{"role":"user","content":"What did I say?"}]}"#;
+const SUMMARY_CHAT: &str =
+    r#"{"model":"summary-chat","messages":[{"role":"user","content":"Say hello."}]}"#;
+const IN_SESSION: &str = r#"{"model":"limited-chat","messages":[{"role":"user","content":"In the session."}],"max_tokens":150,"metadata":{"session_id":"refused-session"}}"#;
+const WITHOUT_SESSION: &str = r#"{"model":"limited-chat","messages":[{"role":"user","content":"Without a session."}],"max_tokens":150}"#;
 
 // which handler startup put in the one parallel_request_limiter slot
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,7 +77,7 @@ async fn admitted(proxy: &Proxy) -> Answer {
 async fn held_request_releases_slot() {
     let hold = Hold::default();
     let proxy = Box::pin(boot(CONFIG, &[], key(SINGLE_SLOT), held_provider(&hold))).await;
-    let first = tokio::spawn(open(proxy.router.clone(), HELLO));
+    let first = tokio::spawn(open(proxy.router.clone(), CHAT, HELLO));
     timeout(WAIT, hold.arrived.notified()).await.unwrap();
     // the held call still owns the key's one slot
     let refused = chat(&proxy, HELLO).await;
@@ -92,8 +102,14 @@ async fn held_request_releases_slot() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dropped_stream_releases() {
-    let proxy = Box::pin(boot(CONFIG, &[], key(SINGLE_SLOT), stream_provider())).await;
-    let streaming = open(proxy.router.clone(), STREAM).await;
+    let proxy = Box::pin(boot(
+        CONFIG,
+        &[],
+        key(SINGLE_SLOT),
+        first_then_answer(First::EndlessStream),
+    ))
+    .await;
+    let streaming = open(proxy.router.clone(), CHAT, STREAM).await;
     assert_eq!(streaming.status(), StatusCode::OK);
     let mut frames = streaming.into_body().into_data_stream();
     let started = timeout(WAIT, frames.next())
@@ -238,7 +254,7 @@ async fn child_keeps_parent_stash() {
     let hash = hashed(&auth);
     let tokens = tokens_key(&auth);
     let proxy = Box::pin(boot(CONFIG, &[], auth, held_provider(&hold))).await;
-    let parent = tokio::spawn(open(proxy.router.clone(), HELLO));
+    let parent = tokio::spawn(open(proxy.router.clone(), CHAT, HELLO));
     timeout(WAIT, hold.arrived.notified()).await.unwrap();
     let reserved = count(&proxy, &tokens).await.unwrap();
     let Some(InstalledLimiter::V3(set)) = proxy.state.shared.proxy_logging.limiter.inner.get()
@@ -269,5 +285,65 @@ async fn child_keeps_parent_stash() {
     // the parent's own settlement swaps its untouched reservation for its 7 tokens beside the child's 20
     settles_to(&proxy, &tokens, Stored::Count(27_i64)).await;
     assert_eq!(provider_calls(&proxy), 1_usize);
+    stop(&proxy).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn proxy_rejection_refunds() {
+    let auth =
+        key(r#"{"max_parallel_requests":1,"tpm_limit":200,"metadata":{"max_iterations":0}}"#);
+    let tokens = tokens_key(&auth);
+    let proxy = Box::pin(boot(CONFIG, &[], auth, answering(ANSWER))).await;
+    // max_iterations_limiter refuses the session after the v3 hook took the key's one slot and a reservation past 150 tokens
+    let refused = chat(&proxy, IN_SESSION).await;
+    assert_eq!(
+        refused.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        refused.text
+    );
+    // the proxy failure hook gives the reservation back, after the slot
+    settles_to(&proxy, &tokens, Stored::Count(0_i64)).await;
+    assert_eq!(provider_calls(&proxy), 0_usize);
+    // a stranded slot, or a stranded reservation beside this call's own under 200, would refuse it
+    let admitted = chat(&proxy, WITHOUT_SESSION).await;
+    assert_eq!(admitted.status, StatusCode::OK, "{}", admitted.text);
+    settles_to(&proxy, &tokens, Stored::Count(7_i64)).await;
+    assert_eq!(provider_calls(&proxy), 1_usize);
+    stop(&proxy).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn summary_usage_is_charged() {
+    let auth = key(r#"{"metadata":{"model_tpm_limit":{"summary-chat":20}}}"#);
+    let scope = format!("{}:summary-chat", hashed(&auth));
+    let summary_tokens = create_rate_limit_keys("model_per_key", &scope, RateLimitType::Tokens);
+    let proxy = Box::pin(boot(
+        SUMMARY_CONFIG,
+        UNRESERVED,
+        auth,
+        first_then_answer(First::Summary),
+    ))
+    .await;
+    let body = COMPACTION.replace("{history}", &"1,".repeat(HISTORY_REPEATS));
+    let compacted = read(open(proxy.router.clone(), MESSAGES, &body).await).await;
+    assert_eq!(compacted.status, StatusCode::OK, "{}", compacted.text);
+    // the parent's answer leads with the compaction block the summary call wrote
+    assert!(
+        compacted.text.contains(r#""content":"short""#),
+        "{}",
+        compacted.text
+    );
+    // the summary call's own success log charges its 46 tokens to the caller's counter for the summary alias
+    settles_to(&proxy, &summary_tokens, Stored::Count(46_i64)).await;
+    let refused = chat(&proxy, SUMMARY_CHAT).await;
+    assert_eq!(
+        refused.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        refused.text
+    );
+    assert_eq!(header_text(&refused, "rate_limit_type"), Some("tokens"));
+    assert_eq!(provider_calls(&proxy), 2_usize);
     stop(&proxy).await;
 }

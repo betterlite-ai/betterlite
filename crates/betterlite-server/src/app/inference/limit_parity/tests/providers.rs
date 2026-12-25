@@ -12,11 +12,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use tokio::sync::Notify;
 
-use crate::app::inference::tests::booted_proxy::ANSWER;
+use crate::app::inference::tests::booted_proxy::{ANSWER, CHAT};
 
-const CHAT: &str = "/v1/chat/completions";
 const FIRST_CHUNK: &str = "data: {\"id\":\"chatcmpl-limit-parity\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o-mini-2024-07-18\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hello\"},\"finish_reason\":null}]}\n\n";
 const STREAMED: &str = "data: {\"id\":\"chatcmpl-limit-parity\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o-mini-2024-07-18\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hello.\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-limit-parity\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o-mini-2024-07-18\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"chatcmpl-limit-parity\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o-mini-2024-07-18\",\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":3,\"total_tokens\":12}}\n\ndata: [DONE]\n\n";
+// the compaction summary, with usage of its own beside the parent call's 7 tokens
+const SUMMARY: &str = r#"{"id":"chatcmpl-limit-summary","object":"chat.completion","created":1700000000,"model":"gpt-4o-mini-2024-07-18","choices":[{"index":0,"message":{"role":"assistant","content":"<summary>short</summary>"},"finish_reason":"stop"}],"usage":{"prompt_tokens":41,"completion_tokens":5,"total_tokens":46}}"#;
 
 // the provider's first call, held until the test lets it go; later calls answer at once
 #[derive(Clone, Default)]
@@ -40,29 +41,43 @@ pub(super) fn held_provider(hold: &Hold) -> Router {
         .with_state(hold.clone())
 }
 
-// a first call streams one chunk and never ends, as a provider still generating does; later calls answer at once
-fn streaming_or_answer(first: bool) -> Response {
-    if !first {
-        return ([(CONTENT_TYPE, "application/json")], ANSWER).into_response();
-    }
-    let body = stream! {
-        yield Ok::<_, Infallible>(FIRST_CHUNK);
-        pending::<()>().await;
-    };
-    (
-        [(CONTENT_TYPE, "text/event-stream")],
-        Body::from_stream(body),
-    )
-        .into_response()
+// what a provider's first call answers; every later call gets ANSWER at once
+#[derive(Clone, Copy)]
+pub(super) enum First {
+    // one chunk of a stream that never ends, as a provider still generating does
+    EndlessStream,
+    // compact_20260112 calls the summary model before the parent's own call
+    Summary,
 }
 
-pub(super) fn stream_provider() -> Router {
+fn first_answer(first: First) -> Response {
+    match first {
+        First::EndlessStream => {
+            let body = stream! {
+                yield Ok::<_, Infallible>(FIRST_CHUNK);
+                pending::<()>().await;
+            };
+            (
+                [(CONTENT_TYPE, "text/event-stream")],
+                Body::from_stream(body),
+            )
+                .into_response()
+        }
+        First::Summary => ([(CONTENT_TYPE, "application/json")], SUMMARY).into_response(),
+    }
+}
+
+pub(super) fn first_then_answer(first: First) -> Router {
     let taken = Arc::new(AtomicBool::new(false));
     Router::new().route(
         CHAT,
         post(move || {
-            let first = !taken.swap(true, Ordering::SeqCst);
-            async move { streaming_or_answer(first) }
+            let answer = if taken.swap(true, Ordering::SeqCst) {
+                ([(CONTENT_TYPE, "application/json")], ANSWER).into_response()
+            } else {
+                first_answer(first)
+            };
+            async move { answer }
         }),
     )
 }

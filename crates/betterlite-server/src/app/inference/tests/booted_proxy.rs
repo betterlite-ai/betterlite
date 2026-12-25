@@ -44,6 +44,7 @@ use crate::state::{ServerState, logging_wiring};
 const KEY: &str = "sk-priority-parity";
 pub(crate) const HELLO: &str =
     r#"{"model":"limited-chat","messages":[{"role":"user","content":"Say hello."}]}"#;
+pub(crate) const CHAT: &str = "/v1/chat/completions";
 pub(crate) const ANSWER: &str = r#"{"id":"chatcmpl-priority-parity","object":"chat.completion","created":1700000000,"model":"gpt-4o-mini-2024-07-18","choices":[{"index":0,"message":{"role":"assistant","content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}"#;
 // the oracle cases' deployment, with retries off so every refusal is the hook's
 pub(crate) const CONFIG: &str = "general_settings:\n  master_key: sk-priority-master\nmodel_list:\n  - model_name: limited-chat\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: '{upstream}'\n      api_key: oracle-key\nrouter_settings:\n  num_retries: 0\n";
@@ -103,7 +104,7 @@ pub(crate) fn hashed(auth: &UserAPIKeyAuth) -> String {
 #[must_use]
 pub(crate) fn answering(answer: &'static str) -> Router {
     Router::new().route(
-        "/v1/chat/completions",
+        CHAT,
         post(move || async move { ([(header::CONTENT_TYPE, "application/json")], answer) }),
     )
 }
@@ -178,8 +179,8 @@ pub(crate) async fn boot(
 }
 
 // the response before its body is read, so a test can hold or drop a stream
-pub(crate) async fn open(router: Router, body: &str) -> Response {
-    let request = Request::post("/v1/chat/completions")
+pub(crate) async fn open(router: Router, path: &str, body: &str) -> Response {
+    let request = Request::post(path)
         .header(header::AUTHORIZATION, format!("Bearer {KEY}"))
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(body.to_owned()))
@@ -199,7 +200,7 @@ pub(crate) async fn read(response: Response) -> Answer {
 }
 
 pub(crate) async fn chat(proxy: &Proxy, body: &str) -> Answer {
-    read(open(proxy.router.clone(), body).await).await
+    read(open(proxy.router.clone(), CHAT, body).await).await
 }
 
 #[must_use]
