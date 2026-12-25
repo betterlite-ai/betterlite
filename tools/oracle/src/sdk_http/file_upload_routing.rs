@@ -7,6 +7,7 @@ use super::OracleLimits;
 use super::call_kind::CallKind;
 use super::error::SdkHttpError;
 use super::file_provider_write::{FileArg, Purpose};
+use super::messages_stream_logging::outcome::Flag;
 use super::result::kinds::SdkResult;
 
 mod answer;
@@ -73,15 +74,11 @@ pub struct UploadStep {
 #[serde(deny_unknown_fields)]
 pub struct ScanStep {
     pub purpose: Purpose,
-    pub passthrough: ScanFlag,
-    pub stream: ScanFlag,
-    pub guarded: ScanFlag,
+    pub passthrough: bool,
+    pub stream: bool,
+    pub guarded: Flag,
     pub content: String,
 }
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct ScanFlag(pub bool);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -114,9 +111,9 @@ impl CallKind for Call {
         let reads = self.steps.iter().any(|step| match step {
             Step::Scan(scan) => {
                 matches!(scan.purpose, Purpose::Batch)
-                    && scan.stream.0
+                    && scan.stream
                     && scan.guarded.0
-                    && !scan.passthrough.0
+                    && !scan.passthrough
             }
             Step::Upload(_) => false,
         });
