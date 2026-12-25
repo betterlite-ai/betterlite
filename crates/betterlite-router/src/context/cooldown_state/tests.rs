@@ -9,6 +9,7 @@ use tokio::task::yield_now;
 use crate::cooldown_state::filter::HealthInputs;
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::router_core::candidates::CandidateSet;
+use crate::router_core::route::RouteKind;
 use crate::router_core::services::{CoolingDeploymentsFuture, HealthInputsFuture, RouteServices};
 use crate::router_core::tests::support::{
     NoLimits, NoServices, Providers, route_context, route_request,
@@ -82,13 +83,13 @@ fn kept(result: &CandidateSet) -> Vec<String> {
         .collect()
 }
 
-async fn apply_pool(cooling: Vec<String>, health: HealthInputs, probe: bool) -> CandidateSet {
+async fn apply_pool(cooling: Vec<String>, health: HealthInputs, kind: RouteKind) -> CandidateSet {
     let facts = RequestFacts::default();
     let request = route_request("gpt-4o", &facts);
     let services = CoolingServices { cooling, health };
     let (limits, params) = (NoLimits, Providers::Unknown);
     let mut route = route_context(&request, &services, &limits, &params);
-    route.policy.health_check_probe = probe;
+    route.policy.kind = kind;
     let set = CandidateSet {
         deployments: vec![deployment("gpt-4o", "a"), deployment("gpt-4o", "b")],
     };
@@ -217,25 +218,25 @@ async fn all_cooling_with_health_routing_off_empties_the_pool_even_with_a_policy
     let mut health = health_routing(true, &[]);
     health.enabled = false;
     let cooling = vec![String::from("a"), String::from("b")];
-    let result = apply_pool(cooling, health, false).await;
+    let result = apply_pool(cooling, health, RouteKind::Selection).await;
     assert!(result.deployments.is_empty());
 }
 
 #[tokio::test]
 async fn partial_cooling_with_health_routing_and_a_policy_keeps_the_other_deployment() {
     let cooling = vec![String::from("a")];
-    let result = apply_pool(cooling, health_routing(true, &[]), false).await;
+    let result = apply_pool(cooling, health_routing(true, &[]), RouteKind::Selection).await;
     assert_eq!(kept(&result), vec![String::from("b")]);
 }
 
 #[tokio::test]
 async fn every_candidate_unhealthy_keeps_the_pool() {
-    let result = apply_pool(Vec::new(), unhealthy(&["a", "b"]), false).await;
+    let result = apply_pool(Vec::new(), unhealthy(&["a", "b"]), RouteKind::Selection).await;
     assert_eq!(kept(&result), vec![String::from("a"), String::from("b")]);
 }
 
 #[tokio::test]
 async fn every_candidate_unhealthy_empties_the_pool_for_a_health_probe() {
-    let result = apply_pool(Vec::new(), unhealthy(&["a", "b"]), true).await;
+    let result = apply_pool(Vec::new(), unhealthy(&["a", "b"]), RouteKind::HealthProbe).await;
     assert!(result.deployments.is_empty());
 }

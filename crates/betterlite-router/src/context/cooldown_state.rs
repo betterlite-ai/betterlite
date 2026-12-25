@@ -4,7 +4,7 @@ use crate::cooldown_state::filter::{HealthRouting, without_cooling_down, without
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::router_core::candidates::CandidateSet;
 use crate::router_core::error::RoutingError;
-use crate::router_core::route::RouteContext;
+use crate::router_core::route::{RouteContext, RouteKind};
 
 pub(super) const CONFIGURED: bool = true;
 
@@ -23,7 +23,7 @@ pub(super) async fn apply(
         candidates.deployments,
         &health.unhealthy,
         routing,
-        route.policy.health_check_probe,
+        route.policy.kind == RouteKind::HealthProbe,
     );
     let model_ids: Vec<String> = deployments
         .iter()

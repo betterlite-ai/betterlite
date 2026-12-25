@@ -10,7 +10,7 @@ use rstest::rstest;
 
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::router_core::candidates::CandidateSet;
-use crate::router_core::route::{PromptInputs, RoutePolicy};
+use crate::router_core::route::{PromptInputs, RouteKind, RoutePolicy};
 use crate::router_core::services::RouteServices;
 use crate::router_core::tests::support::{
     NoLimits, NoServices, Providers, route_context, route_request,
@@ -112,7 +112,7 @@ async fn filtered(
             messages: None,
             request_kwargs: Some(request_kwargs),
         },
-        health_check_probe: false,
+        kind: RouteKind::Selection,
     };
     let pool = CandidateSet {
         deployments: vec![deployment("openai/a"), deployment("openai/b")],

@@ -8,7 +8,7 @@ use betterlite_router::complexity_placement_gates::eligibility::{
 use betterlite_router::deployment_catalog::types::Authority;
 use betterlite_router::prompt_affinity::json::messages_json;
 use betterlite_router::router_core::pipeline::{Resolved, healthy};
-use betterlite_router::router_core::route::{RouteContext, RouteRequest};
+use betterlite_router::router_core::route::{RouteContext, RouteKind, RouteRequest};
 use betterlite_router::router_predicates::params::ParamSupport;
 use betterlite_router::static_eligibility::tokens::TokenLimits;
 use betterlite_sdk::router_completion::types::{RouterError, Selection};
@@ -72,7 +72,7 @@ async fn probe_pool(
     resolved: Resolved,
 ) -> Result<bool, RouterError> {
     let mut policy = adapter.policy();
-    policy.health_check_probe = true;
+    policy.kind = RouteKind::HealthProbe;
     let limits: &(dyn TokenLimits + Sync) = adapter.config.limits.as_ref();
     let params: &(dyn ParamSupport + Sync) = adapter.config.params.as_ref();
     let context = RouteContext {

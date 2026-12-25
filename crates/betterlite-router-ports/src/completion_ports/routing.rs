@@ -19,7 +19,7 @@ use betterlite_router::responses_affinity::history::AffinityRequest;
 use betterlite_router::router_core::attempt::AttemptResult;
 use betterlite_router::router_core::pipeline::{self, Resolved, StrategyRoute};
 use betterlite_router::router_core::route::{
-    PromptInputs, RouteContext, RoutePolicy, RouteRequest,
+    PromptInputs, RouteContext, RouteKind, RoutePolicy, RouteRequest,
 };
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_predicates::params::ParamSupport;
@@ -81,7 +81,7 @@ impl RoutingAdapter {
             enable_pre_call_checks: self.config.enable_pre_call_checks,
             drop_params: self.config.drop_params,
             prompt: PromptInputs::default(),
-            health_check_probe: false,
+            kind: RouteKind::Selection,
         }
     }
 
