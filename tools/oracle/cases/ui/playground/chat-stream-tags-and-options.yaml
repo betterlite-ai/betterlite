@@ -1,4 +1,3 @@
-# The playground's streamed chat: the SDK posts to /chat/completions without /v1, with the tags header, a selected guardrail and the sampling options.
 name: ui-playground-chat-stream-tags-and-options
 config: |
   model_list:
@@ -27,11 +26,13 @@ request:
     content-type: application/json
     authorization: Bearer oracle-master
     x-litellm-tags: playground,demo
+    x-playground-note: stream
   body:
     model: playground-model
     litellm_trace_id: playground-trace-stream
     messages:
       - {role: user, content: "What is the forbidden fruit?"}
+    vector_store_ids: [vs_fruit]
     guardrails: [word-filter]
     temperature: 0.4
     max_tokens: 64
@@ -45,7 +46,7 @@ upstream:
       - '{"id":"chatcmpl-playground","object":"chat.completion.chunk","created":1700000000,"model":"playground-upstream","choices":[{"index":0,"delta":{"reasoning_content":"Thinking it over."},"finish_reason":null}]}'
       - '{"id":"chatcmpl-playground","object":"chat.completion.chunk","created":1700000000,"model":"playground-upstream","choices":[{"index":0,"delta":{"content":"A fig."},"finish_reason":null}]}'
       - '{"id":"chatcmpl-playground","object":"chat.completion.chunk","created":1700000000,"model":"playground-upstream","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
-      - '{"id":"chatcmpl-playground","object":"chat.completion.chunk","created":1700000000,"model":"playground-upstream","choices":[],"usage":{"prompt_tokens":9,"completion_tokens":5,"total_tokens":14,"completion_tokens_details":{"reasoning_tokens":2}}}'
+      - '{"id":"chatcmpl-playground","object":"chat.completion.chunk","created":1700000000,"model":"playground-upstream","choices":[],"usage":{"prompt_tokens":9,"completion_tokens":5,"total_tokens":14,"prompt_tokens_details":{"cached_tokens":3},"completion_tokens_details":{"reasoning_tokens":2}}}'
       - '[DONE]'
 compare:
   headers: [content-type]
