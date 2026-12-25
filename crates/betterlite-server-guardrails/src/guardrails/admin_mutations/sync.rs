@@ -1,7 +1,7 @@
 use betterlite_config::sections::guardrail_params::records::Guardrail;
 use betterlite_guardrails::guardrail_registry::error::RegistryError;
 use betterlite_guardrails::guardrail_registry::rows::GuardrailRows;
-use betterlite_guardrails::guardrail_startup::reconcile::GuardrailReconcile as _;
+use betterlite_guardrails::guardrail_startup::reconcile::sync_guardrail_from_db;
 
 use super::MutationDatabase;
 use super::error::is_configuration_error;
@@ -18,12 +18,7 @@ where
     S: ReviewRows,
 {
     let name = guardrail.guardrail_name.clone();
-    let synced = database
-        .runtime
-        .handler()
-        .write()
-        .await
-        .sync_guardrail_from_db(guardrail);
+    let synced = sync_guardrail_from_db(database.runtime.handler(), guardrail).await;
     match synced {
         Ok(_held) => tracing::info!(
             "Immediate sync: Successfully updated guardrail '{name}' (ID: {guardrail_id})"
