@@ -94,13 +94,9 @@ pub(crate) fn build(session: &SessionWire) -> Result<RagIngestDeps, BuildFailure
     let uploads = Arc::clone(&client);
     let gemini = Arc::clone(&client);
     let rag_http = Arc::clone(&client);
+    let ocr_client = pool.client(&tls, &proxy)?;
     Ok(RagIngestDeps {
-        ocr: ocr_port(
-            pool.client(&tls, &proxy)?,
-            &tls.verification,
-            &environment,
-            &chain,
-        ),
+        ocr: ocr_port(ocr_client, &tls.verification, &environment, &chain),
         uploader: Arc::new(ssrf_checked(ProxiedClient::clone(&client), &url_policy)),
         credentials: Arc::new(WheelCredentials {
             values: session
