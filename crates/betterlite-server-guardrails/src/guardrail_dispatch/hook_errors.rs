@@ -22,6 +22,17 @@ pub(super) fn invalid(error: &serde_json::Error) -> ProxyHookError {
     }
 }
 
+// a legacy hook's HTTPException(status, detail dict), the dict kept as its JSON text
+pub fn http_detail<T: Serialize>(status: u16, detail: &T) -> ProxyHookError {
+    match serde_json::to_string(detail) {
+        Ok(text) => ProxyHookError::Http {
+            status,
+            detail: text,
+        },
+        Err(error) => invalid(&error),
+    }
+}
+
 #[must_use]
 pub fn proxy_error(failure: &GuardrailFailure) -> ProxyHookError {
     match mapped_failure(failure) {

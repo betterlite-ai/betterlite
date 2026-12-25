@@ -1,0 +1,5 @@
+task: B8850
+deviations:
+  - what: When the llm_api_check judge call fails, the moderation hook answers 500 with "the prompt injection judge call failed" and the router's error goes to the log; LiteLLM's during-call hook raises the router's own exception, so the client gets that error's status, type and message.
+    why: B3703's InjectionJudge seam returns PromptInjectionError, whose Judge variant carries no router error class, so the status cannot cross into the hook's answer.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/prompt_injection_detection.py#L255-L264

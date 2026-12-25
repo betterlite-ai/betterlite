@@ -10,7 +10,7 @@ use betterlite_config::types::Config;
 use betterlite_guardrails::guardrail_startup::legacy::plan_legacy_callbacks;
 use betterlite_logging::registry::error::RegistryError;
 
-use crate::app::callbacks::azure_content_safety;
+use crate::app::callbacks::{azure_content_safety, prompt_injection};
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::state::ServerState;
 use names::HookName;
@@ -29,6 +29,8 @@ pub enum HookError {
     // its message already names azure_content_safety
     #[error(transparent)]
     AzureContentSafety(#[from] azure_content_safety::BuildError),
+    #[error("the detect_prompt_injection callback could not be built")]
+    PromptInjection(#[from] prompt_injection::BuildError),
 }
 
 // the hooks of litellm_settings.callbacks, then those of the legacy guardrail plan, which LiteLLM appends after them
@@ -80,11 +82,11 @@ fn path_hooks(
     Ok(hooks)
 }
 
-// each owner swaps its name for a build call: detect_prompt_injection B8850, azure_content_safety B106, lakera and aporia B107, presidio B10415; vector_store_pre_call_hook stays unavailable (B8742)
+// each owner swaps its name for a build call: lakera and aporia B107, presidio B10415; vector_store_pre_call_hook stays unavailable (B8742)
 pub fn hook_for(
     name: HookName,
     _args: HookArgs<'_>,
-    state: &ServerState,
+    state: &Arc<ServerState>,
 ) -> Result<Option<Arc<dyn ProxyCallback>>, HookError> {
     let limiters = &state.callback_loggers.limiters;
     match name {
@@ -104,8 +106,12 @@ pub fn hook_for(
             let hook: Arc<dyn ProxyCallback> = azure_content_safety::build(state)?;
             Ok(Some(hook))
         }
+        // the arm reads litellm_settings.prompt_injection_params, never its HookArgs
+        HookName::DetectPromptInjection => {
+            let hook: Arc<dyn ProxyCallback> = prompt_injection::build(state)?;
+            Ok(Some(hook))
+        }
         HookName::VectorStorePreCallHook
-        | HookName::DetectPromptInjection
         | HookName::LakeraPromptInjection
         | HookName::AporiaPromptInjection
         | HookName::Presidio => Err(HookError::from(RegistryError::UnavailableAdapter {

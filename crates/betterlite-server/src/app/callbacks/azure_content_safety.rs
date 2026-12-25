@@ -18,7 +18,7 @@ use betterlite_guardrails::azure_content_safety::legacy_hooks::{
 use betterlite_guardrails::azure_content_safety::legacy_wire::ModelResponse;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
+use betterlite_server_guardrails::guardrail_dispatch::hook_errors::{convert, http_detail};
 
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
@@ -121,9 +121,9 @@ impl ProxyCallback for AzureContentSafetyCallback {
 
 // a violation is LiteLLM's HTTPException(400) with the hook's detail dict; an Azure failure leaves the hook as itself
 fn hook_error(error: &AzureContentSafetyError) -> ProxyHookError {
+    let status = error.status_code().as_u16();
     let Some(detail) = error.detail() else {
         // _handle_llm_api_exception answers an Azure HttpResponseError with its status_code when it is 400 to 599, else 500
-        let status = error.status_code().as_u16();
         return ProxyHookError::from(ProxyException::new(ProxyExceptionInit {
             message: error.to_string(),
             error_type: openai_error_type_for(status).to_owned(),
@@ -134,11 +134,5 @@ fn hook_error(error: &AzureContentSafetyError) -> ProxyHookError {
             provider_specific_fields: BTreeMap::new(),
         }));
     };
-    match serde_json::to_string(&detail) {
-        Ok(text) => ProxyHookError::Http {
-            status: error.status_code().as_u16(),
-            detail: text,
-        },
-        Err(encode) => ProxyHookError::Other(encode.to_string()),
-    }
+    http_detail(status, &detail)
 }

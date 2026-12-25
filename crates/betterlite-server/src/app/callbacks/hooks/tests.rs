@@ -48,7 +48,7 @@ fn state_with(source: &str) -> Arc<ServerState> {
     state_for(&config)
 }
 
-fn configured_hooks(state: &ServerState) -> Result<Vec<NamedHook>, HookError> {
+fn configured_hooks(state: &Arc<ServerState>) -> Result<Vec<NamedHook>, HookError> {
     configured(&state.config, &mut |name, args| hook_for(name, args, state))
 }
 
@@ -148,7 +148,6 @@ const LEGACY_LOGGERS: &str = "litellm_settings:\n  guardrails:\n    - logs:\n   
 const TWICE_IN_CALLBACKS: &str = "litellm_settings:\n  callbacks: [presidio, prometheus, presidio]\n  guardrails:\n    - pii:\n        callbacks: [presidio]\n        default_on: true\n";
 
 #[rstest]
-#[case::detect_prompt_injection("detect_prompt_injection")]
 #[case::lakera_prompt_injection("lakera_prompt_injection")]
 #[case::aporia_prompt_injection("aporia_prompt_injection")]
 #[case::presidio("presidio")]
@@ -469,4 +468,21 @@ async fn hook_azure_content_safety_builds_from_its_params() {
     assert_eq!(name, "azure_content_safety");
     assert_eq!(hook.class_name(), "_PROXY_AzureContentSafety");
     assert!(hook.enforces_request_content());
+}
+
+#[tokio::test]
+async fn hook_detect_prompt_injection_builds_once_for_both_positions() {
+    let state = state_with(
+        "litellm_settings:\n  callbacks: [detect_prompt_injection, prometheus, detect_prompt_injection]\n  prompt_injection_params:\n    heuristics_check: true\n",
+    );
+    let hooks = configured_hooks(&state).unwrap();
+    let [(first_name, first), (second_name, second)] = hooks.as_slice() else {
+        panic!("two configured positions");
+    };
+    assert_eq!(first_name, "detect_prompt_injection");
+    assert_eq!(second_name, "detect_prompt_injection");
+    assert_eq!(first.class_name(), "_OPTIONAL_PromptInjectionDetection");
+    assert!(first.enforces_request_content());
+    // one Arc, so the name's two positions share one heuristics pool
+    assert!(Arc::ptr_eq(first, second));
 }

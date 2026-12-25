@@ -1,0 +1,92 @@
+use async_trait::async_trait;
+use betterlite_guardrails::prompt_injection::error::PromptInjectionError;
+use betterlite_guardrails::prompt_injection::hook::InjectionJudge;
+use betterlite_models::decisions::Json;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_completion::RouterCompletion;
+use betterlite_sdk::router_completion::types::AsyncAnswer;
+use indexmap::IndexMap;
+
+// llm_router.acompletion on the proxy's own router: no HTTP request back to the proxy, so the judge call runs no proxy hook
+pub struct RouterJudge {
+    pub completion: RouterCompletion,
+}
+
+impl RouterJudge {
+    async fn ask(
+        &self,
+        model: &str,
+        system_prompt: &str,
+        user_prompt: &str,
+    ) -> Result<Option<String>, PromptInjectionError> {
+        let request = RequestMap::from([
+            (String::from("model"), Json::Text(model.to_owned())),
+            (
+                String::from("messages"),
+                Json::List(vec![
+                    message("system", system_prompt),
+                    message("user", user_prompt),
+                ]),
+            ),
+        ]);
+        let answer = Box::pin(self.completion.acompletion(request))
+            .await
+            .map_err(|error| {
+                // PromptInjectionError::Judge carries no router class, so the cause stays in the log
+                tracing::error!(%error, model, "the prompt injection judge call failed");
+                PromptInjectionError::Judge
+            })?;
+        // a stream is not a ModelResponse, so LiteLLM finds no attack in it
+        let AsyncAnswer::Response(body) = answer else {
+            return Ok(None);
+        };
+        Ok(first_choice_text(&body))
+    }
+}
+
+// one moderation call's judge: the router when llm_api_check built one; without it the detector never asks
+pub struct CallJudge<'call> {
+    pub router: Option<&'call RouterJudge>,
+}
+
+#[async_trait]
+impl InjectionJudge for CallJudge<'_> {
+    async fn complete(
+        &self,
+        model: &str,
+        system_prompt: &str,
+        user_prompt: &str,
+    ) -> Result<Option<String>, PromptInjectionError> {
+        let Some(router) = self.router else {
+            return Ok(None);
+        };
+        router.ask(model, system_prompt, user_prompt).await
+    }
+}
+
+fn message(role: &str, content: &str) -> Json {
+    Json::Object(IndexMap::from([
+        (String::from("role"), Json::Text(role.to_owned())),
+        (String::from("content"), Json::Text(content.to_owned())),
+    ]))
+}
+
+// response.choices[0].message.content, read only when it is text
+fn first_choice_text(body: &Json) -> Option<String> {
+    let Json::Object(fields) = body else {
+        return None;
+    };
+    let Some(Json::List(choices)) = fields.get("choices") else {
+        return None;
+    };
+    let Some(Json::Object(choice)) = choices.first() else {
+        return None;
+    };
+    let Some(Json::Object(reply)) = choice.get("message") else {
+        return None;
+    };
+    let Some(Json::Text(content)) = reply.get("content") else {
+        return None;
+    };
+    Some(content.clone())
+}
