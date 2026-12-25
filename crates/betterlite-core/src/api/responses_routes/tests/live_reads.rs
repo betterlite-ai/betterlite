@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use betterlite_context::non_default_params::Params;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use rstest::rstest;
@@ -12,7 +11,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use super::super::configs::{ResponsesConfigs, ResponsesProviderConfig};
 use super::configs::{names, request, runtime};
 use crate::api::responses_create::deps::CreateConfigFactory as _;
-use crate::api::responses_create_http::config::{CreateConfig as _, CreateParams, Headers};
+use crate::api::responses_create_http::config::{CreateConfig as _, CreateParams, Headers, Params};
 use crate::api::subscription_dispatch::SubscriptionRuntime;
 
 // the configs over a recording Vault manager limited to hosted_keys, with the live map under it

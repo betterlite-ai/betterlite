@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_openai::json_provider_policy::responses::ResponsesPolicy;
 use betterlite_openai::response_events::{
@@ -11,10 +12,22 @@ use crate::api::responses_compact_http::error::ConfigFailure;
 use crate::api::responses_create_http::config::{CreateParams, Headers};
 use crate::api::responses_read_http::config::NoWorkloadIdentity;
 
-use super::ResponsesProviderConfig;
 use super::subscription::failure;
+use super::{Kind, ResponsesProviderConfig};
 
 impl ResponsesProviderConfig<'_> {
+    pub(super) const fn provider(&self) -> ProviderId {
+        if let Some(provider) = self.json_provider {
+            return provider;
+        }
+        match self.kind {
+            Kind::OpenAi => ProviderId::Openai,
+            Kind::HostedVllm => ProviderId::HostedVllm,
+            Kind::Chatgpt => ProviderId::Chatgpt,
+            Kind::GithubCopilot => ProviderId::GithubCopilot,
+        }
+    }
+
     // get_secret_str(A) or get_secret_str(B) through the live reader, never asked while the call sets the value
     async fn read_unset(
         &self,

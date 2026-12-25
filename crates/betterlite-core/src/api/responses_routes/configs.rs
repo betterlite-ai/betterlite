@@ -39,20 +39,6 @@ pub struct ResponsesProviderConfig<'env> {
     normalize: fn(Object) -> Result<Object, ConfigFailure>,
 }
 
-impl ResponsesProviderConfig<'_> {
-    const fn provider(&self) -> ProviderId {
-        if let Some(provider) = self.json_provider {
-            return provider;
-        }
-        match self.kind {
-            Kind::OpenAi => ProviderId::Openai,
-            Kind::HostedVllm => ProviderId::HostedVllm,
-            Kind::Chatgpt => ProviderId::Chatgpt,
-            Kind::GithubCopilot => ProviderId::GithubCopilot,
-        }
-    }
-}
-
 impl ResponsesParamProvider for ResponsesProviderConfig<'_> {
     type Error = ResponsesParametersError;
 
