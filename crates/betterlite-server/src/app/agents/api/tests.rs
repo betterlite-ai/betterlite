@@ -27,7 +27,7 @@ use super::embedder::InferenceAgentEmbedders;
 use super::public_groups::{PublicAgentGroups, ServerAgentListSettings};
 use super::routes;
 use super::settings::{identity_settings, jwt_agent_settings};
-use super::stores::{ServerAgentWrites, StoreIdentityStatus, privileges};
+use super::stores::{StoreIdentityStatus, privileges, write_store};
 use crate::app::agents::services::AgentServices;
 use crate::app::inference::router_calls::embedder::router_embedder;
 use crate::proxy_logging::ports::ProxyHooks;
@@ -245,8 +245,11 @@ async fn the_status_read_without_a_database_is_policy_unavailable() {
 
 #[tokio::test]
 async fn the_write_store_without_a_database_answers_no_connection() {
-    let writes = ServerAgentWrites { store: None };
-    let failure = writes.delete_agent("agent-1").await.unwrap_err();
+    let state = state_for(&config("", &[]));
+    let failure = write_store(&state.shared)
+        .delete_agent("agent-1")
+        .await
+        .unwrap_err();
     assert!(matches!(
         failure,
         AgentPersistenceError::Database(DbError::NoDbConnected)

@@ -9,8 +9,7 @@ use betterlite_auth::auth_user_lookup::cache::UserCache;
 use betterlite_auth::identity::{AgentIdentityFailure, FailureCode};
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
-use betterlite_core::agents::{AgentConfig, AgentResponse, PatchAgentRequest};
-use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_redact::structured::SensitiveDataMasker;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_server_base::management_admins::adapters::{LookupUserReads, PostgresTeamReads};
@@ -18,12 +17,10 @@ use betterlite_server_base::management_admins::ports::TeamReads;
 use betterlite_server_base::management_admins::scope::AdminCaller;
 use betterlite_server_base::management_rbac::guard::AdminPrivileges;
 use betterlite_server_base::management_rbac::store::StorePrivileges;
-use betterlite_server_mcp::agent_endpoints::agent_writes::AgentWriteStore;
 use betterlite_server_mcp::agent_endpoints::agent_writes::pg::PgAgentWriteStore;
 use betterlite_server_mcp::agent_endpoints::identity_admin::routes::IdentityStatusReads;
 use betterlite_server_mcp::agent_persistence::AgentStore;
 use betterlite_server_mcp::agent_persistence::change_publisher::ConfigSyncAgentPublisher;
-use betterlite_server_mcp::agent_persistence::error::AgentPersistenceError;
 
 use crate::app::agents::services::AgentServices;
 use crate::state::ServerState;
@@ -51,70 +48,26 @@ impl IdentityStatusReads for StoreIdentityStatus {
     }
 }
 
-// B4785's writes over B4777's store; the routes answer the no-database text before any write, so None is never reached
-pub struct ServerAgentWrites {
-    pub store: Option<PgAgentWriteStore<ConfigSyncAgentPublisher>>,
-}
-
-impl AgentWriteStore for ServerAgentWrites {
-    async fn add_agent(
-        &self,
-        agent: &AgentConfig,
-        created_by: &str,
-        agent_id: Option<&str>,
-    ) -> Result<AgentResponse, AgentPersistenceError> {
-        match &self.store {
-            Some(store) => store.add_agent(agent, created_by, agent_id).await,
-            None => Err(AgentPersistenceError::Database(DbError::NoDbConnected)),
-        }
-    }
-
-    async fn update_agent(
-        &self,
-        agent_id: &str,
-        agent: &AgentConfig,
-        updated_by: &str,
-    ) -> Result<AgentResponse, AgentPersistenceError> {
-        match &self.store {
-            Some(store) => store.update_agent(agent_id, agent, updated_by).await,
-            None => Err(AgentPersistenceError::Database(DbError::NoDbConnected)),
-        }
-    }
-
-    async fn patch_agent(
-        &self,
-        agent_id: &str,
-        agent: &PatchAgentRequest,
-        updated_by: &str,
-    ) -> Result<AgentResponse, AgentPersistenceError> {
-        match &self.store {
-            Some(store) => store.patch_agent(agent_id, agent, updated_by).await,
-            None => Err(AgentPersistenceError::Database(DbError::NoDbConnected)),
-        }
-    }
-
-    async fn delete_agent(&self, agent_id: &str) -> Result<(), AgentPersistenceError> {
-        match &self.store {
-            Some(store) => store.delete_agent(agent_id).await,
-            None => Err(AgentPersistenceError::Database(DbError::NoDbConnected)),
-        }
-    }
-}
-
-// B4777's store with the publisher that tells peer proxies to reload agents, built only with a database
+// B4777's store with the publisher that tells peer proxies to reload agents; LiteLLM builds it without a database too
 #[must_use]
-pub fn write_store(shared: &Shared) -> ServerAgentWrites {
-    let store = shared.db.as_ref().map(|database| PgAgentWriteStore {
+pub fn write_store(shared: &Shared) -> PgAgentWriteStore<ConfigSyncAgentPublisher> {
+    // a store without a pool answers NoDbConnected, and the routes check for a database before they write
+    let store = shared
+        .db
+        .as_ref()
+        .map_or(PostgresStore { pool: None }, |database| {
+            database.as_ref().clone()
+        });
+    PgAgentWriteStore {
         store: AgentStore {
-            store: database.as_ref().clone(),
+            store,
             masker: SensitiveDataMasker::default(),
             max_json_depth: MAX_JSON_DEPTH,
             publisher: ConfigSyncAgentPublisher {
                 publish: redis_config_change_publisher(shared.redis.usage.clone()),
             },
         },
-    });
-    ServerAgentWrites { store }
+    }
 }
 
 // B863's admin check, which the agents feature switch asks when it exempts team and org admins
