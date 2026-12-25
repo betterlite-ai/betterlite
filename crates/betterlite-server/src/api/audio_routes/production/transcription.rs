@@ -12,8 +12,10 @@ use std::collections::BTreeMap;
 use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
 use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
+use betterlite_core::api::speech_providers::live_reads::{
+    AudioProvider, CallValues, provider_answers,
+};
 use betterlite_core::api::speech_providers::mappers::SpeechProviderMappers;
-use betterlite_core::api::speech_providers::settings::SpeechProviderSettings;
 use betterlite_core::api::transcription_call::call::TranscriptionCall;
 use betterlite_core::api::transcription_call::dispatch::{
     TranscriptionAnswer, TranscriptionDispatch,
@@ -21,7 +23,7 @@ use betterlite_core::api::transcription_call::dispatch::{
 use betterlite_core::api::transcription_call::error::TranscriptionError;
 use betterlite_core::api::transcription_call::service::{DurationDecoder, Transcriptions};
 use betterlite_core::api::transcription_call::target::{
-    InjectedTranscription, TranscriptionTarget,
+    InjectedTranscription, TranscriptionInput, TranscriptionTarget,
 };
 use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_http::proxy::ProxiedClient;
@@ -47,11 +49,9 @@ pub(super) async fn transcription(
     deployment: &ChatDeployment,
 ) -> Result<ServedTranscription, AudioFailure> {
     let routing = Routing::new(state);
-    let providers = SpeechProviderSettings::load(&routing.environment);
     let mappers = SpeechProviderMappers::default();
     let dispatch = ServerTranscription {
         state,
-        providers: &providers,
         mappers: &mappers,
         environment: &routing.environment,
         model: &deployment.litellm_model,
@@ -136,10 +136,30 @@ fn request(
 
 struct ServerTranscription<'deps> {
     state: &'deps ServerState,
-    providers: &'deps SpeechProviderSettings,
     mappers: &'deps SpeechProviderMappers,
     environment: &'deps BTreeMap<String, String>,
     model: &'deps str,
+}
+
+impl ServerTranscription<'_> {
+    async fn answers(
+        &self,
+        provider: AudioProvider,
+        input: &TranscriptionInput<'_>,
+    ) -> Result<BTreeMap<String, String>, DispatchFailure> {
+        let call = CallValues {
+            api_key: input.api_key,
+            api_base: input.api_base,
+            settings_keys: [None, None],
+            explicit_region: false,
+        };
+        provider_answers(provider, &call, &self.state.shared.live_secrets)
+            .await
+            .map_err(|error| DispatchFailure::Provider {
+                status: None,
+                message: provider.lookup_failure(&call, &error),
+            })
+    }
 }
 
 impl TranscriptionDispatch for ServerTranscription<'_> {

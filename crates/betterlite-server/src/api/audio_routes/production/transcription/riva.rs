@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use betterlite_config::types::Config;
 use betterlite_core::api::riva::call::{RivaCall, transcribe as riva_transcribe};
 use betterlite_core::api::transcription_call::dispatch::{
@@ -18,7 +20,7 @@ pub(super) async fn riva(
 ) -> Result<TranscriptionAnswer, DispatchFailure> {
     let input = &operation.input;
     let (api_base, api_key) =
-        Config::riva_dispatch_settings(server.environment, input.api_base, input.api_key);
+        Config::riva_dispatch_settings(&BTreeMap::new(), input.api_base, input.api_key);
     let host = PythonHost::start(&HostConfig::default()).map_err(|source| host_failure(&source))?;
     let tracker = WorkTracker::default();
     let call = RivaCall {

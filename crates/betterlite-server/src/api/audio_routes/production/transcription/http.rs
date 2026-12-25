@@ -1,4 +1,8 @@
+use std::collections::BTreeMap;
+
 use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
+use betterlite_core::api::speech_providers::live_reads::AudioProvider;
+use betterlite_core::api::speech_providers::settings::SpeechProviderSettings;
 use betterlite_core::api::transcription_call::dispatch::{
     TranscriptionAnswer, TranscriptionProviderReply,
 };
@@ -7,6 +11,7 @@ use betterlite_core::api::transcription_call::target::{
 };
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
+use betterlite_openai::hosted_vllm_media::resolved_api_key;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_provider::api::transcription_contract::AudioFile as ProviderAudioFile;
 use betterlite_provider::api::transcription_http::config::{
@@ -34,7 +39,7 @@ pub(super) async fn openai(
         return Err(DispatchFailure::Unsupported);
     }
     let config = HostedVllmTranscription {
-        api_key: server.providers.hosted_vllm_api_key.clone(),
+        api_key: resolved_api_key(None, &BTreeMap::new()),
     };
     post(server, &config, &operation.input, "hosted_vllm").await
 }
@@ -43,19 +48,25 @@ pub(super) async fn native(
     server: &ServerTranscription<'_>,
     operation: InjectedTranscription<'_>,
 ) -> Result<TranscriptionAnswer, DispatchFailure> {
+    let input = &operation.input;
     match operation.config {
         Some(AudioTranscriptionConfigTag::ElevenLabs) => {
+            let answers = server
+                .answers(AudioProvider::ElevenLabsTranscription, input)
+                .await?;
+            let settings = SpeechProviderSettings::load(&answers);
             let config = ElevenLabsTranscription {
-                api_key: server.providers.elevenlabs_api_key.clone(),
-                api_base: server.providers.elevenlabs_api_base.clone(),
+                api_key: settings.elevenlabs_api_key,
+                api_base: settings.elevenlabs_api_base,
             };
-            post(server, &config, &operation.input, "elevenlabs").await
+            post(server, &config, input, "elevenlabs").await
         }
         Some(AudioTranscriptionConfigTag::Deepgram) => {
+            let answers = server.answers(AudioProvider::Deepgram, input).await?;
             let config = DeepgramTranscription {
-                settings: server.providers.deepgram.clone(),
+                settings: SpeechProviderSettings::load(&answers).deepgram,
             };
-            post(server, &config, &operation.input, "deepgram").await
+            post(server, &config, input, "deepgram").await
         }
         Some(
             AudioTranscriptionConfigTag::AzureSpeech

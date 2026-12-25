@@ -8,7 +8,6 @@ use betterlite_core::api::speech_chat_bridge::{
 };
 use betterlite_core::api::speech_providers::config_source::SpeechProviderConfigs;
 use betterlite_core::api::speech_providers::operations::ProviderSpeechOperations;
-use betterlite_core::api::speech_providers::settings::SpeechProviderSettings;
 use betterlite_http::error::HttpError;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -29,14 +28,12 @@ pub(super) async fn speech(
 ) -> Result<ServedSpeech, AudioFailure> {
     let routing = Routing::new(state);
     let context = routing.context(state);
-    let providers = SpeechProviderSettings::load(&routing.environment);
     let settings = &state.config.sections.speech_call;
     let configs = SpeechProviderConfigs::default();
     let operations = ProviderSpeechOperations {
         transport: &state.shared.client,
         settings,
-        providers: &providers,
-        environment: &routing.environment,
+        secrets: &state.shared.live_secrets,
         credentials: Some(&state.shared.aws_credentials),
     };
     let dispatch = SpeechDispatch {

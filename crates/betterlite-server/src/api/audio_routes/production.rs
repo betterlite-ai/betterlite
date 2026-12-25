@@ -4,6 +4,8 @@ mod speech;
 mod studio;
 mod support;
 mod transcription;
+#[path = "production/upstream/tests.rs"]
+pub(crate) mod upstream;
 mod vertex;
 
 use self::openai::{
