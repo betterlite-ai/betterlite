@@ -6,7 +6,6 @@ use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_router::cooldown_state::health::DeploymentHealthCache;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::model_info_v1::error::{ModelInfoError, ROUTER_MISSING};
@@ -15,6 +14,7 @@ use crate::app::spend::cli_writer_store;
 use crate::guardrails::callback_caps::caps::CallbackCapabilities;
 use crate::model_team_scope::postgres::PostgresScopeReads;
 use crate::routes::model_info_shared::{build_router, lay_over};
+use crate::routing::cooldown_state::listing_health::RouterHealthCache;
 use crate::state::ServerState;
 use crate::utility_routes::listing::ListingFilters;
 
@@ -23,9 +23,8 @@ pub(super) struct World {
     pub(super) router: Option<Arc<ProxyRouter>>,
     pub(super) infer_model_from_keys: bool,
     pub(super) health: HealthSettings,
-    // the routing Runtime's health cache and whether an allowed_fails_policy hides nothing, as the router reads them
-    pub(super) health_states: Option<Arc<DeploymentHealthCache>>,
-    pub(super) allowed_fails_policy: bool,
+    // the routing Runtime's health cache over the mounted router, absent without either
+    pub(super) health_reader: Option<RouterHealthCache>,
     pub(super) filters: ListingFilters,
     pub(super) store: Option<Arc<PostgresStore>>,
     pub(super) availability: Availability,
@@ -35,19 +34,15 @@ impl World {
     pub(super) fn new(state: &Arc<ServerState>) -> Self {
         let config = &state.config;
         let settings = &config.sections.model_info_v1;
+        let router = build_router(config, lay_over, &state.shared);
+        let health_reader = router
+            .as_ref()
+            .and_then(|mounted| RouterHealthCache::new(state, Arc::clone(mounted)));
         Self {
-            router: build_router(config, lay_over, &state.shared),
+            router,
             infer_model_from_keys: settings.infer_model_from_keys,
             health: config.sections.model_visibility,
-            health_states: state
-                .token_limits
-                .as_ref()
-                .map(|runtime| Arc::clone(&runtime.health)),
-            allowed_fails_policy: config
-                .sections
-                .cooldown_decisions
-                .allowed_fails_policy
-                .is_some(),
+            health_reader,
             filters: ListingFilters::new(
                 Arc::new(CallbackCapabilities::default()),
                 &config.sections.deployment_catalog.model_group_alias,

@@ -8,10 +8,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_router::cooldown_state::filter::fully_unhealthy_model_names;
-use betterlite_router::cooldown_state::health::DeploymentHealthCache;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::model_info_scope::compose::{ScopeCaller, read_caller_rows};
 use betterlite_server_management::model_info_scope::error::ScopeDetail as ManagementScopeDetail;
 use betterlite_server_management::model_info_scope::error::ScopeError as ManagementScopeError;
@@ -20,9 +17,7 @@ use betterlite_server_management::model_info_v1::error::{ModelInfoError, ROUTER_
 use betterlite_server_management::model_info_v1::pipeline::Effects;
 use betterlite_server_management::model_info_v1::pipeline::rows::row_fields;
 use betterlite_server_management::model_info_v1::public_name::translate_for_response;
-use betterlite_server_management::model_visibility::healthy::{
-    RouterHealth, hidden_unhealthy_model_names,
-};
+use betterlite_server_management::model_visibility::healthy::hidden_unhealthy_model_names;
 use futures_util::FutureExt as _;
 
 use super::ports::RouterPorts;
@@ -38,28 +33,6 @@ use crate::routes::model_info_shared::spec_of_row;
 use crate::team_access::caller::TeamCaller;
 
 const CREDENTIAL_NAME_KEY: &str = "litellm_credential_name";
-
-// async_get_fully_unhealthy_model_names: the routing Runtime's health cache over the listed router's deployments
-struct RouterHealthCache<'world> {
-    cache: &'world DeploymentHealthCache,
-    router: &'world ProxyRouter,
-    allowed_fails_policy: bool,
-}
-
-#[async_trait]
-impl RouterHealth for RouterHealthCache<'_> {
-    type Error = ModelInfoError;
-
-    async fn fully_unhealthy_model_names(&self) -> Result<BTreeSet<String>, ModelInfoError> {
-        let unhealthy = self.cache.unhealthy().await;
-        let snapshot = self.router.catalog_snapshot();
-        Ok(fully_unhealthy_model_names(
-            &snapshot.models,
-            &unhealthy,
-            self.allowed_fails_policy,
-        ))
-    }
-}
 
 // The teams the caller's BYOK rows may name; a caller without a database or a key resolves none.
 async fn caller_team_scope(world: &World, caller: &UserAPIKeyAuth) -> Option<BTreeSet<String>> {
@@ -204,21 +177,15 @@ impl Effects for World {
             })
     }
 
-    // without a routing Runtime or a router there is no health state, so the listing fails open as LiteLLM's does
+    // without a routing Runtime or a router there is no reader, so the listing fails open as LiteLLM's does
     async fn hidden_unhealthy(
         &self,
         healthy_only: bool,
     ) -> Result<BTreeSet<String>, ModelInfoError> {
-        let reader = self
-            .health_states
-            .as_deref()
-            .zip(self.router.as_deref())
-            .map(|(cache, router)| RouterHealthCache {
-                cache,
-                router,
-                allowed_fails_policy: self.allowed_fails_policy,
-            });
-        hidden_unhealthy_model_names(Some(healthy_only), self.health, reader.as_ref()).await
+        let reader = self.health_reader.as_ref();
+        let Ok(hidden) =
+            hidden_unhealthy_model_names(Some(healthy_only), self.health, reader).await;
+        Ok(hidden)
     }
 
     async fn hidden_by_callbacks(

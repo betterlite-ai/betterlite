@@ -4,6 +4,7 @@ use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::model_query::read_query;
 use crate::proxy_logging::state::callbacks::callbacks;
+use crate::routing::cooldown_state::listing_health::RouterHealthCache;
 use crate::saml_entrypoints::error::internal_error;
 use crate::state::ServerState;
 use crate::utility_routes::listing::ListingFilters;
@@ -21,6 +22,7 @@ use betterlite_config::types::ModelDeployment;
 use betterlite_router::model_group_lookups::access_groups::AccessGroupMap;
 use betterlite_server_management::model_listing::ModelListingError;
 use betterlite_server_management::model_listing::access::{KeyModelFields, model_names};
+use betterlite_server_management::model_visibility::healthy::hidden_unhealthy_model_names;
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -84,11 +86,20 @@ struct Options {
     expand: bool,
     return_wildcard_routes: bool,
     groups: AccessGroupScope,
+    healthy_only: bool,
 }
 
 fn options(query: Option<&str>, headers: &HeaderMap) -> Result<Options, ModelError> {
-    let (values, [return_wildcard_routes, include, only, include_metadata, _]) =
-        read_query(query, LIST_FLAGS)?;
+    let (
+        values,
+        [
+            return_wildcard_routes,
+            include,
+            only,
+            include_metadata,
+            healthy_only,
+        ],
+    ) = read_query(query, LIST_FLAGS)?;
     if let Some(scope) = values.get("scope").filter(|scope| *scope != "expand") {
         let detail = format!("scope must be expand, got {scope}");
         return Err(ModelError::Detail(StatusCode::BAD_REQUEST, detail));
@@ -105,6 +116,7 @@ fn options(query: Option<&str>, headers: &HeaderMap) -> Result<Options, ModelErr
         expand: values.contains_key("scope"),
         return_wildcard_routes,
         groups: AccessGroupScope { include, only },
+        healthy_only,
     })
 }
 
@@ -171,8 +183,10 @@ async fn list_models(
             return Ok(internal_error());
         }
     };
-    let names = authorized_names(&state, &auth, &groups, &query)
+    let mut names = authorized_names(&state, &auth, &groups, &query)
         .map_err(|error| ModelError::Detail(error.status(), error.to_string()))?;
+    let hidden = hidden_names(&state, query.healthy_only).await;
+    names.retain(|name| !hidden.contains(name));
     let entries: Vec<_> = names.into_iter().map(|name| (name.clone(), name)).collect();
     let logging = &state.shared.proxy_logging;
     let active = callbacks(logging).await;
@@ -188,6 +202,19 @@ async fn list_models(
             Ok(internal_error())
         }
     }
+}
+
+// get_hidden_unhealthy_model_names over the installed router, the llm_router LiteLLM passes
+async fn hidden_names(state: &ServerState, healthy_only: bool) -> BTreeSet<String> {
+    let reader = state
+        .shared
+        .router
+        .get()
+        .and_then(|router| RouterHealthCache::new(state, router));
+    let settings = state.config.sections.model_visibility;
+    let Ok(names) =
+        hidden_unhealthy_model_names(Some(healthy_only), settings, reader.as_ref()).await;
+    names
 }
 
 fn list_response(entries: &[(String, String)]) -> Response {
@@ -210,11 +237,16 @@ fn list_response(entries: &[(String, String)]) -> Response {
 
 async fn retrieve_model(
     State(groups): State<Arc<[ModelGroup]>>,
+    Extension(state): Extension<Arc<ServerState>>,
     Path(model_id): Path<String>,
     RawQuery(raw_query): RawQuery,
 ) -> Result<Response, ModelError> {
-    // health checks that could hide a model are not in the config yet
-    read_query(raw_query.as_deref(), ["healthy_only"])?;
+    let (_, [healthy_only]) = read_query(raw_query.as_deref(), ["healthy_only"])?;
+    // validate_model_access: a hidden model is gone from the caller's list before the router lookup
+    if hidden_names(&state, healthy_only).await.contains(&model_id) {
+        let detail = format!("The model `{model_id}` does not exist or is not accessible");
+        return Err(ModelError::Detail(StatusCode::NOT_FOUND, detail));
+    }
     let Some(group) = groups.iter().find(|group| group.name == model_id) else {
         let detail = format!("model {model_id} is not configured");
         return Err(ModelError::Detail(StatusCode::NOT_FOUND, detail));
