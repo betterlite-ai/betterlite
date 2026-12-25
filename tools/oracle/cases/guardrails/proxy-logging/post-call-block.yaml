@@ -1,0 +1,56 @@
+# The model answers first, then a default_on post_call generic_guardrail_api guardrail answers BLOCKED on that answer, so the client gets the guardrail's refusal in place of the model's answer.
+name: proxy-logging-post-call-block
+config: |
+  model_list:
+    - model_name: guarded-model
+      litellm_params:
+        model: openai/guarded-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  guardrails:
+    - guardrail_name: answer-check
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: guard-key
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-proxy-logging-post-block
+    x-litellm-trace-id: oracle-trace-proxy-logging-post-block
+  body:
+    model: guarded-model
+    messages:
+      - {role: user, content: Say anything.}
+    stream: false
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-proxy-logging-post-block}
+    body:
+      id: chatcmpl-proxy-logging-post-block
+      object: chat.completion
+      created: 1700000000
+      model: guarded-upstream-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: The secret is 42., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 4, completion_tokens: 5, total_tokens: 9}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: BLOCKED, blocked_reason: the answer discloses a secret}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type, x-api-key]
+  ignore:
+    - pointer: /upstream/1/body/request_headers/host
+      why: the guardrail call carries the inbound Host header, and each gateway listens on its own reserved port

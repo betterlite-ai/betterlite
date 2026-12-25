@@ -172,12 +172,14 @@ fn apply(
         Step::Set { models } => {
             let entries: Vec<ModelEntry> = models.iter().map(model_entry).collect();
             Ok((
-                runtime.block_on(updater.set_model_list(&entries)).is_err(),
+                runtime
+                    .block_on(updater.set_model_list(&entries, &[]))
+                    .is_err(),
                 false,
             ))
         }
         Step::Add { model } | Step::Upsert { model } => {
-            let inputs = deployment_inputs(&[model_entry(model)]);
+            let inputs = deployment_inputs(&[model_entry(model)], &[]);
             let created = inputs
                 .first()
                 .map(|input| runtime.block_on(create_deployment(&mut updater.construction, input)));

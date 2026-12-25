@@ -417,6 +417,7 @@ fn takeover(releases: Arc<AtomicUsize>, stream: Chunks) -> Box<StreamTakeover> {
             context_window_fallbacks: Json::Null,
             content_policy_fallbacks: Json::Null,
             include_fallback_errors: false,
+            caller: None,
         },
         attempt: Arc::new(Answers(Mutex::new(Some(answer)))),
     })
