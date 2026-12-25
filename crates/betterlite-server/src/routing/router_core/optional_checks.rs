@@ -152,15 +152,18 @@ impl OptionalChecks {
     // the settings EncryptedContentAffinityCheck runs with, while a list names it or a group does after add_optional_pre_call_checks ran
     #[must_use]
     pub fn responses_affinity(&self) -> Option<&AffinitySettings> {
-        if self.holds(OptionalPreCallCheck::EncryptedContentAffinity) {
-            return Some(&self.encrypted.listed);
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state
+            .enabled
+            .checks
+            .contains(&OptionalPreCallCheck::EncryptedContentAffinity)
+        {
+            Some(&self.encrypted.listed)
+        } else if state.pre_call_listed {
+            self.encrypted.grouped.as_ref()
+        } else {
+            None
         }
-        self.encrypted.grouped.as_ref().filter(|_| {
-            self.state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .pre_call_listed
-        })
     }
 
     // _RUNTIME_TOGGLEABLE_PRE_CALL_CHECKS leave Router.optional_callbacks when a list drops them, so the set says whether one runs

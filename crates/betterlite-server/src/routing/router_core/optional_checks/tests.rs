@@ -185,17 +185,17 @@ fn a_marker_stamping_router_registers_the_affinity_check() {
 #[test]
 fn encrypted_affinity_a_config_list_naming_it_builds_the_check() {
     let services = services(&["encrypted_content_affinity"]);
-    let settings = services
+    let listed = services
         .responses_affinity()
         .expect("the list builds the check");
-    assert!(settings.enable_global_affinity);
-    assert!(settings.model_group_affinity_config.is_empty());
+    assert!(listed.enable_global_affinity);
+    assert!(listed.model_group_affinity_config.is_empty());
     let grouped = sourced(GROUPED_LISTED);
-    let settings = grouped
+    let with_groups = grouped
         .responses_affinity()
         .expect("the list builds the check");
-    assert!(settings.enable_global_affinity);
-    assert!(settings.has_group_affinity_enabled());
+    assert!(with_groups.enable_global_affinity);
+    assert!(with_groups.has_group_affinity_enabled());
 }
 
 // Router.__init__ calls add_optional_pre_call_checks only for a set list, so a group naming the check builds nothing on its own
@@ -237,15 +237,15 @@ fn encrypted_affinity_a_list_naming_it_again_rebuilds_the_check() {
     assert!(reconciled(&services, &RATE_LIMITS));
     assert!(services.responses_affinity().is_none());
     assert!(reconciled(&services, &ENCRYPTED));
-    let settings = services
+    let rebuilt = services
         .responses_affinity()
         .expect("the list builds the check again");
-    assert!(settings.enable_global_affinity);
+    assert!(rebuilt.enable_global_affinity);
     let grouped = sourced(GROUPED);
     assert!(reconciled(&grouped, &PROMPT_CACHING));
     assert!(reconciled(&grouped, &ENCRYPTED));
-    let settings = grouped
+    let switched = grouped
         .responses_affinity()
         .expect("the list turns the global switch on");
-    assert!(settings.enable_global_affinity);
+    assert!(switched.enable_global_affinity);
 }

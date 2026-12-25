@@ -408,15 +408,12 @@ impl RequestSetup {
 
     pub(super) fn request(&self) -> RouteRequest<'_> {
         RouteRequest {
-            model: &self.model,
-            facts: &self.facts,
-            authority: Authority::default(),
             environment: self.environment.as_deref(),
             specific_deployment: self.specific_deployment,
             affinity: self.affinity.as_ref(),
             excluded_deployment_ids: &self.excluded,
             retry_skipped_deployment_ids: &self.retry_skipped,
-            scoped_weights: None,
+            ..route_request(&self.model, &self.facts)
         }
     }
 
