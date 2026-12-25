@@ -9,6 +9,7 @@ use betterlite_core::cost::recording::success::{record_success, success_response
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::ports::SuccessCost;
 use betterlite_logging::logging_success::types::SuccessResult;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_vertex::endpoint_target::cost_region::CatalogRegions;
 use betterlite_vertex::gemini_response::cost_conversion::ChatUsageConversion;
 use rust_decimal::Decimal;
@@ -33,6 +34,15 @@ struct RegionPorts<'call> {
     mantle: MantleRegions<'call>,
 }
 
+impl<'call> RegionPorts<'call> {
+    fn over(catalog: &'call ModelCatalog, globals: &'call MantleGlobals) -> Self {
+        Self {
+            vertex: CatalogRegions { catalog },
+            mantle: MantleRegions { globals },
+        }
+    }
+}
+
 #[async_trait]
 impl SuccessCost for RealtimeSuccessCost {
     async fn response_cost(
@@ -41,27 +51,13 @@ impl SuccessCost for RealtimeSuccessCost {
         result: &SuccessResult,
     ) -> Option<Decimal> {
         let loaded = self.engine.settings.lookup.model_cost.load();
-        let ports = RegionPorts {
-            vertex: CatalogRegions {
-                catalog: &loaded.catalog,
-            },
-            mantle: MantleRegions {
-                globals: &self.mantle,
-            },
-        };
+        let ports = RegionPorts::over(&loaded.catalog, &self.mantle);
         record_success(&self.recorder(&ports), state, result).await
     }
 
     fn hidden_cost(&self, state: &mut LoggingState, result: &SuccessResult, cost: Decimal) {
         let loaded = self.engine.settings.lookup.model_cost.load();
-        let ports = RegionPorts {
-            vertex: CatalogRegions {
-                catalog: &loaded.catalog,
-            },
-            mantle: MantleRegions {
-                globals: &self.mantle,
-            },
-        };
+        let ports = RegionPorts::over(&loaded.catalog, &self.mantle);
         let call_type = state.call_type.clone();
         let response = success_response(&call_type, result);
         record_hidden(&self.recorder(&ports), state, response, cost);
