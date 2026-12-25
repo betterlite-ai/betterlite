@@ -2,7 +2,6 @@ pub(super) mod completion;
 mod config;
 pub(super) mod generic;
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -47,7 +46,6 @@ pub(super) struct Wiring {
     pub(super) config: Config,
     pub(super) settings: Arc<RouterSettings>,
     pub(super) client: ProxiedClient,
-    pub(super) environment: BTreeMap<String, String>,
     pub(super) clock: Arc<dyn WrapperClock>,
     pub(super) runtime: Handle,
     pub(super) scheduler: Arc<RequestScheduler>,
@@ -102,7 +100,7 @@ impl Wiring {
             settings,
             routing_strategy,
             retry_policy,
-            environment,
+            environment: _,
         } = parsed;
         let router = Arc::new(
             ProxyRouter::build(parts).map_err(|source| BuildError::Router(Box::new(source)))?,
@@ -117,7 +115,6 @@ impl Wiring {
             config,
             settings: Arc::new(settings),
             client,
-            environment,
             clock,
             runtime,
             scheduler,

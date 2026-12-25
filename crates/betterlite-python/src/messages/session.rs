@@ -114,7 +114,7 @@ impl MessagesCore {
     }
 
     #[cfg_attr(test, mutants::skip)]
-    async fn dispatch(
+    pub(crate) async fn dispatch(
         &self,
         input: &MessagesDispatchInput,
     ) -> Result<MessagesNativeCallResult, MessagesDispatchError> {

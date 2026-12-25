@@ -109,7 +109,7 @@ pub(crate) fn build(
     wiring: &Wiring,
     completion: &RouterCompletion,
 ) -> Result<Arc<RouterGeneric>, BuildError> {
-    let executors = generic_executors(wiring.client.clone(), wiring.environment.clone())
+    let executors = generic_executors(&wiring.client)
         .map_err(|source| BuildError::Messages(Box::new(source)))?;
     let parts = parts_of(wiring, completion, executors.messages);
     let generic = RouterGeneric::new(parts, executors.additional)

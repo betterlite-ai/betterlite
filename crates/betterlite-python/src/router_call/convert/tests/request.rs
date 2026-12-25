@@ -324,7 +324,7 @@ fn request_batch_answer_keeps_router_error_fields() {
 async fn request_executors_dispatch_messages_with_deployment_metadata() {
     let environment = BTreeMap::new();
     let client = outbound_client(&environment).unwrap();
-    let executors = generic_executors(client, environment).unwrap();
+    let executors = generic_executors(&client).unwrap();
     assert!(executors.additional.is_empty());
     let input = serde_json::from_str(
         r#"{
@@ -343,6 +343,16 @@ async fn request_executors_dispatch_messages_with_deployment_metadata() {
     .unwrap();
     let answer = executors.messages.dispatch(input).await.unwrap();
     let hidden = answer.source.hidden_params();
+    let MessagesNativeCallResult::Native(entry) = answer.result else {
+        panic!("the mock did not return a native answer");
+    };
+    let MessagesEntryResult::Response(body) = *entry else {
+        panic!("the mock did not return a response");
+    };
+    assert_eq!(
+        object_of(&body).get("_hidden_params"),
+        Some(&Json::Object(hidden.clone()))
+    );
     assert_eq!(
         hidden.get("api_base"),
         Some(&Json::Text(String::from("https://example.test")))

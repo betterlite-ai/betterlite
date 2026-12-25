@@ -19,10 +19,10 @@ use betterlite_tokenizer::count::error::CountError;
 use tokio::runtime::Handle;
 
 use self::ports::Wiring;
-use super::messages::MessagesBuildError;
 use super::settings::RouterConfig;
 use crate::completion::RagCompletion;
 use crate::completion::error::SessionError;
+use crate::messages::error::SessionError as MessagesBuildError;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum BuildError {
