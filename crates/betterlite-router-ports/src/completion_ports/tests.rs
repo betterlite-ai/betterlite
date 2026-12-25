@@ -3,6 +3,7 @@
 pub(crate) mod applied;
 mod cache;
 mod compaction_calls;
+mod compaction_messages;
 mod encrypted_affinity;
 mod errors;
 mod flows;
