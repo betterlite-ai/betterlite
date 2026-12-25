@@ -12,7 +12,6 @@ use betterlite_models::decisions::Json;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use indexmap::IndexMap;
 use rstest::rstest;
-use serde_json::{Value as JsonValue, json};
 
 use super::super::cache::GatewayCache;
 use super::load;
@@ -47,33 +46,39 @@ fn the_config_file_flag_turns_prompt_caching_on(#[case] yaml: &str, #[case] mark
 }
 
 #[rstest]
-#[case::a_stored_true_over_an_unset_config("", false, json!(true), true)]
-#[case::a_stored_false_over_a_config_true(ENABLED, true, json!(false), false)]
-#[case::a_stored_string_true_turns_it_off(ENABLED, true, json!("true"), false)]
+#[case::a_stored_true_over_an_unset_config("", false, "true", true)]
+#[case::a_stored_false_over_a_config_true(ENABLED, true, "false", false)]
+#[case::a_stored_string_true_turns_it_off(ENABLED, true, r#""true""#, false)]
 fn db_override_enable_anthropic_prompt_caching(
     #[case] yaml: &str,
     #[case] before: bool,
-    #[case] stored: JsonValue,
+    #[case] stored: &str,
     #[case] after: bool,
 ) {
     let (cache, overrides) = gateway_cache(&load(yaml));
     assert_eq!(marks_of(&cache).contains("cache_control"), before);
-    overrides.set("enable_anthropic_prompt_caching", stored);
+    overrides.set(
+        "enable_anthropic_prompt_caching",
+        serde_json::from_str(stored).unwrap(),
+    );
     assert_eq!(marks_of(&cache).contains("cache_control"), after);
 }
 
 #[rstest]
-#[case::a_stored_one_hour("", json!("1h"), Some("1h"))]
-#[case::a_stored_five_minutes(ONE_HOUR, json!("5m"), Some("5m"))]
-#[case::a_stored_unknown_ttl(ONE_HOUR, json!("2h"), None)]
-#[case::a_stored_null_ttl(ONE_HOUR, JsonValue::Null, None)]
+#[case::a_stored_one_hour("", r#""1h""#, Some("1h"))]
+#[case::a_stored_five_minutes(ONE_HOUR, r#""5m""#, Some("5m"))]
+#[case::a_stored_unknown_ttl(ONE_HOUR, r#""2h""#, None)]
+#[case::a_stored_null_ttl(ONE_HOUR, "null", None)]
 fn db_override_anthropic_prompt_caching_ttl(
     #[case] ttl_line: &str,
-    #[case] stored: JsonValue,
+    #[case] stored: &str,
     #[case] ttl: Option<&str>,
 ) {
     let (cache, overrides) = gateway_cache(&load(&format!("{ENABLED}{ttl_line}")));
-    overrides.set("anthropic_prompt_caching_ttl", stored);
+    overrides.set(
+        "anthropic_prompt_caching_ttl",
+        serde_json::from_str(stored).unwrap(),
+    );
     let marks = marks_of(&cache);
     assert!(marks.contains("cache_control"));
     assert_eq!(marks.contains("\"ttl\":\"1h\""), ttl == Some("1h"));

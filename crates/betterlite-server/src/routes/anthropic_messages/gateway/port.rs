@@ -58,7 +58,9 @@ impl NativeMessagesPort<GatewayMessagesConfig> for GatewayNativePort {
             }
             GatewayMessagesConfig::Anthropic => {
                 let host = self.gateway().map_err(MessagesFailure::into_native)?;
-                anthropic_send(host, call, self.logging.as_deref()).await
+                anthropic_send(host, call, self.logging.as_deref())
+                    .await
+                    .map_err(|failure| *failure)
             }
             GatewayMessagesConfig::GithubCopilot => {
                 let host = self.gateway().map_err(MessagesFailure::into_native)?;

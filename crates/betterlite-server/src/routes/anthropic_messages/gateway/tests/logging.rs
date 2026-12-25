@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::http::header::CONTENT_TYPE;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
@@ -132,10 +133,7 @@ async fn gateway_logging_a_host_call_without_request_state_still_answers() {
             .unwrap(),
     );
     assert_eq!(text_of(&body), Some("hello"));
-    assert_eq!(
-        body.get("cost").and_then(serde_json::Value::as_f64),
-        Some(0.5_f64)
-    );
+    assert_eq!(body.get("cost").and_then(JsonValue::as_f64), Some(0.5_f64));
     let _sent = upstream.finish().unwrap();
 }
 
