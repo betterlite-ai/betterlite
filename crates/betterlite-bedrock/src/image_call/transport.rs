@@ -72,15 +72,28 @@ impl ImageTransport for ProxiedClient {
                 body: RequestBody::Json(request.body),
                 deadline: self.limits.read_timeout,
             })
-            .await?
+            .await
+            .map_err(transferred)?
             .buffered(self.limits.body_bytes)
-            .await?;
+            .await
+            .map_err(transferred)?;
         Ok(ImageReply {
             status: reply.status,
             headers: text_headers(&reply.headers),
             body: reply.body,
         })
     }
+}
+
+// httpx's timeout is the leaf's own Timeout, which it answers as LiteLLM's 408; every other failure passes through
+fn transferred(error: TransportError) -> TransferError {
+    if matches!(
+        error,
+        TransportError::ConnectTimeout(_) | TransportError::Deadline(_)
+    ) {
+        return TransferError::Timeout;
+    }
+    TransferError::Failed(error)
 }
 
 // the pooled client stands in for both of LiteLLM's handlers; the async one takes the call's timeout as its deadline
