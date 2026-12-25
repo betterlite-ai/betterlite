@@ -26,7 +26,7 @@ use serde::de::DeserializeOwned;
 
 use self::media::MediaMapper;
 
-mod media;
+pub(super) mod media;
 
 // The config classes whose map_openai_params the route's wired tags run, each over its existing port
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

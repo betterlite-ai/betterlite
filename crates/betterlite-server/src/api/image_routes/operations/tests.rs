@@ -46,6 +46,7 @@ const RECRAFT_REPLY: &str = r#"{"data":[{"url":"https://images.example/4.png"}]}
 const BFL_SUBMITTED: &str =
     r#"{"id":"task-1","polling_url":"http://127.0.0.1:9/v1/get_result?id=task-1"}"#;
 const AIML_REPLY: &str = r#"{"data":[{"url":"https://images.example/5.png"}]}"#;
+const FAL_REPLY: &str = r#"{"images":[{"url":"https://images.example/6.png","width":512,"height":256,"content_type":"image/png"}],"seed":3}"#;
 
 // the route's setup with no secret manager, so every secret read answers from the given environment
 pub(crate) fn offline_setup(
@@ -402,22 +403,22 @@ async fn route_stability_deployment_without_a_key_raises_before_the_base_read() 
 
 // a tag whose arm the route does not have yet answers LiteLLM's not-supported ValueError before any send
 #[tokio::test]
-async fn route_fal_deployment_answers_not_supported() {
+async fn route_openrouter_deployment_answers_not_supported() {
     let route = calls(
         &loaded(
-            "fal_ai/fal-ai/flux/dev",
+            "openrouter/google/gemini-2.5-flash-image",
             Some("http://127.0.0.1:9"),
-            Some("sk-fal"),
+            Some("sk-openrouter"),
         ),
         BTreeMap::new(),
     );
     let Err(failure) = generated(&route, &IndexMap::new()).await else {
-        panic!("fal_ai is not wired");
+        panic!("openrouter is not wired");
     };
     assert!(
         failure
             .message
-            .contains("image generation config is not supported for fal_ai"),
+            .contains("image generation config is not supported for openrouter"),
         "{}",
         failure.message
     );
@@ -798,4 +799,104 @@ async fn route_xinference_deployment_refuses_an_option_its_config_lacks() {
         "{}",
         failure.message
     );
+}
+
+// FalAIImageGenerationConfig names no endpoint, so a generic model posts to the base itself with FAL_AI_API_KEY in a Key header
+#[tokio::test]
+async fn route_fal_generic_deployment_posts_to_the_base_with_the_secret_key() {
+    let serving = answering(FAL_REPLY);
+    let base = format!("http://{}", serving.address);
+    let config = loaded("fal_ai/fal-ai/some-model", Some(&base), None);
+    let (route, reader) = recorded(&config, &[("FAL_AI_API_KEY", "sk-fal")]);
+    let answer = generated(&route, &sized("1024x1024"))
+        .await
+        .expect("the generation");
+    let image = &answer.reply.data[0];
+    assert_eq!(image.url.as_deref(), Some("https://images.example/6.png"));
+    let fields = image
+        .provider_specific_fields
+        .as_ref()
+        .expect("the Fal fields");
+    assert_eq!(
+        fields["content_type"],
+        Json::Text(String::from("image/png"))
+    );
+    assert_field(
+        &answer.body,
+        &["data", "0", "provider_specific_fields", "width"],
+        "512",
+    );
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST / HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("authorization: key sk-fal"), "{head}");
+    let request = body(&sent.body);
+    assert_field(&request, &["prompt"], r#""a lighthouse""#);
+    assert_field(&request, &["n"], "1");
+    assert_field(&request, &["size"], r#""1024x1024""#);
+    // the deployment's base stands, so FAL_AI_API_BASE is never read
+    assert_eq!(reads(&reader), ["FAL_AI_API_KEY"]);
+}
+
+// a deployment key skips FAL_AI_API_KEY, and the flux-pro ultra profile posts its aspect ratio to its endpoint under FAL_AI_API_BASE
+#[tokio::test]
+async fn route_fal_flux_ultra_deployment_reads_its_base_and_maps_the_size() {
+    let serving = answering(FAL_REPLY);
+    let base = format!("http://{}", serving.address);
+    let answers = [("FAL_AI_API_BASE", base.as_str())];
+    let config = loaded("fal_ai/fal-ai/flux-pro/v1.1-ultra", None, Some("sk-own"));
+    let (route, reader) = recorded(&config, &answers);
+    generated(&route, &sized("1792x1024"))
+        .await
+        .expect("the generation");
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /fal-ai/flux-pro/v1.1-ultra HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("authorization: key sk-own"), "{head}");
+    let request = body(&sent.body);
+    assert_field(&request, &["aspect_ratio"], r#""16:9""#);
+    assert_field(&request, &["num_images"], "1");
+    assert_eq!(reads(&reader), ["FAL_AI_API_BASE"]);
+}
+
+// the markers are tested in source order, so the earlier profile's endpoint wins over the model's last path part
+#[rstest]
+#[case::gpt_image_before_recraft(
+    "fal_ai/openai/gpt-image-2/recraft",
+    "/openai/gpt-image-2/recraft"
+)]
+#[case::recraft_before_flux_pro(
+    "fal_ai/fal-ai/recraft/flux-pro",
+    "/fal-ai/recraft/v3/text-to-image"
+)]
+#[case::schnell("fal_ai/fal-ai/flux/schnell", "/fal-ai/flux/schnell")]
+#[case::stable_diffusion(
+    "fal_ai/fal-ai/stable-diffusion-v35-medium",
+    "/fal-ai/stable-diffusion-v35-medium"
+)]
+#[tokio::test]
+async fn route_fal_deployment_posts_to_the_picked_profile(#[case] model: &str, #[case] path: &str) {
+    let serving = answering(FAL_REPLY);
+    let base = format!("http://{}", serving.address);
+    let route = calls(&loaded(model, Some(&base), Some("sk-fal")), BTreeMap::new());
+    generated(&route, &sized("1024x1024"))
+        .await
+        .expect("the generation");
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, format!("POST {path} HTTP/1.1"));
+}
+
+// without FAL_AI_API_KEY the config's ValueError answers before the base is read or anything is sent
+#[tokio::test]
+async fn route_fal_deployment_without_a_key_raises_before_the_base_read() {
+    let (route, reader) = recorded(&loaded("fal_ai/fal-ai/flux/dev", None, None), &[]);
+    let Err(failure) = generated(&route, &IndexMap::new()).await else {
+        panic!("no key is set");
+    };
+    assert!(
+        failure.message.contains("FAL_AI_API_KEY is not set"),
+        "{}",
+        failure.message
+    );
+    assert_eq!(reads(&reader), ["FAL_AI_API_KEY"]);
 }

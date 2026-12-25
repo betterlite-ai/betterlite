@@ -14,9 +14,11 @@ use betterlite_core::api::image_generation_call::operations::{
     Params,
 };
 use betterlite_core::api::image_generation_call::plan::ImageGenerationAnswer;
+use betterlite_core::api::media_providers::fal_image_config;
 use betterlite_core::operation::image_generation::{ImageGenerationResult, ImageRouteFailure};
 use betterlite_error::dispatch::RawException;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ProviderIdentity;
 use betterlite_openai::image_generation::reply::ImageGenerationReply;
@@ -27,6 +29,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use super::super::{ImageCalls, error};
 use super::answer::{answered, generated};
 use super::mapper::RouteMapper;
+use super::mapper::media::FalMapper;
 use super::{azure, bedrock, bfl, generic, openai};
 
 // what an arm that answers the route itself leaves for finish: the SDK's own result, or a reply B998's response cannot carry
@@ -38,6 +41,8 @@ pub(super) enum Kept {
 // B998's operations for one route call; the OpenAI arm's own reply and raw body wait here for the route's answer
 pub(super) struct RouteImageOperations<'call> {
     pub(super) calls: &'call ImageCalls,
+    // the cost map the call resolved its model over, which GPT Image 2's quality on Fal reads
+    pub(super) catalog: &'call ModelCatalog,
     // the picked deployment's model_list entry, which tells a key or base the deployment set from one resolution filled
     pub(super) entry: Option<&'call ModelDeployment>,
     pub(super) prompt_override: Option<Json>,
@@ -139,6 +144,12 @@ pub(in crate::api::image_routes) const RECRAFT_SECRETS: SecretNames<'static> = S
     base: "RECRAFT_API_BASE",
 };
 
+// FalAIBaseConfig and FalAIImageEditConfig read the same two names
+pub(in crate::api::image_routes) const FAL_SECRETS: SecretNames<'static> = SecretNames {
+    keys: &["FAL_AI_API_KEY"],
+    base: "FAL_AI_API_BASE",
+};
+
 // what the reads found: a key only where the call has none, a base only where the call has none and some key is set
 pub(in crate::api::image_routes) struct ConfigSecrets {
     pub(in crate::api::image_routes) key: Option<SecretString>,
@@ -178,7 +189,7 @@ impl ImageGenerationOperations for RouteImageOperations<'_> {
             return None;
         };
         let tag = select_image_generation(model.unwrap_or_default(), *id)?;
-        RouteMapper::for_tag(&tag)?;
+        self.options_mapper(&tag)?;
         *self.picked.lock().unwrap_or_else(PoisonError::into_inner) = Some(tag.clone());
         Some(tag)
     }
@@ -187,6 +198,13 @@ impl ImageGenerationOperations for RouteImageOperations<'_> {
         &self,
         config: &ImageGenerationConfigTag,
     ) -> Option<Box<dyn OptionalParamsMapper + '_>> {
+        // FalAIImageGenerationConfig picks its profile by the model, and GPT Image 2's quality reads the bundled cost map
+        if let ImageGenerationConfigTag::FalAi(model) = config {
+            return Some(Box::new(FalMapper {
+                config: fal_image_config(model),
+                catalog: self.catalog,
+            }));
+        }
         let mapper: Box<dyn OptionalParamsMapper> = Box::new(RouteMapper::for_tag(config)?);
         Some(mapper)
     }

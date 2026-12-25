@@ -161,6 +161,7 @@ pub(super) async fn generate(
     let identity = CatalogIdentity { context: &context };
     let operations = RouteImageOperations {
         calls,
+        catalog: context.catalog,
         entry,
         prompt_override,
         kept: Mutex::new(None),
