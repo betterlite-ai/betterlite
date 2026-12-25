@@ -1,0 +1,64 @@
+# A key with max_parallel_requests 1 answers two calls in a row, since the post-call hook gives the slot back before the answer leaves.
+name: proxy-rate-limits-v3-success-releases
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: limited-chat
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+env: {}
+database:
+  seed:
+    users: [{user_id: limits-owner}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: chatcmpl-slot-first, object: chat.completion, created: 1700000000, model: gpt-4o-mini-2024-07-18, system_fingerprint: fp_oracle, choices: [{index: 0, message: {role: assistant, content: First., refusal: null, annotations: []}, logprobs: null, finish_reason: stop}], usage: {prompt_tokens: 9, completion_tokens: 3, total_tokens: 12}}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: chatcmpl-slot-second, object: chat.completion, created: 1700000001, model: gpt-4o-mini-2024-07-18, system_fingerprint: fp_oracle, choices: [{index: 0, message: {role: assistant, content: Second., refusal: null, annotations: []}, logprobs: null, finish_reason: stop}], usage: {prompt_tokens: 9, completion_tokens: 3, total_tokens: 12}}
+steps:
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {user_id: limits-owner, max_parallel_requests: 1}
+    captures:
+      - {name: single-slot-key, source: {body: {pointer: /key}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: "Bearer {{capture:single-slot-key:raw}}"}
+      body: {model: limited-chat, messages: [{role: user, content: First call.}], stream: false}
+    compare:
+      headers: [content-type, x-ratelimit-api_key-limit-max_parallel_requests, x-ratelimit-api_key-remaining-max_parallel_requests]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  # a slot still held by the first call would refuse this one
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: "Bearer {{capture:single-slot-key:raw}}"}
+      body: {model: limited-chat, messages: [{role: user, content: Second call.}], stream: false}
+    compare:
+      headers: [content-type, x-ratelimit-api_key-limit-max_parallel_requests, x-ratelimit-api_key-remaining-max_parallel_requests]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
