@@ -215,6 +215,8 @@ impl Routing for RoutingAdapter {
 
     // The encrypted content affinity check rewrites the request it routes, so the pick carries those edits back
     async fn select_editing(&self, selection: &Selection<'_>) -> Result<Picked, RouterError> {
+        // the source reconciles the optional checks with the applied list first, so the lend reads the check a fresh update_settings set
+        self.source.current()?;
         let parts = AffinityParts::lend(self.config.services.as_ref(), selection.3, selection.1);
         let deployment = self
             .pick(selection, parts.as_ref().map(|held| &held.lent))
