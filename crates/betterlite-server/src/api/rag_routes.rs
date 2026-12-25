@@ -37,13 +37,13 @@ use crate::sse_data_generator::types::StreamCleanup;
 use crate::state::ServerState;
 
 pub struct RagRoutes {
-    pub server: Arc<ServerState>,
-    pub version: String,
-    pub calls: Arc<dyn Calls>,
-    pub save: Option<Arc<dyn Persistence>>,
+    pub(crate) server: Arc<ServerState>,
+    pub(crate) version: String,
+    pub(crate) calls: Arc<dyn Calls>,
+    pub(crate) save: Option<Arc<dyn Persistence>>,
     // a failed setup keeps the four paths mounted and answers each authorization with its error
     pub(crate) stores: Result<StoreAccess, RegistryError>,
-    pub cleanup: Arc<dyn StreamCleanup<UserAPIKeyAuth>>,
+    pub(crate) cleanup: Arc<dyn StreamCleanup<UserAPIKeyAuth>>,
 }
 
 pub struct StoreAccess {
