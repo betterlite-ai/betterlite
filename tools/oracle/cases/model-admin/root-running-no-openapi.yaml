@@ -1,0 +1,18 @@
+# NO_OPENAPI drops the docs pages with the document, so "/" is free even though docs_url stays "/".
+name: model-admin-root-running-no-openapi
+config: |
+  model_list: []
+env:
+  NO_OPENAPI: "true"
+request:
+  method: GET
+  path: /
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

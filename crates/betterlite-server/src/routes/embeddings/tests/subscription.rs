@@ -82,6 +82,7 @@ fn embedding_router(executor: &Arc<ChatExecutor>, state: &ServerState) -> Router
             subscription: Some(&state.subscription_runtime),
             azure: &Arc::new(Composition::default()),
             legacy: None,
+            system_messages_first: false,
         },
     )
 }

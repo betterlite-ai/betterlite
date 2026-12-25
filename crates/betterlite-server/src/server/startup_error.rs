@@ -4,6 +4,8 @@ use betterlite_error::envelope::EnvelopeError;
 use betterlite_guardrails::guardrail_startup::error::StartupError;
 use betterlite_logging::logging_service_events::pipeline::PipelineError;
 use betterlite_logging::registry::error::RegistryError;
+use betterlite_router::adaptive_persistence::error::AdaptivePersistenceError;
+use betterlite_router::strategy_registration::error::RegistrationError;
 use thiserror::Error;
 
 use super::chat_setup::vertex_embedding::VertexEmbeddingSetupError;
@@ -78,6 +80,11 @@ pub enum ServerError {
         #[from]
         source: SdkCallbackError,
     },
+    // Router(model_list=...) raises the strategy error at proxy start, so the gateway does not serve without it
+    #[error("the configured routing strategies cannot be registered: {0}")]
+    StrategyRegistration(#[source] Box<RegistrationError>),
+    #[error("the adaptive routers' persisted state cannot be loaded: {0}")]
+    AdaptivePersistence(#[source] Box<AdaptivePersistenceError>),
     #[error("could not load the SSO settings: {source}")]
     SsoSettings {
         #[from]
