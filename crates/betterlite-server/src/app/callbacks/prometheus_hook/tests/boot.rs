@@ -20,6 +20,10 @@ const ASKED_STREAM: &str =
     r#"{"model":"chat","stream":true,"messages":[{"role":"user","content":"hi"}]}"#;
 const ANSWER: &str = r#"{"id":"c1","object":"chat.completion","created":7,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}"#;
 const PROXY_TOTAL: &str = "litellm_proxy_total_requests_metric_total";
+// num_retries 0 keeps the provider 429 to one upstream call
+const NO_RETRIES: &str =
+    "litellm_settings:\n  callbacks: [prometheus]\nrouter_settings:\n  num_retries: 0\n";
+const RATE_LIMITED: &str = r#"{"error":{"message":"Rate limit reached","type":"requests","param":null,"code":"rate_limit_exceeded"}}"#;
 // a master key with no database, and /metrics/ left open to the scrape
 const MASTER_KEY: &str = "general_settings:\n  master_key: oracle-master\nlitellm_settings:\n  callbacks: [prometheus]\n  require_auth_for_metrics_endpoint: false\n";
 
@@ -114,6 +118,34 @@ async fn a_stream_counts_one_proxy_request() {
         ["1.0"],
         "{scrape}"
     );
+}
+
+// the failure event counts the LLM and deployment failure, the proxy failure hook the client's 429, and no success is logged
+#[rstest]
+#[case::llm_api_failures("litellm_llm_api_failed_requests_metric_total", &[], &["1.0"])]
+#[case::deployment_failures("litellm_deployment_failure_responses_total", &[], &["1.0"])]
+#[case::proxy_failures("litellm_proxy_failed_requests_metric_total", &[("exception_status", "429")], &["1.0"])]
+#[case::proxy_requests(PROXY_TOTAL, &[("status_code", "429")], &["1.0"])]
+#[case::no_requests("litellm_requests_metric_total", &[], &[])]
+#[tokio::test]
+async fn a_provider_429_leaves_its_failure_samples_on_the_scrape(
+    #[case] name: &str,
+    #[case] labels: &[(&str, &str)],
+    #[case] values: &[&str],
+) {
+    let answer = reply(
+        "429 Too Many Requests",
+        &[("content-type", "application/json")],
+        RATE_LIMITED,
+    );
+    let call = Call {
+        extra: NO_RETRIES,
+        request: posted(CHAT, ASKED),
+        status: StatusCode::TOO_MANY_REQUESTS,
+    };
+    let (scrape, received) = scraped(answer, call).await;
+    received.unwrap();
+    assert_eq!(sample_values(&scrape, name, labels), values, "{scrape}");
 }
 
 // with no database a wrong key is LiteLLM's 400 no_db_connection, counted once under the key as sent, since only sk- keys are hashed and only a 401 drops the key
