@@ -15,7 +15,7 @@ pub struct RouterGuardrails {
 }
 
 // The router's catalog as it stands now; no router answers None, as LiteLLM's llm_router is None then
-fn read_catalog<Answer, Read>(router: &RouterHandle, read: Read) -> Option<Answer>
+pub(crate) fn read_catalog<Answer, Read>(router: &RouterHandle, read: Read) -> Option<Answer>
 where
     Read: FnOnce(&CatalogLookup<'_>) -> Result<Answer, LookupError>,
 {

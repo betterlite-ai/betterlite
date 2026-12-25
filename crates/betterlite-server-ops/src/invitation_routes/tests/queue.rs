@@ -373,6 +373,7 @@ async fn queue_applies_only_truthy_cli_overrides() {
         request_timeout: Some(0.0_f64),
         max_tokens: Some(100),
         api_base: Some(String::new()),
+        headers: None,
     };
     let router = queue_router(state);
     let (status, _, _) = Box::pin(send(

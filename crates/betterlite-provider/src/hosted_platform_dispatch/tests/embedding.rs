@@ -25,46 +25,25 @@ fn embedding_call(fixture: &Fixture) -> EmbeddingCall {
     }
 }
 
-#[rstest]
-#[case::passed_key(
-    Some("sk-passed"),
-    Some("sk-global"),
-    Some("sk-env"),
-    Some("sk-passed")
-)]
-#[case::global_key(None, Some("sk-global"), Some("sk-env"), Some("sk-global"))]
-#[case::environment_key(None, None, Some("sk-env"), Some("sk-env"))]
-#[case::no_key(None, None, None, None)]
-fn fireworks_embedding_resolves_its_key_chain_in_order(
-    #[case] passed: Option<&str>,
-    #[case] global: Option<&str>,
-    #[case] environment: Option<&str>,
-    #[case] expected: Option<&str>,
-) {
-    let mut fixture = Fixture::new();
-    fixture.api_key = passed.map(secret);
-    fixture.settings.api_key = global.map(secret);
-    fixture.settings.environment.fireworks_ai_api_key = environment.map(secret);
-    let call = embedding_call(&fixture);
-    let resolved = dispatch(ProviderId::FireworksAi, &call, fixture.settings_view())
-        .expect("fireworks has an arm of its own")
-        .expect("the fireworks arm resolves");
-    assert_eq!(secret_text(resolved.api_key.as_ref()).as_deref(), expected);
-}
-
+// the credential step already ran the key chain, so the arm keeps the call's key, base and params and drops only the headers
 #[test]
-fn fireworks_embedding_keeps_the_base_and_params_and_drops_the_headers() {
+fn fireworks_embedding_keeps_the_key_base_and_params_and_drops_the_headers() {
     let mut fixture = Fixture::new();
+    fixture.api_key = Some(secret("sk-passed"));
     fixture.api_base = Some(String::from("https://fireworks.example.com/v1"));
     fixture.headers = Some(headers(&[("x-scope", "tenant")]));
     fixture.optional_params = params(r#"{"dimensions":256}"#);
     let call = embedding_call(&fixture);
-    let resolved = dispatch(ProviderId::FireworksAi, &call, fixture.settings_view())
+    let resolved = dispatch(ProviderId::FireworksAi, &call)
         .expect("fireworks has an arm of its own")
         .expect("the fireworks arm resolves");
     assert_eq!(resolved.api_base, call.api_base);
     assert_eq!(resolved.optional_params, call.optional_params);
     assert_eq!(resolved.headers, None);
+    assert_eq!(
+        secret_text(resolved.api_key.as_ref()).as_deref(),
+        Some("sk-passed")
+    );
 }
 
 #[rstest]
@@ -73,5 +52,5 @@ fn fireworks_embedding_keeps_the_base_and_params_and_drops_the_headers() {
 fn together_and_nvidia_nim_embeddings_stay_in_the_openai_branch(#[case] provider: ProviderId) {
     let fixture = Fixture::new();
     let call = embedding_call(&fixture);
-    assert!(dispatch(provider, &call, fixture.settings_view()).is_none());
+    assert!(dispatch(provider, &call).is_none());
 }

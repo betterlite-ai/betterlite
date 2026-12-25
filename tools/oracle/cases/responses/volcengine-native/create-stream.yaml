@@ -1,0 +1,36 @@
+kind: http_scenario
+name: responses-volcengine-native-create-stream
+# Volcengine's stream events reach the client through its own transform, which fills the integers an event leaves out
+config: |-
+  model_list:
+    - model_name: volc
+      litellm_params:
+        model: volcengine/doubao-seed-2-0-pro-260215
+        api_base: "{{upstream}}/api/v3"
+        api_key: sk-volc-provider
+  general_settings:
+    master_key: sk-test-master
+env: {}
+steps:
+  - name: stream-relays-the-volcengine-events-in-order
+    request:
+      method: POST
+      path: /v1/responses
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {model: volc, input: hello, stream: true}
+    upstream:
+      - status: 200
+        headers: {content-type: text/event-stream}
+        events:
+          - "{\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_volc\",\"object\":\"response\",\"created_at\":1741476542,\"status\":\"in_progress\",\"model\":\"doubao-seed-2-0-pro-260215\",\"output\":[],\"parallel_tool_calls\":true,\"tools\":[],\"tool_choice\":\"auto\"}}"
+          - "{\"type\":\"response.output_text.delta\",\"sequence_number\":1,\"item_id\":\"msg_volc\",\"delta\":\"hello\"}"
+          - "{\"type\":\"response.completed\",\"sequence_number\":2,\"response\":{\"id\":\"resp_volc\",\"object\":\"response\",\"created_at\":1741476542,\"status\":\"completed\",\"model\":\"doubao-seed-2-0-pro-260215\",\"output\":[{\"type\":\"message\",\"id\":\"msg_volc\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\",\"annotations\":[]}]}],\"parallel_tool_calls\":true,\"tools\":[],\"tool_choice\":\"auto\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}"
+          - "[DONE]"
+    compare:
+      body: whole
+      headers: [content-type]
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /0/response/id, why: Response ID encryption uses a fresh random nonce.}
+        - {pointer: /2/response/id, why: Response ID encryption uses a fresh random nonce.}
+        - {pointer: /1/item_id, why: Item IDs may be encrypted with a fresh random nonce.}

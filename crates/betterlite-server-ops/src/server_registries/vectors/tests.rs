@@ -68,6 +68,27 @@ fn vectors_an_empty_created_registry_is_not_none() {
 }
 
 #[test]
+fn vectors_a_snapshot_reads_the_registry_at_the_call() {
+    let vector_stores = VectorStores::default();
+    assert!(vector_stores.store_snapshot().is_none());
+    let mut created = VectorStoreRegistry::default();
+    created.add_store(store("vs-1"));
+    *vector_stores.stores.write().unwrap() = Some(created);
+    let first = vector_stores.store_snapshot().unwrap();
+    vector_stores
+        .stores
+        .write()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .add_store(store("vs-2"));
+    assert!(first.store_by_id("vs-2").is_none());
+    let second = vector_stores.store_snapshot().unwrap();
+    assert!(second.store_by_id("vs-1").is_some());
+    assert!(second.store_by_id("vs-2").is_some());
+}
+
+#[test]
 fn vectors_lookup_answers_none_until_the_store_registry_exists() {
     let vector_stores = VectorStores::default();
     assert_eq!(vector_stores.lookup("vs-1").unwrap(), None);

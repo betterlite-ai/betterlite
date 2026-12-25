@@ -1,0 +1,27 @@
+name: dataforseo
+# fixture:password becomes Basic auth; only the first query is sent, location_code 2250 fills the absent country, and only the first task's first result's organic items survive.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: parity-dataforseo, litellm_params: {search_provider: dataforseo, api_key: "fixture:password", api_base: "{{upstream}}/v3/serp/google/organic/live/advanced"}}
+env: {}
+request:
+  method: POST
+  path: /v1/search/parity-dataforseo
+  headers: {authorization: Bearer search-parity, content-type: application/json}
+  body: {query: [first dataforseo query, second dataforseo query], max_results: 5}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      tasks:
+        - status_code: 20000
+          result:
+            - items:
+                - {type: organic, title: DataForSEO first organic, url: "https://dataforseo.example.test/first", description: First organic item.}
+                - {type: paid, title: DataForSEO paid, url: "https://dataforseo.example.test/paid", description: Dropped paid item.}
+            - items: [{type: organic, title: DataForSEO second result, url: "https://dataforseo.example.test/second-result", description: Dropped second result.}]
+        - status_code: 20000
+          result: [{items: [{type: organic, title: DataForSEO second task, url: "https://dataforseo.example.test/second-task", description: Dropped second task.}]}]
+compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization, content-type], ignore: []}
