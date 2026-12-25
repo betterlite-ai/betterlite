@@ -41,7 +41,7 @@ pub(super) enum LiveReadError {
     },
 }
 
-// serde's text quotes the scalar it refused, a piece of the manager's answer, so the warn chain keeps only its category and position
+// serde's text quotes the scalar it refused and Unsupported names the document's type, pieces of the manager's answer, so the warn chain keeps neither
 #[derive(Debug, Error)]
 pub(super) enum CredentialsCause {
     #[error("the document did not decode: a {category} error at line {line}, column {column}")]
@@ -50,6 +50,8 @@ pub(super) enum CredentialsCause {
         line: usize,
         column: usize,
     },
+    #[error("the document names a credential type with no Google auth SDK builder")]
+    Unsupported,
     #[error(transparent)]
     Decode(CredentialDecodeError),
 }
@@ -70,10 +72,10 @@ impl From<CredentialDecodeError> for CredentialsCause {
                     column: json.column(),
                 }
             }
+            CredentialDecodeError::Unsupported { .. } => Self::Unsupported,
             kept @ (CredentialDecodeError::TooLarge { .. }
             | CredentialDecodeError::Utf8(_)
-            | CredentialDecodeError::Executable
-            | CredentialDecodeError::Unsupported { .. }) => Self::Decode(kept),
+            | CredentialDecodeError::Executable) => Self::Decode(kept),
         }
     }
 }

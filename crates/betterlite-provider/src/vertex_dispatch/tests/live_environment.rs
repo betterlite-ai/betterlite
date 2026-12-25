@@ -355,3 +355,25 @@ fn live_a_refused_credential_scalar_stays_out_of_the_warn_chain() {
     assert!(!text.contains("4242"), "{text}");
     assert!(cause.source().is_none());
 }
+
+// a type no Google auth SDK builder takes is the manager's text too, so the warn chain says only that the type has none
+#[rstest]
+#[case::gdch("gdch_service_account")]
+#[case::external_authorized_user("external_account_authorized_user")]
+fn live_an_unbuilt_credential_type_stays_out_of_the_warn_chain(#[case] kind: &str) {
+    let document = format!(r#"{{"type": "{kind}", "project_id": "oracle-project"}}"#);
+    let refused =
+        ConfiguredCredentials::from_text(document).expect_err("no builder takes the type");
+    let error = LiveReadError::Credentials {
+        source: CredentialsCause::from(refused),
+    };
+    let cause = error
+        .source()
+        .expect("the credentials failure keeps a cause");
+    assert_eq!(
+        cause.to_string(),
+        "the document names a credential type with no Google auth SDK builder"
+    );
+    assert!(!error.to_string().contains(kind));
+    assert!(cause.source().is_none());
+}
