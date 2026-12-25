@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use betterlite_config::sections::settings::JsonValue;
 
 use crate::router_runtime_settings::error::RouterSettingsError;
@@ -21,4 +23,12 @@ pub trait RouterSettingsTarget {
 
     fn init_routing_groups(&mut self, input: Option<&JsonValue>)
     -> Result<(), RouterSettingsError>;
+
+    // the stored values once a pass ends; a target that keeps no applied values for its router has nothing to swap in
+    fn publish(
+        &mut self,
+        _values: &BTreeMap<String, JsonValue>,
+    ) -> Result<(), RouterSettingsError> {
+        Ok(())
+    }
 }

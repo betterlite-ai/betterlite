@@ -27,7 +27,6 @@ use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::identity::provider_id::ProviderId;
-use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_metadata_resolution::names::NameNormalizers;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
@@ -89,7 +88,6 @@ impl CatalogCosts {
             known_model_names: BTreeSet::new(),
             custom_providers: BTreeSet::new(),
             environment: environment.clone(),
-            registry: JSONProviderRegistry::default(),
             policies: ProviderPolicies::default(),
             globals: GlobalCredentials::default(),
             normalizers: NameNormalizers {

@@ -22,7 +22,7 @@ pub mod router_kinds;
 mod scan_vendors;
 pub mod semantic;
 pub mod stream;
-mod tests;
+pub(crate) mod tests;
 pub mod vendor_hook;
 mod vendors;
 mod vigil;

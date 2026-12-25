@@ -1,0 +1,158 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use betterlite_config::sections::fallback_plans::chains::FallbackChainEntry;
+use betterlite_config::sections::fallback_plans::one_group_entries;
+use betterlite_config::sections::retry_policy::{RawPolicy, group_policies};
+use betterlite_config::sections::settings::JsonValue;
+
+use crate::cooldown_decisions::failure::Seconds;
+use crate::retry_policy::backoff::BackoffSettings;
+use crate::retry_policy::policy::{RetryPolicies, RetryPolicy};
+use crate::router_runtime_settings::error::{AppliedValueError, RouterSettingsError};
+use crate::routing_timeouts::plan::RouterTimeouts;
+use crate::routing_timeouts::seconds::Seconds as TimeoutSeconds;
+
+// The Router attributes update_settings replaces with setattr and the router reads again on its next call; None keeps the startup value
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AppliedSettings {
+    pub allowed_fails: Option<u32>,
+    pub cooldown_time: Option<Seconds>,
+    pub num_retries: Option<i64>,
+    pub timeout: Option<TimeoutSeconds>,
+    pub retry_after: Option<f64>,
+    pub retry_policy: Option<RetryPolicy>,
+    pub model_group_retry_policy: Option<BTreeMap<String, RetryPolicy>>,
+    pub fallbacks: Option<Vec<FallbackChainEntry>>,
+    pub context_window_fallbacks: Option<Vec<FallbackChainEntry>>,
+}
+
+// The applied values of the router a reader serves, taken again on every decision
+pub trait AppliedSource: Send + Sync {
+    fn applied(&self) -> Arc<AppliedSettings>;
+}
+
+impl AppliedSettings {
+    // the values RouterRuntimeSettings stored, int_setting's integers among them, each parsed the way the config section parses it
+    pub fn from_values(values: &BTreeMap<String, JsonValue>) -> Result<Self, RouterSettingsError> {
+        let mut applied = Self::default();
+        for (key, value) in values {
+            applied
+                .apply(key, value)
+                .map_err(|error| RouterSettingsError::Target {
+                    name: key.clone(),
+                    message: error.to_string(),
+                })?;
+        }
+        Ok(applied)
+    }
+
+    fn apply(&mut self, key: &str, value: &JsonValue) -> Result<(), AppliedValueError> {
+        let not_integer = || AppliedValueError::NotAnInteger {
+            value: value.clone(),
+        };
+        let not_number = || AppliedValueError::NotANumber {
+            value: value.clone(),
+        };
+        match key {
+            "allowed_fails" => {
+                let fails = value.as_i64().ok_or_else(not_integer)?;
+                // the decision cools once fails > allowed_fails, so a negative count acts as 0 and no counter gets past u32
+                self.allowed_fails = Some(u32::try_from(fails.max(0_i64)).unwrap_or(u32::MAX));
+            }
+            "cooldown_time" => {
+                self.cooldown_time = Some(Seconds(value.as_f64().ok_or_else(not_number)?));
+            }
+            "num_retries" => self.num_retries = Some(value.as_i64().ok_or_else(not_integer)?),
+            "timeout" => {
+                let seconds = value.as_f64().ok_or_else(not_number)?;
+                self.timeout = Some(TimeoutSeconds::new(key, seconds)?);
+            }
+            "retry_after" => self.retry_after = Some(value.as_f64().ok_or_else(not_number)?),
+            "retry_policy" => self.retry_policy = Some(retry_policy(value)?),
+            "model_group_retry_policy" => {
+                self.model_group_retry_policy = Some(group_retry_policies(value)?);
+            }
+            "fallbacks" => {
+                let entries = one_group_entries(chain_entries(value)?, "router_settings.fallbacks");
+                self.fallbacks = Some(entries?);
+            }
+            "context_window_fallbacks" => {
+                self.context_window_fallbacks = Some(chain_entries(value)?);
+            }
+            // the other keys rebuild router structures their own tasks own, and nothing reads max_retries
+            _ => {}
+        }
+        Ok(())
+    }
+
+    // _get_non_stream_timeout falls back to self.timeout, and setattr leaves request_timeout and the stream timeouts as they were
+    #[must_use]
+    pub fn router_timeouts(&self, startup: RouterTimeouts) -> RouterTimeouts {
+        RouterTimeouts {
+            timeout: self.timeout.unwrap_or(startup.timeout),
+            stream_timeout: startup.stream_timeout,
+            request_timeout: startup.request_timeout,
+            default_stream_timeout: startup.default_stream_timeout,
+        }
+    }
+
+    // _time_to_sleep_before_retry hands self.retry_after to the backoff as its floor
+    #[must_use]
+    pub fn backoff(&self, startup: BackoffSettings) -> BackoffSettings {
+        BackoffSettings {
+            initial_retry_delay: startup.initial_retry_delay,
+            max_retry_delay: startup.max_retry_delay,
+            jitter: startup.jitter,
+            min_timeout: self.retry_after.unwrap_or(startup.min_timeout),
+        }
+    }
+
+    // the retry loop reads self.retry_policy and self.model_group_retry_policy on every failed attempt
+    #[must_use]
+    pub fn retry_policies(&self, startup: &RetryPolicies) -> RetryPolicies {
+        RetryPolicies {
+            global: self
+                .retry_policy
+                .as_ref()
+                .or(startup.global.as_ref())
+                .cloned(),
+            model_group: self
+                .model_group_retry_policy
+                .as_ref()
+                .unwrap_or(&startup.model_group)
+                .clone(),
+        }
+    }
+}
+
+// RetryPolicy(**value) over the stored fields; setattr(None) leaves no policy, and a policy without counts selects none
+fn retry_policy(value: &JsonValue) -> Result<RetryPolicy, AppliedValueError> {
+    let raw = serde_json::from_value::<Option<RawPolicy>>(value.clone())?;
+    let Some(policy) = raw else {
+        return Ok(RetryPolicy::default());
+    };
+    let environment = BTreeMap::<String, String>::new();
+    let settings = policy.resolve("router_settings.retry_policy", &environment)?;
+    Ok(RetryPolicy::from(&settings))
+}
+
+// setattr stores the dict as given and the retry loop builds RetryPolicy(**policy) from each group's entry
+fn group_retry_policies(
+    value: &JsonValue,
+) -> Result<BTreeMap<String, RetryPolicy>, AppliedValueError> {
+    let raw = serde_json::from_value::<Option<BTreeMap<String, RawPolicy>>>(value.clone())?;
+    let environment = BTreeMap::<String, String>::new();
+    let resolved = group_policies(raw, &environment)?;
+    Ok(resolved
+        .into_iter()
+        .map(|(group, policy)| (group, RetryPolicy::from(&policy)))
+        .collect())
+}
+
+// setattr(None) leaves the router no chain, which the section loads as an empty list
+fn chain_entries(value: &JsonValue) -> Result<Vec<FallbackChainEntry>, AppliedValueError> {
+    serde_json::from_value::<Option<Vec<FallbackChainEntry>>>(value.clone())
+        .map(Option::unwrap_or_default)
+        .map_err(AppliedValueError::Shape)
+}

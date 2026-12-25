@@ -1,0 +1,60 @@
+# Without fail_closed_budget_enforcement the reservation shrinks an estimate over the key's budget
+# to what the budget has left, so the same key is served from one provider answer.
+name: budget-reservation-estimate-resized-to-key-budget
+config: |
+  general_settings:
+    master_key: sk-test
+  model_list:
+    - model_name: reserve-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {ORACLE_CASE_GROUP: budget-reservation-estimate-resized-to-key-budget}
+database:
+  seed:
+    users: [{user_id: owner, user_email: owner@example.org}]
+    keys: [{token: sk-target, user_id: owner, role: internal_user}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-reservation-resized}
+    body:
+      id: chatcmpl-reservation-resized
+      object: chat.completion
+      created: 1700000201
+      model: gpt-4o-2024-08-06
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 5
+        completion_tokens: 2
+        total_tokens: 7
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+steps:
+  - request:
+      method: POST
+      path: /key/update
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {key: 3670b6e87d7f49f90be26c388afc58f6df52d8506dcfa9ffebedd9a23d118566, max_budget: 0.0001}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /created_at, why: independent database clocks},
+      {pointer: /updated_at, why: independent database clocks},
+      {pointer: /settings_updated_at, why: independent database clocks},
+      {pointer: /object_permission_id, why: independently generated row id},
+      {pointer: /object_permission/object_permission_id, why: independently generated row id}]}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {authorization: Bearer sk-target, content-type: application/json}
+      body:
+        model: reserve-model
+        messages:
+          - {role: user, content: Say hello.}
+        stream: false
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
