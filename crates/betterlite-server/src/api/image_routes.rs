@@ -26,7 +26,8 @@ use crate::auth::auth_identity::AuthContext;
 use crate::auth::body_buffering::{BufferError, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
 use crate::pre_call::rewrites::resolve_call_id;
-use crate::pre_call_step::{PreCall, PreCallSettings, PreCallStep};
+use crate::pre_call::step_port::PreCall;
+use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::state::shared::SharedCli;
 
 use self::success::ImageHooks;
