@@ -82,7 +82,7 @@ impl Database {
 
     // the onboarding session and the SSO dashboard key both answer the minted token alone
     pub(crate) async fn issue(&self, input: &GenerateKeyInput) -> Result<SecretString, LoginError> {
-        let mut row = self.generate(input).await?;
+        let mut row = self.mint_row(input).await?;
         let Some(JsonData::String(token)) = row.remove("token") else {
             return Err(LoginError::from(rejection(
                 500,
@@ -93,7 +93,7 @@ impl Database {
         Ok(SecretString::from(token))
     }
 
-    async fn generate(&self, input: &GenerateKeyInput) -> Result<Row, LoginError> {
+    async fn mint_row(&self, input: &GenerateKeyInput) -> Result<Row, LoginError> {
         let store = self.sessions.store.as_ref();
         let jitter = self
             .jitter

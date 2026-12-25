@@ -38,7 +38,7 @@ pub(super) struct UserEffects {
 }
 
 impl UserEffects {
-    fn effects(&self) -> Effects<'_> {
+    const fn effects(&self) -> Effects<'_> {
         Effects {
             engine: &self.engine,
             stores: &self.stores,
