@@ -136,20 +136,20 @@ async fn groq_resolves_the_key_chain_in_order(
 
 // _complete_cloudflare's key chain: the passed key, litellm.cloudflare_api_key, litellm.api_key, then CLOUDFLARE_API_KEY
 #[rstest]
-#[case::passed_key(Some("sk-passed"), Some("sk-cloudflare"), Some("sk-global"), &[], Some("sk-passed"), &[])]
-#[case::cloudflare_key(None, Some("sk-cloudflare"), Some("sk-global"), &[], Some("sk-cloudflare"), &[])]
-#[case::global_key(None, None, Some("sk-global"), &[], Some("sk-global"), &[])]
-#[case::environment_key(None, None, None, &[("CLOUDFLARE_API_KEY", "sk-env")], Some("sk-env"), &["CLOUDFLARE_API_KEY"])]
-#[case::no_key(None, None, None, &[], None, &["CLOUDFLARE_API_KEY"])]
+#[case::passed_key(Some("sk-passed"), (Some("sk-cloudflare"), Some("sk-global")), &[], Some("sk-passed"), &[])]
+#[case::cloudflare_key(None, (Some("sk-cloudflare"), Some("sk-global")), &[], Some("sk-cloudflare"), &[])]
+#[case::global_key(None, (None, Some("sk-global")), &[], Some("sk-global"), &[])]
+#[case::environment_key(None, (None, None), &[("CLOUDFLARE_API_KEY", "sk-env")], Some("sk-env"), &["CLOUDFLARE_API_KEY"])]
+#[case::no_key(None, (None, None), &[], None, &["CLOUDFLARE_API_KEY"])]
 #[tokio::test]
 async fn cloudflare_resolves_the_key_chain_in_order(
     #[case] passed: Option<&str>,
-    #[case] cloudflare: Option<&str>,
-    #[case] global: Option<&str>,
+    #[case] settings_keys: (Option<&str>, Option<&str>),
     #[case] answers: &[(&str, &str)],
     #[case] expected: Option<&str>,
     #[case] names: &[&str],
 ) {
+    let (cloudflare, global) = settings_keys;
     let keys = litellm(None, global, None, cloudflare);
     let outcome = chain(
         HostedPlatform::Cloudflare,
