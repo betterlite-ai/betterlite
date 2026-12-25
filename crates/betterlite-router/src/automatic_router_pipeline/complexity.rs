@@ -93,35 +93,31 @@ async fn route(
     gates: &PlacementGates<'_>,
     call: ComplexityCall<'_>,
 ) -> Result<Option<ComplexityDecision>, PipelineError> {
-    let custom = custom_classifier(strategy);
-    let plugins = strategy
-        .plugins
-        .as_ref()
-        .map_or(&[][..], |tier| tier.plugins.as_slice());
-    // only a classifier that calls a model reads image parts, under that model's own vision settings
-    let vision = match &strategy.classifier {
-        Built::Llm(service) => Some(&service.settings.vision),
-        Built::Capability(service) => Some(&service.settings.llm.vision),
-        Built::Scorer(_) | Built::Predictor(_) => None,
-    };
-    let pipeline = Pipeline {
+    Pipeline {
         gates,
-        classifier: classifier(strategy, custom.as_ref()),
-        plugins,
+        classifier: classifier(strategy, custom_classifier(strategy).as_ref()),
+        plugins: strategy
+            .plugins
+            .as_ref()
+            .map_or(&[][..], |tier| tier.plugins.as_slice()),
         lexical: &LexicalRules::compile(
             &strategy.resolved.tiers,
             &strategy.turns.keyword_tier_rules,
         )?,
         semantic: ports.semantic,
-        vision,
+        // only a classifier that calls a model reads image parts, under that model's own vision settings
+        vision: match &strategy.classifier {
+            Built::Llm(service) => Some(&service.settings.vision),
+            Built::Capability(service) => Some(&service.settings.llm.vision),
+            Built::Scorer(_) | Built::Predictor(_) => None,
+        },
         adaptive: strategy.adaptive.as_ref(),
         cache_cost: ports.cache_cost,
         session: &strategy.sessions,
         pins: ports.pins,
-    };
-    pipeline
-        .classify_and_route(call.request, call.observations, call.random)
-        .await
+    }
+    .classify_and_route(call.request, call.observations, call.random)
+    .await
 }
 
 // aclassify's dispatch over the classifier ComplexityRouter.__init__ built
