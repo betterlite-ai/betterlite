@@ -6,7 +6,6 @@ use std::sync::Arc;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_core::api::prompt_hook_dispatch::{CompatibleLoggerFactory as _, PromptCheckError};
-use betterlite_logging::callback_logger::CallbackLogger as _;
 use betterlite_logging::callback_logger::resolver::LoggerResolver as _;
 use betterlite_logging::registry::catalog::CatalogInputs;
 use betterlite_models::decisions::Json;

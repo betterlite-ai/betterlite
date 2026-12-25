@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -212,7 +212,7 @@ impl LoggingFactory for FakeFactory {
         logging.set_details(logging_details);
         self.created
             .lock()
-            .expect("created lock")
+            .unwrap_or_else(PoisonError::into_inner)
             .push(Arc::clone(&logging));
         Ok(logging)
     }

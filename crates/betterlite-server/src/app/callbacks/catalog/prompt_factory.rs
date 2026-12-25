@@ -195,6 +195,6 @@ where
         &'backend self,
         request: ChatCompletionPromptRequest<'backend>,
     ) -> CompletionFuture<'backend, Self::CompileError> {
-        self.get_chat_completion_prompt(request)
+        PromptManagementBackend::get_chat_completion_prompt(self, request)
     }
 }

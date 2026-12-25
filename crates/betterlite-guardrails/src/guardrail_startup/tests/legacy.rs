@@ -74,7 +74,7 @@ fn legacy_plan_matches_litellm(
     #[case] expected_args: &str,
 ) {
     let plan = plan_legacy_callbacks(&legacy_items(guardrails), &|callback: &str| {
-        started.iter().any(|name| *name == callback)
+        started.contains(&callback)
     });
     assert_eq!(plan.callbacks, expected_callbacks);
     assert_eq!(
