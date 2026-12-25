@@ -1,4 +1,7 @@
-use super::{Denied, intake::Received, lifecycle};
+use super::builder::Resolved;
+use super::phase::in_phase;
+use super::ports::AuthScope;
+use super::{Denied, SeededIdentity, intake::Received, lifecycle};
 use crate::auth::auth_context_sources::{PreAuthenticated, rewrite};
 use crate::auth::auth_errors::{FailureContext, ServerPorts};
 use crate::auth::auth_identity::{AuthContext, StageFailure};
@@ -16,23 +19,25 @@ use betterlite_auth::auth_errors::request_state::{DeferredBody, record_unparsabl
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
+use opentelemetry::Context;
+use opentelemetry::context::FutureExt as _;
 use secrecy::SecretString;
 use std::sync::Arc;
 
 use super::lifecycle::{DispatchedCall, dispatched_request};
 
-pub(super) struct Finish {
+pub(super) struct Finish<'scope> {
     pub(super) state: Arc<ServerState>,
     pub(super) parts: Parts,
     pub(super) bytes: Bytes,
     pub(super) parsed: DeferredBody,
-    pub(super) token: UserAPIKeyAuth,
-    pub(super) context: Option<AuthContext>,
-    pub(super) project_principal: bool,
+    pub(super) resolved: Resolved,
     pub(super) route: String,
     pub(super) received: Received,
     pub(super) master: Option<SecretString>,
     pub(super) failure_response: fn(&StageFailure) -> Response,
+    // user_api_key_auth's phase_span and spend scope, left before the identity is sealed
+    pub(super) scope: Box<dyn AuthScope + 'scope>,
 }
 struct FinalizedStages {
     staged: Request<Body>,
@@ -44,40 +49,37 @@ struct FinalizedStages {
     parsed: DeferredBody,
     received: Received,
 }
-pub(super) async fn finish(
-    mut answer: Finish,
-    scope: Box<dyn Send + '_>,
-) -> Result<Request<Body>, Denied> {
-    lifecycle::prepare(&mut answer.token, &answer.parts.headers);
+pub(super) async fn finish(mut answer: Finish<'_>) -> Result<Request<Body>, Denied> {
+    lifecycle::prepare(&mut answer.resolved.token, &answer.parts.headers);
     seed_request_destinations(
         answer.state.auth_admission.destinations.as_deref(),
-        &answer.token,
+        &answer.resolved.token,
         Some(&answer.parts.headers),
     );
     if let Some(exception) = answer.parsed.parse_failure.as_ref() {
-        drop(scope);
+        drop(answer.scope);
         return Err(reject_parse_failure(
             &answer.state,
-            &mut answer.token,
+            &mut answer.resolved.token,
             &answer.route,
             &answer.parsed.body,
             exception,
         )
         .await);
     }
-    if let Some(context) = answer.context.take() {
+    if let Some(context) = answer.resolved.context.take() {
         return Box::pin(dispatched_request(DispatchedCall {
             state: answer.state,
             parts: answer.parts,
             bytes: answer.bytes,
-            token: answer.token,
+            token: answer.resolved.token,
             context,
             master: answer.master,
             failure_response: answer.failure_response,
         }))
         .await;
     }
-    Box::pin(finish_stages(answer, scope)).await
+    Box::pin(finish_stages(answer)).await
 }
 
 async fn reject_parse_failure(
@@ -87,7 +89,8 @@ async fn reject_parse_failure(
     body: &JsonObject,
     exception: &ProxyException,
 ) -> Denied {
-    lifecycle::seal_and_route(state, token, route, body);
+    let seeded = lifecycle::seal_and_route(state, token, route, body);
+    // the failure hook runs after seed_request_identity, under the baggage it attached
     record_unparsable_body_failure(
         &ServerPorts {
             hook: state.auth_errors.hook(),
@@ -96,6 +99,7 @@ async fn reject_parse_failure(
         exception,
         route,
     )
+    .with_context(seeded.unwrap_or_else(Context::current))
     .await;
     Denied {
         response: Box::new(denial_response(exception)),
@@ -103,29 +107,33 @@ async fn reject_parse_failure(
     }
 }
 
-async fn finish_stages(answer: Finish, scope: Box<dyn Send + '_>) -> Result<Request<Body>, Denied> {
+async fn finish_stages(answer: Finish<'_>) -> Result<Request<Body>, Denied> {
     let Finish {
         state,
         parts,
         bytes,
         parsed,
-        token,
-        project_principal,
+        resolved:
+            Resolved {
+                token,
+                project_principal,
+                ..
+            },
         route,
         received,
         master,
         failure_response,
-        ..
+        scope,
     } = answer;
     let request = staged_request(&state, parts, bytes.clone(), &token, master.as_ref());
-    let (mut staged, authenticated, body) = Box::pin(run_stages(
+    let stages = Box::pin(run_stages(
         request,
         master.as_ref(),
         failure_response,
         &token,
         &bytes,
-    ))
-    .await?;
+    ));
+    let (mut staged, authenticated, body) = Box::pin(in_phase(&*scope, stages)).await?;
     let rewritten = rewritten_body(&mut staged, body);
     if let Some(applied) = lifecycle::recovered(&staged) {
         return Ok(recovered_staged(staged, applied, authenticated, rewritten));
@@ -205,7 +213,9 @@ async fn finalize_stages(
         });
     }
     token = lifecycle::final_token(&staged, token);
-    lifecycle::seal_and_route(state, &mut token, &route, &parsed.body);
+    if let Some(seeded) = lifecycle::seal_and_route(state, &mut token, &route, &parsed.body) {
+        staged.extensions_mut().insert(SeededIdentity(seeded));
+    }
     // the dev-mode identity authenticates nothing, so the handlers see no caller
     let principal = if project_principal {
         lifecycle::project_or_warn(state, &staged, &token)
@@ -223,25 +233,6 @@ async fn finalize_stages(
     Ok(staged)
 }
 
-pub(super) async fn deny(
-    parts: Parts,
-    bytes: &Bytes,
-    parsed: DeferredBody,
-    failure: StageFailure,
-    failure_response: fn(&StageFailure) -> Response,
-) -> Denied {
-    let request = Request::from_parts(parts, Body::empty());
-    let context = FailureContext::of(&request, Some(bytes));
-    let response = context.respond(&failure, failure_response).await;
-    let answered = parsed
-        .parse_failure
-        .as_ref()
-        .map_or(response, denial_response);
-    Denied {
-        response: Box::new(answered),
-        failure: Some(Box::new(failure)),
-    }
-}
 pub(super) fn buffer_denied(error: &BufferError, limit: usize) -> Denied {
     let response = match error {
         BufferError::TooLarge { observed } => body_too_large_response(*observed, limit),

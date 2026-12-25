@@ -1,9 +1,9 @@
-use crate::app::callbacks::telemetry::auth::AuthPhases;
+use crate::app::callbacks::telemetry::auth::{AuthPhases, IdentityBaggage};
 use crate::state::central_auth_checks::PortsInstall;
 use crate::state::shared::Shared;
 use crate::virtual_key_auth::internal_job::ProductionAdmission;
 use crate::virtual_key_auth::ports::{
-    AuthScopes, Clock, CustomAuth, IdentitySeal, InternalAdmission, NoIdentitySeal, PostCustomAuth,
+    AuthScopes, Clock, CustomAuth, IdentitySeal, InternalAdmission, PostCustomAuth,
     PrincipalProjection, RequestPrincipal, SpendScopes, Telemetry,
 };
 use betterlite_auth::auth_errors::request_state::ReceivedClock;
@@ -47,7 +47,9 @@ impl Slot {
             telemetry: None,
             clock: Arc::new(SystemClock),
             principal: Arc::new(RequestPrincipal),
-            identity_seal: Arc::new(NoIdentitySeal),
+            identity_seal: Arc::new(IdentityBaggage {
+                runtime: runtime.cloned(),
+            }),
             scopes: Arc::new(AuthPhases {
                 spend: SpendScopes {
                     scope: Arc::clone(&counters),

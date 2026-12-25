@@ -5,6 +5,7 @@ mod lifecycle;
 #[cfg(any(test, feature = "testing"))]
 #[path = "virtual_key_auth/tests/oracle_support.rs"]
 pub mod oracle_support;
+mod phase;
 mod pipeline;
 pub mod ports;
 mod stages;
@@ -13,7 +14,8 @@ pub mod websocket;
 
 use self::builder::Builder;
 use self::intake::{Received, Source};
-use self::pipeline::{Finish, buffer_denied, deny, finish};
+use self::phase::{Rejected, deny};
+use self::pipeline::{Finish, buffer_denied, finish};
 use crate::auth::auth_headers::lowercased_headers;
 use crate::auth::auth_identity::{AuthContext, StageFailure};
 use crate::auth::body_buffering::{max_body_bytes, read_body};
@@ -36,6 +38,8 @@ use betterlite_auth::auth_route_patterns::canonical::{
 };
 use betterlite_auth::request_body_safety::RequestBodySafety;
 use betterlite_models::model_registration::JsonObject;
+use opentelemetry::Context;
+use opentelemetry::context::FutureExt as _;
 use secrecy::SecretString;
 use std::sync::Arc;
 #[derive(Clone, Default)]
@@ -44,6 +48,9 @@ pub(crate) struct RouteScope {
     pub root_path: Option<String>,
     pub app_root_path: Option<String>,
 }
+// seed_request_identity's baggage, carried from the auth seam to the handler it wraps
+#[derive(Clone)]
+pub(crate) struct SeededIdentity(pub(crate) Context);
 pub(crate) struct Denied {
     pub(crate) response: Box<Response>,
     pub(crate) failure: Option<Box<StageFailure>>,
@@ -59,7 +66,14 @@ pub(crate) async fn authenticate(
         return next.run(request).await;
     }
     match Box::pin(authorize(state, master, request, failure_response)).await {
-        Ok(authenticated_request) => next.run(authenticated_request).await,
+        Ok(mut authenticated_request) => {
+            let seeded = authenticated_request
+                .extensions_mut()
+                .remove::<SeededIdentity>();
+            // every span the handler opens after the auth phase closed inherits the identity baggage
+            let identity = seeded.map_or_else(Context::current, |SeededIdentity(baggage)| baggage);
+            next.run(authenticated_request).with_context(identity).await
+        }
         Err(denied) => *denied.response,
     }
 }
@@ -85,26 +99,30 @@ pub(crate) async fn authorize(
         received: &received,
         master: master.as_ref(),
     };
-    let resolved = match builder.run().await {
+    // the lookups the builder triggers nest under the live auth phase, as use_span makes it current
+    let resolved = match builder.run().with_context(scope.context()).await {
         Ok(resolved) => resolved,
-        Err(failure) => return Err(deny(parts, &bytes, parsed, failure, failure_response).await),
+        Err(failure) => {
+            let rejected = Rejected {
+                parts,
+                parsed,
+                failure,
+            };
+            return Err(deny(rejected, &bytes, &*scope, failure_response).await);
+        }
     };
-    Box::pin(finish(
-        Finish {
-            state: Arc::clone(&state),
-            parts,
-            bytes,
-            parsed,
-            token: resolved.token,
-            context: resolved.context,
-            project_principal: resolved.project_principal,
-            route,
-            received,
-            master,
-            failure_response,
-        },
+    Box::pin(finish(Finish {
+        state: Arc::clone(&state),
+        parts,
+        bytes,
+        parsed,
+        resolved,
+        route,
+        received,
+        master,
+        failure_response,
         scope,
-    ))
+    }))
     .await
 }
 async fn receive_request(
@@ -140,7 +158,11 @@ fn mark_received(parts: &Parts, state: &ServerState) -> Received {
             headers: &values,
             url_path: parts.uri.path(),
             route_template: None,
-            otel_v2: false,
+            otel_v2: state
+                .callback_loggers
+                .runtime
+                .as_ref()
+                .is_ok_and(|runtime| runtime.v2_enabled),
         },
     );
     received

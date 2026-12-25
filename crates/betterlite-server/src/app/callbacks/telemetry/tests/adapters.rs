@@ -6,21 +6,25 @@ use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_error::normalize::Normalizer;
 use betterlite_logging::callback_logger::resolver::LoggerResolver as _;
+use betterlite_logging::otel::model::baggage::TEAM_ID;
 use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
 use betterlite_logging::otel::v2_callback::span_error::ErrorInformationConfig;
 use betterlite_models::decisions::Json;
 use betterlite_server_management::management_effects::fixtures::harness::{exception, parent_span};
 use chrono::Utc;
-use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
+use opentelemetry::baggage::BaggageExt as _;
+use opentelemetry::trace::{
+    Span as _, SpanContext, SpanId, TraceContextExt as _, Tracer as _, TracerProvider as _,
+};
+use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider, SpanData};
 
 use super::{loaded, state_from, variables};
-use crate::app::callbacks::telemetry::auth::AuthPhases;
 use crate::app::callbacks::telemetry::{ManagementTelemetry, build_lifecycle};
+use crate::app::callbacks::tenant_destinations::tests::support::build_auth;
 use crate::management_payload::otel_span::{
     ManagementSpanCall, ManagementSpanDeps, emit_management_span,
 };
 use crate::state::ServerState;
-use crate::virtual_key_auth::ports::SpendScopes;
 
 const OTEL_CALLBACK: &str = "litellm_settings:\n  callbacks: [\"otel\"]\n";
 const LEGACY: [(&str, &str); 1] = [("OTEL_EXPORTER", "in_memory")];
@@ -135,29 +139,68 @@ async fn the_callback_slot_keeps_a_management_transport_only_without_v2() {
     assert!(v2.callback_loggers.management.is_none());
 }
 
-// the adapter over the slot's runtime after the catalog resolved otel, as fill_registry does; the caller keeps the state alive
-fn phases(state: &ServerState) -> AuthPhases {
+// build_logging's fill_registry resolves the configured names through the catalog before the first request
+fn resolved_otel(state: &ServerState) {
     let otel = state.callback_loggers.resolve("otel", &BTreeMap::new());
     assert!(otel.unwrap().is_some());
-    let runtime = state.callback_loggers.runtime.as_ref().unwrap();
-    AuthPhases {
-        spend: SpendScopes {
-            scope: Arc::clone(&state.virtual_key_auth.counters),
-        },
-        runtime: Some(Arc::clone(runtime)),
-    }
+}
+
+// a lookup the auth body opens, on a provider the test reads, inside the scope the production slot enters
+fn lookup_inside_auth(state: &ServerState) -> (SpanContext, SpanData) {
+    let exporter = InMemorySpanExporter::default();
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(exporter.clone())
+        .build();
+    let scope = state.virtual_key_auth.scopes.enter(CHAT_ROUTE);
+    let context = scope.context();
+    let phase = context.span().span_context().clone();
+    let mut lookup = provider
+        .tracer("auth-lookups")
+        .start_with_context("key lookup", &context);
+    lookup.end();
+    drop(scope);
+    let mut spans = exporter.get_finished_spans().unwrap();
+    assert_eq!(spans.len(), 1);
+    (phase, spans.remove(0))
 }
 
 #[tokio::test]
-async fn the_auth_phase_is_a_live_span_named_for_the_route_under_the_v2_logger() {
+async fn the_slot_makes_the_v2_auth_phase_the_parent_of_auth_lookups() {
     let state = state_from(OTEL_CALLBACK, &V2);
-    let phase = phases(&state).phase(CHAT_ROUTE).unwrap();
-    let data = phase.span.lock().exported_data().unwrap();
-    assert_eq!(data.name.as_ref(), "auth /v1/chat/completions");
+    resolved_otel(&state);
+    let (phase, lookup) = lookup_inside_auth(&state);
+    assert!(phase.is_valid());
+    assert_eq!(lookup.parent_span_id, phase.span_id());
+    assert_eq!(lookup.span_context.trace_id(), phase.trace_id());
 }
 
 #[tokio::test]
-async fn without_v2_the_auth_phase_opens_no_span() {
+async fn without_v2_the_slot_opens_no_auth_phase() {
     let state = state_from(OTEL_CALLBACK, &LEGACY);
-    assert!(phases(&state).phase(CHAT_ROUTE).is_none());
+    resolved_otel(&state);
+    let (phase, lookup) = lookup_inside_auth(&state);
+    assert!(!phase.is_valid());
+    assert_eq!(lookup.parent_span_id, SpanId::INVALID);
+}
+
+// the team the production seal writes into the request baggage after the auth phase
+fn sealed_team(environment: &[(&str, &str)]) -> Option<String> {
+    let state = state_from(OTEL_CALLBACK, environment);
+    resolved_otel(&state);
+    let key = build_auth(r#"{"api_key": "sk-test", "team_id": "team-1"}"#);
+    let seeded = state
+        .virtual_key_auth
+        .identity_seal
+        .seal(&key, Some("gpt-4o"));
+    seeded.and_then(|context| context.baggage().get(TEAM_ID).map(ToString::to_string))
+}
+
+#[tokio::test]
+async fn the_v2_slot_seals_the_key_team_into_the_request_baggage() {
+    assert_eq!(sealed_team(&V2).as_deref(), Some("team-1"));
+}
+
+#[tokio::test]
+async fn without_v2_the_slot_seals_no_baggage() {
+    assert!(sealed_team(&LEGACY).is_none());
 }

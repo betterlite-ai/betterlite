@@ -18,6 +18,7 @@ use betterlite_auth::auth_key_validation::request_identity::request_identity;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use opentelemetry::Context;
 use secrecy::SecretString;
 use std::mem;
 use std::sync::atomic::Ordering;
@@ -128,18 +129,19 @@ pub(crate) fn seal_and_route(
     token: &mut UserAPIKeyAuth,
     route: &str,
     body: &JsonObject,
-) {
+) -> Option<Context> {
     let model = match body.get("model") {
         Some(Json::Text(model)) => Some(model.as_str()),
         Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
         | None => None,
     };
-    state.virtual_key_auth.identity_seal.seal(token, model);
+    let seeded = state.virtual_key_auth.identity_seal.seal(token, model);
     let normalized = state.auth_errors.routes.as_ref().map_or_else(
         || route.to_owned(),
         |routes| routes.normalize_request_route(route),
     );
     *request_identity(token).route = Some(normalized);
+    seeded
 }
 
 // LiteLLM's api_key_header: the raw Authorization text, empty when the caller sent none
