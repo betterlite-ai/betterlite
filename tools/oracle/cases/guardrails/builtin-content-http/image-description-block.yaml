@@ -1,0 +1,62 @@
+# the image_model deployment describes the request's image under the fixed system prompt, its description holds a BLOCK word, and the chat deployment is never called
+name: guardrails-builtin-content-http-image-description-block
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/chat-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+    - model_name: image-describer
+      litellm_params:
+        model: openai/vision-upstream
+        api_base: "{{upstream}}"
+        api_key: vision-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: image-filter
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        image_model: image-describer
+        blocked_words:
+          - {keyword: forbidden, action: BLOCK}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-builtin-image-description-block
+  body:
+    model: chat
+    guardrails: [image-filter]
+    messages:
+      - role: user
+        content:
+          - {type: text, text: What does this sign say?}
+          - type: image_url
+            image_url: {url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="}
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-builtin-image-description}
+    body:
+      id: chatcmpl-builtin-image-description
+      object: chat.completion
+      created: 1700000000
+      model: vision-upstream-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: A red sign that reads forbidden zone., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 90, completion_tokens: 8, total_tokens: 98}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /error/message, why: "LiteLLM puts the Python repr of the content filter's detail dict, the image description suffix included, in the message, and docs/compatibility.md keeps repr text out of betterlite"}
