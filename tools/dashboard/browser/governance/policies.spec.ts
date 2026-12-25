@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { dashboard, uiPath } from "../shared/environment";
+import { dashboard } from "../shared/environment";
 import { expectClean, watchPage, type PageWatch } from "../shared/watch";
 import {
   choose,
@@ -13,6 +13,7 @@ import {
   textField,
   type Call,
 } from "../admin-pages/flows";
+import { expectServed, openPolicies } from "./pages";
 
 // dashboard_governance.rs runs this file at the root, then under /gateway on the same database: one policy per pass.
 const POLICY = `care-escalation-${dashboard.rootPath === "" ? "root" : "prefixed"}`;
@@ -49,21 +50,8 @@ test.beforeEach(async ({ page }) => {
 
 test.afterEach(() => {
   expectClean(watch);
-  const failed = sessionCalls.filter((call) => {
-    const route = call.path.slice(dashboard.rootPath.length);
-    return call.status >= 500 || (call.status >= 400 && PAGE_ROUTES.some((pattern) => pattern.test(route)));
-  });
-  const listed = failed.map((call) => `${String(call.status)} ${call.method} ${call.path}`);
-  expect(listed, "refused page requests or server errors").toEqual([]);
+  expectServed(sessionCalls, PAGE_ROUTES);
 });
-
-const openPolicies = async (page: Page, tab: string): Promise<void> => {
-  const listed = nextCall(page, "GET", "/policies/list");
-  await page.getByRole("complementary").getByRole("link", { name: "Policies", exact: true }).click();
-  await page.waitForURL((url) => url.pathname.replace(/\/$/, "") === uiPath("policies"));
-  await succeeded(listed);
-  await page.getByRole("tab", { name: tab, exact: true }).click();
-};
 
 // A multi-select keeps its options open after a pick, and they would cover the fields below it.
 const closeOptions = async (page: Page, dialog: string): Promise<void> => {
