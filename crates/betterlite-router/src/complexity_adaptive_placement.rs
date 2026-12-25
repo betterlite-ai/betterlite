@@ -17,9 +17,13 @@ use indexmap::IndexSet;
 use rand::Rng;
 use rust_decimal::Decimal;
 
-use crate::adaptive_classification::config::{AdaptiveRouterPreferences, AdaptiveRouterWeights};
+use crate::adaptive_classification::config::{
+    AdaptiveRouterConfig, AdaptiveRouterPreferences, AdaptiveRouterWeights,
+};
 use crate::adaptive_classification::request_type::RequestType;
+use crate::adaptive_persistence::service::AdaptivePersistenceParts;
 use crate::adaptive_selection::SnapshotCell;
+use crate::adaptive_selection::snapshot::{adopt_cell, typed_snapshot};
 use crate::bandit_math::apply_delta;
 use crate::bandit_math::sampler::QualitySampler;
 use crate::complexity_placement::TierPlacement;
@@ -122,20 +126,6 @@ impl AdaptivePlacement {
     #[must_use]
     pub fn snapshot(&self) -> Option<PlacementSnapshot> {
         let state = self.state.as_ref()?;
-        let mut cells = Vec::new();
-        for (request_type, per_model) in &state.cells {
-            for (model, cell) in per_model {
-                cells.push(SnapshotCell {
-                    request_type: *request_type,
-                    model: model.clone(),
-                    alpha: cell.alpha,
-                    beta: cell.beta,
-                    samples: cell.total_samples(),
-                    quality_mean: cell.quality_mean(),
-                });
-            }
-        }
-        cells.sort_by_cached_key(|cell| (cell.request_type.to_string(), cell.model.clone()));
         Some(PlacementSnapshot {
             weights: self.settings.weights,
             tier_distance_penalty: self.settings.tier_distance_penalty,
@@ -156,8 +146,37 @@ impl AdaptivePlacement {
                 .iter()
                 .map(|(model, cost)| (model.clone(), *cost))
                 .collect(),
-            cells,
+            cells: typed_snapshot(&state.cells),
         })
+    }
+
+    // the AdaptiveRouter _ensure_adaptive_router names after the complexity router, as its persistence loads it
+    #[must_use]
+    pub fn persistence_parts(
+        &self,
+        router_name: String,
+        sampler: QualitySampler,
+    ) -> Option<AdaptivePersistenceParts> {
+        let state = self.state.as_ref()?;
+        Some(AdaptivePersistenceParts {
+            router_name,
+            config: AdaptiveRouterConfig {
+                available_models: self.available_models.clone(),
+                weights: self.settings.weights,
+            },
+            preferences: state.preferences.clone(),
+            costs: state.costs.clone(),
+            sampler,
+        })
+    }
+
+    // the loaded deltas land in the placement's own cells, which its picks and its snapshot read
+    pub fn adopt_cells(&mut self, loaded: &[SnapshotCell]) {
+        if let Some(state) = self.state.as_mut() {
+            for cell in loaded {
+                adopt_cell(&mut state.cells, cell);
+            }
+        }
     }
 
     // _adaptive_candidate_models: the eligible pool, the context-fit filter, then the plan's bounds

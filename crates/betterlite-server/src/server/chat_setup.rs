@@ -143,6 +143,7 @@ fn chat_deployments(
         resolution,
         azure,
         bases: &bases,
+        credentials: &config.sections.anthropic_credentials,
     };
     let mut resolved = Vec::new();
     for (index, deployment) in config.model_list.iter().enumerate() {

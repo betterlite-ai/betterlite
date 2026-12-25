@@ -113,7 +113,7 @@ fn installed(source: &str) -> Arc<ServerState> {
     state
 }
 
-fn sdk_call(state: &Arc<ServerState>) -> Arc<GoogleSdkCall> {
+pub(super) fn sdk_call(state: &Arc<ServerState>) -> Arc<GoogleSdkCall> {
     Arc::new(
         GoogleSdkCall::new(
             state,

@@ -1,5 +1,6 @@
 pub(crate) mod applied;
 pub mod logger;
+pub mod observer;
 mod providers;
 mod shared;
 pub(crate) mod tests;

@@ -2,6 +2,7 @@
 
 pub(crate) mod applied_checks;
 mod budget_selection;
+pub(crate) mod check_loggers;
 mod compaction;
 pub(crate) mod cooldown_selection;
 mod runtime_settings;
@@ -254,6 +255,7 @@ fn assembled(state: &Arc<ServerState>, target: &Arc<StandIn>) -> RouterCompletio
     let sync_target: Arc<dyn CallTarget> = sync_stand_in;
     assemble_with_targets(state, &seam, async_target, sync_target)
         .unwrap()
+        .assembled
         .completion
 }
 

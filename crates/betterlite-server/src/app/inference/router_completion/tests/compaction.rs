@@ -146,6 +146,7 @@ fn assembled(state: &Arc<ServerState>, target: &Arc<Compacting>) -> RouterComple
     let sync_target: Arc<dyn CallTarget> = sync_stand_in;
     assemble_with_targets(state, &seam, async_target, sync_target)
         .unwrap()
+        .assembled
         .completion
 }
 

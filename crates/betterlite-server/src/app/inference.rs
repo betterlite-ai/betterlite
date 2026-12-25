@@ -35,12 +35,12 @@ pub mod shared_stream_ports;
 pub mod skill_calls;
 pub mod stream_generator;
 pub mod success_logging;
+mod tests;
 pub mod user_router;
 pub mod utility;
 pub mod vector_files;
 pub mod video_runtime;
 
-use std::future::{Ready, ready};
 use std::sync::Arc;
 
 use axum::{Extension, Router};
@@ -49,6 +49,8 @@ use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_search_routes;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::routes::with_request_timeout;
+use crate::routing::strategy_registration;
+use crate::server::ServerError;
 use crate::state::ServerState;
 
 pub fn mount(router: Router, state: &Arc<ServerState>, calls: &RouterCalls) -> Router {
@@ -75,7 +77,7 @@ pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
 }
 
 #[cfg_attr(test, mutants::skip)]
-pub fn start(_state: &Arc<ServerState>) -> Ready<()> {
-    // the area owner fills this startup step
-    ready(())
+pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
+    // the strategy registration reads the startup router, which the lifespan installs before the server starts
+    strategy_registration::start(state).await
 }

@@ -64,7 +64,7 @@ fn resolve_timeouts(config: &Config) -> Result<RouterTimeouts, RouterPortError> 
 
 impl Inputs {
     pub(super) fn load(
-        state: &ServerState,
+        state: &Arc<ServerState>,
         seam: &RouterSeam<'_>,
     ) -> Result<Self, RouterPortError> {
         let router_handle = Arc::clone(&seam.router);
@@ -202,13 +202,13 @@ impl Inputs {
 
 // Router.__init__ hands the cooldown service to the route's cooldown stage, and with no routing Runtime nothing cools
 fn started_services(
-    state: &ServerState,
+    state: &Arc<ServerState>,
     seam: &RouterSeam<'_>,
 ) -> Result<RouterServices, RouterPortError> {
     let mut started = startup_services(state, seam.config, seam.runtime, &seam.cache)
         .map_err(|source| RouterPortError::Services(Box::new(source)))?;
-    if let Some(slot) = &seam.budgets {
-        started = started.with_routing_budgets(Arc::clone(slot), seam.config);
+    if seam.budgets {
+        started = started.with_routing_budgets(state);
     }
     let Some(runtime) = seam.runtime else {
         return Ok(started);

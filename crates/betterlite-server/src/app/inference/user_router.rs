@@ -102,10 +102,12 @@ fn assemble(state: &Arc<ServerState>, loaded: LoadedConfig) -> Result<UserRouter
         runtime: Some(&runtime),
         calls: Arc::new(chat_calls),
         cache: loaded.cache,
-        budgets: None,
+        budgets: false,
     };
+    // its checks stay off litellm.callbacks: LiteLLM keeps the first logger of each check class there, so a later router's never logs
     let completion = assemble_completion(state, &seam)
-        .map_err(|source| UserRouterError::Completion(Box::new(source)))?;
+        .map_err(|source| UserRouterError::Completion(Box::new(source)))?
+        .assembled;
     let calls = calls_over(state, &seam, completion)
         .map_err(|source| UserRouterError::Calls(Box::new(source)))?;
     Ok(UserRouter {
