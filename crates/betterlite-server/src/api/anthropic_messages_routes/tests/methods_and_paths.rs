@@ -3,7 +3,7 @@ use axum::http::{Method, StatusCode};
 
 use super::support::*;
 use crate::api::anthropic_messages_routes::handler::{GATEWAY_PATH, MESSAGES_PATH};
-use crate::routes::router as application;
+use crate::routes::tests::router as application;
 use crate::routes::tests::state_for;
 
 fn normal_reply() -> DispatchReply {

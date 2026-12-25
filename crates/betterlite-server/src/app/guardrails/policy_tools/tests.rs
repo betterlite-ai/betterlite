@@ -22,7 +22,7 @@ use tower::ServiceExt as _;
 
 use super::{mount, start};
 use crate::app::guardrails::routes::GuardrailRouteState;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
@@ -40,7 +40,7 @@ fn server(source: &str, lookup: BTreeMap<String, String>) -> Arc<ServerState> {
     state_for(&config)
 }
 
-fn install(state: &ServerState) {
+pub(super) fn install(state: &ServerState) {
     assert!(
         state
             .shared
