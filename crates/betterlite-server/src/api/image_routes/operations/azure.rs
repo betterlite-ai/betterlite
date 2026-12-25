@@ -200,12 +200,17 @@ fn client_params(params: &Params) -> LiteLlmParams {
     }
 }
 
-// the leaf's own classification: the class LiteLLM raises and its status, 500 for one without
+// the leaf's own classification: a provider error keeps its status, and a plain Python error such as the TypeError carries none
 fn raised(error: &ImageError, model: Option<&str>, provider: &str) -> Box<RawException> {
     let (class, status) = error.classification();
     let message = error.to_string();
+    let Some(code) = status else {
+        let mut failure = value_failure(&message, model, Some(provider));
+        class.clone_into(&mut failure.exception_type);
+        return Box::new(failure);
+    };
     Box::new(provider_failure(
-        status.unwrap_or(500),
+        code,
         &message,
         model.unwrap_or_default(),
         provider,
