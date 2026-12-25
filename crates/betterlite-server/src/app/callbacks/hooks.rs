@@ -10,6 +10,7 @@ use betterlite_config::types::Config;
 use betterlite_guardrails::guardrail_startup::legacy::plan_legacy_callbacks;
 use betterlite_logging::registry::error::RegistryError;
 
+use crate::app::callbacks::prometheus_hook::proxy_hook::PrometheusProxyHook;
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::state::ServerState;
 use names::HookName;
@@ -36,7 +37,8 @@ pub fn configured(
             Ok(HookName::DynamicRateLimiter
                 | HookName::DynamicRateLimiterV3
                 | HookName::AnthropicCacheControlHook
-                | HookName::VectorStorePreCallHook)
+                | HookName::VectorStorePreCallHook
+                | HookName::Prometheus)
         ) && callbacks.iter().any(|name| name == callback)
     };
     let legacy = plan_legacy_callbacks(&sections.legacy_guardrails.items, &is_started);
@@ -74,11 +76,16 @@ fn path_hooks(
 pub fn hook_for(
     name: HookName,
     _args: HookArgs<'_>,
-    _state: &ServerState,
+    state: &ServerState,
 ) -> Result<Option<Arc<dyn ProxyCallback>>, RegistryError> {
     match name {
         // a CustomPromptManagement with no proxy hook: B8747's prompt factory serves it
         HookName::AnthropicCacheControlHook => Ok(None),
+        // the logger B8655 resolves for the same name, so both write one set of collectors
+        HookName::Prometheus => Ok(state
+            .callback_loggers
+            .prometheus()
+            .map(|hooks| -> Arc<dyn ProxyCallback> { Arc::new(PrometheusProxyHook { hooks }) })),
         HookName::DynamicRateLimiter
         | HookName::DynamicRateLimiterV3
         | HookName::VectorStorePreCallHook

@@ -62,7 +62,7 @@ async fn a_configured_hook_without_a_built_arm_stops_startup_naming_it(#[case] h
 
 #[rstest]
 #[case::no_callbacks("")]
-#[case::logger_names_only("litellm_settings:\n  callbacks: [prometheus, pagerduty]\n")]
+#[case::logger_names_only("litellm_settings:\n  callbacks: [pagerduty]\n")]
 #[case::hook_name_in_success_callback(
     "litellm_settings:\n  success_callback: [dynamic_rate_limiter]\n"
 )]
@@ -128,7 +128,8 @@ const NOT_DEFAULT_ON: &str = "litellm_settings:\n  guardrails:\n    - injection:
 const ARGS_FROM_ANOTHER_ITEM: &str = "litellm_settings:\n  guardrails:\n    - keys:\n        callbacks: [aporia_prompt_injection]\n        callback_args:\n          lakera_prompt_injection:\n            api_key: sk-other\n    - injection:\n        callbacks: [lakera_prompt_injection]\n        default_on: true\n";
 const LOGGING_ONLY_PRESIDIO: &str = "litellm_settings:\n  guardrails:\n    - pii:\n        callbacks: [presidio]\n        default_on: true\n        logging_only: true\n        callback_args:\n          presidio:\n            language: en\n";
 const LEGACY_LOGGERS: &str = "litellm_settings:\n  guardrails:\n    - logs:\n        callbacks: [prometheus, websearch_interception]\n        default_on: true\n";
-const TWICE_IN_CALLBACKS: &str = "litellm_settings:\n  callbacks: [presidio, prometheus, presidio]\n  guardrails:\n    - pii:\n        callbacks: [presidio]\n        default_on: true\n";
+const PROMETHEUS_BOTH: &str = "litellm_settings:\n  callbacks: [prometheus]\n  guardrails:\n    - logs:\n        callbacks: [prometheus]\n        default_on: true\n";
+const TWICE_IN_CALLBACKS: &str = "litellm_settings:\n  callbacks: [presidio, pagerduty, presidio]\n  guardrails:\n    - pii:\n        callbacks: [presidio]\n        default_on: true\n";
 
 #[rstest]
 #[case::detect_prompt_injection("detect_prompt_injection")]
@@ -161,7 +162,8 @@ async fn hook_without_a_builder_stops_startup_naming_it(#[case] hook: &str) {
 #[case::logging_only_presidio_carries_the_flag(LOGGING_ONLY_PRESIDIO, &[
     ("presidio", r#"{"logging_only":true}"#),
 ])]
-#[case::loggers_and_interceptions_build_no_hook(LEGACY_LOGGERS, &[])]
+#[case::prometheus_builds_and_interceptions_do_not(LEGACY_LOGGERS, &[("prometheus", "null")])]
+#[case::prometheus_in_both_builds_once(PROMETHEUS_BOTH, &[("prometheus", "null")])]
 #[tokio::test]
 async fn legacy_hooks_follow_the_configured_ones(
     #[case] source: &str,
@@ -192,7 +194,7 @@ async fn hook_listed_twice_shares_one_arc() {
 
 #[rstest]
 #[case::listed_in_callbacks(
-    "litellm_settings:\n  callbacks: [prometheus, anthropic_cache_control_hook]\n"
+    "litellm_settings:\n  callbacks: [pagerduty, anthropic_cache_control_hook]\n"
 )]
 #[case::listed_by_a_legacy_guardrail(
     "litellm_settings:\n  guardrails:\n    - cache:\n        callbacks: [anthropic_cache_control_hook]\n        default_on: true\n"

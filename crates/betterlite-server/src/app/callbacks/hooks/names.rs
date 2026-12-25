@@ -11,4 +11,6 @@ pub enum HookName {
     LakeraPromptInjection,
     AporiaPromptInjection,
     Presidio,
+    // the PrometheusLogger litellm.callbacks holds also runs the proxy failure hook
+    Prometheus,
 }

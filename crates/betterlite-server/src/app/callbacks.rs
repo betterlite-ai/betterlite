@@ -47,5 +47,6 @@ pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
     })?;
     init_callbacks(&state.shared.proxy_logging, configured)?;
     install_hooks(state).await?;
+    prometheus_hook::router_events::attach(state);
     state.sdk_callbacks.install(&state.config, &state.shared)
 }
