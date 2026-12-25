@@ -22,7 +22,8 @@ use crate::completion::setup::outbound_client;
 
 use super::assembly::{AssemblyInput, assemble};
 use super::convert::{
-    ConvertError, NativeErrorPayload, VALUE_ERROR, batch_answer, generic_request, request_map,
+    ConvertError, NativeErrorPayload, OBJECT, REQUEST, VALUE_ERROR, batch_answer, generic_request,
+    object_text,
 };
 use super::error::{convert_error, native};
 use super::messages_stream::NativeRouterMessagesStream;
@@ -79,7 +80,7 @@ impl NativeRouter {
 
     #[cfg_attr(test, mutants::skip)]
     fn completion(&self, py: Python<'_>, request: &str) -> PyResult<Py<PyAny>> {
-        let request = request_map(request).map_err(convert_error)?;
+        let request = object_text(request, REQUEST, OBJECT).map_err(convert_error)?;
         let completion = Arc::clone(&self.completion);
         let outcome =
             py.detach(move || get_runtime().block_on(completion.completion(request, None, None)));
@@ -90,7 +91,7 @@ impl NativeRouter {
 
     #[cfg_attr(test, mutants::skip)]
     fn acompletion<'py>(&self, py: Python<'py>, request: &str) -> PyResult<Bound<'py, PyAny>> {
-        let request = request_map(request).map_err(convert_error)?;
+        let request = object_text(request, REQUEST, OBJECT).map_err(convert_error)?;
         let completion = Arc::clone(&self.completion);
         future_into_py(py, async move {
             let answer = completion
@@ -107,7 +108,7 @@ impl NativeRouter {
         py: Python<'py>,
         request: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let request = request_map(request).map_err(convert_error)?;
+        let request = object_text(request, REQUEST, OBJECT).map_err(convert_error)?;
         let generic = Arc::clone(&self.generic);
         future_into_py(py, async move {
             let outcome = generic
@@ -134,7 +135,7 @@ impl NativeRouter {
     #[pyo3(name = "batch_one_model_multiple_requests")]
     #[cfg_attr(test, mutants::skip)]
     fn batch_multi<'py>(&self, py: Python<'py>, request: &str) -> PyResult<Bound<'py, PyAny>> {
-        let request = request_map(request).map_err(convert_error)?;
+        let request = object_text(request, REQUEST, OBJECT).map_err(convert_error)?;
         let completion = Arc::clone(&self.completion);
         future_into_py(py, async move {
             let answers = completion
@@ -151,7 +152,7 @@ impl NativeRouter {
         py: Python<'py>,
         request: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let request = request_map(request).map_err(convert_error)?;
+        let request = object_text(request, REQUEST, OBJECT).map_err(convert_error)?;
         let completion = Arc::clone(&self.completion);
         future_into_py(py, async move {
             let answer = completion

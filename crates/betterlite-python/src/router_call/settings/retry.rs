@@ -2,11 +2,11 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::retry_policy::policy::RetryPolicy;
 
-use super::super::convert::{ConvertError, object_field};
+use super::super::convert::{ConvertError, ObjectValue, field};
 
 // RetryPolicy(**retry_policy): pydantic ignores a key the model does not declare.
 pub(super) fn retry_policy(fields: &JsonObject) -> Result<Option<RetryPolicy>, ConvertError> {
-    let Some(raw) = object_field(fields, "retry_policy")? else {
+    let Some(raw) = field::<ObjectValue>(fields, "retry_policy")? else {
         return Ok(None);
     };
     let mut policy = RetryPolicy::default();

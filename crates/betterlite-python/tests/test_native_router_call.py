@@ -269,8 +269,11 @@ def test_blocking_completion_gil(monkeypatch: pytest.MonkeyPatch) -> None:
         worker = threading.Thread(target=progress.run_until_stopped, daemon=True)
         worker.start()
         try:
-            text = router.completion(request_text("gpt-group", "hi"))
-            assert isinstance(text, str)
+            match router.completion(request_text("gpt-group", "hi")):
+                case str() as text:
+                    pass
+                case _:
+                    raise AssertionError("completion did not return response text")
         finally:
             progress.stopped.set()
             worker.join()
@@ -327,8 +330,11 @@ async def chat_stream_session(
     router: _native.NativeRouter,
 ) -> tuple[list[str], dict[str, JsonValue]]:
     answer = await router.acompletion(request_text("gpt-group", "hi", stream=True))
-    assert isinstance(answer, _native.NativeRouterChatStream)
-    stream = answer
+    match answer:
+        case _native.NativeRouterChatStream() as stream:
+            pass
+        case _:
+            raise AssertionError("completion did not return a chat stream")
     chunks = await drain_chat(stream)
     hidden = ANSWER.validate_json(stream.hidden_params())
     await stream.aclose()
@@ -361,9 +367,11 @@ def test_blocking_stream(
     with RouterServer() as chat, MessagesServer() as messages:
         prepare_env(monkeypatch, chat, messages)
         router = router_for(chat, messages)
-        answer = router.completion(request_text("gpt-group", "hi", stream=True))
-        assert isinstance(answer, _native.NativeRouterChatStream)
-        stream = answer
+        match router.completion(request_text("gpt-group", "hi", stream=True)):
+            case _native.NativeRouterChatStream() as stream:
+                pass
+            case _:
+                raise AssertionError("completion did not return a chat stream")
         chunks: list[str] = []
         while (chunk := stream.next_chunk()) is not None:
             chunks.append(chunk)
@@ -388,8 +396,11 @@ async def messages_stream_session(
     answer = await router.anthropic_messages(
         request_text("claude-group", "Hi", stream=True, max_tokens=32)
     )
-    assert isinstance(answer, _native.NativeRouterMessagesStream)
-    stream = answer
+    match answer:
+        case _native.NativeRouterMessagesStream() as stream:
+            pass
+        case _:
+            raise AssertionError("messages call did not return a messages stream")
     body = await drain_messages(stream)
     hidden = ANSWER.validate_json(stream.hidden_params())
     model = stream.model()

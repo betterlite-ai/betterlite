@@ -11,7 +11,7 @@ use betterlite_sdk::router_completion::RouterSettings;
 use serde_json::Number;
 
 use super::super::convert::{
-    ConvertError, boolean_field, list_field, object_field, object_text, text_field,
+    BooleanValue, ConvertError, ListValue, ObjectValue, TextValue, field, object_text,
 };
 use super::sanitized_entry;
 
@@ -61,7 +61,7 @@ pub(super) fn read_settings(text: &str) -> Result<JsonObject, ConvertError> {
 }
 
 pub(super) fn routing_strategy(fields: &JsonObject) -> Result<RoutingStrategy, ConvertError> {
-    let name = match text_field(fields, "routing_strategy")? {
+    let name = match field::<TextValue>(fields, "routing_strategy")? {
         Some(name) => name,
         None => String::from(DEFAULT_ROUTING_STRATEGY),
     };
@@ -106,9 +106,9 @@ pub(super) fn sdk_settings(
 }
 
 fn boolean_settings(fields: &JsonObject) -> Result<(bool, bool), ConvertError> {
-    let cache_responses = boolean_field(fields, "cache_responses")?.unwrap_or(false);
+    let cache_responses = field::<BooleanValue>(fields, "cache_responses")?.unwrap_or(false);
     let expose_router_debug_in_errors =
-        boolean_field(fields, "expose_router_debug_in_errors")?.unwrap_or(false);
+        field::<BooleanValue>(fields, "expose_router_debug_in_errors")?.unwrap_or(false);
     Ok((cache_responses, expose_router_debug_in_errors))
 }
 
@@ -124,7 +124,7 @@ pub(super) fn default_timeout(fields: &JsonObject) -> Result<Json, ConvertError>
 }
 
 fn default_litellm_params(fields: &JsonObject, timeout: Json) -> Result<JsonObject, ConvertError> {
-    let mut defaults = object_field(fields, "default_litellm_params")?.unwrap_or_default();
+    let mut defaults = field::<ObjectValue>(fields, "default_litellm_params")?.unwrap_or_default();
     defaults.entry(String::from(TIMEOUT)).or_insert(timeout);
     defaults
         .entry(String::from("max_retries"))
@@ -157,7 +157,7 @@ fn fallbacks_field(
     key: &'static str,
     validate: bool,
 ) -> Result<Json, ConvertError> {
-    let Some(entries) = list_field(fields, key)? else {
+    let Some(entries) = field::<ListValue>(fields, key)? else {
         return Ok(Json::Null);
     };
     if validate {

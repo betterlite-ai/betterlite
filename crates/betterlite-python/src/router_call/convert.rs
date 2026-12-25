@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::{class_name, class_status, plain_error};
 use betterlite_sdk::router_call_contract::GenericRequest;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
@@ -14,7 +13,7 @@ mod tests;
 
 pub(crate) const REQUEST: &str = "request";
 const BATCH_STREAM: &str = "a batch item cannot answer with a stream";
-const OBJECT: &str = "a JSON object";
+pub(crate) const OBJECT: &str = "a JSON object";
 const STRING: &str = "a string";
 const BOOLEAN: &str = "a boolean";
 const INTEGER: &str = "an integer";
@@ -46,10 +45,6 @@ pub(crate) enum ConvertError {
     Settings(String),
 }
 
-pub(crate) fn request_map(text: &str) -> Result<RequestMap, ConvertError> {
-    object_text(text, REQUEST, OBJECT)
-}
-
 pub(crate) fn object_text(
     text: &str,
     field: &'static str,
@@ -66,14 +61,14 @@ pub(crate) fn object_text(
 }
 
 pub(crate) fn generic_request(text: &str) -> Result<GenericRequest, ConvertError> {
-    let fields = request_map(text)?;
-    let Some(call_type) = text_field(&fields, "call_type")? else {
+    let fields = object_text(text, REQUEST, OBJECT)?;
+    let Some(call_type) = field::<TextValue>(&fields, "call_type")? else {
         return Err(ConvertError::Field {
             field: "call_type",
             expected: STRING,
         });
     };
-    let args = object_field(&fields, "args")?.unwrap_or_default();
+    let args = field::<ObjectValue>(&fields, "args")?.unwrap_or_default();
     Ok(GenericRequest { call_type, args })
 }
 
@@ -96,77 +91,55 @@ pub(crate) fn batch_answer(
     serde_json::to_string(&Json::List(items)).map_err(|source| ConvertError::Encode { source })
 }
 
-pub(crate) fn text_field(
-    map: &JsonObject,
-    field: &'static str,
-) -> Result<Option<String>, ConvertError> {
-    optional_field(map, field, STRING, |value| match value {
-        Json::Text(text) => Some(text.clone()),
-        Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) | Json::Null => None,
-    })
+pub(crate) trait FieldValue {
+    type Output;
+    const EXPECTED: &'static str;
+
+    fn parse(value: &Json) -> Option<Self::Output>;
 }
 
-pub(crate) fn boolean_field(
-    map: &JsonObject,
-    field: &'static str,
-) -> Result<Option<bool>, ConvertError> {
-    optional_field(map, field, BOOLEAN, |value| match value {
-        Json::Bool(flag) => Some(*flag),
-        Json::Number(_) | Json::Text(_) | Json::List(_) | Json::Object(_) | Json::Null => None,
-    })
+macro_rules! json_field_value {
+    ($name:ident, $output:ty, $expected:ident, $variant:ident, $convert:expr) => {
+        pub(crate) struct $name;
+
+        impl FieldValue for $name {
+            type Output = $output;
+            const EXPECTED: &'static str = $expected;
+
+            fn parse(value: &Json) -> Option<Self::Output> {
+                let Json::$variant(inner) = value else {
+                    return None;
+                };
+                ($convert)(inner)
+            }
+        }
+    };
 }
 
-pub(crate) fn integer_field(
-    map: &JsonObject,
-    field: &'static str,
-) -> Result<Option<i64>, ConvertError> {
-    optional_field(map, field, INTEGER, |value| match value {
-        Json::Number(number) => number.as_i64(),
-        Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_) | Json::Null => None,
-    })
-}
+json_field_value!(TextValue, String, STRING, Text, |text| Some(text.clone()));
+json_field_value!(BooleanValue, bool, BOOLEAN, Bool, |flag| Some(*flag));
+json_field_value!(IntegerValue, i64, INTEGER, Number, |number| number.as_i64());
+json_field_value!(NumberValue, f64, NUMBER, Number, |number| number.as_f64());
+json_field_value!(ListValue, Vec<Json>, LIST, List, |items| Some(
+    items.clone()
+));
+json_field_value!(ObjectValue, JsonObject, OBJECT, Object, |fields| {
+    Some(fields.clone())
+});
 
-pub(crate) fn number_field(
+pub(crate) fn field<T>(
     map: &JsonObject,
     field: &'static str,
-) -> Result<Option<f64>, ConvertError> {
-    optional_field(map, field, NUMBER, |value| match value {
-        Json::Number(number) => number.as_f64(),
-        Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_) | Json::Null => None,
-    })
-}
-
-pub(crate) fn list_field(
-    map: &JsonObject,
-    field: &'static str,
-) -> Result<Option<Vec<Json>>, ConvertError> {
-    optional_field(map, field, LIST, |value| match value {
-        Json::List(items) => Some(items.clone()),
-        Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_) | Json::Null => None,
-    })
-}
-
-pub(crate) fn object_field(
-    map: &JsonObject,
-    field: &'static str,
-) -> Result<Option<JsonObject>, ConvertError> {
-    optional_field(map, field, OBJECT, |value| match value {
-        Json::Object(fields) => Some(fields.clone()),
-        Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) | Json::Null => None,
-    })
-}
-
-fn optional_field<T>(
-    map: &JsonObject,
-    field: &'static str,
-    expected: &'static str,
-    parse: impl FnOnce(&Json) -> Option<T>,
-) -> Result<Option<T>, ConvertError> {
+) -> Result<Option<T::Output>, ConvertError>
+where
+    T: FieldValue,
+{
     match map.get(field) {
         None | Some(Json::Null) => Ok(None),
-        Some(value) => parse(value)
-            .map(Some)
-            .ok_or(ConvertError::Field { field, expected }),
+        Some(value) => T::parse(value).map(Some).ok_or(ConvertError::Field {
+            field,
+            expected: T::EXPECTED,
+        }),
     }
 }
 

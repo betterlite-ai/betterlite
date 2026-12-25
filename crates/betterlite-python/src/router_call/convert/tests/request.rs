@@ -1,8 +1,8 @@
 #[test]
 fn request_text_must_be_a_json_object() {
-    let map = request_map(r#"{"a": 1}"#).unwrap();
+    let map = object_text(r#"{"a": 1}"#, "request", "a JSON object").unwrap();
     assert_eq!(map.get("a"), Some(&number(1)));
-    let error = request_map("{").unwrap_err();
+    let error = object_text("{", "request", "a JSON object").unwrap_err();
     if let ConvertError::Json { .. } = error {
         return;
     }
@@ -11,7 +11,7 @@ fn request_text_must_be_a_json_object() {
 
 #[test]
 fn request_map_refuses_non_objects() {
-    let error = request_map("[1]").unwrap_err();
+    let error = object_text("[1]", "request", "a JSON object").unwrap_err();
     let ConvertError::Field { field, expected } = error else {
         panic!("the error is not a field error");
     };
@@ -31,44 +31,44 @@ fn request_absent_and_null_fields_take_the_default() {
             "nested": null
         }"#,
     );
-    assert_eq!(text_field(&fields, "text").unwrap(), None);
-    assert_eq!(boolean_field(&fields, "flag").unwrap(), None);
-    assert_eq!(integer_field(&fields, "count").unwrap(), None);
-    assert_eq!(number_field(&fields, "ratio").unwrap(), None);
-    assert_eq!(list_field(&fields, "items").unwrap(), None);
-    assert_eq!(object_field(&fields, "nested").unwrap(), None);
-    assert_eq!(text_field(&fields, "absent").unwrap(), None);
-    assert_eq!(boolean_field(&fields, "absent").unwrap(), None);
-    assert_eq!(integer_field(&fields, "absent").unwrap(), None);
-    assert_eq!(number_field(&fields, "absent").unwrap(), None);
-    assert_eq!(list_field(&fields, "absent").unwrap(), None);
-    assert_eq!(object_field(&fields, "absent").unwrap(), None);
+    assert_eq!(field::<TextValue>(&fields, "text").unwrap(), None);
+    assert_eq!(field::<BooleanValue>(&fields, "flag").unwrap(), None);
+    assert_eq!(field::<IntegerValue>(&fields, "count").unwrap(), None);
+    assert_eq!(field::<NumberValue>(&fields, "ratio").unwrap(), None);
+    assert_eq!(field::<ListValue>(&fields, "items").unwrap(), None);
+    assert_eq!(field::<ObjectValue>(&fields, "nested").unwrap(), None);
+    assert_eq!(field::<TextValue>(&fields, "absent").unwrap(), None);
+    assert_eq!(field::<BooleanValue>(&fields, "absent").unwrap(), None);
+    assert_eq!(field::<IntegerValue>(&fields, "absent").unwrap(), None);
+    assert_eq!(field::<NumberValue>(&fields, "absent").unwrap(), None);
+    assert_eq!(field::<ListValue>(&fields, "absent").unwrap(), None);
+    assert_eq!(field::<ObjectValue>(&fields, "absent").unwrap(), None);
 }
 
 #[test]
 fn request_text_field_reads_text_and_refuses_other_types() {
     let fields = object(r#"{"text": "hi"}"#);
     assert_eq!(
-        text_field(&fields, "text").unwrap(),
+        field::<TextValue>(&fields, "text").unwrap(),
         Some(String::from("hi"))
     );
     assert_request_field(
-        text_field(&object(r#"{"text": true}"#), "text"),
+        field::<TextValue>(&object(r#"{"text": true}"#), "text"),
         "text",
         "a string",
     );
     assert_request_field(
-        text_field(&object(r#"{"text": 1}"#), "text"),
+        field::<TextValue>(&object(r#"{"text": 1}"#), "text"),
         "text",
         "a string",
     );
     assert_request_field(
-        text_field(&object(r#"{"text": []}"#), "text"),
+        field::<TextValue>(&object(r#"{"text": []}"#), "text"),
         "text",
         "a string",
     );
     assert_request_field(
-        text_field(&object(r#"{"text": {}}"#), "text"),
+        field::<TextValue>(&object(r#"{"text": {}}"#), "text"),
         "text",
         "a string",
     );
@@ -77,30 +77,30 @@ fn request_text_field_reads_text_and_refuses_other_types() {
 #[test]
 fn request_boolean_field_reads_flags_and_refuses_other_types() {
     assert_eq!(
-        boolean_field(&object(r#"{"flag": true}"#), "flag").unwrap(),
+        field::<BooleanValue>(&object(r#"{"flag": true}"#), "flag").unwrap(),
         Some(true)
     );
     assert_eq!(
-        boolean_field(&object(r#"{"flag": false}"#), "flag").unwrap(),
+        field::<BooleanValue>(&object(r#"{"flag": false}"#), "flag").unwrap(),
         Some(false)
     );
     assert_request_field(
-        boolean_field(&object(r#"{"flag": 1}"#), "flag"),
+        field::<BooleanValue>(&object(r#"{"flag": 1}"#), "flag"),
         "flag",
         "a boolean",
     );
     assert_request_field(
-        boolean_field(&object(r#"{"flag": "true"}"#), "flag"),
+        field::<BooleanValue>(&object(r#"{"flag": "true"}"#), "flag"),
         "flag",
         "a boolean",
     );
     assert_request_field(
-        boolean_field(&object(r#"{"flag": []}"#), "flag"),
+        field::<BooleanValue>(&object(r#"{"flag": []}"#), "flag"),
         "flag",
         "a boolean",
     );
     assert_request_field(
-        boolean_field(&object(r#"{"flag": {}}"#), "flag"),
+        field::<BooleanValue>(&object(r#"{"flag": {}}"#), "flag"),
         "flag",
         "a boolean",
     );
@@ -109,59 +109,59 @@ fn request_boolean_field_reads_flags_and_refuses_other_types() {
 #[test]
 fn request_integer_and_number_fields_check_types() {
     assert_eq!(
-        integer_field(&object(r#"{"count": 3}"#), "count").unwrap(),
+        field::<IntegerValue>(&object(r#"{"count": 3}"#), "count").unwrap(),
         Some(3_i64)
     );
     assert_eq!(
-        number_field(&object(r#"{"ratio": 3}"#), "ratio").unwrap(),
+        field::<NumberValue>(&object(r#"{"ratio": 3}"#), "ratio").unwrap(),
         Some(3.0_f64)
     );
     assert_eq!(
-        number_field(&object(r#"{"ratio": 2.5}"#), "ratio").unwrap(),
+        field::<NumberValue>(&object(r#"{"ratio": 2.5}"#), "ratio").unwrap(),
         Some(2.5_f64)
     );
     assert_request_field(
-        integer_field(&object(r#"{"count": 1.5}"#), "count"),
+        field::<IntegerValue>(&object(r#"{"count": 1.5}"#), "count"),
         "count",
         "an integer",
     );
     assert_request_field(
-        integer_field(&object(r#"{"count": "3"}"#), "count"),
+        field::<IntegerValue>(&object(r#"{"count": "3"}"#), "count"),
         "count",
         "an integer",
     );
     assert_request_field(
-        integer_field(&object(r#"{"count": true}"#), "count"),
+        field::<IntegerValue>(&object(r#"{"count": true}"#), "count"),
         "count",
         "an integer",
     );
     assert_request_field(
-        integer_field(&object(r#"{"count": []}"#), "count"),
+        field::<IntegerValue>(&object(r#"{"count": []}"#), "count"),
         "count",
         "an integer",
     );
     assert_request_field(
-        integer_field(&object(r#"{"count": {}}"#), "count"),
+        field::<IntegerValue>(&object(r#"{"count": {}}"#), "count"),
         "count",
         "an integer",
     );
     assert_request_field(
-        number_field(&object(r#"{"ratio": "3"}"#), "ratio"),
+        field::<NumberValue>(&object(r#"{"ratio": "3"}"#), "ratio"),
         "ratio",
         "a number",
     );
     assert_request_field(
-        number_field(&object(r#"{"ratio": true}"#), "ratio"),
+        field::<NumberValue>(&object(r#"{"ratio": true}"#), "ratio"),
         "ratio",
         "a number",
     );
     assert_request_field(
-        number_field(&object(r#"{"ratio": []}"#), "ratio"),
+        field::<NumberValue>(&object(r#"{"ratio": []}"#), "ratio"),
         "ratio",
         "a number",
     );
     assert_request_field(
-        number_field(&object(r#"{"ratio": {}}"#), "ratio"),
+        field::<NumberValue>(&object(r#"{"ratio": {}}"#), "ratio"),
         "ratio",
         "a number",
     );
@@ -171,50 +171,50 @@ fn request_integer_and_number_fields_check_types() {
 fn request_list_and_object_fields_round_trip() {
     let fields = object(r#"{"items": [1, "two"], "nested": {"a": false}}"#);
     assert_eq!(
-        list_field(&fields, "items").unwrap(),
+        field::<ListValue>(&fields, "items").unwrap(),
         Some(vec![number(1), Json::Text(String::from("two"))])
     );
     assert_eq!(
-        object_field(&fields, "nested").unwrap(),
+        field::<ObjectValue>(&fields, "nested").unwrap(),
         Some(object(r#"{"a": false}"#))
     );
     assert_request_field(
-        list_field(&object(r#"{"items": 1}"#), "items"),
+        field::<ListValue>(&object(r#"{"items": 1}"#), "items"),
         "items",
         "a list",
     );
     assert_request_field(
-        list_field(&object(r#"{"items": "x"}"#), "items"),
+        field::<ListValue>(&object(r#"{"items": "x"}"#), "items"),
         "items",
         "a list",
     );
     assert_request_field(
-        list_field(&object(r#"{"items": true}"#), "items"),
+        field::<ListValue>(&object(r#"{"items": true}"#), "items"),
         "items",
         "a list",
     );
     assert_request_field(
-        list_field(&object(r#"{"items": {}}"#), "items"),
+        field::<ListValue>(&object(r#"{"items": {}}"#), "items"),
         "items",
         "a list",
     );
     assert_request_field(
-        object_field(&object(r#"{"nested": 1}"#), "nested"),
+        field::<ObjectValue>(&object(r#"{"nested": 1}"#), "nested"),
         "nested",
         "a JSON object",
     );
     assert_request_field(
-        object_field(&object(r#"{"nested": "x"}"#), "nested"),
+        field::<ObjectValue>(&object(r#"{"nested": "x"}"#), "nested"),
         "nested",
         "a JSON object",
     );
     assert_request_field(
-        object_field(&object(r#"{"nested": true}"#), "nested"),
+        field::<ObjectValue>(&object(r#"{"nested": true}"#), "nested"),
         "nested",
         "a JSON object",
     );
     assert_request_field(
-        object_field(&object(r#"{"nested": []}"#), "nested"),
+        field::<ObjectValue>(&object(r#"{"nested": []}"#), "nested"),
         "nested",
         "a JSON object",
     );

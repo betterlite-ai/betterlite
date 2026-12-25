@@ -24,8 +24,8 @@ use betterlite_sdk::router_passthrough::logging::HopError;
 use serde_json::Number;
 
 use super::{
-    ConvertError, NativeErrorPayload, batch_answer, boolean_field, generic_request, integer_field,
-    list_field, number_field, object_field, request_map, text_field,
+    BooleanValue, ConvertError, IntegerValue, ListValue, NativeErrorPayload, NumberValue,
+    ObjectValue, TextValue, batch_answer, field, generic_request, object_text,
 };
 use crate::router_call::settings::{self, RouterConfig};
 
