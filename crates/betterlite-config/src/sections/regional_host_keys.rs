@@ -28,7 +28,7 @@ struct RawSettings {
     nlp_cloud_key: Option<SecretString>,
 }
 
-// The provider variables the image, rerank and responses configs and speech read; the chat and embedding arms read theirs per call
+// The provider variables the image and rerank configs and speech read at load; the chat and embedding arms read theirs per call
 #[derive(Debug, Clone, Default)]
 pub struct Environment {
     pub minimax_api_key: Option<SecretString>,

@@ -108,13 +108,15 @@ impl CreateAttempt {
                 Json::Text(String::from("files-api-fake-text")),
             ),
         ]);
-        let messages = Json::List(vec![Json::Object(message)]);
+        let mut messages = Json::List(vec![Json::Object(message)]);
         let selection = Selection(group, &messages, specific, request, None, None);
+        // the filters edit request_kwargs in place, and the create call sends that map
         self.completion
             .parts
             .routing
-            .select(&selection)
+            .select_editing(&selection)
             .await
+            .map(|picked| picked.apply(request, &mut messages))
             .map_err(router_error)
     }
 

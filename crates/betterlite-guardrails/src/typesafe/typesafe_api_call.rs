@@ -161,9 +161,10 @@ fn parse_response(
     body: &[u8],
 ) -> Result<Option<JevSystemOneResponse>, TypeSafeError> {
     if !status.is_success() {
+        // LiteLLM's AsyncHTTPHandler.post raises on every non-2xx status, so its "returned an error" branch never runs.
         handle_failure(
             guardrail,
-            "TypeSafe evaluation service returned an error",
+            "TypeSafe evaluation service request failed",
             &status_detail(
                 status,
                 (
