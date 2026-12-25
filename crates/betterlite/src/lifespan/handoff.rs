@@ -5,7 +5,7 @@ use std::sync::Arc;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::server::inputs::{ServerInputs, StartupOutputs};
-use betterlite_server::state::shared::SharedModelSync;
+use betterlite_server::state::shared::{SharedGuardrails, SharedModelSync};
 
 use crate::db_object_sync::DbObjectSync;
 use crate::db_object_sync::search_tools::listing::ProxyConfigSearchTools;
@@ -38,6 +38,17 @@ impl From<&Started> for SharedModelSync {
     }
 }
 
+// the server reads the guardrail values start loaded, each a clone of start's Arc
+impl From<&Started> for SharedGuardrails {
+    fn from(started: &Started) -> Self {
+        Self {
+            runtime: Arc::clone(&started.guardrail_runtime),
+            router_list: Arc::clone(&started.router_guardrails),
+            classes: Arc::clone(&started.guardrail_classes),
+        }
+    }
+}
+
 impl Started {
     // the server clones each instance start made, so stop still holds its own after run returns
     #[must_use]
@@ -48,6 +59,7 @@ impl Started {
             routed_db: self.database.as_ref().map(RoutedStores::from),
             redis: self.redis.as_ref().clone(),
             model_sync: SharedModelSync::from(self),
+            cli: self.cli.clone(),
             auth_cache: Arc::clone(&self.auth_cache.cache),
             response_cache: Arc::clone(&self.cache.slot),
             cache_reinit: Arc::clone(&self.cache.reinit),
@@ -58,9 +70,8 @@ impl Started {
             plugins: Arc::clone(&self.plugins),
             jwt_signer: Arc::clone(&self.jwt_signer),
             proxy_logging: Arc::clone(&self.proxy_logging),
-            guardrail_runtime: Arc::clone(&self.guardrail_runtime),
-            router_guardrails: Arc::clone(&self.router_guardrails),
-            guardrail_classes: Arc::clone(&self.guardrail_classes),
+            callbacks: Arc::clone(&self.callbacks),
+            guardrails: SharedGuardrails::from(self),
             policies: Arc::clone(&self.policies),
             router: Arc::clone(&self.router),
             credentials: Arc::clone(&self.credentials),

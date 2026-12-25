@@ -6,6 +6,7 @@ use reqwest::header::{
 };
 use reqwest::{Body, Client, Method, Request, Url};
 
+use crate::interactions::base::transport::response::header_text;
 use crate::proxy::multipart::{MultipartPart, encode};
 use crate::proxy::transport_error::TransportError;
 
@@ -130,6 +131,33 @@ impl OutboundRequest {
         let target = HttpRequest::<Body>::try_from(request).map_err(TransportError::Build)?;
         Ok(target.map(|_empty| encoded.data))
     }
+}
+
+// a provider leaf that keeps its URL and headers as text: one the client cannot carry fails the way its request builder reports it
+pub fn text_request(
+    client: &Client,
+    method: &Method,
+    url: &str,
+    headers: &[(String, String)],
+) -> Result<(Url, HeaderMap), TransportError> {
+    let mut builder = client.request(method.clone(), url);
+    for (name, value) in headers {
+        builder = builder.header(name.as_str(), value.as_str());
+    }
+    let built = builder.build().map_err(TransportError::Build)?;
+    Ok((built.url().clone(), built.headers().clone()))
+}
+
+// the way back to text pairs, each value read the way httpx reads it
+#[must_use]
+pub fn text_headers<Pairs>(headers: &HeaderMap) -> Pairs
+where
+    Pairs: FromIterator<(String, String)>,
+{
+    headers
+        .iter()
+        .map(|(name, value)| (name.as_str().to_owned(), header_text(value)))
+        .collect()
 }
 
 mod tests;

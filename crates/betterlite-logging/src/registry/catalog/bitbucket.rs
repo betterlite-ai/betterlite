@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
-use super::{CatalogError, CatalogInputs};
+use super::{BaseLogger, CatalogError, CatalogInputs};
 use crate::callback_logger::CallbackLogger;
 
+// the prompt manager overrides no log event, and the server's prompt factory serves its prompts
 pub fn build(_inputs: &CatalogInputs) -> Result<Arc<dyn CallbackLogger>, CatalogError> {
-    Err(CatalogError::Unavailable {
+    Ok(Arc::new(BaseLogger {
         name: "bitbucket".to_owned(),
-    })
+    }))
 }

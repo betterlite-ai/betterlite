@@ -14,6 +14,9 @@ const MIRRORED_PRICING_FIELDS: [&str; 7] = [
     "tiered_pricing",
 ];
 
+// The flags Deployment.__init__ gives model_info as false when the deployment leaves them out.
+pub const DEFAULT_FLAGS: [&str; 2] = ["db_model", "member_auto_router"];
+
 // A built deployment: the fields of LiteLLM's Deployment with every null left out, as to_json(exclude_none=True) gives them.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeploymentSpec {
@@ -41,7 +44,7 @@ impl DeploymentSpec {
             Some(_) => return Err(InvalidDeployment::ModelInfoId),
         };
         model_info.insert("id".to_owned(), id);
-        for flag in ["db_model", "member_auto_router"] {
+        for flag in DEFAULT_FLAGS {
             model_info
                 .entry(flag.to_owned())
                 .or_insert(Json::Bool(false));

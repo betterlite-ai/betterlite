@@ -1,0 +1,38 @@
+name: semantic-cache-http-redis-embedding-failure
+# the routed embedding fails before the RedisVL index is built, so the port is never opened and the request falls through to the chat provider
+config: |
+  litellm_settings:
+    cache: true
+    cache_params:
+      type: redis-semantic
+      redis_url: redis://127.0.0.1:1
+      similarity_threshold: 0.75
+      redis_semantic_cache_embedding_model: embed-route
+  model_list:
+    - model_name: semantic-redis-embedding-failure
+      litellm_params: {model: openai/semantic-chat-up, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: embed-route
+      litellm_params: {model: openai/text-embedding-ada-002, api_base: "{{upstream}}", api_key: oracle-key}
+  router_settings: {num_retries: 0}
+env: {}
+upstream:
+  - status: 400
+    headers: {content-type: application/json}
+    body: {error: {message: The embedding input was rejected., type: invalid_request_error, param: input, code: invalid_input}}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: chatcmpl-semantic-redis-embedding-failure, object: chat.completion, created: 1700000100, model: semantic-chat-up, choices: [{index: 0, message: {role: assistant, content: Paris from the provider after a Redis embedding failure.}, finish_reason: stop}], usage: {prompt_tokens: 7, completion_tokens: 9, total_tokens: 16}}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b128-redis-embedding-failure}
+  body:
+    model: semantic-redis-embedding-failure
+    messages: [{role: user, content: "What is the capital of France?"}]
+    cache: {no-store: true}
+    cache_key: oracle-semantic-scope
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-model-group, x-litellm-model-name]
+  headers_present: [x-litellm-version, x-litellm-response-duration-ms]
+  upstream_headers: [authorization, content-type]
+  ignore: []

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -159,7 +159,7 @@ impl AwsPassthrough for NoAws {
 
 pub(crate) fn success_handler() -> Arc<OwnedSuccessHandler> {
     Arc::new(OwnedSuccessHandler {
-        registry: Arc::new(CallbackRegistry::new(64)),
+        registry: Arc::new(RwLock::new(CallbackRegistry::new(64))),
         payload_builder: Arc::new(NoPayload),
         stream_assembler: Arc::new(NoStreams),
         clock: Arc::new(FixedClock),

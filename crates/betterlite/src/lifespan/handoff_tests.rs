@@ -251,25 +251,5 @@ async fn handoff_sync_values_first() {
     handoff.stop().await;
 }
 
-#[tokio::test]
-async fn handoff_proxy_config_from_file() {
-    let folder = tempfile::tempdir().unwrap();
-    let file = folder.path().join("config.yaml");
-    fs::write(
-        &file,
-        "general_settings:\n  master_key: sk-test\nmodel_list: []\n",
-    )
-    .unwrap();
-    let path = file.to_str().unwrap();
-    let environment = [("CONFIG_FILE_PATH", path)];
-    let with_file = HandoffSetup {
-        environment: &environment,
-        ..PLAIN
-    };
-    let handoff = start_handoff(with_file).await;
-    let state = &handoff.started().proxy_config;
-    assert_eq!(state.config_file_path, file);
-    let general = &state.snapshot["general_settings"];
-    assert_eq!(general.get("master_key").unwrap(), "sk-test");
-    handoff.stop().await;
-}
+// the cases past the 300-line limit, mounted here so they keep the handoff_tests path
+include!("tests/handoff_values.rs");

@@ -5,7 +5,9 @@ use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderValue};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 
-use super::socket::{ClientFrame, ClientSocket, ModelAllowlistPort, RouteSocket, SocketError};
+use super::socket::{
+    AllowlistError, ClientFrame, ClientSocket, ModelAllowlistPort, RouteSocket, SocketError,
+};
 use crate::passthrough::websocket::WebSocketState;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -145,10 +147,13 @@ impl StaticAllowlists {
 
 #[async_trait]
 impl ModelAllowlistPort for StaticAllowlists {
-    async fn model_allowlists(&self, _auth: &UserAPIKeyAuth) -> Vec<Vec<String>> {
+    async fn model_allowlists(
+        &self,
+        _auth: &UserAPIKeyAuth,
+    ) -> Result<Vec<Vec<String>>, AllowlistError> {
         let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
         *calls = calls.saturating_add(1);
         drop(calls);
-        self.lists.clone()
+        Ok(self.lists.clone())
     }
 }

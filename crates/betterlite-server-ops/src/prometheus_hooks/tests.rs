@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod provider_budget;
 pub(crate) mod support;
 
 use std::sync::Arc;

@@ -8,37 +8,25 @@ use std::time::Duration;
 use tracing::subscriber::set_default;
 
 use async_trait::async_trait;
-use betterlite_logging::registry::CallbackRegistry;
-use betterlite_logging::registry::identity::CallbackIdentity;
-use betterlite_logging::registry::phases::CallbackList;
-use betterlite_logging::registry::sink::CallbackSink;
-use chrono::DateTime;
 use futures_util::FutureExt as _;
 use indexmap::IndexMap;
-use jiff::tz::TimeZoneDatabase;
 use rstest::rstest;
 use rust_decimal::Decimal;
 
-use super::{BudgetError, Filter, Observation, ProviderLookup};
-use crate::affinity_claims::identity::AffinityFlag;
+use super::{BudgetExceeded, BudgetObserver, Filter, ProviderLookup};
 use crate::budget_windows::budget::{BudgetPeriod, DeploymentLimits, ProviderBudget, TagBudget};
 use crate::budget_windows::service::BudgetWindows;
-use crate::deployment_affinity::DeploymentAffinity;
-use crate::deployment_affinity::tests::support::{
-    Fixture, MODEL_GROUP, fixture, ids, pin, pool, text, user_pin,
-};
+use crate::deployment_affinity::tests::support::{ids, pool, text};
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::router_core::candidates::CandidateSet;
-use crate::router_core::services::RouteServices;
-use crate::router_core::tests::support::{NoLimits, Providers, route_context, route_request};
 use crate::routing_budget_state::spend_redis::{SpendRead, SpendRedis};
-use crate::static_eligibility::request::RequestFacts;
 
 const PROVIDER: &str = "provider_spend:openai:1d";
 const DEPLOYMENT: &str = "deployment_spend:a:1d";
 const TAG: &str = "tag_spend:paid:1d";
 
-struct ById;
+// deployment a is an openai one and every other provider stays unresolved
+pub(crate) struct ById;
 
 impl ProviderLookup for ById {
     fn lookup(&self, deployments: &[DeploymentSpec]) -> Vec<Option<String>> {
@@ -59,7 +47,8 @@ impl SpendRedis for Read {
     }
 }
 
-fn windows(limit: Option<Decimal>) -> BudgetWindows {
+// an openai provider budget, a paid tag budget and a deployment a budget, each over one day
+pub(crate) fn windows(limit: Option<Decimal>) -> BudgetWindows {
     let period = Some(BudgetPeriod {
         spec: "1d".to_owned(),
         seconds: Duration::from_hours(24),
@@ -127,22 +116,12 @@ async fn routing_budgets_behaviors(
     } else {
         SpendRead::Values(BTreeMap::from([(key.to_owned(), Some(spend))]))
     });
-    let recorded = Mutex::new(Vec::new());
-    let mut registry = CallbackRegistry::new(1);
-    let logger = CallbackIdentity {
-        class_name: "PrometheusLogger".to_owned(),
-        attributes: IndexMap::new(),
-    };
-    let _registration = registry.register(logger, CallbackSink::Tracing, CallbackList::Callbacks);
-    let observer = Observation {
-        registry: &registry,
-        record: &|name, used, cap| recorded.lock().unwrap().push((name.to_owned(), used, cap)),
-    };
+    let recorded = Recorded::default();
     let policy = Filter {
         windows: &windows(Some(limit)),
         cache: &read,
         providers: &ById,
-        observer: Some(observer),
+        observer: Some(&recorded),
     };
     let mut pool = candidates();
     pool.deployments
@@ -154,7 +133,7 @@ async fn routing_budgets_behaviors(
         .filter(pool, &["unknown".to_owned(), "paid".to_owned()])
         .await;
     if expected.is_empty() {
-        assert!(matches!(result, Err(BudgetError::Exceeded)));
+        assert_eq!(result, Err(BudgetExceeded));
     } else {
         assert_eq!(ids(&result.unwrap().deployments), expected);
     }
@@ -168,9 +147,22 @@ async fn routing_budgets_behaviors(
         Decimal::ZERO
     };
     assert_eq!(
-        *recorded.lock().unwrap(),
+        *recorded.0.lock().unwrap(),
         [("openai".to_owned(), used, limit)]
     );
+}
+
+// every provider row the filter judges, in the order it judged them
+#[derive(Default)]
+struct Recorded(Mutex<Vec<(String, Decimal, Decimal)>>);
+
+impl BudgetObserver for Recorded {
+    fn provider_budget(&self, provider: &str, spend: Decimal, limit: Decimal) {
+        self.0
+            .lock()
+            .unwrap()
+            .push((provider.to_owned(), spend, limit));
+    }
 }
 
 #[derive(Clone, Default)]
@@ -233,47 +225,4 @@ async fn routing_budgets_boundaries() {
         policy.filter(candidates(), &[]).await.unwrap(),
         candidates()
     );
-}
-
-struct Pinned(Fixture);
-impl RouteServices for Pinned {
-    fn deployment_affinity(&self) -> Option<&DeploymentAffinity> {
-        Some(&self.0.service)
-    }
-}
-
-#[tokio::test]
-async fn budget_precedes_affinity() {
-    let services = Pinned(fixture(&[AffinityFlag::Deployment]));
-    services.0.seed(&user_pin("key"), &pin("a"), 600);
-    let facts = RequestFacts::default();
-    let request = route_request(MODEL_GROUP, &facts);
-    let kwargs =
-        serde_json::from_str(r#"{"metadata":{"user_api_key_hash":"key","tags":["paid"]}}"#)
-            .unwrap();
-    let mut route = route_context(&request, &services, &NoLimits, &Providers::Unknown);
-    route.policy.prompt.request_kwargs = Some(&kwargs);
-    let read = Read(SpendRead::Values(BTreeMap::from([(
-        DEPLOYMENT.to_owned(),
-        Some(Decimal::ONE),
-    )])));
-    let database = TimeZoneDatabase::none();
-    let mut policy = Filter {
-        windows: &BudgetWindows::default(),
-        cache: &read,
-        providers: &ById,
-        observer: None,
-    };
-    let pinned = policy
-        .apply(candidates(), &route, DateTime::UNIX_EPOCH, &database)
-        .await
-        .unwrap();
-    assert_eq!(ids(&pinned.deployments), ["a"]);
-    let limits = windows(Some(Decimal::ONE));
-    policy.windows = &limits;
-    let result = policy
-        .apply(candidates(), &route, DateTime::UNIX_EPOCH, &database)
-        .await
-        .unwrap();
-    assert_eq!(ids(&result.deployments), ["b"]);
 }

@@ -420,7 +420,7 @@ impl StartupSteps for RecordingStartup {
         &'model self,
         model: &'model CliModelConfig,
     ) -> StepFuture<'model, ()> {
-        let cli_model = &model.model;
+        let cli_model = &model.cli.user_model;
         self.recorder.push(format!("cli model {cli_model:?}"));
         Box::pin(async { Ok(()) })
     }

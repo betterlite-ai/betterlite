@@ -7,6 +7,7 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::messages_call::steps::GATED_MOCK_PARAM_NAMES;
 use betterlite_server::proxy_logging::state::install_semantic_filter;
+use betterlite_server::state::shared::SharedCli;
 use betterlite_server_ops::hooks::semantic_filter_proxy::startup::BlockSources;
 use rust_decimal::Decimal;
 
@@ -43,6 +44,7 @@ pub(super) struct Assembled {
     pub(super) agents: Arc<AgentRegistry>,
     pub(super) config_sync: ConfigSync,
     pub(super) chat: ChatExecutor,
+    pub(super) cli: SharedCli,
 }
 
 impl Booting<'_, '_> {
@@ -50,20 +52,12 @@ impl Booting<'_, '_> {
     pub(super) async fn boot(&mut self, first: &First) -> Result<Startup, LifespanError> {
         let prometheus_directory = prometheus_directory(&self.runner.inputs.environment);
         self.runner.early(prometheus_directory.as_deref()).await?;
-        let (config_path, worker_prompt) = self.runner.configuration().await?;
+        let (config_path, cli, worker_prompt) = self.runner.configuration().await?;
         let resolved = shared::resolve(self.runner, config_path.as_deref()).await?;
         shared::settle_config(self.runner).await?;
         let directory = prometheus_directory.as_deref();
         let shared = shared::shared(self.runner, first, &resolved, directory)?;
-        let port = self.runner.inputs.semantic_filter.as_ref();
-        let sources = BlockSources {
-            secrets: Arc::clone(&shared.secrets),
-            environment: self.runner.inputs.environment.clone(),
-        };
-        if let Some(slot) = port.and_then(|filter| filter.handoff(sources)) {
-            install_semantic_filter(&shared.proxy_logging, slot)
-                .map_err(|error| StepError::new("semantic_filter", error))?;
-        }
+        self.semantic_filter(&shared)?;
         boot::run(self.runner, config_path.as_deref()).await?;
         let startup = StartupConfig {
             path: config_path.as_deref(),
@@ -84,8 +78,22 @@ impl Booting<'_, '_> {
             agents: non_llm.agents,
             config_sync,
             chat: resolved.chat,
+            cli,
         };
         Box::pin(self.finish(first, assembled, built)).await
+    }
+
+    fn semantic_filter(&self, shared: &Shared) -> Result<(), LifespanError> {
+        let port = self.runner.inputs.semantic_filter.as_ref();
+        let sources = BlockSources {
+            secrets: Arc::clone(&shared.secrets),
+            environment: self.runner.inputs.environment.clone(),
+        };
+        if let Some(slot) = port.and_then(|filter| filter.handoff(sources)) {
+            install_semantic_filter(&shared.proxy_logging, slot)
+                .map_err(|error| StepError::new("semantic_filter", error))?;
+        }
+        Ok(())
     }
 
     async fn finish(
@@ -102,6 +110,7 @@ impl Booting<'_, '_> {
             agents,
             config_sync,
             chat,
+            cli,
         } = assembled;
         limiter::install(self.runner, first, &shared)?;
         let environment = &self.runner.inputs.environment;
@@ -115,6 +124,7 @@ impl Booting<'_, '_> {
             agents,
             config_sync,
             model_sync,
+            cli,
         };
         Ok(Startup {
             started: started(first, shared, booted),

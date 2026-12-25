@@ -162,6 +162,9 @@ where
             level.errors.push(fallback_error_info(&error.class()));
             let event = level.event(&next);
             log_fallback_event(walk.run.observers, FallbackOutcome::Failure, event).await;
+            if let Some(cooldown) = walk.run.cooldown {
+                cooldown.failed_target(&next, &error).await;
+            }
             Err(error)
         }
     }
