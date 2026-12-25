@@ -241,16 +241,7 @@ pub fn router_from_generic(error: GenericError) -> RouterError {
         }
         GenericError::Failed(failure) => failure,
     };
-    let class = match &failure.cause {
-        FailureCause::Class(class)
-        | FailureCause::Messages { class, .. }
-        | FailureCause::Hop { class, .. } => class.clone(),
-        FailureCause::Passthrough(passthrough) => plain_error(&passthrough.to_string()),
-        FailureCause::Argument { key, expected } => {
-            plain_error(&format!("the {key} argument is not {expected}"))
-        }
-    };
-    let mut router = RouterError::from(class);
+    let mut router = RouterError::from(failure.cause.class());
     router.failed_deployment_id = failure
         .retry_skip_deployment_id
         .or(failure.failed_deployment_id);

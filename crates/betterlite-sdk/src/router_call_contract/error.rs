@@ -5,6 +5,7 @@ use betterlite_core::api::passthrough_call::PassthroughCallError;
 use betterlite_error::error::{ErrorClass, class_message};
 use thiserror::Error;
 
+use crate::call_wrapper::error::plain_error;
 use crate::call_wrapper::response_headers::ResponseHeaders;
 use crate::router_passthrough::logging::HopError;
 
@@ -80,5 +81,18 @@ impl From<FailureCause> for GenericError {
             retry_skip_deployment_id: None,
             response_headers: None,
         }))
+    }
+}
+
+impl FailureCause {
+    // the exception the router, the messages steps and the attempt's failure log read; a cause LiteLLM raises as a bare Exception is a plain error
+    #[must_use]
+    pub fn class(&self) -> ErrorClass {
+        match self {
+            Self::Class(class) | Self::Messages { class, .. } | Self::Hop { class, .. } => {
+                class.clone()
+            }
+            Self::Passthrough(_) | Self::Argument { .. } => plain_error(&self.to_string()),
+        }
     }
 }

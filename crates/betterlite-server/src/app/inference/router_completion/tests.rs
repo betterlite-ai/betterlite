@@ -46,6 +46,7 @@ use tokio::task::yield_now;
 
 use super::inputs::Inputs;
 use super::{RouterPortError, assemble_with_targets, router_completion};
+use crate::app::inference::attempt_logging::tests::recording;
 use crate::routing::retry_policy;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
@@ -252,7 +253,8 @@ fn assembled(state: &Arc<ServerState>, target: &Arc<StandIn>) -> RouterCompletio
     let sync_stand_in = Arc::clone(target);
     let async_target: Arc<dyn CallTarget> = async_stand_in;
     let sync_target: Arc<dyn CallTarget> = sync_stand_in;
-    assemble_with_targets(state, runtime, async_target, sync_target)
+    let (attempts, _) = recording(state);
+    assemble_with_targets(state, runtime, async_target, sync_target, attempts)
         .unwrap()
         .completion
 }

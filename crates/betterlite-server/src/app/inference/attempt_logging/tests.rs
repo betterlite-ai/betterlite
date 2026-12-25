@@ -1,19 +1,82 @@
 #![cfg(test)]
 
-use betterlite_error::error::class_message;
-use betterlite_sdk::call_setup::RequestMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use super::stamp;
+use async_trait::async_trait;
+use betterlite_error::error::class_message;
+use betterlite_logging::logging_failure::deployment::{
+    DeploymentFailureEvent, DeploymentFailureListener,
+};
+use betterlite_models::decisions::Json;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::error::plain_error;
+use chrono::Utc;
+
+use super::AttemptLogging;
 use crate::app::inference::attempt_metadata::tests::logging;
+use crate::app::inference::failure_logging::FailureExit;
+use crate::routes::tests::{empty_config, state_for};
+use crate::state::ServerState;
 
 // the kwargs an embedding attempt hands its executor once _update_kwargs_with_deployment merged the pick in
 const ATTEMPT: &str = r#"{"model":"openai/text-embedding-3-small","api_base":"http://127.0.0.1:1/v1","input":["hi"],"model_info":{"id":"embed-one"},"metadata":{"model_group":"embed","deployment":"openai/text-embedding-3-small"}}"#;
 
+// Router.deployment_callback_on_failure's seat: the model_info.id of each failed call it hears
+#[derive(Default)]
+pub(crate) struct SeenDeployments {
+    ids: Mutex<Vec<Option<Json>>>,
+}
+
+impl SeenDeployments {
+    pub(crate) fn ids(&self) -> Vec<Option<Json>> {
+        self.ids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+#[async_trait]
+impl DeploymentFailureListener for SeenDeployments {
+    async fn deployment_failed(&self, event: &DeploymentFailureEvent<'_>) {
+        let id = match event.state.litellm_params.get("model_info") {
+            Some(Json::Object(info)) => info.get("id").cloned(),
+            Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
+            | None => None,
+        };
+        self.ids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(id);
+    }
+}
+
+// the server's failure exit with the recording listener in the router's seat
+pub(crate) fn recording(server: &ServerState) -> (Arc<AttemptLogging>, Arc<SeenDeployments>) {
+    let seen = Arc::new(SeenDeployments::default());
+    let listener: Arc<dyn DeploymentFailureListener> = Arc::<SeenDeployments>::clone(&seen);
+    let exit = FailureExit {
+        listeners: Arc::new(vec![listener]),
+        ..FailureExit::for_server(server).unwrap()
+    };
+    let attempts = Arc::new(AttemptLogging {
+        exit: Arc::new(exit),
+    });
+    (attempts, seen)
+}
+
+fn attempt() -> RequestMap {
+    serde_json::from_str(ATTEMPT).unwrap()
+}
+
 #[test]
 fn stamp_writes_the_picked_deployment_onto_the_state() {
+    let (attempts, _) = recording(&state_for(&empty_config()));
     let handle = logging(0.0);
-    let request: RequestMap = serde_json::from_str(ATTEMPT).unwrap();
-    stamp(&handle, &request).unwrap();
+    let request = attempt();
+    let before = Utc::now().fixed_offset();
+    let started = attempts.stamp(&handle, &request).unwrap();
+    assert!(started >= before, "{started} {before}");
     let state = handle.state.lock().unwrap();
     assert_eq!(state.model, "openai/text-embedding-3-small");
     let written = &state.litellm_params;
@@ -25,12 +88,26 @@ fn stamp_writes_the_picked_deployment_onto_the_state() {
 
 #[test]
 fn stamp_without_a_text_model_leaves_the_state_alone() {
+    let (attempts, _) = recording(&state_for(&empty_config()));
     let handle = logging(0.0);
     let before = handle.state.lock().unwrap().litellm_params.clone();
-    let mut request: RequestMap = serde_json::from_str(ATTEMPT).unwrap();
+    let mut request = attempt();
     request.shift_remove("model");
-    let class = stamp(&handle, &request).unwrap_err();
+    let class = attempts.stamp(&handle, &request).unwrap_err();
     assert_eq!(class_message(&class), "the model value must be a string");
     assert_eq!(handle.state.lock().unwrap().litellm_params, before);
     assert_eq!(handle.state.lock().unwrap().model, "gpt-4o");
+}
+
+#[tokio::test]
+async fn failed_logs_once_with_the_stamped_model_info() {
+    let (attempts, seen) = recording(&state_for(&empty_config()));
+    let handle = logging(0.0);
+    let started = attempts.stamp(&handle, &attempt()).unwrap();
+    let class = plain_error("upstream broke");
+    attempts.failed(&handle, &class, started).await;
+    let logged = vec![Some(Json::Text(String::from("embed-one")))];
+    assert_eq!(seen.ids(), logged);
+    attempts.failed(&handle, &class, started).await;
+    assert_eq!(seen.ids(), logged);
 }

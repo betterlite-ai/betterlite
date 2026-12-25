@@ -24,6 +24,7 @@ use super::{
     ANSWER_JSON, assemble_with_targets, environment, json, json_request, model_of, object_fields,
     response_body, state_from,
 };
+use crate::app::inference::attempt_logging::tests::recording;
 use crate::state::ServerState;
 
 const COMPACTOR: &str = "anthropic/claude-sonnet-4-6";
@@ -144,7 +145,8 @@ fn assembled(state: &Arc<ServerState>, target: &Arc<Compacting>) -> RouterComple
     let sync_stand_in = Arc::clone(target);
     let async_target: Arc<dyn CallTarget> = async_stand_in;
     let sync_target: Arc<dyn CallTarget> = sync_stand_in;
-    assemble_with_targets(state, runtime, async_target, sync_target)
+    let (attempts, _) = recording(state);
+    assemble_with_targets(state, runtime, async_target, sync_target, attempts)
         .unwrap()
         .completion
 }

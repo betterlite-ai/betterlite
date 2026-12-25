@@ -16,6 +16,7 @@ use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
 
 use super::{ChatTarget, Leg};
+use crate::app::inference::attempt_logging::tests::recording;
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::completion_target::Client;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
@@ -62,6 +63,7 @@ fn target(state: &ServerState) -> ChatTarget {
             Arc::clone(&state.executor.bundled_catalog),
             Arc::clone(&state.azure_runtime.composition),
         )),
+        attempts: recording(state).0,
         leg: Leg::Async,
     }
 }
@@ -228,4 +230,34 @@ async fn the_metadata_step_counts_with_the_slot_chat_calls_counter() {
     let inputs = Inputs::load(&state).unwrap();
     let calls = chat_calls(&state).unwrap();
     assert!(Arc::ptr_eq(&inputs.counter, &calls.counter));
+}
+
+#[tokio::test]
+async fn a_failed_attempt_logs_once_on_the_handle_and_the_next_attempt_answers() {
+    let headers = [("content-type", "application/json")];
+    let failure = reply("500 Internal Server Error", &headers, FAILURE);
+    let failing = serve(failure, Duration::ZERO).unwrap();
+    let state = installed(failing.address);
+    let (attempts, seen) = recording(&state);
+    let chat = ChatTarget {
+        attempts,
+        ..target(&state)
+    };
+    let handle = logging(0.0);
+    let first = attempt(r#","model_info":{"id":"dep-one"}"#);
+    chat.call(first, Some(&handle))
+        .await
+        .err()
+        .expect("the first deployment answers 500");
+    let upstream = answering();
+    let second: RequestMap = serde_json::from_str(&format!(
+        r#"{{"model":"openai/gpt-4o","messages":[{{"role":"user","content":"hi"}}],"api_base":"http://{}/v1","api_key":"direct-key"}}"#,
+        upstream.address
+    ))
+    .unwrap();
+    let outcome = chat.call(second, Some(&handle)).await.unwrap();
+    assert!(matches!(outcome, CallOutcome::Response(_)));
+    assert_eq!(seen.ids(), vec![Some(Json::Text(String::from("dep-one")))]);
+    assert_bearer(failing, "startup-key");
+    assert_bearer(upstream, "direct-key");
 }

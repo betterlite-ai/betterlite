@@ -79,11 +79,13 @@ fn assemble(
     let AssembledCompletion {
         completion,
         summary,
+        attempts,
     } = assembled;
     let ports = call_ports(state, &completion)?;
     // built once: RouterCalls hands the client out, and its two executors lead the call type list
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
-    let listed = attempt_executor::attempt_executors(decisions_executors(&decisions), executors);
+    let listed =
+        attempt_executor::attempt_executors(decisions_executors(&decisions), executors, &attempts);
     let batch = batch_calls(state, ports.generic.clone(), listed.clone())?;
     let generic = Arc::new(
         RouterGeneric::new(ports.generic, listed.clone()).map_err(RouterCallsError::Executors)?,

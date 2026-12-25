@@ -18,13 +18,16 @@ use thiserror::Error;
 use self::assemble::parts;
 use self::chat_target::{ChatTarget, Leg};
 use self::settings::router_settings;
+use crate::app::inference::attempt_logging::AttemptLogging;
 use crate::app::inference::completion_target::{Client, SetupError};
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::router_calls::slot::chat_calls;
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
 use crate::routing::router_core::startup::StartupServicesError;
 use crate::routing::routing_timeouts::RoutingTimeoutError;
 use crate::server::chat_setup::entry::RowInputs;
 use crate::server::error::ChatCallsError;
+use crate::server::logging_start::SuccessInputsError;
 use crate::state::ServerState;
 
 #[derive(Debug, Error)]
@@ -47,13 +50,16 @@ pub enum RouterPortError {
     Timeouts(#[source] Box<RoutingTimeoutError>),
     #[error("a config value that does not convert: {0}")]
     Chains(#[source] Box<serde_json::Error>),
+    #[error("the attempt failure logging cannot be built: {0}")]
+    Failure(#[source] Box<SuccessInputsError>),
 }
 
-// The completion and the summary router inside its compaction adapter, which RouterCalls binds to its RouterGeneric
+// The completion and the summary router inside its compaction adapter, which RouterCalls binds to its RouterGeneric, and the attempt step its targets and RouterCalls' executors share
 #[derive(Clone)]
 pub struct AssembledCompletion {
     pub completion: RouterCompletion,
     pub summary: Arc<RouterSummary>,
+    pub attempts: Arc<AttemptLogging>,
 }
 
 pub fn router_completion(state: &Arc<ServerState>) -> Result<AssembledCompletion, RouterPortError> {
@@ -79,17 +85,24 @@ fn build(state: &Arc<ServerState>) -> Result<AssembledCompletion, RouterPortErro
         Arc::clone(&state.executor.bundled_catalog),
         Arc::clone(&state.azure_runtime.composition),
     ));
+    let exit = FailureExit::for_server(state)
+        .map_err(|source| RouterPortError::Failure(Box::new(source)))?;
+    let attempts = Arc::new(AttemptLogging {
+        exit: Arc::new(exit),
+    });
     let async_target: Arc<dyn CallTarget> = Arc::new(ChatTarget {
         client: Arc::clone(&client),
         rows: Arc::clone(&rows),
+        attempts: Arc::clone(&attempts),
         leg: Leg::Async,
     });
     let sync_target: Arc<dyn CallTarget> = Arc::new(ChatTarget {
         client,
         rows,
+        attempts: Arc::clone(&attempts),
         leg: Leg::Blocking,
     });
-    assemble_with_targets(state, runtime, async_target, sync_target)
+    assemble_with_targets(state, runtime, async_target, sync_target, attempts)
 }
 
 fn routing_runtime(state: &ServerState) -> Result<&RoutingRuntime, RouterPortError> {
@@ -104,6 +117,7 @@ fn assemble_with_targets(
     runtime: &RoutingRuntime,
     async_target: Arc<dyn CallTarget>,
     sync_target: Arc<dyn CallTarget>,
+    attempts: Arc<AttemptLogging>,
 ) -> Result<AssembledCompletion, RouterPortError> {
     let settings = Arc::new(router_settings(state)?);
     let summary = Arc::new(RouterSummary::default());
@@ -117,5 +131,6 @@ fn assemble_with_targets(
     Ok(AssembledCompletion {
         completion,
         summary,
+        attempts,
     })
 }

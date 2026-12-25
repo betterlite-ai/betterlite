@@ -15,7 +15,7 @@ use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::completion_request::ports::{ModelMetadata as _, ProviderLookup};
 use secrecy::SecretString;
 
-use crate::app::inference::attempt_logging::stamp;
+use crate::app::inference::attempt_logging::AttemptLogging;
 use crate::app::inference::completion_target::targets::{
     Attempt, CallKind, DeploymentPick, call_target,
 };
@@ -34,6 +34,7 @@ pub(crate) enum Leg {
 pub(crate) struct ChatTarget {
     pub(crate) client: Arc<Client>,
     pub(crate) rows: Arc<RowInputs>,
+    pub(crate) attempts: Arc<AttemptLogging>,
     pub(crate) leg: Leg,
 }
 
@@ -50,10 +51,17 @@ impl ChatTarget {
             (Leg::Blocking, Attempt::Call) => CallKind::BlockingCall,
             (Leg::Blocking, Attempt::Retry) => CallKind::BlockingRetry,
         };
-        if let Some(handle) = logging {
-            stamp(handle, &request)?;
+        let stamped = match logging {
+            Some(handle) => Some((handle, self.attempts.stamp(handle, &request)?)),
+            None => None,
+        };
+        let answer = call_target(self, request, logging, kind).await;
+        // the class is read before the await, since a chat outcome may hold a stream that is Send but not Sync
+        let failed = answer.as_ref().err().map(|error| error.class.clone());
+        if let (Some(class), Some((handle, started))) = (failed, stamped) {
+            self.attempts.failed(handle, &class, started).await;
         }
-        call_target(self, request, logging, kind).await
+        answer
     }
 }
 
