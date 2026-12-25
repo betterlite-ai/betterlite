@@ -26,6 +26,8 @@ use super::{
     BooleanValue, ConvertError, IntegerValue, ListValue, NativeErrorPayload, NumberValue,
     ObjectValue, TextValue, batch_answer, field, generic_request, object_text,
 };
+use crate::completion::setup::outbound_client;
+use crate::router_call::executors::generic_executors;
 use crate::router_call::settings::entries::sanitized_entry;
 use crate::router_call::settings::parse::present;
 use crate::router_call::settings::{self, RouterConfig};

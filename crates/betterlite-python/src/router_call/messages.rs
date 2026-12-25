@@ -56,7 +56,6 @@ pub(crate) struct RouterMessages {
 }
 
 impl RouterMessages {
-    #[cfg_attr(test, mutants::skip)]
     pub(crate) fn build(
         client: ProxiedClient,
         environment: BTreeMap<String, String>,

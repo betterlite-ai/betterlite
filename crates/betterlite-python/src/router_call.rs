@@ -1,6 +1,7 @@
 mod assembly;
 mod convert;
 mod error;
+mod executors;
 mod messages;
 mod messages_stream;
 mod native;

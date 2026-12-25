@@ -19,7 +19,7 @@ use betterlite_tokenizer::count::error::CountError;
 use tokio::runtime::Handle;
 
 use self::ports::Wiring;
-use super::messages::{MessagesBuildError, RouterMessages};
+use super::messages::MessagesBuildError;
 use super::settings::RouterConfig;
 use crate::completion::RagCompletion;
 use crate::completion::error::SessionError;
@@ -67,9 +67,7 @@ pub(super) fn assemble(input: AssemblyInput) -> Result<Assembled, BuildError> {
     let target = target()?;
     let completion = ports::completion::build(&wiring, target)?;
     wiring.state.summary.bind(&completion);
-    let messages = RouterMessages::build(wiring.client.clone(), wiring.environment.clone())
-        .map_err(|source| BuildError::Messages(Box::new(source)))?;
-    let generic = ports::generic::build(&wiring, &completion, Arc::new(messages))?;
+    let generic = ports::generic::build(&wiring, &completion)?;
     wiring.state.summary.bind_generic(&generic);
     Ok(Assembled {
         router: Arc::clone(&wiring.router),

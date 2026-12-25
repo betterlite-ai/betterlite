@@ -319,3 +319,40 @@ fn request_batch_answer_keeps_router_error_fields() {
     assert_eq!(failure.get("num_retries"), Some(&number(2)));
     assert_eq!(failure.get("max_retries"), Some(&number(2)));
 }
+
+#[tokio::test]
+async fn request_executors_dispatch_messages_with_deployment_metadata() {
+    let environment = BTreeMap::new();
+    let client = outbound_client(&environment).unwrap();
+    let executors = generic_executors(client, environment).unwrap();
+    assert!(executors.additional.is_empty());
+    let input = serde_json::from_str(
+        r#"{
+            "request": {
+                "model": "anthropic/claude-sonnet-4-5",
+                "messages": [{"role":"user","content":"hi"}],
+                "max_tokens": 12,
+                "api_base": "https://example.test"
+            },
+            "forwarded": {
+                "mock_response": "test answer",
+                "litellm_metadata": {"model_info":{"id":"primary"}}
+            }
+        }"#,
+    )
+    .unwrap();
+    let answer = executors.messages.dispatch(input).await.unwrap();
+    let hidden = answer.source.hidden_params();
+    assert_eq!(
+        hidden.get("api_base"),
+        Some(&Json::Text(String::from("https://example.test")))
+    );
+    assert_eq!(
+        hidden.get("model_id"),
+        Some(&Json::Text(String::from("primary")))
+    );
+    assert_eq!(
+        answer.source.model().as_deref(),
+        Some("anthropic/claude-sonnet-4-5")
+    );
+}

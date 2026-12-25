@@ -16,6 +16,7 @@ use betterlite_sdk::router_generic::{RouterGeneric, RouterGenericParts};
 use super::super::BuildError;
 use super::Wiring;
 use super::config::{deployments_config, messages_config};
+use crate::router_call::executors::generic_executors;
 
 #[cfg_attr(test, mutants::skip)]
 fn fallbacks_port(wiring: &Wiring) -> Arc<GenericFallbacksAdapter> {
@@ -107,10 +108,11 @@ fn parts_of(
 pub(crate) fn build(
     wiring: &Wiring,
     completion: &RouterCompletion,
-    dispatcher: Arc<dyn MessagesDispatcher>,
 ) -> Result<Arc<RouterGeneric>, BuildError> {
-    let parts = parts_of(wiring, completion, dispatcher);
-    let generic = RouterGeneric::new(parts, Vec::new())
+    let executors = generic_executors(wiring.client.clone(), wiring.environment.clone())
+        .map_err(|source| BuildError::Messages(Box::new(source)))?;
+    let parts = parts_of(wiring, completion, executors.messages);
+    let generic = RouterGeneric::new(parts, executors.additional)
         .map_err(|source| BuildError::Executors(Box::new(source)))?;
     Ok(Arc::new(generic))
 }

@@ -500,10 +500,10 @@ async def unknown_call_payload(router: _native.NativeRouter, request: str) -> Er
     raise AssertionError("the unregistered call type was accepted")
 
 
-def test_unknown_generic_type() -> None:
-    request: dict[str, JsonValue] = {"call_type": "unregistered", "args": {}}
+def test_async_calls_unknown_type() -> None:
+    request: dict[str, JsonValue] = {"call_type": "video_generation", "args": {}}
     payload = asyncio.run(
         unknown_call_payload(_native.NativeRouter("{}"), json.dumps(request))
     )
     assert payload["type"] == "ValueError"
-    assert "unregistered" in payload["message"]
+    assert "video_generation" in payload["message"]
