@@ -109,6 +109,14 @@ pub fn check_pooler(environment: &BTreeMap<String, String>) -> Result<(), Launch
     Err(LaunchError::PoolerWithoutDatabase)
 }
 
+// which launch value a parse failure names
+#[derive(Debug, Clone, Copy)]
+enum LaunchInteger {
+    KeepAlive,
+    Workers,
+    WebConcurrency,
+}
+
 // uvicorn_argv puts KEEPALIVE_TIMEOUT on uvicorn's command line, and click converts the command line before the UVICORN_ names
 pub fn resolve(
     flags: &LaunchFlags,
@@ -118,23 +126,21 @@ pub fn resolve(
         Some(seconds) => Some(seconds),
         None => environment
             .get(KEEPALIVE_TIMEOUT)
-            .map(String::as_str)
-            .map(parse_keep_alive)
+            .map(|value| parse_integer(value, LaunchInteger::KeepAlive))
             .transpose()?,
     };
     // click fills the absent options in uvicorn's declaration order, so UVICORN_WORKERS is read before UVICORN_TIMEOUT_KEEP_ALIVE
     let click_workers = match flags.workers {
         Some(workers) => Some(workers),
-        None => uvicorn_workers(environment)?,
+        None => uvicorn_integer(environment, UVICORN_WORKERS, LaunchInteger::Workers)?,
     };
     let keep_alive = match command_line {
         Some(seconds) => Some(seconds),
-        None => environment
-            .get(UVICORN_TIMEOUT_KEEP_ALIVE)
-            .map(String::as_str)
-            .filter(|value| !value.is_empty())
-            .map(parse_keep_alive)
-            .transpose()?,
+        None => uvicorn_integer(
+            environment,
+            UVICORN_TIMEOUT_KEEP_ALIVE,
+            LaunchInteger::KeepAlive,
+        )?,
     };
     Ok(LaunchSettings {
         keep_alive_seconds: keep_alive.unwrap_or(DEFAULT_KEEP_ALIVE_SECONDS),
@@ -144,19 +150,15 @@ pub fn resolve(
 }
 
 // click skips an empty UVICORN_ value, as if the variable were absent
-fn uvicorn_workers(environment: &BTreeMap<String, String>) -> Result<Option<i64>, LaunchError> {
+fn uvicorn_integer(
+    environment: &BTreeMap<String, String>,
+    name: &str,
+    integer: LaunchInteger,
+) -> Result<Option<i64>, LaunchError> {
     environment
-        .get(UVICORN_WORKERS)
+        .get(name)
         .filter(|value| !value.is_empty())
-        .map(|value| {
-            value
-                .trim()
-                .parse::<i64>()
-                .map_err(|source| LaunchError::InvalidWorkers {
-                    value: value.clone(),
-                    source,
-                })
-        })
+        .map(|value| parse_integer(value, integer))
         .transpose()
 }
 
@@ -165,27 +167,22 @@ fn config_workers(
     click_workers: Option<i64>,
     environment: &BTreeMap<String, String>,
 ) -> Result<i64, LaunchError> {
-    let requested =
-        match (click_workers, environment.get(WEB_CONCURRENCY)) {
-            (Some(workers), _) => workers,
-            (None, Some(value)) => value.trim().parse::<i64>().map_err(|source| {
-                LaunchError::InvalidWebConcurrency {
-                    value: value.clone(),
-                    source,
-                }
-            })?,
-            (None, None) => 1_i64,
-        };
+    let requested = match (click_workers, environment.get(WEB_CONCURRENCY)) {
+        (Some(workers), _) => workers,
+        (None, Some(value)) => parse_integer(value, LaunchInteger::WebConcurrency)?,
+        (None, None) => 1_i64,
+    };
     Ok(if requested == 0_i64 { 1_i64 } else { requested })
 }
 
-// click's int type runs Python's int(), which ignores surrounding whitespace
-fn parse_keep_alive(value: &str) -> Result<i64, LaunchError> {
-    value
-        .trim()
-        .parse::<i64>()
-        .map_err(|source| LaunchError::InvalidKeepAlive {
-            value: value.to_owned(),
-            source,
-        })
+// click's int type and uvicorn's int() run Python's int(), which ignores surrounding whitespace
+fn parse_integer(value: &str, integer: LaunchInteger) -> Result<i64, LaunchError> {
+    value.trim().parse::<i64>().map_err(|source| {
+        let value = value.to_owned();
+        match integer {
+            LaunchInteger::KeepAlive => LaunchError::InvalidKeepAlive { value, source },
+            LaunchInteger::Workers => LaunchError::InvalidWorkers { value, source },
+            LaunchInteger::WebConcurrency => LaunchError::InvalidWebConcurrency { value, source },
+        }
+    })
 }
