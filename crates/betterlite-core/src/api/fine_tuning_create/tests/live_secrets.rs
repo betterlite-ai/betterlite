@@ -2,14 +2,16 @@
 
 use std::sync::Arc;
 
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_secret_managers::secret_lookup::live::fake::live_with_reader;
 use rstest::rstest;
 use secrecy::SecretString;
 
 use super::{
     CreateFineTuningJobCall, CreateTimeout, FineTuningCreate, FineTuningCreateError,
-    FineTuningCreateTarget, Scripted, TimeoutValue, azure_target, base_call, secret, settings,
-    text, vertex_target,
+    FineTuningCreateTarget, ScriptFailure, Scripted, TimeoutValue, azure_target, base_call, secret,
+    settings, text, vertex_target,
 };
 use crate::api::resource_sdk_settings::live_chains::fixtures::{answer, managed, reads, recording};
 
@@ -20,19 +22,20 @@ const AZURE_NAMES: [&str; 4] = [
     "AZURE_API_KEY",
 ];
 
+const AZURE_ENDPOINT: [&str; 2] = ["AZURE_API_BASE", "AZURE_API_VERSION"];
+
+const VERTEX_NAMES: [&str; 3] = [
+    "VERTEXAI_PROJECT",
+    "VERTEXAI_LOCATION",
+    "VERTEXAI_CREDENTIALS",
+];
+
 async fn create(
     service: &FineTuningCreate<Scripted>,
     call: &CreateFineTuningJobCall,
 ) -> Vec<FineTuningCreateTarget> {
     service.create(call).await.unwrap();
-    service
-        .dispatch
-        .calls
-        .lock()
-        .unwrap()
-        .drain(..)
-        .map(|entry| entry.target)
-        .collect()
+    service.dispatch.take_targets()
 }
 
 #[tokio::test]
@@ -53,6 +56,15 @@ async fn live_azure_hosted_key() {
     assert_eq!(target.api_version.as_deref(), Some("2024-06-01"));
     assert_eq!(target.api_key.as_ref().map(secret), Some("managed"));
     assert_eq!(reads(&reader), ["AZURE_API_KEY"]);
+    service
+        .secrets
+        .environment
+        .lock()
+        .await
+        .insert("AZURE_API_VERSION".to_owned(), "2025-01-01".to_owned());
+    let next = azure_target(create(&service, &base_call("azure")).await);
+    assert_eq!(next.api_version.as_deref(), Some("2025-01-01"));
+    assert_eq!(reads(&reader), ["AZURE_API_KEY", "AZURE_API_KEY"]);
 }
 
 #[tokio::test]
@@ -98,16 +110,17 @@ async fn live_azure_rotated_key() {
 }
 
 #[rstest]
-#[case::request(Some("request"), Some("global"), Some("azure"), "request")]
-#[case::global(None, Some("global"), Some("azure"), "global")]
-#[case::azure(None, None, Some("azure"), "azure")]
-#[case::empty(Some(""), None, None, "managed")]
+#[case::request(Some("request"), Some("global"), Some("azure"), "request", &AZURE_ENDPOINT)]
+#[case::global(None, Some("global"), Some("azure"), "global", &AZURE_ENDPOINT)]
+#[case::azure(None, None, Some("azure"), "azure", &AZURE_ENDPOINT)]
+#[case::empty(Some(""), None, None, "managed", &AZURE_NAMES)]
 #[tokio::test]
 async fn live_azure_key_precedence(
     #[case] request: Option<&str>,
     #[case] global: Option<&str>,
     #[case] azure: Option<&str>,
     #[case] expected: &str,
+    #[case] names: &[&str],
 ) {
     let reader = recording(&[("AZURE_API_KEY", "managed")]);
     let mut configured = settings();
@@ -122,11 +135,7 @@ async fn live_azure_key_precedence(
     };
     let target = azure_target(create(&service, &call).await);
     assert_eq!(target.api_key.as_ref().map(secret), Some(expected));
-    if expected == "managed" {
-        assert_eq!(reads(&reader), AZURE_NAMES);
-    } else {
-        assert_eq!(reads(&reader), ["AZURE_API_BASE", "AZURE_API_VERSION"]);
-    }
+    assert_eq!(reads(&reader), names);
 }
 
 #[rstest]
@@ -173,14 +182,7 @@ async fn live_vertex_order_and_rotation() {
         target.vertex_credentials.as_ref().map(secret),
         Some("credentials")
     );
-    assert_eq!(
-        reads(&reader),
-        [
-            "VERTEXAI_PROJECT",
-            "VERTEXAI_LOCATION",
-            "VERTEXAI_CREDENTIALS"
-        ]
-    );
+    assert_eq!(reads(&reader), VERTEX_NAMES);
     environment
         .lock()
         .await
@@ -233,7 +235,7 @@ async fn live_skips_other_providers() {
 
 #[rstest]
 #[case::azure("azure", &AZURE_NAMES)]
-#[case::vertex("vertex_ai", &["VERTEXAI_PROJECT", "VERTEXAI_LOCATION", "VERTEXAI_CREDENTIALS"])]
+#[case::vertex("vertex_ai", &VERTEX_NAMES)]
 #[tokio::test]
 async fn live_before_job_validation(#[case] provider: &str, #[case] names: &[&str]) {
     let reader = recording(&[]);
@@ -253,4 +255,17 @@ async fn live_before_job_validation(#[case] provider: &str, #[case] names: &[&st
     assert!(matches!(invalid, FineTuningCreateError::Data(_)));
     assert_eq!(reads(&reader), names);
     assert!(service.dispatch.calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn live_create_lookup_error() {
+    let error = FineTuningCreateError::<ScriptFailure>::from(LiveChainError {
+        name: "VERTEXAI_CREDENTIALS",
+        source: SecretLookupError::EnvironmentVariableMissing {
+            name: "internal".to_owned(),
+        },
+    });
+    assert!(matches!(error, FineTuningCreateError::Secret(_)));
+    assert!(error.unsupported_provider().is_none());
+    assert!(error.to_string().contains("VERTEXAI_CREDENTIALS"));
 }

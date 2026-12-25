@@ -1,9 +1,5 @@
 #![cfg(test)]
 
-mod live_secrets;
-
-use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
-
 use std::future::Future;
 use std::io;
 use std::iter;
@@ -29,9 +25,12 @@ use super::{
     UNSUPPORTED_RESPONSE_BODY, UnsupportedProviderError, VertexCreateCall,
 };
 use crate::api::resource_sdk_settings::ResourceSdkSettings;
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 use crate::api::resource_sdk_settings::timeout::{
     FineTuningTimeout, StructuredTimeout, TimeoutError, TimeoutValue,
 };
+
+mod live_secrets;
 
 const JOB: &str = r#"{"id":"ft_a","object":"fine_tuning.job","created_at":1704067200,"model":"gpt-4o-mini","organization_id":"org-1","result_files":[],"status":"queued","training_file":"file_train","hyperparameters":{"batch_size":null,"learning_rate_multiplier":0.5,"n_epochs":3}}"#;
 
@@ -55,6 +54,17 @@ struct Recorded {
 struct Scripted {
     calls: Arc<Mutex<Vec<Recorded>>>,
     failure: Option<ScriptFailure>,
+}
+
+impl Scripted {
+    fn take_targets(&self) -> Vec<FineTuningCreateTarget> {
+        self.calls
+            .lock()
+            .unwrap()
+            .drain(..)
+            .map(|entry| entry.target)
+            .collect()
+    }
 }
 
 impl FineTuningCreateDispatch for Scripted {
@@ -89,23 +99,13 @@ async fn ran(
     call: &CreateFineTuningJobCall,
     environment: &[(&str, &str)],
 ) -> Ran {
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let dispatch = Scripted {
-        calls: Arc::clone(&calls),
-        failure: None,
-    };
-    let outcome = FineTuningCreate {
-        dispatch,
+    let service = FineTuningCreate {
+        dispatch: Scripted::default(),
         settings,
         secrets: environment_only(environment),
-    }
-    .create(call)
-    .await;
-    let recorded = calls.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    (
-        outcome,
-        recorded.into_iter().map(|entry| entry.target).collect(),
-    )
+    };
+    let outcome = service.create(call).await;
+    (outcome, service.dispatch.take_targets())
 }
 
 fn settings() -> ResourceSdkSettings {

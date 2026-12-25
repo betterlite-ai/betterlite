@@ -2,11 +2,13 @@
 
 use std::sync::Arc;
 
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_secret_managers::secret_lookup::live::fake::live_with_reader;
 
 use super::{
-    FineTuningCancel, FineTuningCancelError, OptionalTimeout, Recorded, base_params, base_settings,
-    call, recorded_calls, scripted,
+    FineTuningCancel, FineTuningCancelError, OptionalTimeout, Recorded, ScriptFailure, base_params,
+    base_settings, call, recorded_calls, scripted,
 };
 use crate::api::resource_sdk_settings::live_chains::fixtures::{answer, reads, recording};
 
@@ -96,4 +98,17 @@ async fn live_cancel_skips_lookups() {
         .await
         .unwrap();
     assert!(reads(&reader).is_empty());
+}
+
+#[test]
+fn live_cancel_lookup_error() {
+    let error = FineTuningCancelError::<ScriptFailure>::from(LiveChainError {
+        name: "AZURE_API_KEY",
+        source: SecretLookupError::EnvironmentVariableMissing {
+            name: "internal".to_owned(),
+        },
+    });
+    assert!(matches!(error, FineTuningCancelError::Secret(_)));
+    assert!(error.error_fields().is_none());
+    assert!(error.to_string().contains("AZURE_API_KEY"));
 }

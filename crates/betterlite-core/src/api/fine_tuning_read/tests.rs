@@ -1,9 +1,5 @@
 #![cfg(test)]
 
-mod live_secrets;
-
-use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
-
 use std::fs;
 use std::future::{Future, ready};
 use std::path::PathBuf;
@@ -17,6 +13,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::json;
 use thiserror::Error;
 
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 use crate::api::resource_sdk_settings::timeout::{
     FineTuningTimeout, StructuredTimeout, TimeoutError,
 };
@@ -27,6 +24,8 @@ use super::{
     ApiKeyText, FineTuningReadDispatch, FineTuningReadError, FineTuningReadInput,
     FineTuningReadOutcome, ReadOperation, ReadProvider, ReadTarget, ReadValues,
 };
+
+mod live_secrets;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("the provider answered {status}")]

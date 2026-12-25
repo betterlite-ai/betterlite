@@ -1,9 +1,5 @@
 #![cfg(test)]
 
-mod live_secrets;
-
-use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
-
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -23,7 +19,10 @@ use super::{
     FineTuningCancelError, FineTuningCancelTarget, FineTuningCancelValues,
     FineTuningOptionalParams, OpenAiFineTuningCancel, OptionalTimeout, resolve_timeout,
 };
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 use crate::api::resource_sdk_settings::timeout::{FineTuningTimeout, StructuredTimeout};
+
+mod live_secrets;
 
 // what a provider branch received, owned: the shared values and the settings it resolved
 #[derive(Debug, Clone, PartialEq)]
@@ -469,9 +468,9 @@ async fn cancel_reads_the_openai_version_and_azure_organization_only_from_the_ca
 }
 
 #[rstest]
-#[case::azure_openai_key(&[("AZURE_OPENAI_API_KEY","azure-openai")], Some("azure-openai"))]
-#[case::azure_api_key(&[("AZURE_API_KEY","azure-key")], Some("azure-key"))]
-#[case::azure_configured_key(&[("AZURE_OPENAI_API_KEY","azure-openai"), ("AZURE_API_KEY","azure-key")], Some("azure-openai"))]
+#[case::azure_openai_key(&[("AZURE_OPENAI_API_KEY", "azure-openai")], Some("azure-openai"))]
+#[case::azure_api_key(&[("AZURE_API_KEY", "azure-key")], Some("azure-key"))]
+#[case::azure_configured_key(&[("AZURE_OPENAI_API_KEY", "azure-openai"), ("AZURE_API_KEY", "azure-key")], Some("azure-openai"))]
 #[case::azure_key_unset(&[], None)]
 #[tokio::test]
 async fn cancel_reads_the_azure_key_chain(
