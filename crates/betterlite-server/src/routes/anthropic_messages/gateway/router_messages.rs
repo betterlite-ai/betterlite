@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_core::api::messages_dispatch::MessagesPublicDispatch;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
 use betterlite_core::api::messages_native_call::records::MessagesForwardCall;
@@ -53,13 +52,10 @@ impl MessagesDispatcher for GatewayRouterMessages {
         let provider = &self.host.anthropic;
         let bound = input.request.as_ref();
         let model = bound.map_or_else(String::new, |request| request.model.clone());
-        let catalogs = CatalogSources {
-            patterns: &provider.patterns,
-            runtime: &provider.source,
-            packaged: &provider.source,
-        };
+        let loaded = provider.catalogs.load();
+        let catalogs = loaded.sources(&provider.patterns);
         let cost = policies::GatewayMetadata {
-            cost: &provider.map,
+            cost: &loaded.snapshot.cost_map,
         };
         let bridge = policies::GatewayBridge {
             capabilities: policies::GatewayBridgeCapabilities { metadata: &cost },
