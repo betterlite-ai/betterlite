@@ -115,9 +115,9 @@ pub fn deployment_limit(
 ) -> Result<DeploymentLimits, BudgetWindowsError> {
     let path = format!("{prefix}.budget_duration");
     let period = optional(budget.budget_duration.as_deref(), &path, parser)?;
-    let model_id = model_id.map(str::to_owned);
+    let id = model_id.map(str::to_owned);
     Ok(DeploymentLimits {
-        model_id,
+        model_id: id,
         max_budget: budget.max_budget,
         period,
     })
