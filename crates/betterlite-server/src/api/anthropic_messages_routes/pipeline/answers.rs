@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::Json as AxumJson;
 use axum::http::request::Parts;
@@ -6,6 +6,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse as _;
 use betterlite_auth::auth_request_policy::bytes::check_response_size;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
@@ -41,7 +42,8 @@ pub(super) async fn stream_answer(
                 kind: FailureKind::from(error),
                 data: inputs.data,
             };
-            return Box::pin(fail(pipeline, key, failure, parts)).await;
+            let logging = Some(Arc::clone(&inputs.log.state));
+            return Box::pin(fail(pipeline, key, failure, logging, parts)).await;
         }
     };
     let mut headers = response_headers(
@@ -110,13 +112,21 @@ pub(super) async fn message_answer(
     parts: Parts,
 ) -> ProducedResponse {
     match prepare_message(&pipeline, &key, body, &mut inputs).await {
-        Ok(answer) => Box::pin(finish_message(pipeline, key, inputs.data, answer, parts)).await,
+        Ok(answer) => {
+            let answered = Answered {
+                data: inputs.data,
+                logging: inputs.log.state,
+                answer,
+            };
+            Box::pin(finish_message(pipeline, key, answered, parts)).await
+        }
         Err(error) => {
             let failure = MessagesFailure {
                 kind: FailureKind::from(error),
                 data: inputs.data,
             };
-            Box::pin(fail(pipeline, key, failure, parts)).await
+            let logging = Some(inputs.log.state);
+            Box::pin(fail(pipeline, key, failure, logging, parts)).await
         }
     }
 }
@@ -174,13 +184,24 @@ struct MessageAnswer {
     headers: HeaderMap,
 }
 
+// a prepared answer with the request data and the request's own state a late failure is reported with
+struct Answered {
+    data: JsonMap,
+    logging: Arc<Mutex<LoggingState>>,
+    answer: MessageAnswer,
+}
+
 async fn finish_message(
     pipeline: Arc<MessagesPipeline>,
     key: MessagesKey,
-    data: JsonMap,
-    mut answer: MessageAnswer,
+    answered: Answered,
     parts: Parts,
 ) -> ProducedResponse {
+    let Answered {
+        data,
+        logging,
+        mut answer,
+    } = answered;
     match pipeline
         .hooks
         .post_call_response_headers_hook(&key, &data, Some(&answer.body), &parts.headers)
@@ -193,7 +214,7 @@ async fn finish_message(
                 kind: FailureKind::from(error),
                 data,
             };
-            return Box::pin(fail(pipeline, key, failure, parts)).await;
+            return Box::pin(fail(pipeline, key, failure, Some(logging), parts)).await;
         }
     }
     let serialized = JsonValue::Object(answer.body.clone()).to_string();
@@ -205,7 +226,7 @@ async fn finish_message(
             kind: FailureKind::Proxy(Box::new(error.into_proxy_exception())),
             data,
         };
-        return Box::pin(fail(pipeline, key, failure, parts)).await;
+        return Box::pin(fail(pipeline, key, failure, Some(logging), parts)).await;
     }
     if pipeline.settings.strip_anthropic_total_tokens {
         strip_total_tokens(&mut answer.body);

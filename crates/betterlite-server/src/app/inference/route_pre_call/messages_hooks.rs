@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use axum::http::HeaderMap;
@@ -7,6 +7,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use tokio_util::task::TaskTracker;
@@ -17,8 +18,10 @@ use crate::api::anthropic_messages_routes::hooks::{
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::responses_routes::blocked::raised_error;
 use crate::failure_hook::hook::FailureKey;
-use crate::failure_hook::ports::RequestStatus;
+use crate::failure_hook::ports::{FailureLogging, RequestStatus};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::proxy_logging::failure_ports::logging::ProxyFailureLogging;
+use crate::proxy_logging::failure_ports::runtime::FailureRuntime;
 // ast-grep-ignore: no-long-names - the name LiteLLM's route calls it by
 use crate::proxy_logging::state::route_hooks::post_call_response_headers_hook as headers_hook;
 use crate::proxy_logging::state::route_hooks::{
@@ -36,6 +39,8 @@ pub(crate) struct ProxyMessagesHooks {
     pub(crate) logging: Arc<ProxyLogging>,
     // the server's tracker, where asyncio.create_task(update_request_status(...)) runs
     pub(crate) tasks: TaskTracker,
+    // B10344's runtime a request's own state logs its proxy-only failure through; None when it did not build
+    pub(crate) failures: Option<Arc<FailureRuntime>>,
 }
 
 #[async_trait]
@@ -97,8 +102,18 @@ impl MessagesHooks for ProxyMessagesHooks {
         key: &MessagesKey,
         data: &JsonMap,
         exception: FailureException<'_>,
+        request_state: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<(), HookError> {
         let error = raised(&exception)?;
+        // the data still holds the request's logging object, so the proxy-only failure logs on its state
+        let request_logging = request_state.zip(self.failures.as_ref()).map(
+            |(state, runtime)| -> Arc<dyn FailureLogging> {
+                Arc::new(ProxyFailureLogging {
+                    state,
+                    runtime: Arc::clone(runtime),
+                })
+            },
+        );
         let mut request_data = data.clone();
         let call = FailureCall {
             request_data: &mut request_data,
@@ -113,7 +128,7 @@ impl MessagesHooks for ProxyMessagesHooks {
             // anthropic_endpoints passes no route, so the proxy-only failure log names IGNORE_THIS as LiteLLM's does
             route: None,
             traceback: None,
-            logging: None,
+            logging: request_logging,
         };
         let _replacement = post_call_failure_hook(&self.logging, call).await;
         Ok(())

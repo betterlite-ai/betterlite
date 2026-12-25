@@ -59,6 +59,12 @@ struct RequestLog {
     answered_at: DateTime<FixedOffset>,
 }
 
+// a failed call and the request's own logging state, None when it failed before the state existed
+struct CallFailed {
+    failure: MessagesFailure,
+    logging: Option<Arc<Mutex<LoggingState>>>,
+}
+
 // Everything a success tail reads once the call produced an outcome
 struct AnswerInputs {
     data: JsonMap,
@@ -128,7 +134,9 @@ impl MessagesPipeline {
             .await;
         let output = match prepared {
             Ok(ready) => ready,
-            Err(failure) => return Box::pin(fail(self, caller, failure, request_parts)).await,
+            Err(failure) => {
+                return Box::pin(fail(self, caller, failure, None, request_parts)).await;
+            }
         };
         let call_id = output.logging.litellm_call_id.clone();
         let (outcome, data, log) = match self
@@ -136,7 +144,9 @@ impl MessagesPipeline {
             .await
         {
             Ok(answered) => answered,
-            Err(failure) => return Box::pin(fail(self, caller, failure, request_parts)).await,
+            Err(CallFailed { failure, logging }) => {
+                return Box::pin(fail(self, caller, failure, logging, request_parts)).await;
+            }
         };
         self.hooks.update_request_status(&call_id, "success");
         let base = AnswerInputs {
@@ -165,16 +175,19 @@ impl MessagesPipeline {
         steps: Arc<MessagesCallSteps>,
         data: JsonMap,
         logging: LoggingState,
-    ) -> Result<(MessagesOutcome, JsonMap, RequestLog), MessagesFailure> {
-        let exit = self.success.as_ref().map_err(|error| MessagesFailure {
-            kind: FailureKind::Ordinary(Box::new(OrdinaryFailure {
-                status: 500_u16,
-                message: error.to_string(),
-                error_type: None,
-                param: None,
-                timeout: None,
-            })),
-            data: data.clone(),
+    ) -> Result<(MessagesOutcome, JsonMap, RequestLog), CallFailed> {
+        let exit = self.success.as_ref().map_err(|error| CallFailed {
+            failure: MessagesFailure {
+                kind: FailureKind::Ordinary(Box::new(OrdinaryFailure {
+                    status: 500_u16,
+                    message: error.to_string(),
+                    error_type: None,
+                    param: None,
+                    timeout: None,
+                })),
+                data: data.clone(),
+            },
+            logging: None,
         })?;
         let state = Arc::new(Mutex::new(logging));
         let streaming = data.get("stream") == Some(&JsonValue::Bool(true));
@@ -186,7 +199,11 @@ impl MessagesPipeline {
             data,
             Arc::clone(&state),
         )
-        .await?;
+        .await
+        .map_err(|failure| CallFailed {
+            failure,
+            logging: Some(Arc::clone(&state)),
+        })?;
         let log = RequestLog {
             exit: exit.clone(),
             state,

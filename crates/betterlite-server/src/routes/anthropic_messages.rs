@@ -32,6 +32,7 @@ use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_routing::router_routing;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use crate::messages_call::{MessagesCallError, MessagesCallParts};
+use crate::proxy_logging::failure_ports::runtime::{FailureRuntime, failure_runtime};
 use crate::shared_stream::generator::SharedStreamGenerator;
 use crate::shared_stream::passthrough::PassThroughHooks as StreamPassThroughHooks;
 use crate::state::ServerState;
@@ -63,6 +64,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         hooks: Arc::new(ProxyMessagesHooks {
             logging: Arc::clone(&state.shared.proxy_logging),
             tasks: state.shared.http.tracker.clone(),
+            failures: request_failures(state),
         }),
         success: SuccessExit::for_server(state),
     };
@@ -71,6 +73,17 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         MessagesSettings::from_config(config, Arc::new(TracingDiagnostics)),
     );
     handler::router(Arc::new(route_services))
+}
+
+// the failure hook logs on the request's own state through this runtime; without it the hook logs on a fresh object
+fn request_failures(state: &ServerState) -> Option<Arc<FailureRuntime>> {
+    match failure_runtime(state) {
+        Ok(runtime) => Some(Arc::new(runtime)),
+        Err(error) => {
+            tracing::warn!(%error, "the failure runtime did not build, so /v1/messages failures log on a fresh object");
+            None
+        }
+    }
 }
 
 fn dispatch_and_routing(

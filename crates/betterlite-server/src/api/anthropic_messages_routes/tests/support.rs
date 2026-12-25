@@ -526,6 +526,8 @@ pub(crate) struct FakeHooks {
     pub(crate) override_body: Mutex<Option<JsonMap>>,
     pub(crate) response_headers: Mutex<Option<HeaderMap>>,
     pub(crate) failures: Mutex<Vec<JsonMap>>,
+    // the litellm_call_id of the state each failure hook call was handed, None for a call handed no state
+    pub(crate) failure_states: Mutex<Vec<Option<String>>>,
     pub(crate) headers_body: Mutex<Option<bool>>,
 }
 
@@ -541,12 +543,20 @@ impl FakeHooks {
             override_body: Mutex::new(None),
             response_headers: Mutex::new(None),
             failures: Mutex::new(Vec::new()),
+            failure_states: Mutex::new(Vec::new()),
             headers_body: Mutex::new(None),
         })
     }
 
     pub(crate) fn failures(&self) -> Vec<JsonMap> {
         self.failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn failure_states(&self) -> Vec<Option<String>> {
+        self.failure_states
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -625,11 +635,23 @@ impl MessagesHooks for FakeHooks {
         _key: &MessagesKey,
         data: &JsonMap,
         exception: FailureException<'_>,
+        logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<(), HookError> {
         record(
             &self.events,
             format!("failure:{}", exception_name(&exception)),
         );
+        let call_id = logging.map(|state| {
+            state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .litellm_call_id
+                .clone()
+        });
+        self.failure_states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(call_id);
         self.failures
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
