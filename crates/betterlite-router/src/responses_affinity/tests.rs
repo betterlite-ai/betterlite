@@ -25,7 +25,7 @@ use crate::model_catalog_lookup::lookup::CatalogLookup;
 use crate::responses_affinity::config::AffinitySettings;
 use crate::responses_affinity::error::{AffinityError, error_type_name};
 use crate::responses_affinity::filter::AffinityCheck;
-use crate::responses_affinity::history::{FilterRequest, History, MetadataSlot};
+use crate::responses_affinity::history::{AffinityRequest, FilterRequest};
 use crate::responses_affinity::identity::deployment_id;
 use crate::routing_groups::index::RoutingGroupIndex;
 
@@ -33,6 +33,7 @@ mod boundary;
 mod enablement;
 mod fallback;
 mod markers;
+mod parts;
 mod peers;
 mod pin;
 mod strip;
@@ -297,27 +298,23 @@ impl Request {
         model: &str,
         deployments: &[DeploymentSpec],
     ) -> Result<Vec<DeploymentSpec>, AffinityError> {
-        let mut input = self.input.take().map(Record::from_json);
-        let metadata = match self.metadata.as_mut() {
-            None => MetadataSlot::Absent,
-            Some(Json::Object(fields)) => MetadataSlot::Object(fields),
-            Some(value) => MetadataSlot::NotAnObject {
-                python_type: error_type_name(value),
-            },
-        };
-        let history = History {
-            input: input.as_mut(),
-            messages: self.messages.as_mut(),
-            request_messages: self.kwargs_messages.as_mut(),
-            metadata,
-            pinned: &mut self.pinned,
+        let mut parts = AffinityRequest {
+            input: self.input.take().map(Record::from_json),
+            messages: self.messages.take(),
+            request_messages: self.kwargs_messages.take(),
+            metadata: self.metadata.take(),
+            pinned: self.pinned,
         };
         let outcome = check.filter(FilterRequest {
             model,
             deployments,
-            history,
+            history: parts.history(),
         });
-        self.input = input.map(Record::into_json);
+        self.input = parts.input.map(Record::into_json);
+        self.messages = parts.messages;
+        self.kwargs_messages = parts.request_messages;
+        self.metadata = parts.metadata;
+        self.pinned = parts.pinned;
         outcome
     }
 }

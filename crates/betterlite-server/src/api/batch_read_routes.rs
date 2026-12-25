@@ -30,6 +30,7 @@ use super::batch_create_route::provider::BatchExecutor;
 use super::batch_create_route::reply::BatchReply;
 use super::fine_tuning_reply;
 use super::fine_tuning_routes::ports::TuningError;
+use crate::api::file_content_route::ports::CatalogSlot as _;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::router_calls::batch_retrieve::batch_retrieve;
 use crate::auth::auth_identity::AuthContext;
@@ -194,7 +195,8 @@ impl Call<'_> {
         });
         let model = resolved.as_deref().unwrap_or(model_id);
         let access = &self.route.access;
-        authorize_model_for_key(Some(&access.catalog), &access.grants, model, self.principal)
+        let catalog = access.catalog.current();
+        authorize_model_for_key(catalog.as_deref(), &access.grants, model, self.principal)
             .await
             .map_err(|exception| TuningError::Proxy(Box::new(exception)))
     }

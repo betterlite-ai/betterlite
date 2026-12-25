@@ -1,0 +1,7 @@
+litellm_settings:
+  callbacks: [batch_redis_requests]
+  cache: true
+  cache_params:
+    type: redis
+    host: localhost
+    port: 6379

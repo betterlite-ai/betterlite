@@ -13,7 +13,9 @@ use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_context::local_ttl_cache::dual::Ttl;
 use betterlite_core::api::responses_tool_results::caller_store::ToolCallCaller;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
+use betterlite_guardrails::guardrail_registry::handler::locked::initialize_guardrail;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_server::proxy_logging::state::callbacks::callbacks;
 use betterlite_server_guardrails::guardrail_dispatch::ports::ClassPortInputs;
 use rstest::rstest;
@@ -133,18 +135,43 @@ async fn handoff_live_secret_lookup() {
     assert!(ports.strict_modes);
     assert!(Arc::ptr_eq(&started.secrets, &ports.aws.secrets));
     let lookup = &ports.secrets;
-    assert!(lookup.get_secret_str("GUARD_VALUE").is_none());
+    assert!(lookup.secret_str("GUARD_VALUE").await.unwrap().is_none());
     let mut live = started.environment.lock().await;
     live.insert("GUARD_VALUE".to_owned(), "late".to_owned());
-    assert!(lookup.get_secret_str("GUARD_VALUE").is_none());
     drop(live);
-    let value = lookup.get_secret_str("os.environ/GUARD_VALUE").unwrap();
+    let plain = lookup.secret_str("GUARD_VALUE").await.unwrap().unwrap();
+    assert_eq!(plain.expose_secret(), "late");
+    let value = lookup
+        .secret_str("os.environ/GUARD_VALUE")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(value.expose_secret(), "late");
-    assert!(lookup.get_secret_str("oidc/missing-audience").is_none());
+    assert!(matches!(
+        lookup.secret_str("oidc/missing-audience").await,
+        Err(SecretLookupError::MissingOidcAudience)
+    ));
     *started.secrets.manager.write().unwrap() = Some(Arc::new(managed_state(Some("managed"))));
-    let managed = lookup.get_secret_str("GUARD_VALUE").unwrap();
+    let managed = lookup.secret_str("GUARD_VALUE").await.unwrap().unwrap();
     assert_eq!(managed.expose_secret(), "managed");
     *started.secrets.manager.write().unwrap() = None;
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn class_ports_share_the_started_secrets() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let env = environment(&[]);
+    let config = config_from("{}");
+    let chat = &handoff.startup.as_ref().unwrap().chat;
+    let aws = aws_for(started, chat, &env);
+    let ports = ports_for(&handoff, &config, &env, chat, &aws).unwrap();
+    assert!(Arc::ptr_eq(&ports.secrets.lookup, &started.secrets));
+    assert!(Arc::ptr_eq(
+        &ports.secrets.environment,
+        &started.environment
+    ));
     handoff.stop().await;
 }
 
@@ -203,10 +230,8 @@ async fn handoff_live_callbacks() {
     let handler = started.guardrail_runtime.handler();
     let config = config_from(TOOL);
     let entry = config.sections.guardrail_params.guardrails[0].clone();
-    let added = handler
-        .write()
+    let added = initialize_guardrail(handler, entry, GuardrailDefinitionLocation::Db)
         .await
-        .initialize_guardrail(entry, GuardrailDefinitionLocation::Db)
         .unwrap();
     let direct = source.callbacks().await;
     assert_eq!(direct.len(), 1);
@@ -287,11 +312,11 @@ fn check_outputs(started: &Started) {
     ));
     assert!(Arc::ptr_eq(&outputs.policies, &started.policies));
     assert!(Arc::ptr_eq(
-        &outputs.policy_registry,
+        &outputs.policies.policies,
         &started.policy_registry
     ));
     assert!(Arc::ptr_eq(
-        &outputs.attachment_registry,
+        &outputs.policies.attachments,
         &started.attachment_registry
     ));
 }

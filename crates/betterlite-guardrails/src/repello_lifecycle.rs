@@ -9,7 +9,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::guardrail_identity::config_models::GuardrailConfigModelIdentity as _;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
@@ -17,6 +16,7 @@ use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use betterlite_logging::verbose_hooks::VerboseHooks;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_redact::structured::Payload;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
 use crate::guardrail_base::GuardrailBase;
 use crate::guardrail_base::contract::GuardrailContract;
@@ -93,18 +93,17 @@ pub trait CallbackRegistry {
 }
 
 // LiteLLM's initialize_guardrail: the callback joins the logging callback manager before it is returned.
-pub fn initialize_guardrail<E, R>(
+pub async fn initialize_guardrail<R>(
     params: &RepelloAIParams,
-    env: &E,
+    secrets: &LiveSecrets,
     client_builder: reqwest::ClientBuilder,
     registry: &mut R,
 ) -> Result<Arc<RepelloAILifecycle>, RepelloLifecycleError>
 where
-    E: EnvironmentLookup,
     R: CallbackRegistry,
 {
     let event_hook = event_hook_from_mode(&params.mode)?;
-    let settings = RepelloAISettings::resolve(params, env)?;
+    let settings = RepelloAISettings::resolve(params, secrets).await?;
     let client = client_builder
         .build()
         .map_err(|source| RepelloLifecycleError::Client { source })?;

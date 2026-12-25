@@ -200,7 +200,7 @@ async fn batch_provider_fallback_uses_team_credentials() {
     let team = format!(
         "model_list:\n  - model_name: team-model\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: {api_base}\n      api_key: sk-team-deploy\n    model_info:\n      id: team-deploy\n      team_id: team-1\n"
     );
-    let server = state_for(&config(&team));
+    let server = routed_state(&config(&team));
     let (status, answer) = fetch_as(&server, TEAM_KEY, "/openai/v1/batches/batch_a").await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(

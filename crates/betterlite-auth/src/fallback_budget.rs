@@ -97,7 +97,7 @@ pub struct RouterFallbackBudgetCheck<'settings> {
 }
 
 impl RouterFallbackBudgetCheck<'_> {
-    // __call__: enforcement off and requests without a key are unrestricted, and a spend lookup failure denies the paid target
+    // __call__: enforcement off and requests without a key are unrestricted
     pub async fn call(&self, model: &str, request_kwargs: &BTreeMap<String, JsonData>) -> bool {
         if !(self.is_enforced)(self.settings) {
             return true;
@@ -105,7 +105,12 @@ impl RouterFallbackBudgetCheck<'_> {
         let Some(valid_token) = user_api_key_auth_from_request(request_kwargs) else {
             return true;
         };
-        match self.within_budget_for_model(model, &valid_token).await {
+        self.caller_within_budget(model, &valid_token).await
+    }
+
+    // the check for a caller authentication resolved: a spend lookup failure denies the paid target
+    pub async fn caller_within_budget(&self, model: &str, valid_token: &UserAPIKeyAuth) -> bool {
+        match self.within_budget_for_model(model, valid_token).await {
             Ok(within_budget) => within_budget,
             Err(error) => {
                 tracing::warn!("Skipping fallback to model={model}: budget lookup failed: {error}");
