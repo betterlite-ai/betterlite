@@ -55,8 +55,7 @@ pub(super) async fn generic_attempt(
         Some(plain.compaction.as_ref()),
     );
     let routing = &parts.completion.parts.routing;
-    let selected = routing.select_editing(&selection).await;
-    let deployment = match selected {
+    let deployment = match routing.select_editing(&selection).await {
         Ok(picked) => picked.apply(&mut request, &mut messages),
         Err(_) if passthrough => return passthrough_call(plain, &group, request).await,
         Err(error) => {
