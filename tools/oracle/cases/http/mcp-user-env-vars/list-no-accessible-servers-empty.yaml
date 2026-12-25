@@ -1,0 +1,32 @@
+# B4724 through B8700's mount: in the default restricted mode an internal user with no grant reaches no server, so the status list is [] even though oracle-env-hidden has a referenced user var
+name: mcp-user-env-vars-list-no-accessible-servers-empty
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-user-env-master
+  mcp_servers:
+    oracle_env_hidden:
+      server_id: oracle-env-hidden
+      url: https://mcp.example.test/env-hidden/mcp
+      transport: http
+      static_headers:
+        x-user-token: "${USER_TOKEN}"
+      env_vars:
+        - {name: USER_TOKEN, scope: user, description: Your personal upstream token}
+env: {}
+database:
+  seed:
+    users: [{user_id: env-user}]
+    keys: [{token: sk-env-user, user_id: env-user, role: internal_user}]
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /v1/mcp/user-env-vars/status
+      headers: {authorization: Bearer sk-env-user}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

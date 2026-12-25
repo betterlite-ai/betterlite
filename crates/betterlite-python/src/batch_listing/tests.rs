@@ -15,6 +15,8 @@ use betterlite_openai::api::batch_records::WireDecodeLimits;
 use betterlite_openai::batches::error::{BatchesError, SdkError};
 use betterlite_openai::batches::sdk::{Timeout, TimeoutError, TimeoutPhases};
 use betterlite_openai::xai_batches::error::XaiBatchesError;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -267,10 +269,14 @@ fn session_async_methods_answer_with_a_coroutine(#[case] method: &str, #[case] p
 fn transport_refuses_an_unwired_list_provider(#[case] provider: &str) {
     let service = BatchProviderList {
         settings: ResourceSdkSettings::from(default_settings()),
+        secrets: LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
     };
     let text = format!(r#"{{"provider":"{provider}"}}"#);
     let input: BatchProviderListInput = parse(&text).unwrap();
-    let result = service.run(&input).unwrap();
+    let result = get_runtime().block_on(service.run(&input)).unwrap();
     let outcome = get_runtime().block_on(transport().list(&result.call, result.is_async));
     match outcome {
         Err(DispatchFailure::Unsupported { provider: name }) => {

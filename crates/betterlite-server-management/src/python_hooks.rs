@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use betterlite_config::loader::startup::process_environment;
+use betterlite_config::sections::proxy_custom_dispatch::CustomProviderItem;
 use betterlite_pyhost::blocking_work::WorkTracker;
 use betterlite_pyhost::call_error::CallError;
 use betterlite_pyhost::hook_object::HookObject;
@@ -17,7 +18,6 @@ use tokio::sync::OnceCell;
 use tokio::task::{JoinError, JoinSet};
 
 use self::bucket_fetcher::{BucketFetchError, BucketModuleFetcher};
-use self::load::CustomProviderItem;
 use self::secret_manager::PythonManagerRuntimeError;
 use self::slots::{HookSlot, ListKey, LoadedCallback, LoadedHook};
 
@@ -165,13 +165,13 @@ impl PythonHooks {
     pub async fn load_custom_providers(
         &self,
         items: &[CustomProviderItem],
-    ) -> Result<Vec<(String, HookObject)>, HooksError> {
+    ) -> Result<Vec<(String, LoadedHook)>, HooksError> {
         let mut providers = Vec::with_capacity(items.len());
         for item in items {
             let hook = self
                 .load_hook(HookSlot::CustomProvider, &item.custom_handler)
                 .await?;
-            providers.push((item.provider.clone(), hook.object));
+            providers.push((item.provider.clone(), hook));
         }
         Ok(providers)
     }

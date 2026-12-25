@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::api::api_boundaries::ApiLimitError;
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
 use crate::api::resource_sdk_settings::timeout::{FineTuningTimeout, TimeoutError};
 
 pub mod async_invoke;
@@ -87,6 +88,8 @@ where
     #[error("LiteLLM doesn't support {provider} for 'cancel_batch'")]
     Unsupported { provider: String },
     #[error(transparent)]
+    Secret(#[from] LiveChainError),
+    #[error(transparent)]
     Dispatch(DispatchError),
 }
 
@@ -102,7 +105,7 @@ where
                 param: None,
                 code: None,
             }),
-            Self::Limits(_) | Self::Timeout(_) | Self::Dispatch(_) => None,
+            Self::Limits(_) | Self::Timeout(_) | Self::Secret(_) | Self::Dispatch(_) => None,
         }
     }
 }
