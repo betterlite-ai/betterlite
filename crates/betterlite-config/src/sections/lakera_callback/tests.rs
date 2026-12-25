@@ -6,37 +6,38 @@ use rstest::rstest;
 use secrecy::ExposeSecret;
 
 use crate::loader::ConfigLoader;
+use crate::sections::guardrail_identity::item::GuardrailValue;
 use crate::sections::guardrail_params::error::GuardrailParamsError;
 use crate::sections::guardrail_params::mode::LitellmParamsMode;
 use crate::sections::guardrail_params::records::LakeraCategoryThresholds;
-use crate::sections::lakera_callback::{LakeraCallbackParams, ModerationCheck, decode_args};
+use crate::sections::lakera_callback::{ModerationCheck, decode_args};
 
 const EVERY_KEY: &str = "callback_settings:\n  lakera_prompt_injection:\n    moderation_check: pre_call\n    category_thresholds:\n      jailbreak: 0.5\n      prompt_injection: 0.7\n    api_base: http://lakera.local\n    api_key: sk-lakera\n    guardrail_name: lakera-legacy\n    event_hook: pre_call\n    default_on: true\n    unknown_key: ignored\n";
 
-fn decoded(source: &str) -> Result<LakeraCallbackParams, GuardrailParamsError> {
+// the args map the loader keeps for the callback, cloned out of the loaded config
+fn lakera_args(source: &str) -> Option<BTreeMap<String, GuardrailValue>> {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
     .load(source)
     .unwrap();
-    decode_args(
-        config
-            .sections
-            .hook_callback_args
-            .args
-            .get("lakera_prompt_injection"),
-    )
+    config
+        .sections
+        .hook_callback_args
+        .args
+        .get("lakera_prompt_injection")
+        .cloned()
 }
 
 #[test]
 fn loaded_lakera_callback_config() {
-    let params = decoded(EVERY_KEY).unwrap();
+    let params = decode_args(lakera_args(EVERY_KEY).as_ref()).unwrap();
     assert_eq!(params.moderation_check, ModerationCheck::PreCall);
     assert_eq!(
         params.category_thresholds,
         Some(LakeraCategoryThresholds {
-            prompt_injection: Some(0.7),
-            jailbreak: Some(0.5),
+            prompt_injection: Some(0.7_f64),
+            jailbreak: Some(0.5_f64),
         })
     );
     assert_eq!(params.api_base.as_deref(), Some("http://lakera.local"));
@@ -59,7 +60,7 @@ fn loaded_lakera_callback_config() {
     "callback_settings:\n  lakera_prompt_injection:\n    unknown_key: ignored\n"
 )]
 fn a_map_without_known_keys_gives_the_defaults(#[case] source: &str) {
-    let params = decoded(source).unwrap();
+    let params = decode_args(lakera_args(source).as_ref()).unwrap();
     assert_eq!(params.moderation_check, ModerationCheck::InParallel);
     assert_eq!(params.category_thresholds, None);
     assert_eq!(params.api_base, None);
@@ -78,7 +79,9 @@ fn a_map_without_known_keys_gives_the_defaults(#[case] source: &str) {
 )]
 fn a_value_of_the_wrong_type_names_its_key(#[case] entry: &str, #[case] key: &str) {
     let source = format!("callback_settings:\n  lakera_prompt_injection:\n    {entry}\n");
-    let Err(GuardrailParamsError::InvalidField { field }) = decoded(&source) else {
+    let Err(GuardrailParamsError::InvalidField { field }) =
+        decode_args(lakera_args(&source).as_ref())
+    else {
         panic!("the wrong value type decodes");
     };
     assert_eq!(field, key);

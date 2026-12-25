@@ -39,7 +39,7 @@ pub fn build(state: &ServerState, args: HookArgs<'_>) -> Result<Arc<LiveCallback
             api_key: params.api_key,
         },
         &state.shared.environment,
-        state.shared.client.client.clone(),
+        ports.client.client.clone(),
     );
     let vendor = LegacyLakeraVendor::new(
         moderation,

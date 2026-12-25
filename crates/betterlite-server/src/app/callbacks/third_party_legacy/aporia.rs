@@ -29,7 +29,7 @@ pub fn build(state: &ServerState) -> Result<Arc<LiveCallback>, BuildError> {
         ),
         ports.strict_modes,
     )?;
-    let live = legacy(settings, state.shared.client.client.clone(), base.clone());
+    let live = legacy(settings, &ports.client, base.clone());
     Ok(Arc::new(ports.live_callback(
         live,
         base,

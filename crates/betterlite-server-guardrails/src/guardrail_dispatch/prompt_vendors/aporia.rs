@@ -6,6 +6,7 @@ use betterlite_guardrails::generic_guardrail_contracts::GuardrailMessage;
 use betterlite_guardrails::guardrail_selection::error::GuardrailSelectionError;
 use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
 use betterlite_guardrails::third_party_init_a::aporia::AporiaArgs;
+use betterlite_http::proxy::ProxiedClient;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 
@@ -197,10 +198,10 @@ pub(crate) fn build(
 
 // the aporia_prompt_injection callback: AporiaGuardrail() with no params checks under LiteLLM's GUARDRAIL_NAME and has no guardrail_name
 #[must_use]
-pub fn legacy(settings: Settings, client: reqwest::Client, base: GuardrailBase) -> LiveGuardrail {
+pub fn legacy(settings: Settings, client: &ProxiedClient, base: GuardrailBase) -> LiveGuardrail {
     let guard = AporiaGuardrail {
         settings,
-        client,
+        client: client.client.clone(),
         timeout: DEFAULT_TIMEOUT,
     };
     LiveGuardrail::Vendor(Box::new(AporiaVendorHook {
