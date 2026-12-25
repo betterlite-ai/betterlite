@@ -10,12 +10,14 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_guardrails::guardrail_dispatch::callback::LiveCallback;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::{convert, proxy_error};
+use betterlite_server_guardrails::guardrail_dispatch::ports::CallerToolCalls as _;
 use betterlite_server_guardrails::guardrails::pipeline_executor::step::unified::logging_call_type;
 use betterlite_server_guardrails::guardrails::unified_stream::round::request_log_target;
 
@@ -30,6 +32,7 @@ use crate::guardrails::pipeline_executor::hooks::{PipelineGuardrail, StepGuardra
 use crate::guardrails::unified_guardrail::hooks::{
     CallResponse, GuardrailToRun, HookRequest, InputCall,
 };
+use crate::proxy_logging::session_hooks::fields::CallerToolCallStore;
 
 const KEY_PROJECTION: Projection<'static> = Projection {
     auth_method: AuthMethod::ApiKey,
@@ -49,6 +52,7 @@ struct HookInput {
     request: BTreeMap<String, GuardrailValue>,
     key_fields: BTreeMap<String, GuardrailValue>,
     principal: Principal,
+    tool_calls: Arc<DualLocalCache>,
     target: Option<GuardrailLogTarget>,
     logged: Option<CallType>,
     call_type: HookCallType,
@@ -69,7 +73,7 @@ impl UnifiedHooks for ProductionUnifiedHooks {
             data,
             context,
         } = call;
-        let mut input = hook_input(data, context)?;
+        let mut input = hook_input(data, context, &self.tool_calls)?;
         let held = held_guardrail(callback)?;
         let step = StepGuardrail {
             handle: held.live,
@@ -103,7 +107,12 @@ impl UnifiedHooks for ProductionUnifiedHooks {
     }
 }
 
-fn hook_input(data: &JsonMap, context: CallContext<'_>) -> Result<HookInput, ProxyHookError> {
+// the view comes from the authenticated key only, never from metadata the caller sent
+fn hook_input(
+    data: &JsonMap,
+    context: CallContext<'_>,
+    tool_calls: &CallerToolCallStore,
+) -> Result<HookInput, ProxyHookError> {
     let params: OpaqueParams = convert(data)?;
     let (key_fields, principal) = caller_parts(context)?;
     let target = request_log_target(&params.0);
@@ -112,6 +121,7 @@ fn hook_input(data: &JsonMap, context: CallContext<'_>) -> Result<HookInput, Pro
         request: params.0,
         key_fields,
         principal,
+        tool_calls: tool_calls.for_key(context.user_api_key_dict),
         target,
         logged,
         call_type: context.call_type,
@@ -157,6 +167,7 @@ async fn run_input_guardrail(
             data: &mut input.request,
             user_api_key_dict: &input.key_fields,
             principal: &input.principal,
+            tool_calls: Arc::clone(&input.tool_calls),
             logging_obj: input.target.as_mut(),
             logging_call_type: input.logged,
         },
@@ -181,6 +192,7 @@ async fn run_post_call(
         data: &mut input.request,
         user_api_key_dict: &input.key_fields,
         principal: &input.principal,
+        tool_calls: Arc::clone(&input.tool_calls),
         logging_obj: input.target.as_mut(),
         logging_call_type: input.logged,
     };

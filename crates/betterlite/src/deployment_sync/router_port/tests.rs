@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod applied;
 mod budgets;
 mod settings;
 
