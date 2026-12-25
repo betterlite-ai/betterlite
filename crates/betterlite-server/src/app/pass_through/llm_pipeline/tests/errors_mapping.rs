@@ -80,11 +80,11 @@ fn other(status: Option<u16>, message: &str) -> LlmApiFailure {
 #[tokio::test]
 async fn errors_each_kind_answers_what_the_handler_answers(#[case] kind: LlmApiFailure) {
     let mapped_logging = proxy_logging().unwrap();
-    let errors = PassthroughErrors::new(
-        Arc::clone(&mapped_logging.logging),
-        Arc::new(notices()),
-        Redactor::new(REDACTOR_KEY_LENGTH).unwrap(),
-    );
+    let errors = PassthroughErrors {
+        proxy_logging: Arc::clone(&mapped_logging.logging),
+        notices: Arc::new(notices()),
+        redactor: Redactor::new(REDACTOR_KEY_LENGTH).unwrap(),
+    };
     let caller = key();
     let failure = PassthroughFailure {
         kind: kind.clone(),
@@ -113,11 +113,11 @@ async fn errors_each_kind_answers_what_the_handler_answers(#[case] kind: LlmApiF
 #[tokio::test]
 async fn errors_the_context_fills_the_failure_headers() {
     let harness = proxy_logging().unwrap();
-    let errors = PassthroughErrors::new(
-        Arc::clone(&harness.logging),
-        Arc::new(notices()),
-        Redactor::new(REDACTOR_KEY_LENGTH).unwrap(),
-    );
+    let errors = PassthroughErrors {
+        proxy_logging: Arc::clone(&harness.logging),
+        notices: Arc::new(notices()),
+        redactor: Redactor::new(REDACTOR_KEY_LENGTH).unwrap(),
+    };
     let failure = PassthroughFailure {
         kind: other(Some(400), "bad request"),
         context: Box::new(context()),
@@ -200,7 +200,9 @@ fn errors_a_provider_error_keeps_its_status_message_and_headers() {
         body: None,
         status_code_is_synthesized: false,
     });
-    let mapped = LlmApiFailure::from(PassthroughCallError::Mapped(Box::new(provider)));
+    let mapped = LlmApiFailure::from(LlmPassthroughError::Call(PassthroughCallError::Mapped(
+        Box::new(provider),
+    )));
     let mut expected = PlainFailure::from(Raised {
         status: Some(401),
         message: "invalid api key".to_owned(),
