@@ -1,0 +1,54 @@
+name: policies-templates-enrich-stream-discovery
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: oracle-model
+      litellm_params:
+        model: openai/gpt-oracle-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"chatcmpl-discovery-stream","object":"chat.completion.chunk","created":1700000000,"model":"gpt-oracle-upstream","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-discovery-stream","object":"chat.completion.chunk","created":1700000000,"model":"gpt-oracle-upstream","choices":[{"index":0,"delta":{"content":"Sky Wi"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-discovery-stream","object":"chat.completion.chunk","created":1700000000,"model":"gpt-oracle-upstream","choices":[{"index":0,"delta":{"content":"ngs\nBlue"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-discovery-stream","object":"chat.completion.chunk","created":1700000000,"model":"gpt-oracle-upstream","choices":[{"index":0,"delta":{"content":" Jet\n- Harbor"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-discovery-stream","object":"chat.completion.chunk","created":1700000000,"model":"gpt-oracle-upstream","choices":[{"index":0,"delta":{"content":" Air.\n\nsky wings\nX\n"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-discovery-stream","object":"chat.completion.chunk","created":1700000000,"model":"gpt-oracle-upstream","choices":[{"index":0,"delta":{"content":"Northern Star Airlines\nBLUE JET\nCoastal"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-discovery-stream","object":"chat.completion.chunk","created":1700000000,"model":"gpt-oracle-upstream","choices":[{"index":0,"delta":{"content":" Connect"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-discovery-stream","object":"chat.completion.chunk","created":1700000000,"model":"gpt-oracle-upstream","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '[DONE]'
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-variations
+      object: chat.completion
+      created: 1700000000
+      model: gpt-oracle-upstream
+      choices:
+        - index: 0
+          message:
+            role: assistant
+            content: |-
+              Sky Wings: SkyWings, Sky Wing
+              Blue Jet: BlueJet
+              Harbor Air: Harbour Air, HarborAir
+              Coastal Connect: CoastalConnect, Coastal Conect
+          finish_reason: stop
+      usage: {prompt_tokens: 90, completion_tokens: 30, total_tokens: 120}
+request:
+  method: POST
+  path: /policy/templates/enrich/stream
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    template_id: aviation-operations-security
+    parameters: {brand_name: Cloud Air}
+    model: oracle-model
+compare:
+  headers: [content-type, cache-control, x-accel-buffering]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

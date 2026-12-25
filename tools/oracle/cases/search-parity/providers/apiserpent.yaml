@@ -1,0 +1,18 @@
+name: apiserpent
+# Deep search lifts max_results=2 to the deep floor num=10 and sends GET /api/search; the full format nests results under results.organic.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: parity-apiserpent, litellm_params: {search_provider: apiserpent, api_key: sk-apiserpent-fixture, api_base: "{{upstream}}"}}
+env: {}
+request:
+  method: POST
+  path: /v1/search/parity-apiserpent
+  headers: {authorization: Bearer search-parity, content-type: application/json}
+  body: {query: rust async runtimes, deep: true, max_results: 2}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {results: {organic: [{title: APISerpent deep result, url: "https://apiserpent.example.test/rust-async", snippet: Tokio and async-std compared., date: "2025-01-05"}]}}
+compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [x-api-key, content-type], ignore: []}
