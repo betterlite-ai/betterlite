@@ -7,6 +7,7 @@ pub(crate) mod collected;
 pub mod decisions;
 mod detect_vendors;
 pub mod error;
+pub mod held_loggers;
 pub mod hook_errors;
 mod inspect_vendors;
 pub mod legacy_presidio;

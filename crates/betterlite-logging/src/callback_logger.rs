@@ -1,5 +1,6 @@
 pub mod error;
 pub mod event;
+pub mod hook_call;
 pub mod payload_reader;
 pub mod prometheus_jobs;
 pub mod resolver;
@@ -8,9 +9,12 @@ mod tests;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
 
 use error::LoggerError;
 use event::{LoggerEvent, SuccessCall};
+use hook_call::LoggingHookCall;
 use payload_reader::RequestPayloadReader;
 use prometheus_jobs::PrometheusJobs;
 
@@ -98,6 +102,25 @@ pub trait CallbackLogger: Send + Sync {
     }
 
     async fn async_log_stream_event(&self, _event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        Ok(())
+    }
+
+    // CustomGuardrail answers true: the logging-hook loop asks its logging_only gate and skips the per-logger redaction
+    fn is_custom_guardrail(&self) -> bool {
+        false
+    }
+
+    // CustomGuardrail.should_run_guardrail for logging_only; the loop asks it only of a guardrail, so the shadow snapshot clears only when one runs
+    fn runs_logging_hook(&self, _kwargs: &IndexMap<String, Json>) -> Result<bool, LoggerError> {
+        Ok(true)
+    }
+
+    // CustomLogger.logging_hook hands kwargs and result back unchanged
+    fn logging_hook(&self, _call: LoggingHookCall<'_>) -> Result<(), LoggerError> {
+        Ok(())
+    }
+
+    async fn async_logging_hook(&self, _call: LoggingHookCall<'_>) -> Result<(), LoggerError> {
         Ok(())
     }
 

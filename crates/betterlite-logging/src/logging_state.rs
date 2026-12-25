@@ -103,6 +103,8 @@ pub struct LoggingState {
     pub streamed_anthropic_message_id: Option<String>,
     // B9999's post-guardrail body snapshot, which the success handler hands on without copying the body
     pub shadow_eval_request_snapshot: Option<Arc<GuardrailRequestSnapshot>>,
+    // Logging.classifier_input, snapshotted at pre_call; boxed like parked, for the same large_futures cap
+    pub classifier_input: Option<Box<IndexMap<String, Json>>>,
     pub correlation: CorrelationOwnership,
     pub deferred: DeferredLogging,
     // boxed, since callers move LoggingState into futures that clippy's large_futures caps at 16384 bytes
@@ -196,6 +198,7 @@ impl LoggingState {
             billed_token_rates: None,
             streamed_anthropic_message_id: None,
             shadow_eval_request_snapshot: None,
+            classifier_input: None,
             deferred: DeferredLogging::default(),
             parked: Box::default(),
             callback_policy: init.callback_policy,
