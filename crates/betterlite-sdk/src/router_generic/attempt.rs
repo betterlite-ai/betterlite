@@ -19,6 +19,7 @@ use crate::call_setup::RequestMap;
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use crate::router_completion::CountKind;
+use crate::router_completion::ports::CallCompaction;
 use crate::router_completion::types::{Deployment, DeploymentSlot, Selection};
 
 // One selected deployment's attempt: the group its failures count against, the deployment a stamp names, and the executor it runs.
@@ -28,6 +29,7 @@ struct DeploymentCall<'call> {
     executor: &'call Arc<dyn GenericCallExecutor>,
     group: String,
     deployment: Deployment,
+    compaction: &'call dyn CallCompaction,
 }
 
 // _ageneric_api_call_with_fallbacks_helper: the passthrough rule, the deployment pick and one provider call.
@@ -35,6 +37,7 @@ pub(super) async fn generic_attempt(
     parts: &RouterGenericParts,
     call_type: &str,
     executor: &Arc<dyn GenericCallExecutor>,
+    compaction: &dyn CallCompaction,
     mut request: RequestMap,
 ) -> Result<GenericOutcome, GenericError> {
     let passthrough = take_argument::<bool>(&mut request, PASSTHROUGH_ON_NO_DEPLOYMENT)?;
@@ -49,7 +52,7 @@ pub(super) async fn generic_attempt(
         specific_deployment_name(specific, &group),
         &request,
         None,
-        None,
+        Some(compaction),
     );
     let routing = &parts.completion.parts.routing;
     let selected = routing.select_editing(&selection).await;
@@ -72,6 +75,7 @@ pub(super) async fn generic_attempt(
         executor,
         group,
         deployment,
+        compaction,
     };
     attempt_selected(&call, request).await
 }
@@ -174,8 +178,8 @@ async fn build_arguments(
     if let Some(provider_name) = provider {
         args.insert(String::from(CUSTOM_LLM_PROVIDER), Json::Text(provider_name));
     }
-    let compaction = call.parts.completion.parts.compaction.begin(call.call_type);
-    let compacted = compaction
+    let compacted = call
+        .compaction
         .compact(&call.deployment, args)
         .await
         .map_err(|error| GenericError::from(error.class))?;
