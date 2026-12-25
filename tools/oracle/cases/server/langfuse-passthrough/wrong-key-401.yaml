@@ -1,0 +1,19 @@
+name: langfuse-passthrough-wrong-key-401
+# base64 of pk-lf-client:wrong-key: the secret half is the gateway key, and the key check refuses it
+config: |
+  model_list: []
+env: {}
+request:
+  method: GET
+  path: /langfuse/api/public/projects
+  headers:
+    authorization: Basic cGstbGYtY2xpZW50Ondyb25nLWtleQ==
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: the auth_error message carries each gateway's own reason for the refused key

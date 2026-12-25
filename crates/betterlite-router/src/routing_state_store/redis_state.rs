@@ -18,11 +18,8 @@ use betterlite_redis::redis_client_reuse::service_event::ServiceEvent;
 use betterlite_redis::redis_client_reuse::service_hooks::ServiceHooks;
 use betterlite_redis::redis_client_reuse::store::RedisClientStore;
 use betterlite_redis::redis_client_reuse::transport::{RedisCacheFamily, RedisTransport};
-use betterlite_redis::redis_connection_settings::model::scalars::{
-    BoolOrText, FloatOrText, IntOrText,
-};
 use betterlite_redis::redis_connection_settings::model::settings::{
-    ClientKind, RedisConnectionSettings, RedisOverrides,
+    ClientKind, RedisConnectionSettings,
 };
 use betterlite_redis::redis_connection_settings::resolve::resolve_redis_kwargs;
 use betterlite_redis::redis_connection_settings::target::resolve_target;
@@ -121,41 +118,8 @@ fn transport(
 pub(crate) fn connection_settings(
     settings: &RedisSettings,
 ) -> Result<RedisConnectionSettings, StateStoreError> {
-    let connection = &settings.connection;
-    let overrides = RedisOverrides {
-        host: settings.host.clone(),
-        port: settings.port.map(IntOrText::Value),
-        db: connection.db.map(IntOrText::Value),
-        username: connection.username.clone(),
-        password: settings.password.clone().map(Some),
-        url: settings.url.clone().map(Some),
-        ssl: connection.ssl.map(BoolOrText::Value),
-        socket_timeout: Some(FloatOrText::Value(settings.socket_timeout)),
-        socket_connect_timeout: connection.socket_connect_timeout.map(FloatOrText::Value),
-        socket_keepalive: connection.socket_keepalive.map(BoolOrText::Value),
-        max_connections: connection.max_connections.map(IntOrText::Value),
-        health_check_interval: connection.health_check_interval.map(IntOrText::Value),
-        credential_provider: false,
-        startup_nodes: None,
-        sentinel_nodes: None,
-        sentinel_password: None,
-        service_name: None,
-        ssl_password: None,
-        gcp_service_account: None,
-        gcp_ssl_ca_certs: None,
-        azure_redis_ad_token: None,
-        azure_client_id: None,
-        azure_tenant_id: None,
-        azure_client_secret: None,
-        aws_iam_auth: None,
-        aws_iam_user_name: None,
-        aws_iam_cache_name: None,
-        aws_iam_region: None,
-        aws_iam_serverless: None,
-        passthrough: BTreeMap::new(),
-    };
     Ok(resolve_redis_kwargs(
-        overrides,
+        settings.overrides(),
         ClientKind::Async,
         &exposed_environment(settings),
     )?)

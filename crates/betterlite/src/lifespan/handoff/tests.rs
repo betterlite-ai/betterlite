@@ -111,7 +111,10 @@ async fn handoff_outputs_share_the_request_services() {
     let handoff = start_handoff(PLAIN).await;
     let started = handoff.started();
     let outputs = started.outputs();
-    assert!(Arc::ptr_eq(&outputs.secrets, &started.secrets));
+    assert!(Arc::ptr_eq(
+        &outputs.legacy_providers,
+        &started.legacy_providers
+    ));
     assert!(Arc::ptr_eq(&outputs.plugins, &started.plugins));
     assert!(Arc::ptr_eq(&outputs.jwt_signer, &started.jwt_signer));
     assert!(Arc::ptr_eq(&outputs.proxy_logging, &started.proxy_logging));
@@ -131,7 +134,6 @@ async fn handoff_live_secrets_share_the_lookup() {
     let started = handoff.started();
     let outputs = started.outputs();
     let live = &outputs.live_secrets;
-    assert!(Arc::ptr_eq(&live.lookup, &outputs.secrets));
     assert!(Arc::ptr_eq(&live.lookup, &started.secrets));
     assert!(Arc::ptr_eq(&live.environment, &started.environment));
     let router_secrets = started
@@ -295,6 +297,35 @@ async fn handoff_outputs_config_sync_shares_the_arcs() {
         &shared.runtime_overrides,
         &group.runtime_overrides
     ));
+    drop(outputs);
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_outputs_model_sync_catalog_reload_is_the_timer_source() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let routes = Arc::as_ptr(&outputs.model_sync.catalog_reload);
+    let timer = Arc::as_ptr(&started.model_sync.reload_sources.cost_map);
+    assert!(ptr::addr_eq(routes, timer));
+    assert!(outputs.model_sync.reload_config.is_none());
+    drop(outputs);
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_outputs_model_sync_reload_config_is_the_one_start_made() {
+    let with_database = HandoffSetup {
+        extras: &[Extra::Database],
+        ..PLAIN
+    };
+    let handoff = start_handoff(with_database).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let held = outputs.model_sync.reload_config.as_ref().unwrap();
+    let made = started.config_sync.reload_config.as_ref().unwrap();
+    assert!(Arc::ptr_eq(held, made));
     drop(outputs);
     handoff.stop().await;
 }

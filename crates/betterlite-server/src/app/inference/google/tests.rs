@@ -2,17 +2,21 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::header::{ALLOW, AUTHORIZATION, CONTENT_TYPE};
 use axum::http::{HeaderValue, Method, Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
 use rstest::rstest;
 use serde::Deserialize;
 use tower::ServiceExt as _;
 
 use super::mount;
+use crate::api::agents::collection_routes::AGENTS_PATH;
 use crate::app::inference::router_calls::router_calls;
 use crate::routes::key_auth::with_key_auth;
 use crate::routes::tests::{router, state_for};
@@ -26,6 +30,7 @@ model_list:
       model: gemini/gemini-2.0-flash
       api_key: studio-key
 ";
+const AGENT_LIST: &str = r#"{"agents":[{"name":"agents/agent-1"}],"nextPageToken":"page-2"}"#;
 
 #[derive(Deserialize)]
 struct DetailBody {
@@ -38,18 +43,26 @@ struct ModelObject {
     owned_by: String,
 }
 
-fn server() -> Arc<ServerState> {
-    let loader = ConfigLoader {
-        lookup: BTreeMap::new(),
-    };
+#[derive(Deserialize)]
+struct AgentList {
+    agents: Vec<AgentName>,
+    next_page_token: String,
+}
+
+#[derive(Deserialize)]
+struct AgentName {
+    name: String,
+}
+
+fn server(lookup: BTreeMap<String, String>) -> Arc<ServerState> {
+    let loader = ConfigLoader { lookup };
     state_for(&loader.load(CONFIG).unwrap())
 }
 
 // google::mount alone on an empty router, behind the key check routes::router puts around it
-fn google_router() -> Router {
-    let state = server();
-    let calls = router_calls(&state).unwrap();
-    with_key_auth(mount(Router::new(), &state, &calls), &state)
+fn google_router(state: &Arc<ServerState>) -> Router {
+    let calls = router_calls(state).unwrap();
+    with_key_auth(mount(Router::new(), state, &calls), state)
 }
 
 #[rstest]
@@ -64,7 +77,10 @@ async fn a_genai_route_without_a_key_is_the_auth_401(#[case] path: &str) {
         .header(CONTENT_TYPE, "application/json")
         .body(Body::from(r#"{"contents":[]}"#))
         .unwrap();
-    let response = google_router().oneshot(request).await.unwrap();
+    let response = google_router(&server(BTreeMap::new()))
+        .oneshot(request)
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
@@ -74,7 +90,7 @@ async fn the_model_info_route_still_answers_beside_the_unversioned_prefix() {
         .header(AUTHORIZATION, "Bearer sk-master")
         .body(Body::empty())
         .unwrap();
-    let response = router(server(), Router::new(), Router::new())
+    let response = router(server(BTreeMap::new()), Router::new(), Router::new())
         .oneshot(request)
         .await
         .unwrap();
@@ -99,7 +115,10 @@ async fn another_method_on_the_model_info_path_is_its_405(#[case] method: Method
         .header(CONTENT_TYPE, "application/json")
         .body(Body::from("{}"))
         .unwrap();
-    let response = google_router().oneshot(request).await.unwrap();
+    let response = google_router(&server(BTreeMap::new()))
+        .oneshot(request)
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(
         response.headers().get(ALLOW),
@@ -108,4 +127,42 @@ async fn another_method_on_the_model_info_path_is_its_405(#[case] method: Method
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let answer: DetailBody = serde_json::from_slice(&body).unwrap();
     assert_eq!(answer.detail, "Method Not Allowed");
+}
+
+// GEMINI_API_BASE points the agent calls at the mock Studio upstream, so the list answer proves the handler ran
+#[tokio::test]
+async fn the_agent_list_with_the_master_key_reaches_the_handler() {
+    let gemini = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            AGENT_LIST,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let state = server(BTreeMap::from([
+        (
+            "GEMINI_API_BASE".to_owned(),
+            format!("http://{}", gemini.address),
+        ),
+        ("GEMINI_API_KEY".to_owned(), "studio-key".to_owned()),
+    ]));
+    let request = Request::get(AGENTS_PATH)
+        .header(AUTHORIZATION, "Bearer sk-master")
+        .body(Body::empty())
+        .unwrap();
+    let response = google_router(&state).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let listed: AgentList = serde_json::from_slice(&body).unwrap();
+    let names: Vec<&str> = listed
+        .agents
+        .iter()
+        .map(|agent| agent.name.as_str())
+        .collect();
+    assert_eq!(names, ["agents/agent-1"]);
+    assert_eq!(listed.next_page_token, "page-2");
+    let sent = gemini.finish().unwrap();
+    assert!(sent.line.starts_with("GET /v1beta/agents"), "{}", sent.line);
 }
