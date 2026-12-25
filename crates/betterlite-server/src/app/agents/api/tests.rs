@@ -3,18 +3,32 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
+use axum::body::{Body, to_bytes};
+use axum::http::{Method, Request, StatusCode};
+use betterlite_auth::identity::FailureCode;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
+use betterlite_db::postgres_store::errors::DbError;
 use betterlite_server_base::auth_context::testing::master_caller;
+use betterlite_server_base::management_admins::scope::AdminCaller;
+use betterlite_server_base::management_rbac::guard::AdminPrivileges as _;
 use betterlite_server_mcp::agent_endpoints::admin_actions::ports::PublicGroupStore as _;
 use betterlite_server_mcp::agent_endpoints::agent_reads::AgentListSettings as _;
+use betterlite_server_mcp::agent_endpoints::agent_writes::AgentWriteStore as _;
+use betterlite_server_mcp::agent_endpoints::identity_admin::routes::IdentityStatusReads as _;
 use betterlite_server_mcp::agent_endpoints::search::AgentEmbedders as _;
+use betterlite_server_mcp::agent_persistence::error::AgentPersistenceError;
 use rstest::rstest;
+use serde_json::Value;
+use tower::ServiceExt as _;
 
 use super::embedder::InferenceAgentEmbedders;
 use super::public_groups::{PublicAgentGroups, ServerAgentListSettings};
+use super::routes;
 use super::settings::{identity_settings, jwt_agent_settings};
+use super::stores::{ServerAgentWrites, StoreIdentityStatus, privileges};
+use crate::app::agents::services::AgentServices;
 use crate::app::inference::router_calls::embedder::router_embedder;
 use crate::proxy_logging::ports::ProxyHooks;
 use crate::proxy_logging::state::callbacks::install_hooks_service;
@@ -211,4 +225,110 @@ async fn with_a_router_the_embedder_runs_the_router_embedder() {
     // the router has no aembedding executor yet, so the pre-call hook is what shows the call reached router_embedder
     embedder.embed(&texts).await.unwrap_err();
     assert_eq!(hooks.calls().pre_calls, 1);
+}
+
+const CREATE_BODY: &str = r#"{"agent_name":"writer"}"#;
+const PRISMA_TEXT: &str = r#"{"detail":"Prisma client not initialized"}"#;
+const POLICY_TEXT: &str = r#"{"detail":"Agent policy could not be loaded"}"#;
+
+fn services(state: &ServerState) -> AgentServices {
+    AgentServices::new(&state.config, &state.shared)
+}
+
+#[tokio::test]
+async fn the_status_read_without_a_database_is_policy_unavailable() {
+    let status = StoreIdentityStatus { store: None };
+    let failure = status.agent("agent-1").await.unwrap_err();
+    assert_eq!(failure.code, FailureCode::PolicyUnavailable);
+    assert_eq!(failure.message, "Agent policy could not be loaded");
+}
+
+#[tokio::test]
+async fn the_write_store_without_a_database_answers_no_connection() {
+    let writes = ServerAgentWrites { store: None };
+    let failure = writes.delete_agent("agent-1").await.unwrap_err();
+    assert!(matches!(
+        failure,
+        AgentPersistenceError::Database(DbError::NoDbConnected)
+    ));
+}
+
+#[test]
+fn without_a_database_the_privileges_read_users_but_no_teams() {
+    let state = state_for(&config("", &[]));
+    let built = privileges(&state, &services(&state));
+    assert!(built.users.is_some());
+    assert!(built.teams.is_none());
+}
+
+#[rstest]
+#[case::proxy_admin_with_users(true, true, true)]
+#[case::member_with_users(true, false, false)]
+#[case::proxy_admin_without_users(false, true, true)]
+#[case::member_without_users(false, false, false)]
+#[tokio::test]
+async fn without_team_reads_only_a_proxy_admin_has_admin_privileges(
+    #[case] with_users: bool,
+    #[case] proxy_admin: bool,
+    #[case] expected: bool,
+) {
+    let state = state_for(&config("", &[]));
+    let mut built = privileges(&state, &services(&state));
+    if !with_users {
+        built.users = None;
+    }
+    let caller = AdminCaller {
+        user_id: Some("member"),
+        proxy_admin,
+    };
+    assert_eq!(built.has_admin_privileges(&caller).await.unwrap(), expected);
+}
+
+#[rstest]
+#[case::providers(Method::GET, "/v1/agents/identity/providers", "", StatusCode::OK, "[]")]
+#[case::status(
+    Method::GET,
+    "/v1/agents/agent-1/identity",
+    "",
+    StatusCode::SERVICE_UNAVAILABLE,
+    POLICY_TEXT
+)]
+#[case::create(
+    Method::POST,
+    "/v1/agents",
+    CREATE_BODY,
+    StatusCode::INTERNAL_SERVER_ERROR,
+    PRISMA_TEXT
+)]
+#[case::delete(
+    Method::DELETE,
+    "/v1/agents/agent-1",
+    "",
+    StatusCode::INTERNAL_SERVER_ERROR,
+    PRISMA_TEXT
+)]
+#[tokio::test]
+async fn the_mounted_routes_answer_without_a_database(
+    #[case] method: Method,
+    #[case] path: &str,
+    #[case] body: &str,
+    #[case] status: StatusCode,
+    #[case] expected: &str,
+) {
+    let state = state_for(&config("", &[]));
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", "application/json")
+        .extension(master_caller())
+        .body(Body::from(body.to_owned()))
+        .unwrap();
+    let response = routes(&state, &services(&state))
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), status);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let answer: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(answer, serde_json::from_str::<Value>(expected).unwrap());
 }

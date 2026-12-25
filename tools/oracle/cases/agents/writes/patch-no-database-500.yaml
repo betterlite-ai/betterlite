@@ -1,0 +1,18 @@
+# PATCH answers the DB not connected text without a database, after the feature and admin checks
+name: agents-writes-patch-no-database-500
+config: |
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: PATCH
+  path: /v1/agents/agent-1
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body: {}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

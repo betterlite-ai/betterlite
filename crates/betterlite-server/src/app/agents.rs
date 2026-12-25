@@ -11,13 +11,15 @@ use std::sync::Arc;
 
 use axum::Router;
 
+use self::services::AgentServices;
 use crate::public_endpoints::agent_fields::agent_fields_routes;
 use crate::state::ServerState;
 
 #[cfg_attr(test, mutants::skip)]
-pub fn mount(router: Router, _state: &Arc<ServerState>) -> Router {
-    // the area owner adds its keyed routes
-    router.merge(Router::new())
+pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
+    // B8645's agent ports are built once here, and every agents route shares them
+    let services = AgentServices::new(&state.config, &state.shared);
+    router.merge(api::routes(state, &services))
 }
 
 #[cfg_attr(test, mutants::skip)]
