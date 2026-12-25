@@ -1,0 +1,47 @@
+# B4723 through B8700's mount: the full admin revokes an internal user's BYOK key by user_id, the answer is has_credential false and the per-server list is empty afterwards
+name: mcp-user-credentials-delete-other-user-admin-ok
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-user-cred-master
+env: {}
+database:
+  seed:
+    users: [{user_id: cred-user}]
+    keys: [{token: sk-cred-user, user_id: cred-user, role: internal_user}]
+upstream: []
+steps:
+  # config servers never carry is_byok, so the admin creates the BYOK server; allow_all_keys lets the internal user reach it
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: {authorization: Bearer sk-user-cred-master, content-type: application/json}
+      body: {server_id: oracle-byok, server_name: oracle_byok, url: "https://mcp.example.test/byok/mcp", transport: http, is_byok: true, allow_all_keys: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: "", why: setup step that seats the BYOK server and the server create cases compare its answer}
+  - request:
+      method: POST
+      path: /v1/mcp/server/oracle-byok/user-credential
+      headers: {authorization: Bearer sk-cred-user, content-type: application/json}
+      body: {credential: oracle-byok-secret}
+    compare: &plain
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: DELETE
+      path: /v1/mcp/server/oracle-byok/user-credential?user_id=cred-user
+      headers: {authorization: Bearer sk-user-cred-master}
+      body: null
+    compare: *plain
+  - request:
+      method: GET
+      path: /v1/mcp/server/oracle-byok/user-credentials
+      headers: {authorization: Bearer sk-user-cred-master}
+      body: null
+    compare: *plain
