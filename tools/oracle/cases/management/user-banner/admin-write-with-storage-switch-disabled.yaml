@@ -1,5 +1,6 @@
-# The banner PATCH does not look at store_model_in_db, so with the switch off the admin's save is still stored. An
-# internal user gets the 403 before the database is read, and can still read the published banner.
+# The banner PATCH does not look at store_model_in_db, so with the switch off the admin's save is still stored. The
+# internal user's key lists both routes in allowed_routes, so the auth route check passes, the handler answers its 403
+# before the database is read, and the member can still read the published banner.
 name: user-banner-admin-write-with-storage-switch-disabled
 config: |
   general_settings:
@@ -12,7 +13,7 @@ database:
     users: [{user_id: banner-admin}, {user_id: banner-member}]
     keys:
       - {token: sk-banner-admin, user_id: banner-admin, role: proxy_admin}
-      - {token: sk-banner-member, user_id: banner-member, role: internal_user}
+      - {token: sk-banner-member, user_id: banner-member, role: internal_user, allowed_routes: [/update/user_banner, /get/user_banner]}
 steps:
   - request:
       method: PATCH
