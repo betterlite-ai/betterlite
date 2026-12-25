@@ -119,8 +119,8 @@ fn raised_failure(error: DispatchError) -> (u16, PlainFailure) {
         status,
         error_type,
         param,
-        code: _,
         message,
+        ..
     } = error
     {
         (
