@@ -49,7 +49,9 @@ use crate::routing::routing_value_store::wall_clock;
 use crate::shared_ports::cache::{CacheAttachTargets, CacheRuntime, CacheRuntimeEnv};
 use crate::state::end_user_identity::production_cache;
 use crate::state::shared::offline::{self, OfflineError};
-use crate::state::shared::{CacheEvents, SharedGuardrails, SharedModelSync, SharedRedis};
+use crate::state::shared::{
+    CacheEvents, SharedCli, SharedGuardrails, SharedModelSync, SharedRedis,
+};
 
 // LiteLLM's MAX_CALLBACKS default, the capacity of every callback list
 const MAX_CALLBACKS: usize = 100;
@@ -110,6 +112,7 @@ impl StartupOutputs {
             routed_db: None,
             redis: values.redis,
             model_sync: values.services.model_sync,
+            cli: SharedCli::default(),
             auth_cache: values.auth_cache,
             response_cache: values.cache.slot,
             cache_reinit: values.cache.reinit,
@@ -118,9 +121,7 @@ impl StartupOutputs {
             secrets: Arc::clone(&values.services.live_secrets.lookup),
             plugins: Arc::default(),
             jwt_signer: values.services.jwt_signer,
-            guardrail_runtime: values.services.guards.runtime,
-            guardrail_classes: values.services.guards.classes,
-            router_guardrails: values.services.guards.router_list,
+            guardrails: values.services.guards,
             policies: values.services.policies,
             proxy_logging: values.services.proxy_logging,
             callbacks: Arc::new(RwLock::new(CallbackRegistry::new(MAX_CALLBACKS))),

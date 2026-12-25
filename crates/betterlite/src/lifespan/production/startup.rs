@@ -154,7 +154,7 @@ impl StartupSteps for ProductionStartup {
         model: &'model CliModelConfig,
     ) -> StepFuture<'model, ()> {
         Box::pin(async move {
-            if model.model.is_some() {
+            if model.cli.user_model.is_some() {
                 let error = io::Error::other("the --model quick start is not supported yet");
                 return Err(StepError::new("install_cli_model", error));
             }
