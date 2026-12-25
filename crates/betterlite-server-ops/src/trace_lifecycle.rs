@@ -4,7 +4,7 @@ pub mod session;
 pub mod spend_logger;
 
 use std::error::Error;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::registry::CallbackRegistry;
@@ -31,7 +31,7 @@ pub async fn start<Factory, Loggers>(
     enabled: bool,
     factory: &Factory,
     loggers: &Loggers,
-    registry: &mut CallbackRegistry,
+    registry: &RwLock<CallbackRegistry>,
 ) -> Result<Option<Started<Factory::Receiver>>, TraceLifecycleError<Factory::Error, Loggers::Error>>
 where
     Factory: ReceiverFactory,
@@ -61,9 +61,12 @@ where
     let shared = Arc::clone(&logger);
     let erased: Arc<dyn CallbackLogger> = shared;
     let sink = CallbackSink::Logger(erased);
+    // request logging reads this registry from sync code, so the std guard covers only the loop and no await
+    let mut callbacks = registry.write().unwrap_or_else(PoisonError::into_inner);
     for list in REGISTRATION_LISTS {
-        let _registration = registry.register(identity.clone(), sink.clone(), list);
+        let _registration = callbacks.register(identity.clone(), sink.clone(), list);
     }
+    drop(callbacks);
     tracing::info!("Agent tracing enabled (store=clickhouse)");
     Ok(Some(Started {
         receiver: Arc::new(receiver),

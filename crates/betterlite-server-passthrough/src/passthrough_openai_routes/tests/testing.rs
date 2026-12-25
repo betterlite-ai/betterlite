@@ -13,6 +13,7 @@ use betterlite_secret_managers::custom_interface::{
     CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
 };
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::manager::ManagerState;
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
@@ -20,10 +21,11 @@ use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccess
 use secrecy::SecretString;
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::pass_through_credentials::{PassThroughSecrets, PassthroughEndpointRouter};
+use crate::pass_through_credentials::PassthroughEndpointRouter;
 use crate::passthrough_openai_routes::ports::{PassThroughRoutePort, RouteCall, RouteParams};
 use crate::passthrough_openai_routes::socket::{
-    ClientSocket, SocketAuth, SocketRoute, SocketServePort, WebSocketArgs, WebSocketRelayPort,
+    AllowlistError, ClientSocket, ModelAllowlistPort, SocketAuth, SocketRoute, SocketServePort,
+    WebSocketArgs, WebSocketRelayPort,
 };
 use crate::passthrough_openai_routes::testing::{ScriptedSocket, SocketEvent};
 
@@ -177,17 +179,17 @@ pub(crate) fn environment_map(
 const fn secrets_over(
     environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     lookup: Arc<SecretLookup>,
-) -> PassThroughSecrets {
-    PassThroughSecrets {
-        environment,
+) -> LiveSecrets {
+    LiveSecrets {
         lookup,
+        environment,
     }
 }
 
 #[must_use]
 pub(crate) fn environment_secrets(
     environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
-) -> PassThroughSecrets {
+) -> LiveSecrets {
     secrets_over(environment, Arc::new(SecretLookup::environment_only()))
 }
 
@@ -195,7 +197,7 @@ pub(crate) fn environment_secrets(
 pub(crate) fn manager_secrets(
     environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     manager_entries: &[(&str, &str)],
-) -> (PassThroughSecrets, Arc<ManagerFake>) {
+) -> (LiveSecrets, Arc<ManagerFake>) {
     let fake = Arc::new(ManagerFake {
         answers: manager_entries
             .iter()
@@ -260,7 +262,7 @@ impl CustomSecretManager for ManagerFake {
 }
 
 #[must_use]
-pub(crate) fn credentials_with_secrets(secrets: PassThroughSecrets) -> PassthroughEndpointRouter {
+pub(crate) fn credentials_with_secrets(secrets: LiveSecrets) -> PassthroughEndpointRouter {
     PassthroughEndpointRouter {
         deployments: Vec::new(),
         resolve_provider: Arc::new(|_model: &str, _provider: Option<&str>| None),
@@ -295,4 +297,17 @@ async fn scripted_socket_records_accept_and_sent_bytes() {
             SocketEvent::SentBytes(b"frame".to_vec()),
         ]
     );
+}
+
+// enforced_model_allowlists raising on a failed database read
+pub(super) struct UnreadableAllowlists;
+
+#[async_trait]
+impl ModelAllowlistPort for UnreadableAllowlists {
+    async fn model_allowlists(
+        &self,
+        _auth: &UserAPIKeyAuth,
+    ) -> Result<Vec<Vec<String>>, AllowlistError> {
+        Err(AllowlistError::SourcesUnavailable)
+    }
 }

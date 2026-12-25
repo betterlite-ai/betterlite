@@ -1,0 +1,66 @@
+# VectorStoreSelector calls vectorStoreListCall(accessToken) without its unused page and page_size arguments, so
+# GET /vector_store/list has no query, and each option shows vector_store_name or
+# the id beside the id. The data holds the database rows and the config file's store, with credentials redacted.
+# An admin sees every store; a team member sees only the stores the team owns or is granted, so the master key's
+# store and the config store, neither of them a team's, are missing from the support list, and the sales list is empty.
+# The two POST /vector_store/new calls are setup, as VectorStoreForm makes them.
+name: ui-management-selectors-vector-store-options-no-page-query
+config: |
+  general_settings: {master_key: oracle-master}
+  vector_store_registry:
+    - vector_store_name: docs
+      litellm_params:
+        vector_store_id: vs_docs
+        custom_llm_provider: openai
+        vector_store_description: Product documentation
+        api_base: "https://api.example.invalid/v1"
+        api_key: sk-vector-server
+env: {ORACLE_CASE_GROUP: ui-management-selectors-vector-store-options-no-page-query}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: support-user, user_email: support@example.com}
+      - {user_id: sales-user, user_email: sales@example.com}
+    teams: [{team_id: support}, {team_id: sales}]
+    keys:
+      - {token: sk-support, user_id: support-user, team_id: support, role: internal_user}
+      - {token: sk-sales, user_id: sales-user, team_id: sales, role: internal_user}
+steps:
+  # setup: a support member registers the team's OpenAI store with a typed key
+  - request:
+      method: POST
+      path: /vector_store/new
+      headers: {authorization: Bearer sk-support, content-type: application/json}
+      body:
+        vector_store_id: vs_support_faq
+        custom_llm_provider: openai
+        vector_store_name: Support FAQ
+        vector_store_metadata: {}
+        litellm_params: {api_key: sk-support-faq-key}
+    compare: &created {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /vector_store/created_at, why: &clock each peer stamps the row with its own database clock},
+      {pointer: /vector_store/updated_at, why: *clock}]}
+  # setup: the admin registers a Bedrock knowledge base, whose form has no provider fields
+  - request:
+      method: POST
+      path: /vector_store/new
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        vector_store_id: KB1234567890
+        custom_llm_provider: bedrock
+        vector_store_description: Shared policies
+        vector_store_metadata: {}
+        litellm_params: {}
+    compare: *created
+  # the selector as the admin sees it: both rows first, then the config store
+  - request: {method: GET, path: /vector_store/list, headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /data/0/created_at, why: *clock}, {pointer: /data/0/updated_at, why: *clock},
+      {pointer: /data/1/created_at, why: *clock}, {pointer: /data/1/updated_at, why: *clock}]}
+  - request: {method: GET, path: /vector_store/list, headers: {authorization: Bearer sk-support, content-type: application/json}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /data/0/created_at, why: *clock}, {pointer: /data/0/updated_at, why: *clock}]}
+  - request: {method: GET, path: /vector_store/list, headers: {authorization: Bearer sk-sales, content-type: application/json}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

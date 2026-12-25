@@ -1,0 +1,81 @@
+# VectorStoreForm registers an OpenAI store from a support team key with a reusable credential and a typed API key;
+# the page refetches the list, opens the info view, saves an edit, reads it again and deletes it with POST
+# /vector_store/delete. The edit body has only id, provider, name, description and metadata, so the credential
+# name and the redacted litellm_params survive it. A sales team key is refused the read and the delete.
+name: ui-vector-stores-register-edit-info-delete
+config: |
+  general_settings: {master_key: oracle-master}
+  credential_list:
+    - credential_name: openai-shared
+      credential_info: {provider: openai}
+      credential_values: {api_key: sk-openai-shared-value, api_base: "https://api.example.invalid/v1"}
+env: {ORACLE_CASE_GROUP: ui-vector-stores-register-edit-info-delete}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: support-user, user_email: support@example.com}
+      - {user_id: sales-user, user_email: sales@example.com}
+    teams: [{team_id: support}, {team_id: sales}]
+    keys:
+      - {token: sk-support, user_id: support-user, team_id: support, role: internal_user}
+      - {token: sk-sales, user_id: sales-user, team_id: sales, role: internal_user}
+steps:
+  # handleCreate: the metadata textarea parsed as JSON, the picked credential, and the provider's fields as litellm_params
+  - request:
+      method: POST
+      path: /vector_store/new
+      headers: &support {authorization: Bearer sk-support, content-type: application/json}
+      body:
+        vector_store_id: vs_support_docs
+        custom_llm_provider: openai
+        vector_store_name: Support docs
+        vector_store_description: Help center articles
+        vector_store_metadata: {owner: support, tier: standard}
+        litellm_credential_name: openai-shared
+        litellm_params: {api_key: sk-typed-in-the-form}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /vector_store/created_at, why: &clock each peer stamps the row with its own database clock},
+      {pointer: /vector_store/updated_at, why: *clock}]}
+  # onSuccess refetches the table: vectorStoreListCall sends no page or page_size query
+  - request: {method: GET, path: /vector_store/list, headers: *support, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /data/0/created_at, why: *clock}, {pointer: /data/0/updated_at, why: *clock}]}
+  # the info view: POST /vector_store/info with only the id
+  - request: {method: POST, path: /vector_store/info, headers: *support, body: {vector_store_id: vs_support_docs}}
+    compare: &info {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /vector_store/created_at, why: *clock}, {pointer: /vector_store/updated_at, why: *clock}]}
+  # handleSave: the form values and the edited metadata, no credential name and no litellm_params
+  - request:
+      method: POST
+      path: /vector_store/update
+      headers: *support
+      body:
+        vector_store_id: vs_support_docs
+        custom_llm_provider: openai
+        vector_store_name: Support knowledge base
+        vector_store_description: Help center articles and macros
+        vector_store_metadata: {owner: support, tier: gold}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /vector_store/created_at, why: *clock}, {pointer: /vector_store/updated_at, why: *clock}]}
+  # the saved form refetches the details: the edit shows, the credential name stays, the key stays redacted
+  - request: {method: POST, path: /vector_store/info, headers: *support, body: {vector_store_id: vs_support_docs}}
+    compare: *info
+  # another team's member opens the same store, then tries the table's delete action
+  - request:
+      method: POST
+      path: /vector_store/info
+      headers: &sales {authorization: Bearer sk-sales, content-type: application/json}
+      body: {vector_store_id: vs_support_docs}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: POST, path: /vector_store/delete, headers: *sales, body: {vector_store_id: vs_support_docs}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # vectorStoreDeleteCall: a POST with the id, never the provider DELETE route
+  - request: {method: POST, path: /vector_store/delete, headers: *support, body: {vector_store_id: vs_support_docs}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # after the delete the info view and the table find nothing
+  - request: {method: POST, path: /vector_store/info, headers: *support, body: {vector_store_id: vs_support_docs}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /vector_store/list, headers: *support, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

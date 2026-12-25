@@ -1,0 +1,26 @@
+name: passthrough-common-routes-cursor-basic-auth
+# Cursor gets CURSOR_API_KEY as HTTP Basic auth, base64 of "<key>:", at CURSOR_API_BASE.
+config: |
+  general_settings:
+    master_key: oracle-master
+env:
+  CURSOR_API_BASE: "{{upstream}}"
+  CURSOR_API_KEY: oracle-cursor-upstream-key
+request:
+  method: GET
+  path: /cursor/v0/me
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      apiKeyName: oracle-cursor
+      createdAt: "2024-01-01T00:00:00.000Z"
+      userEmail: oracle@example.test
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore: []

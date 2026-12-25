@@ -13,8 +13,9 @@ use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolv
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_passthrough::pass_through_credentials::{
-    PassThroughDeployment, PassThroughSecrets, PassthroughEndpointRouter,
+    PassThroughDeployment, PassthroughEndpointRouter,
 };
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
@@ -110,7 +111,7 @@ fn router_from(input: &Input) -> PassthroughEndpointRouter {
         deployments: input.deployments.clone(),
         resolve_provider: Arc::new(resolve_provider),
         credentials,
-        secrets: PassThroughSecrets {
+        secrets: LiveSecrets {
             environment: Arc::new(AsyncMutex::new(input.environment.clone())),
             lookup: Arc::new(SecretLookup::environment_only()),
         },

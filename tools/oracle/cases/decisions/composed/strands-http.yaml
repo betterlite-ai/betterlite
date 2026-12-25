@@ -1,0 +1,91 @@
+kind: http_scenario
+name: decisions-composed-strands-http
+config: |-
+  model_list:
+    - model_name: strands-open
+      litellm_params:
+        model: strands_decider/strands-decider-2B-hobson-v19
+        api_base: "{{upstream}}"
+    - model_name: strands-keyed
+      litellm_params:
+        model: strands_decider/strands-decider-2B-hobson-v19
+        api_key: strands-oracle-key
+        api_base: "{{upstream}}"
+  general_settings:
+    master_key: oracle-master
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: keyless-systemone-sends-no-authorization-and-keeps-provider-extras
+    request:
+      method: POST
+      path: /v1/systemone
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: decisions-strands-open-systemone}
+      body: &systemone
+        model: strands-open
+        state: {source: "support-inbox", text: "The hinge snapped after one week."}
+        questions:
+          is_defect: {type: noul, instructions: "Is this a product defect?"}
+          channel: {type: choice, instructions: "Where should this go?", criteria: {warranty: null, returns: "Within 30 days"}}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: &systemone-reply
+          model: strands-decider-2B-hobson-v19
+          answers:
+            is_defect: {type: noul, noul: 0.9}
+            channel: {type: choice, choice: warranty, confidence: 0.77, probabilities: {warranty: 0.77, returns: 0.23}}
+          usage: {input_tokens: 216, output_tokens: 3}
+          latency_ms: 3722.17
+    compare: &success
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization, content-type, x-amzn-bedrock-agentcore-runtime-session-id, x-amz-date]
+      ignore: []
+      body: whole
+  - name: keyed-systemone-sends-bearer-authorization
+    request:
+      method: POST
+      path: /systemone
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: decisions-strands-keyed-systemone}
+      body:
+        <<: *systemone
+        model: strands-keyed
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: *systemone-reply
+    compare: *success
+  - name: keyless-decisions-projects-the-systemone-reply
+    request:
+      method: POST
+      path: /v1/decisions
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: decisions-strands-open-openai}
+      body: &openai
+        model: strands-open
+        input: "The hinge snapped after one week."
+        questions:
+          - {type: predicate, name: is_defect, instructions: "Is this a product defect?"}
+          - type: choice
+            name: channel
+            instructions: "Where should this go?"
+            choices: [{value: warranty}, {value: returns, description: "Within 30 days"}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: *systemone-reply
+    compare: *success
+  - name: keyed-decisions-projects-the-systemone-reply
+    request:
+      method: POST
+      path: /decisions
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: decisions-strands-keyed-openai}
+      body:
+        <<: *openai
+        model: strands-keyed
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: *systemone-reply
+    compare: *success
