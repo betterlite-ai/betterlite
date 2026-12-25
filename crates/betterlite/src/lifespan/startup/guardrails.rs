@@ -55,7 +55,6 @@ pub(super) async fn load(
     let tool_policies = Arc::default();
     let boot = boot_guardrails(GuardrailBootInputs {
         config: &inputs.config,
-        environment: &inputs.environment,
         class_ports,
         jwt_signer: Arc::clone(&shared.jwt_signer),
         router_present: shared.router.get().is_some(),

@@ -4,19 +4,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::vertex_embedding_dispatch::{PinParams, Settings};
-use betterlite_config::types::{Config, ProxyTrust};
-use betterlite_http::proxy::ProxiedClient;
+use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::deployment::vertex::VertexEntry;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_provider::operation::OperationRequest;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use secrecy::ExposeSecret;
@@ -25,6 +22,7 @@ use tokio_util::task::TaskTracker;
 use super::chat_executor;
 use super::provider_call::{vertex_entry, vertex_operation};
 use super::vertex_embedding::{apply_pins, media_clock, vertex_chat_runtime};
+use crate::server::shared_state::shared_from_process;
 
 const DEPLOYMENTS: &str = "\
 model_list:
@@ -69,18 +67,6 @@ fn credential(deployment: &ChatDeployment) -> Option<&str> {
         .vertex_credentials
         .as_ref()
         .map(ExposeSecret::expose_secret)
-}
-
-fn chain() -> AwsCredentialChain {
-    let policy =
-        ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("the policy");
-    let client = ProxiedClient::outbound(&Arc::new(policy)).expect("the client");
-    AwsCredentialChain::from_environment(
-        BTreeMap::new(),
-        &client,
-        Arc::new(SecretLookup::environment_only()),
-    )
-    .expect("the chain")
 }
 
 // get_llm_provider splits the model_list model at its first slash and picks main.py's entry by that slug.
@@ -212,18 +198,20 @@ fn the_media_cache_clock_reads_the_wall_clock() {
 }
 
 // A config without a vertex_ai deployment builds no credential, cache or tokenizer state for chat.
-#[test]
-fn a_vertex_deployment_builds_the_chat_runtime() {
+#[tokio::test]
+async fn a_vertex_deployment_builds_the_chat_runtime() {
     let config = load(DEPLOYMENTS);
     let chat = executor(&config);
+    let shared = shared_from_process(&config, &chat, Arc::new(PythonHooks::new(None)))
+        .expect("the shared state");
     let runtime =
-        vertex_chat_runtime(&config, &chat, &TaskTracker::new(), &chain()).expect("the runtime");
+        vertex_chat_runtime(&config, &chat, &TaskTracker::new(), &shared).expect("the runtime");
     assert!(runtime.is_some());
     let plain = load(
         "model_list:\n  - model_name: plain\n    litellm_params:\n      model: openai/gpt-4o\n",
     );
     let plain_chat = executor(&plain);
-    let plain_runtime = vertex_chat_runtime(&plain, &plain_chat, &TaskTracker::new(), &chain())
+    let plain_runtime = vertex_chat_runtime(&plain, &plain_chat, &TaskTracker::new(), &shared)
         .expect("the runtime check");
     assert!(plain_runtime.is_none());
 }

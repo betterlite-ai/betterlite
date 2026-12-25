@@ -47,7 +47,7 @@ pub(in crate::api::image_routes) fn generated(
 }
 
 // a reply the arm decoded itself, dumped the way the proxy answers it
-pub(super) fn answered(
+pub(in crate::api::image_routes) fn answered(
     reply: ImageGenerationReply,
 ) -> Result<ImageGenerationResult, ImageRouteFailure> {
     let body: Json = serde_json::to_value(&reply)

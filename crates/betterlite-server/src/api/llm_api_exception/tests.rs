@@ -66,6 +66,7 @@ async fn handled(setting: &Setting, failure: LlmApiFailure, data: JsonMap) -> Ll
         redactor: &setting.redactor,
         notices: &setting.notices,
         timing: DetailedTiming::default(),
+        logging: None,
     };
     handle_llm_api_exception(failure, call, &setting.harness.logging).await
 }
