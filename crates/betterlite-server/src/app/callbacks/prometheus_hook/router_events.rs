@@ -1,3 +1,4 @@
+use crate::routing::fallback_observations::FallbackObservations;
 use crate::state::ServerState;
 
 const CALLBACK_NAME: &str = "prometheus";
@@ -5,12 +6,7 @@ const CALLBACK_NAME: &str = "prometheus";
 // router_cooldown_event_callback finds the PrometheusLogger in litellm._async_success_callback or litellm.callbacks
 pub fn attach(state: &ServerState) {
     let lists = &state.config.sections.callback_settings;
-    let listed = lists
-        .callbacks
-        .iter()
-        .chain(&lists.success_callback)
-        .any(|name| name == CALLBACK_NAME);
-    if !listed {
+    if !listed(&[&lists.callbacks, &lists.success_callback]) {
         return;
     }
     let (Some(runtime), Some(hooks)) = (
@@ -20,4 +16,25 @@ pub fn attach(state: &ServerState) {
         return;
     };
     runtime.cooldowns.attach_observer(hooks);
+}
+
+// log_success_fallback_event and log_failure_fallback_event walk the CustomLoggers of every callback list
+pub fn register_fallback_observer(state: &ServerState, observations: &mut FallbackObservations) {
+    let lists = &state.config.sections.callback_settings;
+    if !listed(&[
+        &lists.callbacks,
+        &lists.success_callback,
+        &lists.failure_callback,
+    ]) {
+        return;
+    }
+    if let Some(hooks) = state.callback_loggers.prometheus() {
+        observations.register_observer(hooks);
+    }
+}
+
+fn listed(lists: &[&[String]]) -> bool {
+    lists
+        .iter()
+        .any(|list| list.iter().any(|name| name == CALLBACK_NAME))
 }
