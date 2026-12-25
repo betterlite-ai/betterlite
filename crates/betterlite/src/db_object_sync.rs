@@ -69,12 +69,16 @@ impl DbObjectSync {
         apply_safe_overrides(self, db).await;
     }
 
-    pub async fn init_mcp_servers_from_db(&self) {
+    async fn gated_store(&self, kind: &str) -> Option<&dyn DbObjectStore> {
         let general = general_settings(self.overlay.as_ref()).await;
-        if !should_load_db_object(&general, MCP) {
-            return;
+        if !should_load_db_object(&general, kind) {
+            return None;
         }
-        if let Some(db) = self.database.as_deref() {
+        self.database.as_deref()
+    }
+
+    pub async fn init_mcp_servers_from_db(&self) {
+        if let Some(db) = self.gated_store(MCP).await {
             Self::init_mcp_servers(db).await;
         }
     }
@@ -103,11 +107,7 @@ impl DbObjectSync {
 
     // The timer retries discovery but must never repeat the startup writes.
     pub async fn reload_mcp_servers_from_db(&self) {
-        let general = general_settings(self.overlay.as_ref()).await;
-        if !should_load_db_object(&general, MCP) {
-            return;
-        }
-        let Some(mcp) = self.database.as_deref().and_then(DbObjectStore::mcp) else {
+        let Some(mcp) = self.gated_store(MCP).await.and_then(DbObjectStore::mcp) else {
             return;
         };
         if let Err(error) = mcp.reload().await {
@@ -119,15 +119,11 @@ impl DbObjectSync {
 
     // gated like startup, a no-op without a database, and serialized because the body is a read-modify-write of one list
     pub async fn reload_search_tools_from_db(&self) {
-        let general = general_settings(self.overlay.as_ref()).await;
-        if !should_load_db_object(&general, SEARCH_TOOLS) {
-            return;
-        }
-        let Some(database) = &self.database else {
+        let Some(database) = self.gated_store(SEARCH_TOOLS).await else {
             return;
         };
         let _reconcile = self.reconcile_lock.lock().await;
-        load_search_tools(self, database.as_ref()).await;
+        load_search_tools(self, database).await;
     }
 }
 

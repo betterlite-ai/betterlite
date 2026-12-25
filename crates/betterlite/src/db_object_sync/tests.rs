@@ -272,6 +272,17 @@ async fn mcp_db_closed_gate_skips_both_jobs() {
 }
 
 #[tokio::test]
+async fn mcp_db_gate_is_independent_of_search_tools() {
+    let fixture = fixture(&general_settings(
+        r#"{"supported_db_objects": ["search_tools"]}"#,
+    ));
+    fixture.sync.init_mcp_servers_from_db().await;
+    fixture.sync.reload_mcp_servers_from_db().await;
+    fixture.sync.reload_search_tools_from_db().await;
+    assert_eq!(fixture.calls(), ["search_tools"]);
+}
+
+#[tokio::test]
 async fn mcp_db_sync_uses_its_database_argument() {
     let fixture =
         fixture_without_database(&general_settings(r#"{"supported_db_objects": ["mcp"]}"#));
