@@ -27,6 +27,7 @@ async fn sent_head(passed: Option<&str>, sources: FimSources<'_>) -> String {
     let call = TextCompletionCallInput {
         deployment: target,
         request: &input,
+        logging: None,
     };
     codestral_fim(
         &call,
