@@ -72,10 +72,9 @@ async fn apply_general_settings(
         Some(scheduler) => Some(scheduler.lock().await),
         None => None,
     };
-    let scheduler = match guard.as_mut() {
-        Some(held) => CleanupTarget::Live(&mut **held),
-        None => CleanupTarget::Pending,
-    };
+    let scheduler = guard.as_mut().map_or(CleanupTarget::Pending, |held| {
+        CleanupTarget::Live(&mut **held)
+    });
     let context = ScheduleContext {
         stagger: &sync.data.effects.stagger,
         identity: &sync.data.effects.identity,

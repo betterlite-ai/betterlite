@@ -134,7 +134,7 @@ impl Runner<'_> {
         Ok(())
     }
 
-    async fn database_spend_steps(&mut self) -> Result<(), LifespanError> {
+    async fn database_spend_steps(&self) -> Result<(), LifespanError> {
         let steps = self.inputs.steps;
         let scheduler = self.started.stop.scheduler.as_deref();
         let environment = &self.started.stop.environment;

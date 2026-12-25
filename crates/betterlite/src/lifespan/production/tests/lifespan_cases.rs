@@ -461,8 +461,8 @@ async fn lifespan_registers_supplied_background_jobs_and_retains_the_scheduler()
     {
         let held = scheduler.lock().await;
         assert_eq!(held.state(), SchedulerState::Running);
-        assert!(held.get_job(PROXY_WORKER_HEARTBEAT_JOB_ID).is_some());
-    }
+        assert!(held.get_job(PROXY_WORKER_HEARTBEAT_JOB_ID).is_some())
+    };
     run_shutdown(&inputs, started).await;
     yield_now().await;
     fixture.close_async().await.unwrap();

@@ -3,6 +3,7 @@
 use std::future::pending;
 use std::sync::Arc;
 use std::sync::PoisonError;
+use std::sync::Weak;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -222,13 +223,13 @@ async fn in_flight_job_takes_the_scheduler_lock() {
     let target = Arc::downgrade(&locked);
     let run: JobFn = Arc::new(move || {
         let lock_counter = Arc::clone(&counter);
-        let weak = target.clone();
+        let weak = Weak::clone(&target);
         let future: BoxFuture<'static, ()> = Box::pin(async move {
             sleep(Duration::from_millis(50)).await;
-            if let Some(shared) = weak.upgrade() {
-                drop(shared.lock().await);
-                lock_counter.fetch_add(1, Ordering::SeqCst);
-            }
+            // the test holds the Arc until the drain ends, so the job always upgrades
+            let shared = weak.upgrade().unwrap();
+            drop(shared.lock().await);
+            lock_counter.fetch_add(1, Ordering::SeqCst);
         });
         future
     });
@@ -238,8 +239,8 @@ async fn in_flight_job_takes_the_scheduler_lock() {
         let mut scheduler_guard = locked.lock().await;
         scheduler_guard.add_job(spec).unwrap();
         scheduler_guard.start();
-        assert!(wait_for_in_flight(&mut scheduler_guard, 1).await >= 1);
-    }
+        assert!(wait_for_in_flight(&mut scheduler_guard, 1).await >= 1)
+    };
     let (logs, _guard) = capture_logs();
     stop_in_flight_jobs(&locked, Duration::from_secs(5), Duration::from_secs(1)).await;
     assert_eq!(finished.load(Ordering::SeqCst), 1);

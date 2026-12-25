@@ -114,7 +114,7 @@ async fn oneshot_search_tool_routes_need_a_key(
 #[tokio::test]
 async fn oneshot_available_providers_names_the_registry_providers() {
     let path = "/search_tools/ui/available_providers";
-    assert!(admit(path, "GET").is_ok());
+    admit(path, "GET").unwrap();
     let (status, bytes) = call("GET", path, "", true).await;
     assert_eq!(status, StatusCode::OK);
     let answer: ProvidersBody = serde_json::from_slice(&bytes).unwrap();
@@ -131,7 +131,7 @@ async fn oneshot_available_providers_names_the_registry_providers() {
 #[tokio::test]
 async fn oneshot_test_connection_without_a_provider_answers_an_error_status() {
     let path = "/search_tools/test_connection";
-    assert!(admit(path, "POST").is_ok());
+    admit(path, "POST").unwrap();
     let (status, bytes) = call("POST", path, CONNECTION, true).await;
     assert_eq!(status, StatusCode::OK);
     let answer: ConnectionAnswer = serde_json::from_slice(&bytes).unwrap();

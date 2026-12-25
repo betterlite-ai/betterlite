@@ -138,6 +138,35 @@ fn stage_config_file(harness: &mut Harness, config: &str) -> Option<TempDir> {
     Some(directory)
 }
 
+fn stage_extras(harness: &mut Harness, extras: &[Extra]) {
+    if extras.contains(&Extra::Buffer) {
+        harness.startup.buffer_flag = Some(BoolOrText::Bool(true));
+        harness.startup.buffer_redis = Answer::Yes;
+    }
+    if extras.contains(&Extra::Usage) {
+        harness.startup.usage_redis = Answer::Yes;
+    }
+    if extras.contains(&Extra::Database) {
+        harness.startup.database = Answer::Yes;
+        harness
+            .environment
+            .insert("DATABASE_URL".to_owned(), "postgres://fixture".to_owned());
+    }
+    if extras.contains(&Extra::LateFailure) {
+        let mut failing = harness.startup.steps_that_fail.lock().unwrap();
+        failing.push(StartupStep::PromptInjection);
+    }
+    harness.startup.track_worker_task = extras.contains(&Extra::Tracked);
+    if extras.contains(&Extra::Jobs) {
+        *harness.startup.jobs.lock().unwrap() = Some(registered_jobs());
+    }
+    if extras.contains(&Extra::LegacyLimiter) {
+        harness
+            .environment
+            .insert(LEGACY_RATE_LIMITING_VARIABLE.to_owned(), "true".to_owned());
+    }
+}
+
 pub(crate) async fn start_handoff(setup: HandoffSetup<'_>) -> Handoff {
     let mut harness = Harness::new(BASE_CONFIG);
     for (key, value) in setup.environment {
@@ -145,32 +174,7 @@ pub(crate) async fn start_handoff(setup: HandoffSetup<'_>) -> Handoff {
             .environment
             .insert((*key).to_owned(), (*value).to_owned());
     }
-    if setup.extras.contains(&Extra::Buffer) {
-        harness.startup.buffer_flag = Some(BoolOrText::Bool(true));
-        harness.startup.buffer_redis = Answer::Yes;
-    }
-    if setup.extras.contains(&Extra::Usage) {
-        harness.startup.usage_redis = Answer::Yes;
-    }
-    if setup.extras.contains(&Extra::Database) {
-        harness.startup.database = Answer::Yes;
-        harness
-            .environment
-            .insert("DATABASE_URL".to_owned(), "postgres://fixture".to_owned());
-    }
-    if setup.extras.contains(&Extra::LateFailure) {
-        let mut failing = harness.startup.steps_that_fail.lock().unwrap();
-        failing.push(StartupStep::PromptInjection);
-    }
-    harness.startup.track_worker_task = setup.extras.contains(&Extra::Tracked);
-    if setup.extras.contains(&Extra::Jobs) {
-        *harness.startup.jobs.lock().unwrap() = Some(registered_jobs());
-    }
-    if setup.extras.contains(&Extra::LegacyLimiter) {
-        harness
-            .environment
-            .insert(LEGACY_RATE_LIMITING_VARIABLE.to_owned(), "true".to_owned());
-    }
+    stage_extras(&mut harness, setup.extras);
     let config_directory = stage_config_file(&mut harness, setup.config);
     let mut prepared = harness.prepare();
     let startup = startup::start(&mut prepared.inputs).await;
