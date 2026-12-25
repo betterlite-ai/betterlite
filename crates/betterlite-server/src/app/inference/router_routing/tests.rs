@@ -40,6 +40,7 @@ use super::failure::{class_failure, generic_failure, router_failure, stream_fail
 use super::{completion_routing, routed, router_routing, stream_items, take_hidden_params};
 use crate::app::inference::google_sdk_call::executors::SourceStream;
 use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::router_completion::tests::{StandIn, assembled, stand_in};
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
 use crate::messages_call::{CallFailure, MessagesCallError};
 use crate::proxy_router::handle::RouterHandle;
@@ -62,10 +63,6 @@ const GEMINI_STREAM: &str = concat!(
 const CHAT_ANSWER: &str = include_str!("../google_sdk_call/fixtures/chat_answer.json");
 const CHAT: &str = include_str!("fixtures/chat.yaml");
 const CHAT_GENERATED: &str = include_str!("fixtures/chat_generated.yaml");
-const CHAT_STREAM: &str = concat!(
-    include_str!("../google_sdk_call/fixtures/chat_stream.sse"),
-    "\n"
-);
 const JSON_HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
 const SSE_HEADERS: [(&str, &str); 1] = [("content-type", "text/event-stream")];
 const COOLDOWN_MESSAGE: &str = "No deployments available for selected model, Try again in 12.5 seconds. Passed model=primary. pre-call-checks=true, cooldown_list=[]";
@@ -133,12 +130,11 @@ fn routing_for(route_type: &'static str, state: &Arc<ServerState>) -> Arc<dyn Me
     router_routing(route_type, Arc::clone(&state.shared.router), generic(state))
 }
 
-// the chat route's routing, whose acompletion goes to the one RouterCompletion the router calls hold
-fn completion_for(state: &Arc<ServerState>) -> Arc<dyn MessagesRouting> {
-    let completion = router_calls(state).unwrap().completion;
+// the chat route's routing over a RouterCompletion whose target records the attempt, since main's SDK target ignores a row's api_base until B9946
+fn completion_for(state: &Arc<ServerState>, target: &Arc<StandIn>) -> Arc<dyn MessagesRouting> {
     completion_routing(
         Arc::clone(&state.shared.router),
-        completion,
+        Arc::new(assembled(state, target)),
         AttemptScope::default(),
     )
 }
@@ -653,16 +649,16 @@ fn chat_request(model: &str, stream: bool) -> JsonMap {
     .unwrap()
 }
 
-fn chat_state(openai: &Serving) -> Arc<ServerState> {
-    installed(&CHAT.replace("OPENAI_HOST", &openai.address.to_string()))
+fn chat_state() -> Arc<ServerState> {
+    installed(&CHAT.replace("OPENAI_HOST", "127.0.0.1:1"))
 }
 
 // getattr(llm_router, "acompletion") is Router.acompletion, so the call reaches the chat deployment where the generic dispatch knew no such call type
 #[tokio::test]
 async fn acompletion_reaches_the_chat_deployment_through_the_router() {
-    let openai = upstream("200 OK", &JSON_HEADERS, CHAT_ANSWER);
-    let state = chat_state(&openai);
-    let routing = completion_for(&state);
+    let state = chat_state();
+    let target = stand_in(None);
+    let routing = completion_for(&state, &target);
     let outcome = routing
         .route_call(chat_request("chat", false), false)
         .await
@@ -671,37 +667,36 @@ async fn acompletion_reaches_the_chat_deployment_through_the_router() {
     let MessagesOutcome::Message { body, .. } = outcome else {
         panic!("the router answered no message");
     };
-    assert!(body.contains_key("choices"));
+    assert_eq!(body.get("id").and_then(JsonValue::as_str), Some("answer"));
     assert!(!body.contains_key("_hidden_params"));
-    let sent = openai.finish().unwrap();
-    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
+    assert_eq!(
+        target.seen_models(),
+        vec![String::from("openai/oracle-model")]
+    );
 }
 
 // route_request passes specific_deployment=True for a deployment name, and the router pins the deployment that name serves
 #[tokio::test]
 async fn acompletion_specific_deployment_routes_a_deployment_name() {
-    let openai = upstream("200 OK", &JSON_HEADERS, CHAT_ANSWER);
-    let state = chat_state(&openai);
-    let routing = completion_for(&state);
+    let state = chat_state();
+    let target = stand_in(None);
+    let routing = completion_for(&state, &target);
     let outcome = routing
         .route_call(chat_request("openai/oracle-model", false), true)
         .await
         .unwrap();
     assert_eq!(model_id(&outcome), Some("chat-one"));
-    assert!(
-        openai
-            .finish()
-            .unwrap()
-            .line
-            .contains("/v1/chat/completions")
+    assert_eq!(
+        target.seen_models(),
+        vec![String::from("openai/oracle-model")]
     );
 }
 
 #[tokio::test]
 async fn acompletion_stream_answers_the_chunks_as_items() {
-    let openai = upstream("200 OK", &SSE_HEADERS, CHAT_STREAM);
-    let state = chat_state(&openai);
-    let routing = completion_for(&state);
+    let state = chat_state();
+    let target = stand_in(None);
+    let routing = completion_for(&state, &target);
     let outcome = routing
         .route_call(chat_request("chat", true), false)
         .await
