@@ -1,5 +1,5 @@
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use betterlite_logging::dynamic_callbacks::params::standard_callback_params;
 use betterlite_logging::logging_privacy::PrivacyContext;
