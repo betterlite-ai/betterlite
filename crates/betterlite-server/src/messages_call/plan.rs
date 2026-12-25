@@ -3,6 +3,15 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::outcome::MessagesRouting;
 
+// _route_request_single_attempt's managed agents list (route_llm_request.py L607-L615)
+const AGENT_ROUTE_TYPES: [&str; 5] = [
+    "acreate_agent",
+    "alist_agents",
+    "aget_agent",
+    "adelete_agent",
+    "alist_agent_versions",
+];
+
 // route_request's no-model list (route_llm_request.py L616-L636), copied whole although the steps run only some of these
 const NO_MODEL_ROUTE_TYPES: [&str; 17] = [
     "avideo_list",
@@ -55,7 +64,7 @@ const MODEL_OPTIONAL_ROUTE_TYPES: [&str; 27] = [
     "aretrieve_container_file_content",
 ];
 
-// A bool in the route input; the newtype keeps struct_excessive_bools off a record that declares five
+// A bool in the route input; the newtype keeps struct_excessive_bools off a record that declares six
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RouteFlag(pub bool);
 
@@ -68,6 +77,7 @@ pub struct MessagesRouteInput {
     pub has_api_key_or_base: RouteFlag,
     pub has_user_config: RouteFlag,
     pub has_override: RouteFlag,
+    pub skips_model_routing: RouteFlag,
     pub direct_without_model: RouteFlag,
     pub model_optional: RouteFlag,
     pub user_model: Option<String>,
@@ -120,6 +130,7 @@ pub fn route_input(
         ),
         has_user_config: RouteFlag(data.contains_key("user_config")),
         has_override: RouteFlag(data.contains_key("router_settings_override")),
+        skips_model_routing: RouteFlag(AGENT_ROUTE_TYPES.contains(&route_type)),
         direct_without_model: RouteFlag(no_model && NO_MODEL_ROUTE_TYPES.contains(&route_type)),
         model_optional: RouteFlag(MODEL_OPTIONAL_ROUTE_TYPES.contains(&route_type)),
         user_model: user_model.map(str::to_owned),
@@ -168,9 +179,8 @@ fn plan_with_router(input: &MessagesRouteInput, routing: &dyn MessagesRouting) -
     {
         return MessagesRoute::Blocked;
     }
-    // route_request hands these route types to the SDK function itself when the body names no model
-    if input.direct_without_model.0 {
-        return MessagesRoute::Direct;
+    if let Some(route) = unmodelled(input) {
+        return route;
     }
     // LiteLLM reads data["model"] past here, which is a KeyError on a body without one
     if !input.has_model {
@@ -198,6 +208,19 @@ fn plan_with_router(input: &MessagesRouteInput, routing: &dyn MessagesRouting) -
         return MessagesRoute::NotFound;
     }
     plan_unlisted(routing, Some(model), input.model_optional)
+}
+
+// route_request's lists that never read data["model"]: the agent methods go to the router, the no-model types to the SDK function
+const fn unmodelled(input: &MessagesRouteInput) -> Option<MessagesRoute> {
+    if input.skips_model_routing.0 {
+        return Some(MessagesRoute::Router {
+            specific_deployment: false,
+        });
+    }
+    if input.direct_without_model.0 {
+        return Some(MessagesRoute::Direct);
+    }
+    None
 }
 
 fn admin_public_or_recognized(input: &MessagesRouteInput, routing: &dyn MessagesRouting) -> bool {

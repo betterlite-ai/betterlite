@@ -62,7 +62,7 @@ impl VectorAccessPort for VectorAccessAdapter {
         let stores = self.grant_stores()?;
         let access = VectorStoreAccess {
             permissions: stores,
-            teams: &stores.teams,
+            teams: stores.teams.as_ref(),
             session_teams: stores.users.as_ref(),
         };
         assert_can_access_vector_store(&access, store, key, None)

@@ -1,0 +1,66 @@
+# Eden AI's native Responses config posts {api_base}/responses, keeps the usage it returns and bills the usage.cost it reports through x-litellm-response-cost
+kind: http_scenario
+name: http-aggregator-structured-edenai-responses-cost
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: eden-nano
+      litellm_params:
+        model: edenai/openai/gpt-4.1-nano
+        api_key: oracle-edenai-key
+        api_base: "{{upstream}}/v3"
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: reported-cost
+    request:
+      method: POST
+      path: /v1/responses
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: eden-nano
+        input: Give one word for fast.
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_eden_cost
+          object: response
+          created_at: 1741476720
+          status: completed
+          model: openai/gpt-4.1-nano
+          output:
+            - type: message
+              id: msg_eden_cost
+              status: completed
+              role: assistant
+              content: [{type: output_text, text: Quick., annotations: []}]
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage: {input_tokens: 9, output_tokens: 3, total_tokens: 12, cost: 0.000377}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-response-cost]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /id, why: the gateway wraps the provider response id with its own deployment and nonce}
+  - name: provider-error
+    request:
+      method: POST
+      path: /v1/responses
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: eden-nano
+        input: Give one word for slow.
+    upstream:
+      - status: 400
+        headers: {content-type: application/json}
+        body: {error: {message: "Invalid input: empty prompt", type: invalid_request_error, param: input, code: invalid_input}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error message}

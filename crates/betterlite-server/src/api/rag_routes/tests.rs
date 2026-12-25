@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::str;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -26,6 +26,7 @@ use betterlite_rag::rag_ingest_entry::entry::IngestCall;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::rag_query_call::pipeline::{QueryAnswer, QueryRequest};
 use betterlite_sdk::router_completion::types::{RouterError, RouterStream};
+use betterlite_server_ops::server_registries::vectors::VectorStores;
 use futures_util::StreamExt as _;
 use rstest::rstest;
 use tokio::time::sleep;
@@ -188,15 +189,18 @@ fn with_store(script: &Arc<Script>, save: Option<Arc<dyn Persistence>>, settings
         version: String::from("v-test"),
         calls: Arc::<Script>::clone(script),
         save,
-        stores: StoreAccess {
-            registry: Some(Arc::new(registry)),
+        stores: Ok(StoreAccess {
+            registry: Arc::new(VectorStores {
+                stores: RwLock::new(Some(registry)),
+                indexes: RwLock::default(),
+            }),
             database: false,
             cache: Arc::new(NoCache),
             rows: Arc::new(NoRows),
             permissions: Arc::new(World),
             teams: Arc::new(World),
             sessions: Arc::new(World),
-        },
+        }),
         cleanup: Arc::<Script>::clone(script),
     };
     with_key_auth(routes(state), &server)

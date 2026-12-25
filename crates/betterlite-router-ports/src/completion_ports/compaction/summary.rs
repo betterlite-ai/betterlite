@@ -129,7 +129,7 @@ impl CompactionRouter for ChildRouter<'_> {
         }
         async move {
             let router = self.0.router()?;
-            let AsyncAnswer::Response(body) = router.acompletion(request).await? else {
+            let AsyncAnswer::Response(body) = router.acompletion(request, None, None).await? else {
                 return Err(RouterError::from(STREAMED));
             };
             summary_fields(*body)

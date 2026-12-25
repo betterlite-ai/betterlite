@@ -1,0 +1,56 @@
+name: policies-templates-enrich-discovery-from-model
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: oracle-model
+      litellm_params:
+        model: openai/gpt-oracle-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-discovery
+      object: chat.completion
+      created: 1700000000
+      model: gpt-oracle-upstream
+      choices:
+        - index: 0
+          message:
+            role: assistant
+            content: "Sky Wings\n- Blue Jet\nHarbor Air.\n\nX\n  Northern Star Airlines  \n"
+          finish_reason: stop
+      usage: {prompt_tokens: 60, completion_tokens: 20, total_tokens: 80}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-variations
+      object: chat.completion
+      created: 1700000000
+      model: gpt-oracle-upstream
+      choices:
+        - index: 0
+          message:
+            role: assistant
+            content: |-
+              Sky Wings: SkyWings, Sky Wing
+              Blue Jet: BlueJet, Blu Jet
+              Harbor Air: HarborAir, Harbour Air
+              Northern Star Airlines: Northern Star Airways, NorthernStar, Northern Star Airline
+          finish_reason: stop
+      usage: {prompt_tokens: 80, completion_tokens: 40, total_tokens: 120}
+request:
+  method: POST
+  path: /policy/templates/enrich
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    template_id: aviation-operations-security
+    parameters: {brand_name: Cloud Air}
+    model: oracle-model
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []
