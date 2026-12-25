@@ -11,7 +11,7 @@ config: |-
 env: {}
 steps:
   # vLLM-Omni takes a form: numbers as text, false as the literal false, the structured field as json.dumps text
-  # option keys are written sorted: the route's data map sorts them where LiteLLM keeps body order, a gap B3343 reports as a blocker
+  # the oracle turns this body into a sorted serde_json map before it sends it, so both gateways get the keys sorted and this case cannot show body order
   - name: videos-v1
     request:
       method: POST
@@ -20,11 +20,11 @@ steps:
       body:
         model: hosted-video
         prompt: a red fox running through fresh snow
-        extra_params: {motion: {loop: true, strength: 0.5}, seed: 7}
-        generate_sound: false
+        width: 640
         height: 360
         num_frames: 16
-        width: 640
+        generate_sound: false
+        extra_params: {seed: 7, motion: {strength: 0.5, loop: true}}
     upstream: &video_reply
       - status: 200
         headers: {content-type: application/json, x-request-id: upstream-hosted-video}
@@ -40,6 +40,6 @@ steps:
       method: POST
       path: /videos
       headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: hosted-video-short}
-      body: {model: hosted-video, prompt: a lighthouse at dusk, generate_sound: true, lora: [style-a, style-b], num_frames: 8}
+      body: {model: hosted-video, prompt: a lighthouse at dusk, num_frames: 8, generate_sound: true, lora: [style-a, style-b]}
     upstream: *video_reply
     compare: *video_compare

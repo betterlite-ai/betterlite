@@ -38,7 +38,7 @@ pub(crate) struct VideoCall {
     params_api_key: Option<String>,
     model: String,
     prompt: String,
-    params: IndexMap<String, Value>,
+    params: IndexMap<String, Json>,
     #[serde(default)]
     allowed_hosts: Vec<String>,
 }
