@@ -16,6 +16,7 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use crate::sdk_http::error::SdkHttpError;
+use crate::sdk_http::file_provider_read::case_secrets;
 use crate::sdk_http::result::kinds::SdkResult;
 
 use super::super::wire::{ContentDispatch, Handler};
@@ -56,6 +57,7 @@ pub(crate) async fn send_steps(
         resolution: &resolution,
         clock: || Utc::now().fixed_offset(),
         call_ids: Uuid::new_v4,
+        secrets: case_secrets(env),
     };
     let handler = Handler {
         headers: BTreeMap::from([(HANDLER_HEADER.0.to_owned(), HANDLER_HEADER.1.to_owned())]),

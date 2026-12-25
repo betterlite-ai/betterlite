@@ -2,6 +2,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_db::compliance_redaction::{self, RedactionKeys};
 use betterlite_guardrails::guardrail_metadata::is_pillar_header;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::guardrail_pricing::entries::{
     GuardrailInformation, guardrail_information_cost,
@@ -29,6 +30,7 @@ const GUARDRAIL_FIELDS: [&str; 8] = [
     "_pillar_response_headers_trusted",
     "pillar_flagged",
 ];
+const METADATA_BUCKETS: [&str; 2] = ["metadata", "litellm_metadata"];
 // LiteLLM's _RESPONSE_REDACTED_KEYS
 const REDACTED_KEYS: [&str; 4] = ["keyword", "snippet", "match", "regex"];
 
@@ -37,19 +39,11 @@ pub fn logging_view(
     prepared: &PreCallOutput,
 ) -> Result<(LoggingHeaderView, JsonMap), ResponseRewriteError> {
     let PreCallOutput { data, logging } = prepared;
-    let mut params = JsonMap::new();
     let mut request = JsonMap::new();
     if let Some(JsonValue::String(id)) = data.get("litellm_call_id") {
         request.insert("litellm_call_id".to_owned(), JsonValue::String(id.clone()));
     }
-    for bucket in ["metadata", "litellm_metadata"] {
-        if let Some(Json::Object(fields)) = logging.litellm_params.get(bucket)
-            && let Some(Json::Text(name)) = fields.get("deployment")
-        {
-            let mut metadata = JsonMap::new();
-            metadata.insert("deployment".to_owned(), JsonValue::String(name.clone()));
-            params.insert(bucket.to_owned(), JsonValue::Object(metadata));
-        }
+    for bucket in METADATA_BUCKETS {
         if let Some(JsonValue::Object(fields)) = data.get(bucket) {
             request.insert(
                 bucket.to_owned(),
@@ -57,13 +51,29 @@ pub fn logging_view(
             );
         }
     }
-    let view = LoggingHeaderView {
+    Ok((header_view(logging)?, request))
+}
+
+// the logging object's half of the view, for a route that holds the object apart from its data
+pub fn header_view(logging: &LoggingState) -> Result<LoggingHeaderView, ResponseRewriteError> {
+    let mut params = JsonMap::new();
+    for bucket in METADATA_BUCKETS {
+        let Some(Json::Object(fields)) = logging.litellm_params.get(bucket) else {
+            continue;
+        };
+        let Some(Json::Text(name)) = fields.get("deployment") else {
+            continue;
+        };
+        let mut metadata = JsonMap::new();
+        metadata.insert("deployment".to_owned(), JsonValue::String(name.clone()));
+        params.insert(bucket.to_owned(), JsonValue::Object(metadata));
+    }
+    Ok(LoggingHeaderView {
         cost_breakdown: logging.cost_breakdown.as_ref().map(transcode).transpose()?,
         call_type: logging.call_type.clone(),
         litellm_params: Some(params),
         response_timing_metrics: Some(transcode(&logging.response_timing_metrics)?),
-    };
-    Ok((view, request))
+    })
 }
 
 fn header_metadata(bucket: &str, fields: &JsonMap) -> JsonMap {

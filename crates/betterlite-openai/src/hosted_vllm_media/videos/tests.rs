@@ -3,6 +3,8 @@
 use std::collections::BTreeMap;
 
 use betterlite_http::user_url::error::SsrfError;
+use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::SecretString;
 use serde_json::Value;
@@ -14,7 +16,6 @@ use super::{
 };
 use crate::hosted_vllm_media::{API_BASE_ENV, API_KEY_ENV};
 use crate::openai_video_identifiers::multipart::MediaBody;
-use crate::videos::VideoOptions;
 use crate::videos::config::SUPPORTED_PARAMS;
 use crate::videos::create::VideoCreate;
 
@@ -44,11 +45,8 @@ fn secret(value: &str) -> SecretString {
     SecretString::from(value.to_owned())
 }
 
-fn options(value: Value) -> VideoOptions {
-    let Value::Object(fields) = value else {
-        panic!("test options must be an object");
-    };
-    fields
+fn options(value: Value) -> IndexMap<String, Json> {
+    serde_json::from_value(value).expect("test options must be an object")
 }
 
 fn create(value: Value) -> VideoCreate {
@@ -65,8 +63,15 @@ fn build(params: Value, allowed_hosts: &[String]) -> Result<Value, HostedVllmVid
         params: &fields,
         allowed_hosts,
     };
-    transform_video_create_request("model", "prompt", "http://host/v1/videos", request, None)
-        .map(|written| Value::Object(written.fields))
+    let written =
+        transform_video_create_request("model", "prompt", "http://host/v1/videos", request, None)?;
+    Ok(Value::Object(
+        written
+            .fields
+            .into_iter()
+            .map(|(name, text)| (name, Value::String(text)))
+            .collect(),
+    ))
 }
 
 fn form(params: Value) -> Value {
@@ -215,7 +220,7 @@ fn the_form_renders_bools_and_containers_as_json_text() {
         form(value(
             r#"{
                 "enable_frame_interpolation": false,
-                "extra_params": {"a": 1},
+                "extra_params": {"a": 1, "b": [true, null]},
                 "lora": ["first", "second"]
             }"#,
         )),
@@ -224,10 +229,38 @@ fn the_form_renders_bools_and_containers_as_json_text() {
                 "model": "model",
                 "prompt": "prompt",
                 "enable_frame_interpolation": "false",
-                "extra_params": "{\"a\":1}",
-                "lora": "[\"first\",\"second\"]"
+                "extra_params": "{\"a\": 1, \"b\": [true, null]}",
+                "lora": "[\"first\", \"second\"]"
             }"#,
         )
+    );
+}
+
+#[test]
+fn the_form_sends_model_and_prompt_first_then_the_options_in_their_given_order() {
+    let params: IndexMap<String, Json> = serde_json::from_str(
+        r#"{
+            "width": 8,
+            "model": "other",
+            "extra_params": {"seed": 7, "motion": {"steps": 4, "loop": true}},
+            "generate_sound": false
+        }"#,
+    )
+    .expect("the options are JSON");
+    let request = VideoFormRequest {
+        params: &params,
+        allowed_hosts: &[],
+    };
+    let form =
+        transform_video_create_request("model", "prompt", "http://host/v1/videos", request, None)
+            .expect("the form builds");
+    assert_eq!(
+        form.fields.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["model", "prompt", "width", "extra_params", "generate_sound"]
+    );
+    assert_eq!(
+        form.fields.get("extra_params").map(String::as_str),
+        Some(r#"{"seed": 7, "motion": {"steps": 4, "loop": true}}"#)
     );
 }
 
@@ -294,7 +327,7 @@ fn a_media_reference_to_an_allowlisted_host_is_kept(#[case] url: &str, #[case] e
         r#"{{"image_reference": {{"image_url": "{url}"}}}}"#
     ));
     let written = build(params, &allowed(entries)).expect("an allowlisted host is accepted");
-    let expected = value(&format!(r#"{{"image_url": "{url}"}}"#)).to_string();
+    let expected = format!(r#"{{"image_url": "{url}"}}"#);
     assert_eq!(
         written.get("image_reference"),
         Some(&Value::String(expected))
@@ -360,7 +393,7 @@ fn a_reference_item_checks_only_its_own_url_key() {
     assert_eq!(
         written.get("image_reference"),
         Some(&Value::String(String::from(
-            r#"[{"image_url":"http://8.8.8.8/x.png"},{"video_url":"http://169.254.169.254/x.mp4"}]"#
+            r#"[{"image_url": "http://8.8.8.8/x.png"}, {"video_url": "http://169.254.169.254/x.mp4"}]"#
         )))
     );
 }

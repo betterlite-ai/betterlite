@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod call;
+mod live_secrets;
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -11,6 +12,7 @@ use betterlite_config::sections::resource_sdk_settings;
 use betterlite_openai::api::batch_records::RetrieveBatchRequest;
 use betterlite_openai::batches::records::{BatchObject, BatchObjectKind, BatchStatus};
 use betterlite_openai::batches::sdk::Timeout;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
@@ -24,6 +26,7 @@ use super::{
     BatchReadOptionalParams, BatchReadProvider, BatchReadTimeoutValue,
 };
 use crate::api::api_boundaries::ApiLimits;
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 
 #[derive(Debug, Clone, PartialEq)]
 struct RecordedAws {
@@ -248,12 +251,7 @@ fn base_settings() -> Settings {
 }
 
 fn configured(resources: resource_sdk_settings::Settings) -> Settings {
-    Box::new(Payload {
-        resources,
-        anthropic_api_base: None,
-        anthropic_base_url: None,
-        anthropic_api_key: None,
-    })
+    Box::new(Payload { resources })
 }
 
 // every field named, so a test that sets two of them says which two
@@ -411,11 +409,16 @@ fn scripted(reply: Result<BatchObject, ProviderStatus>) -> (Scripted, Arc<Mutex<
     (dispatch, calls)
 }
 
-fn service(settings: Settings, dispatch: Scripted) -> BatchProviderRead<Scripted> {
+fn service(
+    settings: Settings,
+    dispatch: Scripted,
+    secrets: LiveSecrets,
+) -> BatchProviderRead<Scripted> {
     BatchProviderRead {
         dispatch,
         limits: ApiLimits::default(),
         settings,
+        secrets,
     }
 }
 
@@ -428,8 +431,16 @@ async fn answered(
     settings: Settings,
     input: &BatchProviderReadInput,
 ) -> (BatchProviderReadResult, Vec<Recorded>) {
+    answered_with(settings, input, environment_only(&[])).await
+}
+
+async fn answered_with(
+    settings: Settings,
+    input: &BatchProviderReadInput,
+    secrets: LiveSecrets,
+) -> (BatchProviderReadResult, Vec<Recorded>) {
     let (dispatch, calls) = scripted(Ok(answer(BatchStatus::Completed)));
-    let service = service(settings, dispatch);
+    let service = service(settings, dispatch, secrets);
     let result = service.run(input).await.expect("the provider answered");
     (result, recorded_calls(&calls))
 }
@@ -441,7 +452,7 @@ async fn failed(
     status: u16,
 ) -> (BatchProviderReadError<ProviderStatus>, Vec<Recorded>) {
     let (dispatch, calls) = scripted(Err(ProviderStatus { status }));
-    let service = service(settings, dispatch);
+    let service = service(settings, dispatch, environment_only(&[]));
     let error = service.run(input).await.expect_err("the provider failed");
     (error, recorded_calls(&calls))
 }

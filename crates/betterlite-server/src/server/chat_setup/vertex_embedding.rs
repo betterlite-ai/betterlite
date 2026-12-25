@@ -41,6 +41,7 @@ use tokio_util::task::TaskTracker;
 
 use super::provider_call::vertex_entry;
 use crate::state::ServerState;
+use crate::state::shared::Shared;
 use counter::RuntimeTextCounter;
 use executor::VertexCredentialExecutor;
 use pins::pinned_deployments;
@@ -91,15 +92,15 @@ pub fn vertex_chat_runtime(
     config: &Config,
     chat: &ChatExecutor,
     tasks: &TaskTracker,
-    aws: &AwsCredentialChain,
+    shared: &Shared,
 ) -> Result<Option<Arc<dyn VertexChatDispatch>>, VertexEmbeddingSetupError> {
     if chat
         .deployments
         .iter()
         .any(|deployment| vertex_entry(deployment).is_some())
     {
-        let mesh = vertex_mesh(config, chat, tasks, aws)?;
-        return chat_composition(mesh, config, chat).map(Some);
+        let mesh = vertex_mesh(config, chat, tasks, &shared.aws_credentials)?;
+        return chat_composition(mesh, config, chat, shared).map(Some);
     }
     Ok(None)
 }
@@ -108,6 +109,7 @@ fn chat_composition(
     mesh: VertexMesh,
     config: &Config,
     chat: &ChatExecutor,
+    shared: &Shared,
 ) -> Result<Arc<dyn VertexChatDispatch>, VertexEmbeddingSetupError> {
     let hooks = silent_hooks().map_err(|source| VertexEmbeddingSetupError::Redactor { source })?;
     #[rustfmt::skip]
@@ -117,6 +119,7 @@ fn chat_composition(
         transport: chat.client.clone(), fetcher: super::chat_fetcher(config, &chat.client)?, counter: Arc::new(mesh.counter),
         hooks, partner: ProductionHandlers { credentials: CredentialCache::new(mesh.clock, mesh.executor) },
         legacy: LegacyState::new(mesh.catalog.as_ref()).map_err(|source| VertexEmbeddingSetupError::Tokenizer { source })?,
+        secrets: shared.live_secrets.clone(),
     });
     Ok(runtime)
 }

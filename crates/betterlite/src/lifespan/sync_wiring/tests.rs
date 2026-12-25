@@ -552,7 +552,10 @@ fn object_rows(database: &DatabaseHandle) -> DatabaseObjectRows {
     };
     let handler = InMemoryGuardrailHandler::new(
         factories,
-        Box::new(BTreeMap::<String, String>::new()),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
         settings,
     );
     let guardrail_rows = DatabaseGuardrailRows::new(

@@ -34,7 +34,7 @@ pub(super) async fn build_state(
     tasks: &TaskTracker,
 ) -> Result<(Arc<ServerState>, Arc<ChatExecutor>, VertexEmbedding), ServerError> {
     let vertex = vertex_embedding_calls(config, &chat, tasks, &shared.aws_credentials)?;
-    chat.vertex_chat = vertex_chat_runtime(config, &chat, tasks, &shared.aws_credentials)?;
+    chat.vertex_chat = vertex_chat_runtime(config, &chat, tasks, shared)?;
     let executor = Arc::new(chat);
     let state = Arc::new(ServerState::new(
         config,

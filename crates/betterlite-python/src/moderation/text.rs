@@ -10,9 +10,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::text_completion_execution::log::TracingCompletionLog;
-use betterlite_openai::text_completion_execution::{
-    CompletionCallAnswer, CompletionExecutor, CompletionSend,
-};
+use betterlite_openai::text_completion_execution::{CompletionCallAnswer, CompletionSend};
 use betterlite_openai::text_completion_request::{
     CompletionPrompt, CompletionRequest, PromptRefusal,
 };
@@ -94,27 +92,21 @@ async fn answer_for(
             .map(|messages| TextAnswer::Chat { messages })
             .map_err(|error| convert_failure(&error, facts));
     }
-    sent_text(
-        &session.executor,
-        deployment,
-        arguments,
-        facts,
-        &session.redactor,
-    )
-    .await
+    sent_text(session, deployment, arguments, facts).await
 }
 
 async fn sent_text(
-    executor: &CompletionExecutor,
+    session: &TextSession,
     deployment: &ChatDeployment,
     arguments: &TextArguments,
     facts: &CallFacts<'_>,
-    redactor: &Redactor,
 ) -> Result<TextAnswer, CallFailure> {
+    let executor = &session.executor;
+    let redactor = &session.redactor;
     let request = completion_request(arguments).map_err(|error| convert_failure(&error, facts))?;
     let streamed = arguments.stream == Some(true);
     let mut transport = executor
-        .text_transport(deployment, &request, streamed)
+        .text_transport(deployment, &request, streamed, &session.agent_hosts)
         .await
         .map_err(|failure| provider_failure(&RawSource::Completion(&failure), facts, redactor))?;
     forward_parameters(&request, &mut transport);
