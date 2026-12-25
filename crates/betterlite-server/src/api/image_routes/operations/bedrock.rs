@@ -36,13 +36,11 @@ pub(super) async fn send(
         .and_then(serde_json::from_value)
         .map_err(|error| raised(500, &error.to_string(), model))?;
     // bedrock_bearer_token: the call's own key first, then the secret named AWS_BEARER_TOKEN_BEDROCK
-    let bearer = match request.api_key {
-        Some(_) => None,
-        None => looked_up(
-            setup.secrets.secret_str(BEARER_TOKEN_NAME).await,
-            request.model,
-            "bedrock",
-        )?,
+    let bearer = if request.api_key.is_some() {
+        None
+    } else {
+        let answer = setup.secrets.secret_str(BEARER_TOKEN_NAME).await;
+        looked_up(answer, request.model, "bedrock")?
     };
     let endpoints = &setup.bedrock_endpoints;
     let operation = GenerateOperation {

@@ -5,6 +5,7 @@ use reqwest::header::{
 };
 use reqwest::{Client, Method, Request, Url};
 
+use crate::interactions::base::transport::response::header_text;
 use crate::proxy::multipart::{MultipartPart, encode};
 use crate::proxy::transport_error::TransportError;
 
@@ -117,17 +118,15 @@ pub fn text_request(
     Ok((built.url().clone(), built.headers().clone()))
 }
 
-// the way back to text pairs: a byte a header may carry and text cannot is replaced
+// the way back to text pairs, each value read the way httpx reads it
+#[must_use]
 pub fn text_headers<Pairs>(headers: &HeaderMap) -> Pairs
 where
     Pairs: FromIterator<(String, String)>,
 {
     headers
         .iter()
-        .map(|(name, value)| {
-            let text = String::from_utf8_lossy(value.as_bytes()).into_owned();
-            (name.as_str().to_owned(), text)
-        })
+        .map(|(name, value)| (name.as_str().to_owned(), header_text(value)))
         .collect()
 }
 
