@@ -59,7 +59,7 @@ use crate::completion_call::ports::{
 };
 use crate::completion_call::target::CompletionTarget;
 use crate::completion_call::target_async::AsyncCompletionTarget;
-use crate::completion_call::tokens::{LOCAL_TOKENIZER, TokenCountResponse};
+use crate::completion_call::tokens::TokenCountResponse;
 use crate::completion_request::args::{
     CompletionArgs, CompletionFlags, CompletionSettings, JsonObject,
 };
@@ -410,6 +410,7 @@ pub(super) struct SeenCall {
     pub stream: bool,
     pub max_tokens: Option<u32>,
     pub body: String,
+    pub deployment: String,
 }
 
 pub(super) struct FakeChat {
@@ -418,6 +419,8 @@ pub(super) struct FakeChat {
     null_models: Mutex<Vec<String>>,
     failures: Mutex<VecDeque<ChatFailure>>,
     seen: Arc<Mutex<Vec<SeenCall>>>,
+    headers: Mutex<HeaderMap>,
+    upstream_time: Mutex<Duration>,
 }
 
 const DEFAULT_COMPLETION: &str = r#"{"id":"chatcmpl-1","object":"chat.completion","created":1700000000,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}]}"#;
@@ -429,6 +432,8 @@ fn fake_chat() -> FakeChat {
         null_models: Mutex::new(Vec::new()),
         failures: Mutex::new(VecDeque::new()),
         seen: Arc::new(Mutex::new(Vec::new())),
+        headers: Mutex::new(HeaderMap::new()),
+        upstream_time: Mutex::new(Duration::ZERO),
     }
 }
 
@@ -443,6 +448,11 @@ impl FakeChat {
 
     pub(super) fn streams(&self, frames: &[&str]) {
         *lock(&self.frames) = frames.iter().map(|frame| (*frame).to_owned()).collect();
+    }
+
+    pub(super) fn answers_with(&self, headers: HeaderMap, upstream_time: Duration) {
+        *lock(&self.headers) = headers;
+        *lock(&self.upstream_time) = upstream_time;
     }
 
     pub(super) fn seen(&self) -> Vec<SeenCall> {
@@ -462,6 +472,7 @@ impl FakeChat {
             stream: call.request.stream,
             max_tokens: call.request.max_tokens,
             body: serde_json::to_string(call.request).unwrap_or_default(),
+            deployment: call.deployment.model_id.clone(),
         });
     }
 }
@@ -489,8 +500,8 @@ impl ChatCall for FakeChat {
         };
         Ok(ChatCompletionAnswer {
             body: body.into_bytes(),
-            upstream_headers: HeaderMap::new(),
-            upstream_time: Duration::ZERO,
+            upstream_headers: lock(&self.headers).clone(),
+            upstream_time: *lock(&self.upstream_time),
         })
     }
 
@@ -504,8 +515,8 @@ impl ChatCall for FakeChat {
         let chunks = frames.into_iter().map(|frame| Ok(frame.into_bytes()));
         Ok(ChatStreamAnswer {
             body: stream::iter(chunks).boxed(),
-            upstream_headers: HeaderMap::new(),
-            upstream_time: Duration::ZERO,
+            upstream_headers: lock(&self.headers).clone(),
+            upstream_time: *lock(&self.upstream_time),
         })
     }
 }
@@ -972,23 +983,6 @@ pub(super) fn text_of(value: Option<&Json>) -> Option<&str> {
         | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
             None
         }
-    }
-}
-
-pub(super) fn token_response(
-    total_tokens: u64,
-    request_model: &str,
-    model_used: &str,
-) -> TokenCountResponse {
-    TokenCountResponse {
-        total_tokens,
-        request_model: request_model.to_owned(),
-        model_used: model_used.to_owned(),
-        tokenizer_type: String::from(LOCAL_TOKENIZER),
-        original_response: None,
-        error: false,
-        error_message: None,
-        status_code: None,
     }
 }
 
