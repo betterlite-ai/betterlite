@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use betterlite_config::sections::regional_host_keys::{Environment, Settings as SectionSettings};
@@ -15,6 +15,7 @@ use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::embedding::EmbeddingInput;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
+use betterlite_oracle_helper_api::helper::HelperResult;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_provider::hosted_platform_dispatch::call::{CompletionCall, EmbeddingCall};
 use betterlite_provider::hosted_platform_dispatch::handler::{ChatCompletionHandler, HandlerError};
@@ -23,10 +24,15 @@ use betterlite_provider::regional_host_dispatch::context::{
     CallLogging, DispatchContext, EmbeddingContext,
 };
 use betterlite_provider::regional_host_dispatch::embedding;
+use betterlite_provider::regional_host_dispatch::gigachat::completion_key;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::DateTime;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::{Value, json};
+use tokio::runtime::Builder;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::super::oracle::Case;
 
@@ -75,7 +81,6 @@ pub(crate) fn section_settings(case: &Case) -> SectionSettings {
             ark_api_key: read("ARK_API_KEY").map(SecretString::from), ark_api_base: None,
             dashscope_api_key: read("DASHSCOPE_API_KEY").map(SecretString::from), dashscope_base: read("DASHSCOPE_API_BASE"),
             dashscope_rerank_base: None, dashscope_image_base: None, modelscope_api_base: None, modelscope_api_key: None,
-            gigachat_api_key: read("GIGACHAT_API_KEY").map(SecretString::from), gigachat_credentials: read("GIGACHAT_CREDENTIALS").map(SecretString::from),
             minimax_api_key: read("MINIMAX_API_KEY").map(SecretString::from), minimax_api_base: None,
             nlp_cloud_api_key: read("NLP_CLOUD_API_KEY").map(SecretString::from), nlp_cloud_api_base: read("NLP_CLOUD_API_BASE"),
             qwen_ai_platform_key: None, qwen_ai_platform_base: None, qwen_ai_platform_rerank_base: None, qwen_ai_platform_image_base: None,
@@ -213,4 +218,20 @@ impl ChatCompletionHandler for ChatRecorder {
             .push(call.clone());
         Ok(())
     }
+}
+
+// _complete_gigachat's key chain over the key the arm passed, the case variables read as the process environment
+pub(crate) fn gigachat_credentials(case: &Case, passed: Option<&SecretString>) -> HelperResult {
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(case.env.clone())),
+    };
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .or_value_error()?;
+    let key = runtime
+        .block_on(completion_key(&secrets, passed, &section_settings(case)))
+        .or_value_error()?;
+    Ok(json!({"credentials": key.map(|secret| secret.expose_secret().to_owned())}))
 }

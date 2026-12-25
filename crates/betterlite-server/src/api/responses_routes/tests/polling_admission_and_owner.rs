@@ -112,7 +112,6 @@ fn queued_owner_ttl_and_detached_provider() {
 fn responses_success_log_background_create_logs_once_when_its_stream_completes() {
     let (app, upstream, _cache, tasks, server) = polling_fixture();
     let seen = Arc::new(SeenSuccesses::default());
-    record_successes(&server, &seen);
     let (mut request, _fingerprint) = owner_request();
     request.headers_mut().insert(
         "x-litellm-call-id",
@@ -124,6 +123,8 @@ fn responses_success_log_background_create_logs_once_when_its_stream_completes()
         .spawn(move || {
             let runtime = Builder::new_current_thread().enable_all().build().unwrap();
             runtime.block_on(async move {
+                // the wiring's first read starts the logging worker, which needs this runtime running
+                record_successes(&server, &seen);
                 let response = app.oneshot(request).await.unwrap();
                 assert_eq!(response.status().as_u16(), 200);
                 tasks.close();

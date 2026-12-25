@@ -32,8 +32,7 @@ use crate::cache_settings_update::manager::{
 };
 use crate::cache_settings_update::route::StoreModelInDbSettings as _;
 use crate::cache_settings_update::store::CacheConfigRepository;
-use crate::routes::router;
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{empty_config, router, state_for};
 use crate::state::ServerState;
 
 const SAVE_BODY: &str = r#"{"cache_settings": {"type": "local"}}"#;

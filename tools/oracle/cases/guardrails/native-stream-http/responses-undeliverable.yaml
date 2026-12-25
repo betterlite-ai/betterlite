@@ -1,0 +1,60 @@
+# a truncated stream that carries only a reasoning summary delta has no output_text position for the rewrite, so the pipeline warns and releases the original events instead of dropping the text
+name: guardrails-native-stream-responses-undeliverable
+config: |
+  general_settings:
+    master_key: sk-test
+  model_list:
+    - model_name: responses-model
+      litellm_params:
+        model: openai/o4-mini
+        api_base: "{{upstream}}/v1"
+        api_key: sk-upstream
+  guardrails:
+    - guardrail_name: stream-mask
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
+        default_on: false
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+  policies:
+    stream-writeback:
+      guardrails:
+        add: [stream-mask]
+      pipeline:
+        mode: post_call
+        steps:
+          - {guardrail: stream-mask, on_pass: allow, on_fail: block}
+  policy_attachments:
+    - {policy: stream-writeback, scope: "*"}
+  router_settings:
+    num_retries: 0
+env: {}
+request:
+  method: POST
+  path: /v1/responses
+  headers:
+    authorization: Bearer sk-test
+    content-type: application/json
+    x-litellm-call-id: oracle-call-native-responses-undeliverable
+    x-litellm-trace-id: oracle-trace-native-responses-undeliverable
+  body: {model: responses-model, input: Check the card on file., reasoning: {summary: auto}, stream: true}
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"type":"response.created","sequence_number":0,"response":{"id":"resp_native_reasoning","object":"response","created_at":1741476542,"status":"in_progress","model":"o4-mini-2025-04-16","output":[],"parallel_tool_calls":true,"tool_choice":"auto","tools":[]}}'
+      - '{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"reasoning","id":"rs_native_reasoning","summary":[]}}'
+      - '{"type":"response.reasoning_summary_text.delta","sequence_number":2,"item_id":"rs_native_reasoning","output_index":0,"summary_index":0,"delta":"The card on file is 4111 1111 1111 1111."}'
+      - '{"type":"response.incomplete","sequence_number":3,"response":{"id":"resp_native_reasoning","object":"response","created_at":1741476542,"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"model":"o4-mini-2025-04-16","output":[],"parallel_tool_calls":true,"tool_choice":"auto","tools":[],"usage":{"input_tokens":8,"output_tokens":16,"total_tokens":24}}}'
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: GUARDRAIL_INTERVENED, texts: ["The card on file is [card]."]}
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: []
+  upstream_headers: [authorization, content-type, x-api-key]
+  ignore:
+    - {pointer: /0/response/id, why: Response ID encryption uses a fresh random nonce.}
+    - {pointer: /3/response/id, why: Response ID encryption uses a fresh random nonce.}
+    - {pointer: /upstream/1/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}

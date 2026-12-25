@@ -1,0 +1,26 @@
+name: config-only-aliases
+# With no database and no model_list, the config's search tool serves all four POST aliases and both tool lists; a path name beats a conflicting body name.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: aliases, litellm_params: {search_provider: perplexity, api_key: sk-aliases-fixture, api_base: "{{upstream}}"}, search_tool_info: {description: Config-only alias tool}}
+env: {}
+steps:
+  - request: {method: GET, path: /v1/search/tools, headers: {authorization: Bearer search-parity}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /search/tools, headers: {authorization: Bearer search-parity}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: POST, path: /v1/search/aliases, headers: {authorization: Bearer search-parity, content-type: application/json}, body: {query: versioned path, search_tool_name: not-configured}}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+  - request: {method: POST, path: /search/aliases, headers: {authorization: Bearer search-parity, content-type: application/json}, body: {query: bare path, search_tool_name: not-configured}}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+  - request: {method: POST, path: /v1/search, headers: {authorization: Bearer search-parity, content-type: application/json}, body: {query: versioned body, search_tool_name: aliases}}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+  - request: {method: POST, path: /search, headers: {authorization: Bearer search-parity, content-type: application/json}, body: {query: bare body, search_tool_name: aliases}}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+upstream:
+  - {status: 200, headers: {content-type: application/json}, body: {results: [{title: Versioned path, url: "https://aliases.example.test/1", snippet: One.}]}}
+  - {status: 200, headers: {content-type: application/json}, body: {results: [{title: Bare path, url: "https://aliases.example.test/2", snippet: Two.}]}}
+  - {status: 200, headers: {content-type: application/json}, body: {results: [{title: Versioned body, url: "https://aliases.example.test/3", snippet: Three.}]}}
+  - {status: 200, headers: {content-type: application/json}, body: {results: [{title: Bare body, url: "https://aliases.example.test/4", snippet: Four.}]}}

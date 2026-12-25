@@ -1,0 +1,55 @@
+name: anthropic-messages-context-errors-use-their-status
+config: |
+  general_settings:
+    master_key: sk-route-test
+  litellm_settings:
+    use_chat_completions_url_for_anthropic_messages: true
+  model_list:
+    - model_name: messages-test
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-key
+env: {}
+upstream: []
+steps:
+  # the compact polyfill refuses a trigger under 50000 tokens with a 400, and the route answers it in Anthropic's error shape before any provider call
+  - request:
+      method: POST
+      path: /v1/messages
+      headers: {content-type: application/json, x-api-key: sk-route-test, anthropic-version: "2023-06-01"}
+      body:
+        model: messages-test
+        max_tokens: 16
+        context_management:
+          edits:
+            - type: compact_20260112
+              trigger: {type: input_tokens, value: 10}
+        messages:
+          - role: user
+            content: hello
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # transform_to_anthropic_error carries the caller's x-request-id into the body
+  - request:
+      method: POST
+      path: /v1/messages
+      headers: {content-type: application/json, x-api-key: sk-route-test, anthropic-version: "2023-06-01", x-request-id: req-context-oracle}
+      body:
+        model: messages-test
+        max_tokens: 16
+        context_management:
+          edits:
+            - type: compact_20260112
+              trigger: {type: input_tokens, value: 49999}
+        messages:
+          - role: user
+            content: hello
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

@@ -1,4 +1,4 @@
-use crate::router_completion::tests::TestLookup;
+use crate::router_completion::tests::{NoMetadata, TestLookup};
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
@@ -465,6 +465,7 @@ fn completion_parts() -> RouterCompletionParts {
             runtime: Handle::current(),
         },
         clock: Arc::new(Unused),
+        metadata: Arc::new(NoMetadata),
         bridge: Arc::new(Unused),
         async_target: Arc::new(Unused),
         sync_target: Arc::new(Unused),
