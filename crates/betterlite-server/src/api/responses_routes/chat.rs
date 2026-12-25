@@ -72,6 +72,7 @@ impl ChatBridge<()> for Provider {
         .await
         .map_err(|error| BridgeError {
             message: error.to_string(),
+            class: None,
         })?;
         Ok(bridge_answer(outcome, call))
     }
@@ -93,14 +94,17 @@ fn bridge_request(call: &BridgeCall<'_>) -> Result<BridgeRequest, BridgeError> {
         String::from("input"),
         transcode(call.input).map_err(|error| BridgeError {
             message: error.to_string(),
+            class: None,
         })?,
     );
     Ok(BridgeRequest {
         request: transcode(&fields).map_err(|error| BridgeError {
             message: error.to_string(),
+            class: None,
         })?,
         kwargs: transcode(call.kwargs).map_err(|error| BridgeError {
             message: error.to_string(),
+            class: None,
         })?,
         headers: call
             .extra_headers
@@ -108,6 +112,7 @@ fn bridge_request(call: &BridgeCall<'_>) -> Result<BridgeRequest, BridgeError> {
             .transpose()
             .map_err(|error| BridgeError {
                 message: error.to_string(),
+                class: None,
             })?,
     })
 }
