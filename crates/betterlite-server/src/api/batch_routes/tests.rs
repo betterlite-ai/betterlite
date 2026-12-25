@@ -31,6 +31,7 @@ use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
 const CANCELLING: &str = r#"{"id":"batch_a","object":"batch","endpoint":"/v1/chat/completions","input_file_id":"file-in","output_file_id":"file-out","completion_window":"24h","status":"cancelling","created_at":1700000000}"#;
+const HIDDEN_ANSWER: &str = r#"{"id":"batch_a","object":"batch","endpoint":"/v1/chat/completions","input_file_id":"file-in","completion_window":"24h","status":"cancelling","created_at":1700000000,"_hidden_params":{"model_id":"d","cache_key":"c","api_base":"https://mock.test/v1?secret=x"}}"#;
 const SLOW: &str =
     r#"{"error":{"message":"slow","type":"rate_limit_error","param":null,"code":"429"}}"#;
 const MODEL_BATCH: &str = "batch_bGl0ZWxsbTpiYXRjaF9hO21vZGVsLGJhdGNoLW1vZGVs";
@@ -339,9 +340,9 @@ struct HiddenAnswer;
 #[async_trait]
 impl GenericCallExecutor for HiddenAnswer {
     async fn call(&self, _request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        let mut batch: JsonValue = serde_json::from_str(CANCELLING).expect("the batch is JSON");
-        batch["_hidden_params"] = serde_json::json!({"model_id": "d", "cache_key": "c", "api_base": "https://mock.test/v1?secret=x"});
-        let answer = serde_json::from_value(batch).expect("the answer is JSON");
+        let parsed: JsonValue = serde_json::from_str(HIDDEN_ANSWER).expect("the answer is JSON");
+        // a value pass, since the decision Json reads numbers badly straight from text under arbitrary_precision
+        let answer = serde_json::from_value(parsed).expect("the answer is a decision value");
         Ok(GenericOutcome::Json(answer))
     }
 }

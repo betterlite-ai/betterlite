@@ -19,15 +19,15 @@ use crate::state::ServerState;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-// the caller the auth stage let in, as the management key the batch id routes hand their steps
+// the caller the auth stage let in, as the management key the batch id routes hand their steps; a refusal is boxed for result_large_err
 pub(in crate::api) fn admitted(
     request: &Request,
-) -> Result<(AuthContext, UserAPIKeyAuth), Response> {
+) -> Result<(AuthContext, UserAPIKeyAuth), Box<Response>> {
     let Some(context) = request.extensions().get::<AuthContext>().cloned() else {
-        return Err(fine_tuning_reply::unauthenticated());
+        return Err(Box::new(fine_tuning_reply::unauthenticated()));
     };
     let Ok(key) = default_management_auth(context.principal.source_key.0.as_ref()) else {
-        return Err(fine_tuning_reply::unauthenticated());
+        return Err(Box::new(fine_tuning_reply::unauthenticated()));
     };
     Ok((context, key))
 }
@@ -47,14 +47,14 @@ impl<'call> BatchIdCall<'call> {
     pub(in crate::api) async fn prepared(
         &self,
         route_type: RouteType,
-    ) -> Result<JsonMap, Response> {
+    ) -> Result<JsonMap, Box<Response>> {
         let sections = &self.server.config.sections;
         let require = sections.file_upload_options.require_managed_files;
         let id = Some(self.batch_id);
         let checked = validate_managed_id(require, id, ResourceKind::Batch, None, self.principal);
         if let Err(error) = checked.await {
             let failure = managed_error(&error);
-            return Err(self.reply().fail(&failure, JsonMap::new()).await);
+            return Err(Box::new(self.reply().fail(&failure, JsonMap::new()).await));
         }
         let mut fields = JsonMap::new();
         let batch_id = JsonValue::String(self.batch_id.to_owned());
@@ -72,7 +72,7 @@ impl<'call> BatchIdCall<'call> {
             Ok(output) => Ok(output.data),
             Err(error) => {
                 let failure = pre_call_error(error.failure);
-                Err(self.reply().fail(&failure, error.data).await)
+                Err(Box::new(self.reply().fail(&failure, error.data).await))
             }
         }
     }

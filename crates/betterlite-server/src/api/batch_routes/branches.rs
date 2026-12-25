@@ -56,9 +56,9 @@ pub(super) async fn execute(
         BatchCancelPlan::Model { model } => Box::pin(by_model(call, data, &model)).await,
         BatchCancelPlan::Executed => Err(executed(call)),
         BatchCancelPlan::Router { unified, model_id } => {
-            let router = router(call).ok_or_else(|| detail_error(500, &ROUTER_MISSING))?;
-            let model_id = model_id.ok_or_else(|| detail_error(400, &MISSING_MODEL_ID))?;
-            Box::pin(routed(router, data, &unified, &model_id)).await
+            let router = serving_router(call).ok_or_else(|| detail_error(500, &ROUTER_MISSING))?;
+            let deployment = model_id.ok_or_else(|| detail_error(400, &MISSING_MODEL_ID))?;
+            Box::pin(routed(router, data, &unified, &deployment)).await
         }
         BatchCancelPlan::Provider {
             requested,
@@ -68,7 +68,7 @@ pub(super) async fn execute(
 }
 
 // LiteLLM's llm_router is None without a model list, which the route reads as no deployments
-fn router<'call>(call: &Call<'call>) -> Option<&'call RouterBatchCalls> {
+fn serving_router<'call>(call: &Call<'call>) -> Option<&'call RouterBatchCalls> {
     let route = call.route;
     route
         .router
@@ -106,7 +106,7 @@ async fn by_model(
 
 // the executed batch runner's factory wants the ManagedBatchStore hook, which this build never installs, so it raises before any row is read
 fn executed(call: &Call<'_>) -> TuningError {
-    let exception = match router(call) {
+    let exception = match serving_router(call) {
         Some(_router) => batch_error(400, DATABASE_REQUIRED_MESSAGE),
         None => batch_error(500, ROUTER_MISSING),
     };

@@ -63,15 +63,18 @@ impl BatchCancelRouteState {
 // POST /batches/{batch_id}/cancel, /v1/batches/{batch_id}/cancel and /{provider}/v1/batches/{batch_id}/cancel; any other POST there matches only retrieve's GET
 pub(crate) async fn cancel(
     State(route): State<Arc<BatchCancelRouteState>>,
-    Path(path): Path<ReadPath>,
+    Path(ReadPath {
+        provider,
+        batch_id: captured,
+    }): Path<ReadPath>,
     request: Request,
 ) -> Response {
-    let Some(batch_id) = path.batch_id.strip_suffix(CANCEL_SUFFIX) else {
+    let Some(batch_id) = captured.strip_suffix(CANCEL_SUFFIX) else {
         return method_not_allowed();
     };
     let (context, key) = match admitted(&request) {
-        Ok(admitted) => admitted,
-        Err(response) => return response,
+        Ok(caller) => caller,
+        Err(response) => return *response,
     };
     let (parts, _body) = request.into_parts();
     let call = Call {
@@ -84,7 +87,7 @@ pub(crate) async fn cancel(
             parts: &parts,
             batch_id,
         },
-        provider: path.provider.clone(),
+        provider,
         not_found: format!("No batch found with id '{batch_id}'."),
     };
     Box::pin(call.run()).await
@@ -103,7 +106,7 @@ impl Call<'_> {
     async fn run(&self) -> Response {
         let mut data = match self.front.prepared(RouteType::CancelBatch).await {
             Ok(data) => data,
-            Err(response) => return response,
+            Err(response) => return *response,
         };
         let ids = BatchReadIds::of(self.front.batch_id);
         match Box::pin(self.cancelled(&ids, &mut data)).await {

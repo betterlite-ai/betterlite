@@ -77,8 +77,8 @@ pub(crate) async fn retrieve(
     request: Request,
 ) -> Response {
     let (context, key) = match admitted(&request) {
-        Ok(admitted) => admitted,
-        Err(response) => return response,
+        Ok(caller) => caller,
+        Err(response) => return *response,
     };
     let (parts, _body) = request.into_parts();
     let not_found = format!("No batch found with id '{}'.", path.batch_id);
@@ -111,7 +111,7 @@ impl Call<'_> {
     async fn run(&self) -> Response {
         let mut data = match self.front.prepared(RouteType::RetrieveBatch).await {
             Ok(data) => data,
-            Err(response) => return response,
+            Err(response) => return *response,
         };
         let ids = BatchReadIds::of(self.front.batch_id);
         match Box::pin(self.retrieved(&ids, &mut data)).await {
