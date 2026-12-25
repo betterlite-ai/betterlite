@@ -28,7 +28,7 @@ impl ModelInfoSource for RouterCostMap<'_> {
             return false;
         };
         let resolution = router.lookup.resolution();
-        !router.cost_map.entries.contains_key(key)
+        !router.cost_map_snapshot().entries.contains_key(key)
             && resolution
                 .catalog
                 .generalizations

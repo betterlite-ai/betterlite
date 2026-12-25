@@ -13,6 +13,7 @@ use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
 use betterlite_router::deployment_model_info::listing::get_model_listing_info;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::model_group_info::group::ModelGroupInfo;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::model_deprecation::clock::SystemClock;
 use betterlite_server_management::model_deprecation::report::collect_model_deprecations;
 use betterlite_server_management::model_deprecation::resolve::Deployment;

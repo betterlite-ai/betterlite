@@ -319,9 +319,9 @@ async fn a_listing_waiting_on_the_cache_leaves_the_worker_free() {
     listings.spawn(async move { waiting.providers.valid_models(Some("openai"), None) });
     let mut releases = JoinSet::new();
     releases.spawn(async move { release_tx.try_send(()).is_ok() });
-    let released = holder.join_next().await.expect("the holder task");
+    let freed = holder.join_next().await.expect("the holder task");
     assert!(
-        released.expect("the holder"),
+        freed.expect("the holder"),
         "the release task waited behind the listing on the only worker"
     );
     let models = listings.join_next().await.expect("the listing task");
