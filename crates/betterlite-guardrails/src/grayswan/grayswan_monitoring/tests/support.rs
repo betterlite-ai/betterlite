@@ -127,6 +127,7 @@ impl BaseTranslation for FakeTranslation {
     fn get_structured_messages(
         &self,
         _data: &BTreeMap<String, GuardrailValue>,
+        _tool_calls: &DualLocalCache,
     ) -> Option<Vec<GuardrailMessage>> {
         self.messages.clone()
     }
@@ -168,12 +169,14 @@ fn run_context<'call>(
     translations: &'call TranslationRegistry<&'call dyn StructuredMessageSource>,
     routes: &'call RouteCatalog,
 ) -> (Vec<GuardrailValue>, Option<Vec<GuardrailValue>>) {
+    let tool_calls = DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap();
     post_call_context(PostCallContextRequest {
         request_data,
         logging_call_type: logging,
         scope,
         translations,
         routes,
+        tool_calls: &tool_calls,
     })
 }
 

@@ -1,0 +1,46 @@
+kind: http_scenario
+name: response-cache-native-messages-stream-miss-then-hit
+# Both stream writers store only a stream with an "event: message_stop" line and the mock writes data lines alone, so the stop event carries its own event line; message ids and timings differ per run, so only the headers and the provider calls are compared.
+config: |-
+  litellm_settings:
+    cache: true
+    cache_params:
+      type: local
+  model_list:
+    - model_name: cache-messages-stream
+      litellm_params: {model: anthropic/claude-sonnet-4-20250514, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+steps:
+  - name: streamed-call-fills-the-cache
+    request:
+      method: POST
+      path: /v1/messages
+      headers: {content-type: application/json, authorization: Bearer oracle-master, anthropic-version: "2023-06-01"}
+      body: {model: cache-messages-stream, max_tokens: 16, messages: [{role: user, content: Say hello.}], stream: true}
+    upstream:
+      - status: 200
+        headers: {content-type: text/event-stream}
+        events:
+          - '{"type":"message_start","message":{"id":"msg_oracle_stream","type":"message","role":"assistant","content":[],"model":"claude-sonnet-4-20250514","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":0}}}'
+          - '{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}'
+          - '{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Cached hello."}}'
+          - '{"type":"content_block_stop","index":0}'
+          - '{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":2}}'
+          - "{\"type\":\"message_stop\"}\nevent: message_stop"
+    compare:
+      headers: [content-type, x-litellm-cache-key]
+      headers_present: []
+      upstream_headers: [content-type]
+      ignore: []
+  - name: streamed-repeat-replays-the-cached-events
+    request:
+      method: POST
+      path: /v1/messages
+      headers: {content-type: application/json, authorization: Bearer oracle-master, anthropic-version: "2023-06-01"}
+      body: {model: cache-messages-stream, max_tokens: 16, messages: [{role: user, content: Say hello.}], stream: true}
+    upstream: []
+    compare:
+      headers: [content-type, x-litellm-cache-key]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

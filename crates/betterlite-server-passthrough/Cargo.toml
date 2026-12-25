@@ -67,6 +67,7 @@ betterlite-config = { path = "../betterlite-config" }
 betterlite-db = { path = "../betterlite-db", features = ["fixtures"] }
 betterlite-provider = { path = "../betterlite-provider" }
 betterlite-router = { path = "../betterlite-router", features = ["testing"] }
+betterlite-server-base = { path = "../betterlite-server-base", features = ["testing"] }
 rstest = "=0.27.0"
 serde_json = { version = "1.0.154", features = ["arbitrary_precision", "raw_value"] }
 tempfile = "3.27.0"

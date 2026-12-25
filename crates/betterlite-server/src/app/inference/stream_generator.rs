@@ -9,6 +9,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_foundry::model_router::is_model_router_call;
 
 use crate::proxy_logging::deferred_stream::RequestParking;
+use crate::proxy_logging::session_hooks::fields::CallerToolCallStore;
 use crate::proxy_logging::state::callbacks;
 use crate::sse_data_generator::types::{SseDataGenerator, StreamCleanup};
 use crate::state::ServerState;
@@ -37,6 +38,7 @@ pub async fn stream_generator(
             capabilities,
             parking,
             raised: Mutex::new(None),
+            tool_calls: CallerToolCallStore::of_server(state),
         }),
         error_state: Arc::new(ResponsesErrors),
         cleanup,

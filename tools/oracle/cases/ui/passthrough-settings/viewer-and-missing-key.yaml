@@ -1,0 +1,85 @@
+# A proxy_admin_viewer session can load the page but gets the stored pass_through_endpoints value redacted as a whole, so
+# its list holds the config row only. Its create, edit and delete requests, and every request with no key, are refused by
+# the auth layer with the source envelope, and the admin's reload shows the saved row unchanged.
+name: ui-passthrough-settings-viewer-and-missing-key
+config: |
+  general_settings:
+    master_key: oracle-master
+    store_model_in_db: true
+    pass_through_endpoints:
+      - id: pt-viewer-config-row
+        path: /ui-pt-viewer-config
+        target: "{{upstream}}/viewer"
+        headers: {x-config-header: pt-viewer-dummy}
+env: {ORACLE_CASE_GROUP: ui-passthrough-settings-viewer-and-missing-key}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}, {user_id: ui-viewer}]
+    keys:
+      - {token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}
+      - {token: sk-ui-viewer, user_id: ui-viewer, role: proxy_admin_viewer}
+steps:
+  - request:
+      method: POST
+      path: /config/pass_through_endpoint
+      headers: &admin {content-type: application/json, authorization: Bearer sk-ui-admin}
+      body: &form
+        path: /ui-pt-saved
+        target: https://saved.example.invalid/v1
+        include_subpath: true
+        headers: {x-api-key: sk-pt-saved-dummy-1234}
+    captures: [{name: saved, source: {body: {pointer: /endpoints/0/id}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /endpoints/0/id, why: each gateway mints its own uuid for the saved row}]
+  - request: {method: GET, path: /config/pass_through_endpoint, headers: &viewer {content-type: application/json, authorization: Bearer sk-ui-viewer}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /endpoints/0/id
+          reference: pt-viewer-config-row
+          rust: pt-viewer-config-row
+          why: pass_through_endpoints is a secret general setting, so a viewer reads it as one REDACTED string that yields no saved row
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L987-L994
+  - request: {method: POST, path: /config/pass_through_endpoint, headers: *viewer, body: *form}
+    compare: &refused
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own message}]
+  - request:
+      method: POST
+      path: &edit "/config/pass_through_endpoint/{{capture:saved:query}}"
+      headers: *viewer
+      body: &edit_form {path: /ui-pt-saved, target: https://saved.example.invalid/v2, headers: {}, include_subpath: true, cost_per_request: 0}
+    compare: *refused
+  - request: {method: DELETE, path: &delete "/config/pass_through_endpoint?endpoint_id={{capture:saved:query}}", headers: *viewer, body: null}
+    compare: *refused
+  # the same four calls with no key at all
+  - request: {method: GET, path: /config/pass_through_endpoint, headers: &anonymous {content-type: application/json}, body: null}
+    compare: *refused
+  - request: {method: POST, path: /config/pass_through_endpoint, headers: *anonymous, body: *form}
+    compare: *refused
+  - request: {method: POST, path: *edit, headers: *anonymous, body: *edit_form}
+    compare: *refused
+  - request: {method: DELETE, path: *delete, headers: *anonymous, body: null}
+    compare: *refused
+  # the admin still lists the config row and the saved row as created
+  - request: {method: GET, path: /config/pass_through_endpoint, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /endpoints/1/id, why: each gateway mints its own uuid for the saved row}]
+      expected_difference:
+        - pointer: /endpoints/1/target
+          reference: https://saved.example.invalid/v1
+          rust: https://saved.example.invalid/v1
+          why: no refused write reached the stored row
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/route_checks.py#L835-L960
