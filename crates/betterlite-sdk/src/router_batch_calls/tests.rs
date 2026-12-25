@@ -20,7 +20,7 @@ use crate::router_batch_create::tests::Unused;
 use crate::router_batch_retrieve::BatchRetrieveError;
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome};
-use crate::router_completion::tests::TestLookup;
+use crate::router_completion::tests::{NoMetadata, TestLookup};
 use crate::router_completion::types::CallCounts;
 use crate::router_completion::{RouterCompletion, RouterCompletionParts, RouterSettings};
 use crate::router_generic::RouterGenericParts;
@@ -96,6 +96,7 @@ impl Fakes {
                 runtime: Handle::current(),
             },
             clock: Arc::new(Unused),
+            metadata: Arc::new(NoMetadata),
             bridge: Arc::new(Unused),
             async_target: Arc::new(Unused),
             sync_target: Arc::new(Unused),
