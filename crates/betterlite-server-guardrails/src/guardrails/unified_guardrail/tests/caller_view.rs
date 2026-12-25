@@ -52,7 +52,7 @@ fn seeded_store() -> Arc<KeyedToolCalls> {
 
 // a pipeline whose one step is a recording guardrail that runs on pre_call, through the unified hooks
 fn pipeline_over(fake: &Arc<PipelineFake>, spans: &Arc<SpanLog>) -> PipelineExecutor {
-    let entry: Arc<dyn PipelineGuardrail> = Arc::clone(fake);
+    let entry: Arc<dyn PipelineGuardrail> = Arc::<PipelineFake>::clone(fake);
     PipelineExecutor {
         lookup: Arc::new(RegisteredGuardrails(vec![RegisteredEntry(entry)])),
         unified: Arc::new(hooks(spans, GuardrailSkipDefaults::default())),
