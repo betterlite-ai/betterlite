@@ -43,10 +43,10 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         .sections
         .error_body_call_id
         .include_call_id_in_error_body;
-    let chat = ChatCalls::new(&state.config, Arc::clone(&state.executor), state)
+    let chat = state
+        .chat_calls()
         .map_err(ServerError::from)
-        .and_then(|calls| {
-            let port = Arc::new(calls);
+        .and_then(|port| {
             let router = chat_routes_with_call_id(Arc::clone(&port), include)?;
             Ok((router, port))
         });

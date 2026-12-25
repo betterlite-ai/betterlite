@@ -156,6 +156,10 @@ fn chat_deployments(
         if matches!(provider, Ok(Provider::AiohttpOpenAi(_))) {
             apply_aiohttp_defaults(&mut chat, deployment)?;
         }
+        if matches!(provider, Ok(Provider::XaiMistral(_))) {
+            let flags = &config.sections.xai_oauth_settings.deployments;
+            chat.use_xai_oauth = flags.get(index) == Some(&true);
+        }
         if matches!(provider, Ok(Provider::BedrockChat(_))) && deployment.model_info.id.is_none() {
             chat.model_id = chat_deployment_id(config, index, &chat);
         }

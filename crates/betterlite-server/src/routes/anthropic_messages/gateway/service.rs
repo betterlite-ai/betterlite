@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use super::entry_error::{GatewayEntryError, failure_outcome};
 use super::host::GatewayHost;
@@ -25,25 +25,30 @@ use betterlite_core::api::messages_native_execute::seams::{
     MessagesEntrySeams, MessagesInterceptor,
 };
 use betterlite_core::dispatch::error::DispatchError;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
 use betterlite_redact::secret::Redactor;
 use serde::Serialize;
 
+// the gateway pieces one /v1/messages call reaches, with the pre-call state its chat bridge posts a failure on
+struct GatewayCall<'call> {
+    parts: &'call GatewayParts,
+    host: &'call GatewayHost,
+    logging: Option<Arc<Mutex<LoggingState>>>,
+}
+
 pub(super) async fn dispatch_with(
     parts: &GatewayParts,
     interceptors: &[Arc<dyn MessagesInterceptor>],
     mcp: &(dyn McpExpansion + Send + Sync),
     data: JsonMap,
+    logging: Option<Arc<Mutex<LoggingState>>>,
 ) -> Result<MessagesOutcome, MessagesCallError> {
     let model = text_field(&data, "model").unwrap_or_default();
     let provider = text_field(&data, "custom_llm_provider");
-    let redactor = parts
-        .redactor
-        .as_ref()
-        .map_err(|error| render::plain(error.to_string()))?;
-    let (context, errors) = tracking(redactor, &model, provider.as_deref());
+    let (context, errors) = tracking(&parts.redactor, &model, provider.as_deref());
     let host = parts
         .host
         .as_ref()
@@ -55,7 +60,7 @@ pub(super) async fn dispatch_with(
         pre_request_hooks: &[],
         search_short_circuits: &[],
         interceptors,
-        redactor: Arc::clone(redactor),
+        redactor: Arc::clone(&parts.redactor),
     };
     let entry_outcome = pipeline::execute(request, &seams)
         .await
@@ -64,8 +69,12 @@ pub(super) async fn dispatch_with(
         MessagesEntryOutcome::Returned(result) => return render::entry(result, errors),
         MessagesEntryOutcome::Dispatch(continuation) => continuation,
     };
-    let dispatch_result =
-        dispatch_outcome(parts, host, mcp, &context, &continuation.dispatch).await?;
+    let call = GatewayCall {
+        parts,
+        host,
+        logging,
+    };
+    let dispatch_result = dispatch_outcome(&call, mcp, &context, &continuation.dispatch).await?;
     let resumed = continuation
         .resume(dispatch_result)
         .map_err(|error| render::failure(context.execute(&error)))?;
@@ -73,13 +82,12 @@ pub(super) async fn dispatch_with(
 }
 
 async fn dispatch_outcome(
-    parts: &GatewayParts,
-    host: &GatewayHost,
+    call: &GatewayCall<'_>,
     mcp: &(dyn McpExpansion + Send + Sync),
     context: &FailureContext<'_>,
     dispatch: &MessagesDispatchRequest,
 ) -> Result<MessagesDispatchOutcome, MessagesCallError> {
-    match native_entry(parts, host, mcp, context, dispatch).await {
+    match native_entry(call, mcp, context, dispatch).await {
         Ok(result) => Ok(MessagesDispatchOutcome::Returned(result)),
         Err(error) => failure_outcome(error),
     }
@@ -102,12 +110,12 @@ fn tracking<'tracking>(
     (context, errors)
 }
 async fn native_entry(
-    parts: &GatewayParts,
-    host: &GatewayHost,
+    call: &GatewayCall<'_>,
     mcp: &(dyn McpExpansion + Send + Sync),
     context: &FailureContext<'_>,
     dispatch: &MessagesDispatchRequest,
 ) -> Result<MessagesEntryResult, GatewayEntryError> {
+    let (parts, host) = (call.parts, call.host);
     let input = dispatch_input(dispatch, parts)?;
     let port = GatewayNativePort {
         host: parts.host.clone(),
@@ -139,7 +147,7 @@ async fn native_entry(
     .dispatch::<GatewayMessagesConfig, GatewayNativePort>(&input, &port)
     .await
     .map_err(|error| dispatch_failure(context, error))?;
-    outcome_entry(parts, host, answered.outcome)
+    outcome_entry(call, answered.outcome)
         .await
         .map_err(GatewayEntryError::Classified)
 }
@@ -165,8 +173,7 @@ fn dispatch_failure(
     }
 }
 async fn outcome_entry(
-    parts: &GatewayParts,
-    host: &GatewayHost,
+    call: &GatewayCall<'_>,
     outcome: MessagesNativeCallResult,
 ) -> Result<MessagesEntryResult, MessagesCallError> {
     match outcome {
@@ -174,7 +181,10 @@ async fn outcome_entry(
             Ok(MessagesEntryResult::Response(json_of(&message)?))
         }
         MessagesNativeCallResult::Native(result) => Ok(*result),
-        MessagesNativeCallResult::Chat(call) => bridge::chat_entry(parts, host, *call).await,
+        MessagesNativeCallResult::Chat(chat) => {
+            let logging = call.logging.clone();
+            bridge::chat_entry(call.parts, call.host, *chat, logging).await
+        }
         MessagesNativeCallResult::Responses(_) => {
             let error = DispatchError::NotBuilt {
                 entry: "anthropic_messages_responses",

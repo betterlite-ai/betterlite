@@ -5,7 +5,7 @@ use crate::app::inference::router_calls::router_calls;
 use crate::middleware::request_stack;
 use crate::proxy_logging::translations::registry::{install_translations, translation_registry};
 use crate::routes::chat::headers::failure_headers;
-use crate::routes::chat::{CallContext, chat_routes_with_call_id, streaming::ChatCalls};
+use crate::routes::chat::{CallContext, chat_routes_with_call_id};
 use crate::routes::{self, embeddings::embedding_routes, guarded};
 use crate::server::connections::{
     Background, accept_connection, configure_connection_builder, drain_connections,
@@ -22,6 +22,8 @@ use betterlite_error::envelope::error_body_call_id;
 use betterlite_logging::logging_service_events::middleware::service_events;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
+use betterlite_openai::chat::provider_error::ErrorBodyKind;
+use betterlite_provider::provider::Provider;
 use inputs::ServerInputs;
 use shared_state::shared_from_startup;
 use std::sync::Arc;
@@ -154,7 +156,7 @@ pub(crate) async fn application(
 ) -> Result<(Router, Arc<ServerState>), ServerError> {
     let (state, executor, vertex) = steps::build_state(config, chat, &shared, tasks).await?;
     install_translations(&state.shared.proxy_logging, translation_registry(&state)?)?;
-    let calls = Arc::new(ChatCalls::new(config, Arc::clone(&executor), &state)?);
+    let calls = state.chat_calls()?;
     parallel_limiter::install(&state, &calls.counter, tasks)?;
     let (events, intake_recorder) = steps::build_logging(config, &state, &shared)?;
     let shared_cache = Slot::install(&state).await.is_some();
@@ -209,7 +211,8 @@ pub(crate) fn failure(
     call: &CallContext<'_>,
     deployment: Option<&ChatDeployment>,
 ) -> AxumResponse {
-    let failure = error.failure(&call.errors.redactor);
+    let error_body = deployment.map_or(ErrorBodyKind::Structured, Provider::error_body);
+    let failure = error.failure(&call.errors.redactor, error_body);
     let status = StatusCode::from_u16(failure.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let redactor = &call.errors.redactor;
     let message = redactor.redact_internal_details(&error.to_string());

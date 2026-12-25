@@ -373,7 +373,7 @@ async fn an_ended_upstream_writes_the_done_frame() {
 })]
 #[tokio::test]
 async fn provider_framework_tests_behavior(#[case] failure: ChatFailure) {
-    let layer = ErrorLayer::new().unwrap();
+    let layer = ErrorLayer::new(executor_for(&config_for("")).redactor).unwrap();
     let call = CallContext {
         id: "call-7",
         include_in_body: true,
