@@ -4,13 +4,16 @@ use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
-use betterlite_config::types::ProxyTrust;
+use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::SecretString;
 use tokio::net::TcpListener;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use url::Url;
@@ -30,26 +33,19 @@ pub(super) const TIMEOUT: Duration = Duration::from_secs(10);
 const TEST_CONFIG: &str = "litellm_settings:\n  user_url_validation: false\n";
 const TEST_KEY: &str = "sk-test";
 
-pub(super) struct Harness {
-    pub(super) base: String,
-    pub(super) client: ProxiedClient,
-    pub(super) deployment: Deployment,
-    pub(super) server: JoinSet<Vec<wire::Recorded>>,
+pub(crate) struct Harness {
+    pub(crate) base: String,
+    pub(crate) client: ProxiedClient,
+    pub(crate) deployment: Deployment,
+    pub(crate) server: JoinSet<Vec<wire::Recorded>>,
 }
 
 impl Harness {
     pub(super) async fn start(answers: Vec<wire::Answer>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("the loopback listener");
-        let base = format!(
-            "http://{}",
-            listener.local_addr().expect("the loopback address")
-        );
-        let mut server = JoinSet::new();
-        server.spawn(wire::serve(listener, answers));
+        let (base, server) = listen(answers).await;
         let client = client();
-        let configured = deployment(&client, &base, MODEL, TIMEOUT);
+        let secrets = environment_secrets(BTreeMap::new());
+        let configured = deployment(&client, &base, MODEL, TIMEOUT, secrets);
         Self {
             base,
             client,
@@ -58,7 +54,22 @@ impl Harness {
         }
     }
 
-    pub(super) async fn requests(&mut self) -> Vec<wire::Recorded> {
+    // a deployment with no api_key and no api_base, whose runtime reads every ANTHROPIC_* name through secrets
+    pub(crate) async fn live(answers: Vec<wire::Answer>, secrets: LiveSecrets) -> Self {
+        let (base, server) = listen(answers).await;
+        let client = client();
+        let mut configured = deployment(&client, &base, MODEL, TIMEOUT, secrets);
+        configured.api_base = String::new();
+        configured.api_key = None;
+        Self {
+            base,
+            client,
+            deployment: configured,
+            server,
+        }
+    }
+
+    pub(crate) async fn requests(&mut self) -> Vec<wire::Recorded> {
         let joined = timeout(TIMEOUT, self.server.join_next())
             .await
             .expect("the loopback answers every expected request")
@@ -67,7 +78,7 @@ impl Harness {
     }
 }
 
-pub(super) async fn upstream(
+pub(crate) async fn upstream(
     harness: &Harness,
     operation: OperationRequest,
 ) -> Result<(PreparedRequest, Upstream), OperationError> {
@@ -83,7 +94,7 @@ pub(super) async fn upstream(
     Ok((prepared, upstream))
 }
 
-pub(super) async fn complete(
+pub(crate) async fn complete(
     harness: &Harness,
     operation: OperationRequest,
 ) -> Result<OperationResult, OperationError> {
@@ -95,7 +106,7 @@ pub(super) async fn complete(
 }
 
 // LiteLLM reads extra_headers as a call kwarg; the route's body check that refuses it is B052's.
-pub(super) fn chat(body: &str) -> OperationRequest {
+pub(crate) fn chat(body: &str) -> OperationRequest {
     OperationRequest::Chat(Box::new(ChatOperation {
         model: String::from(MODEL),
         request: serde_json::from_str(body).expect("the test request"),
@@ -116,6 +127,7 @@ pub(super) fn deployment(
     base: &str,
     model: &str,
     timeout: Duration,
+    secrets: LiveSecrets,
 ) -> Deployment {
     Deployment {
         model: String::from(model),
@@ -130,7 +142,7 @@ pub(super) fn deployment(
         additional_drop_params: Vec::new(),
         global_drop_params: false,
         provider_affinity_header: None,
-        anthropic: Some(runtime(client)),
+        anthropic: Some(runtime(client, secrets)),
         regional: None,
         self_hosted: None,
         subscription: None,
@@ -144,7 +156,7 @@ pub(super) fn client() -> ProxiedClient {
     ProxiedClient::outbound(&Arc::new(policy)).expect("the client")
 }
 
-fn runtime(client: &ProxiedClient) -> Arc<AnthropicRuntime> {
+fn runtime(client: &ProxiedClient, secrets: LiveSecrets) -> Arc<AnthropicRuntime> {
     let lookup = BTreeMap::from([(
         String::from("LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS"),
         String::from("true"),
@@ -152,15 +164,39 @@ fn runtime(client: &ProxiedClient) -> Arc<AnthropicRuntime> {
     let config = ConfigLoader { lookup }
         .load(TEST_CONFIG)
         .expect("the test config loads");
-    Arc::new(
-        AnthropicRuntime::new(
-            &config,
-            client,
-            Arc::new(ModelCatalog::default()),
-            Arc::new(beta_config(&config, client)),
-        )
-        .expect("the anthropic runtime"),
-    )
+    let catalog = Arc::new(ModelCatalog::default());
+    Arc::new(live_runtime(&config, client, catalog, secrets))
+}
+
+pub(crate) fn live_runtime(
+    config: &Config,
+    client: &ProxiedClient,
+    catalog: Arc<ModelCatalog>,
+    secrets: LiveSecrets,
+) -> AnthropicRuntime {
+    let beta = Arc::new(beta_config(config, client));
+    AnthropicRuntime::new(config, client, catalog, beta, secrets).expect("the anthropic runtime")
+}
+
+// no secret manager: every name reads the given map, as the setup wizard's probe reads its own
+pub(crate) fn environment_secrets(environment: BTreeMap<String, String>) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(environment)),
+    }
+}
+
+async fn listen(answers: Vec<wire::Answer>) -> (String, JoinSet<Vec<wire::Recorded>>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the loopback listener");
+    let base = format!(
+        "http://{}",
+        listener.local_addr().expect("the loopback address")
+    );
+    let mut server = JoinSet::new();
+    server.spawn(wire::serve(listener, answers));
+    (base, server)
 }
 
 pub(super) fn catalog() -> CatalogCapabilities {

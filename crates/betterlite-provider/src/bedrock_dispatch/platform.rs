@@ -1,20 +1,34 @@
-use super::NativeValidation;
 use super::gateway::{classified, unavailable};
+use super::runtime::BedrockRuntime;
 use super::transform::{Body, Environment, Inputs, claude};
+use super::{Completion, NativeValidation};
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::operation::OperationError;
 use crate::prepared::body::convert;
+use crate::provider::credentials::read_failure;
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_bedrock::claude_invoke::request::ClaudeInvokeRequest;
 use betterlite_bedrock::claude_platform::{WorkspaceSources, chat, native};
+use betterlite_bedrock::claude_platform_inputs::workspace::resolve_workspace_id;
 use betterlite_bedrock::claude_platform_inputs::{
     OVERRIDE_PARAMS_KEY, body::resolve_unsupported_override,
 };
+use betterlite_config::sections::claude_platform_inputs::PlatformEnvironment;
+use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_prompts::anthropic::assembly::PromptDeps;
 use betterlite_prompts::anthropic_invokes::file_blocks::RemoteFileBlocks;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_secret_managers::secret_lookup::live::error::SecretTextError;
+use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
+
+const AWS_WORKSPACE_ID: &str = "ANTHROPIC_AWS_WORKSPACE_ID";
+const WORKSPACE_ID: &str = "ANTHROPIC_WORKSPACE_ID";
+const AWS_API_KEY: &str = "ANTHROPIC_AWS_API_KEY";
+const AWS_BASE_URL: &str = "ANTHROPIC_AWS_BASE_URL";
+const AWS_API_BASE: &str = "ANTHROPIC_AWS_API_BASE";
 
 async fn chat_request<'call, 'env>(
     input: &Inputs<'_>,
@@ -62,7 +76,7 @@ fn workspace<'call>(input: &Inputs<'call>) -> Result<WorkspaceSources<'call>, Op
             .get(input.index)
             .ok_or_else(unavailable)?,
         global: &platform.litellm_settings,
-        environment: &platform.environment,
+        environment: input.platform,
     })
 }
 
@@ -158,4 +172,98 @@ pub(super) async fn platform<'env>(
         fake_stream,
         warnings,
     })
+}
+
+// The Claude platform's get_secret_str reads for one call, each only where LiteLLM's `or` chain reaches it.
+pub(crate) async fn live_platform_environment(
+    secrets: &LiveSecrets,
+    call: &Completion,
+    runtime: &BedrockRuntime,
+    index: usize,
+) -> Result<PlatformEnvironment, OperationError> {
+    let unread = PlatformEnvironment::default();
+    if call.tag != Tag::ClaudePlatform && call.native.is_none() {
+        return Ok(unread);
+    }
+    let platform = &runtime.platform;
+    let deployment = platform.deployments.get(index).ok_or_else(unavailable)?;
+    let global = &platform.litellm_settings;
+    // an alias the call or the config sets, even one that fails to render, ends the chain before the environment
+    let aliased = resolve_workspace_id(&call.optional, deployment, global, &unread);
+    let (anthropic_aws_workspace_id, anthropic_workspace_id) = if matches!(aliased, Ok(None)) {
+        either(secrets, AWS_WORKSPACE_ID, WORKSPACE_ID).await?
+    } else {
+        (None, None)
+    };
+    let (anthropic_aws_api_key, base_url, api_base) = connection(secrets, call, runtime).await?;
+    Ok(PlatformEnvironment {
+        anthropic_aws_workspace_id,
+        anthropic_workspace_id,
+        anthropic_aws_base_url: base_url.map(|base| base.expose_secret().to_owned()),
+        anthropic_aws_api_base: api_base.map(|base| base.expose_secret().to_owned()),
+        anthropic_aws_api_key,
+    })
+}
+
+// `get_secret_str(first) or get_secret_str(second)`: the second name is read only past an unset or empty first answer
+async fn either(
+    secrets: &LiveSecrets,
+    first: &str,
+    second: &str,
+) -> Result<(Option<SecretString>, Option<SecretString>), OperationError> {
+    let primary = read(secrets, first).await?;
+    if primary
+        .as_ref()
+        .is_some_and(|text| !text.expose_secret().is_empty())
+    {
+        return Ok((primary, None));
+    }
+    Ok((primary, read(secrets, second).await?))
+}
+
+// get_secret_str keeps an empty text and reads a boolean as unset; an error names the variable only
+async fn read(secrets: &LiveSecrets, name: &str) -> Result<Option<SecretString>, OperationError> {
+    let text = secrets.secret_if_text(name).await.map_err(|source| {
+        read_failure(SecretTextError::Lookup {
+            name: name.to_owned(),
+            source,
+        })
+    })?;
+    Ok(text.map(SecretString::from))
+}
+
+type Connection = (
+    Option<SecretString>,
+    Option<SecretString>,
+    Option<SecretString>,
+);
+
+// the signing key past an empty call key, then get_complete_url's two bases past the call base and litellm.api_base
+async fn connection(
+    secrets: &LiveSecrets,
+    call: &Completion,
+    runtime: &BedrockRuntime,
+) -> Result<Connection, OperationError> {
+    let keyed = call
+        .api_key
+        .as_ref()
+        .is_some_and(|key| !key.expose_secret().is_empty());
+    let api_key = if keyed {
+        None
+    } else {
+        read(secrets, AWS_API_KEY).await?
+    };
+    let based = [
+        call.api_base.as_deref(),
+        runtime.globals.api_base.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|base| !base.is_empty());
+    let (base_url, api_base) = if based {
+        (None, None)
+    } else {
+        either(secrets, AWS_BASE_URL, AWS_API_BASE).await?
+    };
+    Ok((api_key, base_url, api_base))
 }

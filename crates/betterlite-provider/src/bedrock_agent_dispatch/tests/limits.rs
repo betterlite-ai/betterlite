@@ -6,7 +6,9 @@ use super::{
     CLAUDE, PLATFORM,
     fixture::{Fixture, inputs, send_reply},
 };
-use crate::bedrock_dispatch::{BedrockChatResult, transform::Inputs, wire};
+use crate::bedrock_dispatch::{
+    BedrockChatResult, platform::live_platform_environment, transform::Inputs, wire,
+};
 use crate::operation::{ChatOperation, OperationError};
 use crate::prepared::deployment::Deployment;
 use betterlite_bedrock::agentcore_stream::transport::StreamHead;
@@ -132,6 +134,14 @@ pub(super) async fn null_override(surface: Surface) {
         chat: &inner.chat,
         call: &inner.completion,
         deployment: &deployment,
+        platform: &live_platform_environment(
+            &runtime_shared.secrets,
+            &inner.completion,
+            runtime,
+            index,
+        )
+        .await
+        .unwrap(),
     };
     let signed = wire::request(runtime_shared, &request).await.unwrap();
     let body: ParamMap = serde_json::from_slice(&signed.request.body).unwrap();
