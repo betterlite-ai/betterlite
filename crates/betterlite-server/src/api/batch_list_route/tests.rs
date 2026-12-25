@@ -157,7 +157,7 @@ fn configured_deployments(api_base: &str, deployments: &[(&str, &str)]) -> Confi
     ))
 }
 async fn run_list_request(state: Arc<ServerState>, uri: &str, body: Body) -> Response {
-    routes::router(state, Router::new(), Router::new())
+    routes::tests::router(state, Router::new(), Router::new())
         .oneshot(
             Request::get(uri)
                 .header("authorization", "Bearer batch-list-test-key")
@@ -611,7 +611,7 @@ async fn target_model_names_merge_all_deployments_without_encoding_ids() {
 }
 
 fn configured_route(state: Arc<ServerState>) -> Router {
-    routes::router(state, Router::new(), Router::new())
+    routes::tests::router(state, Router::new(), Router::new())
 }
 
 async fn assert_target_pages(application: Router, requests: Arc<AtomicUsize>) {

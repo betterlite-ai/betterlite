@@ -24,7 +24,7 @@ use tower::ServiceExt as _;
 use super::RESPONSE;
 use super::blocked_create_body_and_stream::services;
 use crate::api::responses_routes::handler::create;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::server::error::ChatCallsError;
 
