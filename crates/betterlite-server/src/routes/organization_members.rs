@@ -63,7 +63,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let stores = routed_stores(state);
     let budget: Option<Arc<dyn BudgetStore>> = stores
         .clone()
-        .map(|stores| -> Arc<dyn BudgetStore> { Arc::new(PostgresBudgetStore { stores }) });
+        .map(|routed| -> Arc<dyn BudgetStore> { Arc::new(PostgresBudgetStore { stores: routed }) });
     let defaults = MemberDefaults {
         settings: state.config.sections.member_row_write.clone(),
         params: state

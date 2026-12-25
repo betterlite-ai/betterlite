@@ -117,7 +117,6 @@ async fn set(
     let writes = PostgresSharedBudgets {
         stores: stores.clone(),
     };
-    let cache = UnwiredModelAccessGroupCache;
     let user_id = extension
         .0
         .principal
@@ -135,7 +134,7 @@ async fn set(
     };
     let deps = BudgetWriteDeps {
         writes: &writes,
-        cache: &cache,
+        cache: &UnwiredModelAccessGroupCache,
         clock,
     };
     let outcome = set_budget(&database, deps, &access_group, &request, &actor).await;

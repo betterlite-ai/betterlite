@@ -47,8 +47,8 @@ pub(in crate::routes) struct KeyEventDispatch {
 pub(in crate::routes) fn configured(state: &Arc<ServerState>) -> KeyEventDispatch {
     let stores = routed_stores(state);
     let deadline = state.config.sections.database_failures.deadline_seconds;
-    let teams = stores.as_ref().map_or_else(empty_team_lookup, |stores| {
-        team_lookup(stores, deadline, TaskTracker::new())
+    let teams = stores.as_ref().map_or_else(empty_team_lookup, |routed| {
+        team_lookup(routed, deadline, TaskTracker::new())
     });
     let mailer: Arc<dyn KeyCreatedMailer> = Arc::new(InviteMailer {
         server: Arc::clone(state),

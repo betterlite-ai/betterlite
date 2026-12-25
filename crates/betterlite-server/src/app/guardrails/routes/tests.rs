@@ -335,7 +335,7 @@ async fn mount_database_and_registries() {
     assert_persistence(&state, &routes).await;
     let mutation = routes.mutation.database.as_ref().unwrap();
     let rows = &mutation.review_rows;
-    let pool = rows.store.pool.as_ref().unwrap();
+    let pool = rows.stores.writer.pool.as_ref().unwrap();
     pool.get()
         .await
         .unwrap()
