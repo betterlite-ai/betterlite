@@ -1,0 +1,82 @@
+# PassThroughSettings lists GET /config/pass_through_endpoint, the add form POSTs its projection to the same path, and the info
+# panel edits and deletes by the generated endpoints[0].id, never by the endpoint's path. Each proxy mints its own id, so the
+# case captures it per proxy and ignores only that field. Step bodies get no {{upstream}} text and no step calls a saved
+# route, so the targets are fixed .invalid URLs.
+name: ui-passthrough-settings-create-edit-delete-generated-id
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+env: {ORACLE_CASE_GROUP: ui-passthrough-settings-create-edit-delete-generated-id, UI_PT_TOKEN: pt-env-dummy-5678}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  # a fresh database holds no saved endpoint and the config file declares none
+  - request: {method: GET, path: /config/pass_through_endpoint, headers: &admin {content-type: application/json, authorization: Bearer sk-ui-admin}, body: null}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # header rows become one object, an untouched methods select and empty query rows stay out, the typed timeout and a zero cost go as numbers
+  - request:
+      method: POST
+      path: /config/pass_through_endpoint
+      headers: *admin
+      body:
+        path: /ui-pt-exact
+        target: https://exact.example.invalid/v1/run
+        include_subpath: false
+        headers: {x-api-key: sk-pt-exact-dummy-1234, x-env-token: os.environ/UI_PT_TOKEN}
+        timeout: 30
+        cost_per_request: 0
+    captures: [{name: exact, source: {body: {pointer: /endpoints/0/id}}}]
+    compare: &row0
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /endpoints/0/id, why: each gateway mints its own uuid for the saved row}]
+  # the list reload shows the stored env reference text, not the resolved value
+  - request: {method: GET, path: /config/pass_through_endpoint, headers: *admin, body: null}
+    compare: *row0
+  # the edit modal posts to the encoded id with path, target, the parsed headers JSON, include_subpath and the numbers;
+  # its methods select is empty and no guardrail is chosen, so both stay out, and it never sends default_query_params
+  - request:
+      method: POST
+      path: "/config/pass_through_endpoint/{{capture:exact:query}}"
+      headers: *admin
+      body:
+        path: /ui-pt-exact
+        target: https://exact.example.invalid/v2/run
+        headers: {x-api-key: sk-pt-exact-dummy-9876}
+        include_subpath: false
+        cost_per_request: 0.25
+        timeout: 45
+    compare: *row0
+  - request: {method: GET, path: /config/pass_through_endpoint, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /endpoints/0/id, why: each gateway mints its own uuid for the saved row}]
+      expected_difference:
+        - pointer: /endpoints/0/target
+          reference: https://exact.example.invalid/v2/run
+          rust: https://exact.example.invalid/v2/run
+          why: the edit merges only the fields it sent over the stored row, under the same id
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L3666-L3680
+  # delete sends endpoint_id in the query and no body, and answers the removed row
+  - request: {method: DELETE, path: "/config/pass_through_endpoint?endpoint_id={{capture:exact:query}}", headers: *admin, body: null}
+    compare: *row0
+  - request: {method: GET, path: /config/pass_through_endpoint, headers: *admin, body: null}
+    compare: *same
+  # the stored list is now empty, so a stale panel's edit is a 404 and its delete a 400 that both name the id
+  - request:
+      method: POST
+      path: "/config/pass_through_endpoint/{{capture:exact:query}}"
+      headers: *admin
+      body: {path: /ui-pt-exact, target: https://exact.example.invalid/v2/run, headers: {}, include_subpath: false, cost_per_request: 0.25}
+    compare: &gone
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /detail/error, why: the text names the uuid each gateway minted}]
+  - request: {method: DELETE, path: "/config/pass_through_endpoint?endpoint_id={{capture:exact:query}}", headers: *admin, body: null}
+    compare: *gone
