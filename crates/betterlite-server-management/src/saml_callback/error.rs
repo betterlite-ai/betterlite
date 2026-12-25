@@ -50,13 +50,12 @@ impl IntoResponse for AcsError {
             ),
             Self::MasterKey => proxy_exception(&rejection(500, "master_key", &message)),
             Self::Body(_) => internal_error(),
-            Self::MissingResponse => detail(StatusCode::BAD_REQUEST, &message),
+            // the missing SAMLResponse 400 and _validate_return_to's HTTPException each keep their own detail
+            Self::MissingResponse | Self::ReturnTo(_) => detail(StatusCode::BAD_REQUEST, &message),
             Self::Settings(error) => provider_error_response(&error),
             Self::Assertion(error) => assertion_error(&error),
             Self::Email(_) => detail(StatusCode::UNAUTHORIZED, &message),
             Self::Verify(error) => verify_error(&error),
-            // _validate_return_to's HTTPException reaches the browser with its own detail
-            Self::ReturnTo(_) => detail(StatusCode::BAD_REQUEST, &message),
             Self::Session(error) => session_error(error),
         }
     }
