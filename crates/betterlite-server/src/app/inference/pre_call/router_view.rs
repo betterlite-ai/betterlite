@@ -129,8 +129,8 @@ impl RouterView<StepKey> for ProxyRouterView {
 }
 
 // the serving router's model list, read on each check, as production_rule's access view walks it
-pub(super) struct RouterRows {
-    pub(super) router: Option<Arc<ProxyRouter>>,
+pub(crate) struct RouterRows {
+    pub(crate) router: Option<Arc<ProxyRouter>>,
 }
 
 impl CredentialSource for RouterRows {

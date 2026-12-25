@@ -88,7 +88,7 @@ pub struct ComplexityStrategy {
 }
 
 // init_complexity_router_deployment and ComplexityRouter.__init__: validate, pick the default model, build the classifier
-pub(super) fn build<E>(
+pub fn build<E>(
     ports: &Ports<E>,
     key: &StrategyKey,
     declared: &ComplexityDeclaration,

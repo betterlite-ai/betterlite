@@ -134,20 +134,7 @@ pub(crate) async fn prefetch(stage: &KeyBudgetStageInput) -> Result<(), Box<Prox
     let budgets = effective_budgets(auth, now)
         .map_err(|error| Box::new(authentication_exception(&error.to_string())))?;
     let mut checked = auth.clone();
-    let unconfigured = UnconfiguredReader;
-    let no_durations = NoDurations;
-    let reader: &dyn SpendReader = stage.rule.reader.as_deref().unwrap_or(&unconfigured);
-    let durations = stage.rule.durations.as_deref().unwrap_or(&no_durations);
-    let admission = Admission {
-        reader,
-        alerts: stage.rule.alerts.as_deref(),
-        durations,
-        global_alert_emails: stage.settings.default_alert_emails.as_ref(),
-        alert_fraction: Money::from_f64(stage.settings.alert_fraction),
-        throttle_pct: stage.rule.throttle_pct,
-        now,
-        user_email: stage.rule.user_email.as_deref(),
-    };
+    let admission = budget_admission(&stage.rule, &stage.settings, now);
     admit(&mut checked, &budgets, &admission)
         .await
         .map_err(|error| Box::new(key_budget_exception(&error)))?;
@@ -157,6 +144,26 @@ pub(crate) async fn prefetch(stage: &KeyBudgetStageInput) -> Result<(), Box<Prox
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = Some(checked);
     Ok(())
+}
+
+// the spend reader, alerts and window parser the rule resolved, with the loaded section's alert settings
+pub(crate) fn budget_admission<'rule>(
+    rule: &'rule KeyBudgetRule,
+    settings: &'rule Settings,
+    now: DateTime<Utc>,
+) -> Admission<'rule> {
+    let reader: &dyn SpendReader = rule.reader.as_deref().unwrap_or(&UnconfiguredReader);
+    let durations: &(dyn DurationParser + Sync) = rule.durations.as_deref().unwrap_or(&NoDurations);
+    Admission {
+        reader,
+        alerts: rule.alerts.as_deref(),
+        durations,
+        global_alert_emails: settings.default_alert_emails.as_ref(),
+        alert_fraction: Money::from_f64(settings.alert_fraction),
+        throttle_pct: rule.throttle_pct,
+        now,
+        user_email: rule.user_email.as_deref(),
+    }
 }
 
 fn key_budget_exception(error: &KeyBudgetError) -> ProxyException {

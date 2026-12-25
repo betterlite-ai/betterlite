@@ -68,6 +68,20 @@ impl fmt::Debug for EntityModelRule {
     }
 }
 
+impl EntityModelRule {
+    // the model access view the rule's checks read, under the request's alias recursion depth
+    #[must_use]
+    pub fn access_context(&self, max_recurse_depth: i64) -> ModelAccessContext<'_> {
+        ModelAccessContext {
+            view: self.view.as_deref(),
+            global_model_aliases: &self.global_model_aliases,
+            compaction: None,
+            provider: self.provider.as_deref().unwrap_or(&UNRESOLVED_PROVIDER),
+            max_recurse_depth,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct EntityModelStageInput {
     pub context: AuthContext,
@@ -105,13 +119,7 @@ pub(crate) async fn prefetch(stage: &EntityModelStageInput) -> Result<(), Entity
     let Some(rule) = stage.rule.as_deref() else {
         return Ok(());
     };
-    let context = ModelAccessContext {
-        view: rule.view.as_deref(),
-        global_model_aliases: &rule.global_model_aliases,
-        compaction: None,
-        provider: rule.provider.as_deref().unwrap_or(&UNRESOLVED_PROVIDER),
-        max_recurse_depth: stage.max_recurse_depth,
-    };
+    let context = rule.access_context(stage.max_recurse_depth);
     let access = rule.key.as_ref().map(key_grant);
     let aliases = access
         .as_ref()

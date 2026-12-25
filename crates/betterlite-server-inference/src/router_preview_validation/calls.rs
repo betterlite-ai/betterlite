@@ -77,6 +77,19 @@ pub async fn authorize_member(
     Ok(scoped)
 }
 
+// _models_this_test_can_call: the classifier, embedding and evaluation models a test spends on, never a tier's
+#[must_use]
+pub fn billable_models(config: &JsonObject) -> Vec<String> {
+    let dependencies = strategy_router_dependencies(&params(config));
+    let billed = dependencies.into_iter().filter(|dependency| {
+        matches!(
+            dependency.role,
+            Role::Classifier | Role::Embedding | Role::Evaluation
+        )
+    });
+    billed.map(|dependency| dependency.model_name).collect()
+}
+
 pub async fn authorize_calls(
     config: &JsonObject,
     key: &mut UserAPIKeyAuth,
@@ -90,20 +103,14 @@ pub async fn authorize_calls(
         }
     }
     let jev = text(config.get("classifier_type")) == Some("jev");
-    let mut billable = jev;
-    for dependency in strategy_router_dependencies(&params(config)) {
-        if matches!(
-            dependency.role,
-            Role::Classifier | Role::Embedding | Role::Evaluation
-        ) {
-            let model = RequestedModels::One(dependency.model_name);
-            can_key_call_resolved_model(&model, key, models, deps)
-                .await
-                .map_err(MemberRouterError::Denied)?;
-            billable = true;
-        }
+    let billed = billable_models(config);
+    for model_name in &billed {
+        let model = RequestedModels::One(model_name.clone());
+        can_key_call_resolved_model(&model, key, models, deps)
+            .await
+            .map_err(MemberRouterError::Denied)?;
     }
-    if billable {
+    if jev || !billed.is_empty() {
         let budgets = effective_budgets(key, budget.now)?;
         virtual_key_max_budget_check(key, &budgets, budget).await?;
         if jev && key.request_quota_view().throttle_pct.is_some() {

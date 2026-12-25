@@ -55,15 +55,13 @@ struct SourcePorts {
     metadata: Arc<dyn ResponseMetadataUpdater>,
 }
 
-fn base_adapters(
+// the selection reads the router through its optional checks, reconciled before each pick
+pub(super) fn routing_adapter(
     state: &Arc<ServerState>,
     runtime: &RoutingRuntime,
     inputs: &Inputs,
-) -> Result<Base, RouterPortError> {
-    let router_handle = Arc::clone(&state.shared.router);
-    let source: Arc<dyn RouterSource> = router_handle;
-    let routing: Arc<dyn Routing> = Arc::new(RoutingAdapter {
-        // the selection reads the router through its optional checks, reconciled before each pick
+) -> Result<RoutingAdapter, RouterPortError> {
+    Ok(RoutingAdapter {
         source: Arc::new(CheckedSource {
             handle: Arc::clone(&state.shared.router),
             services: Arc::clone(&inputs.router_services),
@@ -71,7 +69,17 @@ fn base_adapters(
             runtime: Handle::current(),
         }),
         config: Arc::new(inputs.routing_config(state, runtime)?),
-    });
+    })
+}
+
+fn base_adapters(
+    state: &Arc<ServerState>,
+    runtime: &RoutingRuntime,
+    inputs: &Inputs,
+) -> Result<Base, RouterPortError> {
+    let router_handle = Arc::clone(&state.shared.router);
+    let source: Arc<dyn RouterSource> = router_handle;
+    let routing: Arc<dyn Routing> = Arc::new(routing_adapter(state, runtime, inputs)?);
     let fallbacks: Arc<dyn FallbackRuns> = Arc::new(FallbacksAdapter {
         source: Arc::clone(&source),
         config: Arc::new(inputs.fallbacks_config(state)),

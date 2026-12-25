@@ -10,12 +10,15 @@ use std::sync::{Arc, Mutex};
 
 use betterlite_router::router_compaction::armings::ArmingsError;
 use betterlite_router_ports::completion_ports::compaction::summary::RouterSummary;
+use betterlite_router_ports::completion_ports::routing::RoutingAdapter;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_completion::RouterCompletion;
+use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::error::CountError;
 use thiserror::Error;
 
-use self::assemble::parts;
+use self::assemble::{parts, routing_adapter};
+use self::inputs::Inputs;
 use self::settings::router_settings;
 use crate::app::inference::completion_target::targets::{SdkAsyncTarget, SdkBlockingTarget};
 use crate::app::inference::completion_target::{Client, SetupError};
@@ -60,6 +63,21 @@ pub fn router_completion(state: &Arc<ServerState>) -> Result<AssembledCompletion
     }
     let built = build(state)?;
     Ok(slot.get_or_init(|| built).clone())
+}
+
+// the live router's selection port and the tokenizer it counts with, which a routing preview's complexity ports read
+pub(crate) struct RoutingPorts {
+    pub(crate) routing: RoutingAdapter,
+    pub(crate) counter: Arc<Counter>,
+}
+
+pub(crate) fn routing_ports(state: &Arc<ServerState>) -> Result<RoutingPorts, RouterPortError> {
+    let inputs = Inputs::load(state)?;
+    let routing = routing_adapter(state, routing_runtime(state)?, &inputs)?;
+    Ok(RoutingPorts {
+        routing,
+        counter: inputs.counter,
+    })
 }
 
 fn build(state: &Arc<ServerState>) -> Result<AssembledCompletion, RouterPortError> {
