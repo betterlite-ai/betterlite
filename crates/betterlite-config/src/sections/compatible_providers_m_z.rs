@@ -102,31 +102,25 @@ fn environment<L>(lookup: &L) -> BTreeMap<String, SecretString>
 where
     L: EnvironmentLookup,
 {
-    let prefixes = [
-        "MARITALK",
-        "OVHCLOUD",
-        "NEBIUS",
-        "WANDB",
-        "SAMBANOVA",
-        "SAIL",
-        "LLAMA",
-        "MOONSHOT",
-        "MORPH",
-        "NOVITA",
-        "NSCALE",
-        "V0",
-        "ZAI",
+    // only the provider's custom host arms (identity.rs) still read this copy; the standard names and SCW_SECRET_KEY are read per call
+    let names = [
+        "MARITALK_API_KEY",
+        "MARITALK_API_BASE",
+        "NADIR_API_BASE",
+        "OVHCLOUD_API_KEY",
+        "OVHCLOUD_API_BASE",
+        "NEBIUS_API_KEY",
+        "NEBIUS_API_BASE",
+        "WANDB_API_KEY",
+        "WANDB_API_BASE",
+        "SAMBANOVA_API_KEY",
+        "SAMBANOVA_API_BASE",
     ];
-    prefixes
+    names
         .into_iter()
-        .flat_map(|prefix| [format!("{prefix}_API_KEY"), format!("{prefix}_API_BASE")])
-        .chain([
-            String::from("NADIR_API_BASE"),
-            String::from("SCW_SECRET_KEY"),
-        ])
         .filter_map(|name| {
-            let value = lookup.lookup(&name).filter(|value| !value.is_empty())?;
-            Some((name, SecretString::from(value)))
+            let value = lookup.lookup(name).filter(|value| !value.is_empty())?;
+            Some((String::from(name), SecretString::from(value)))
         })
         .collect()
 }
