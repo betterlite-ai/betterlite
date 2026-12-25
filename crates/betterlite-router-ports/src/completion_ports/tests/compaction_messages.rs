@@ -172,14 +172,11 @@ struct Harness {
 // The marker row routes as itself until B10423, so it stands on a plain model with the marker's window.
 fn harness() -> Harness {
     let mut marker = entry("auto-compact", "dep-auto", "openai/gpt-4o");
-    marker.model_info.insert(
-        String::from("max_input_tokens"),
-        Json::Number(Number::from(1_200_u32)),
-    );
-    marker.model_info.insert(
-        String::from("max_output_tokens"),
-        Json::Number(Number::from(200_u32)),
-    );
+    let (input, output) = (Number::from(1_200_u32), Number::from(200_u32));
+    marker.model_info.extend([
+        (String::from("max_input_tokens"), Json::Number(input)),
+        (String::from("max_output_tokens"), Json::Number(output)),
+    ]);
     let tier = entry("tier-model", "dep-tier", "openai/gpt-4o-mini");
     let compactor = entry("compactor-model", "dep-compactor", COMPACTOR);
     let router = Arc::new(ProxyRouter::build(parts(vec![marker, tier, compactor])).unwrap());
@@ -189,10 +186,9 @@ fn harness() -> Harness {
     .load(CONFIG)
     .unwrap();
     let summary = Arc::new(RouterSummary::default());
-    let target = Arc::new(Target::default());
     let built = completion(
         Arc::clone(&router),
-        target,
+        Arc::new(Target::default()),
         Arc::new(Walks::default()),
         Arc::new(UnmanagedPrompts),
     );
