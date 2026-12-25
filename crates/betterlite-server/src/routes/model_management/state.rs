@@ -23,6 +23,7 @@ pub(crate) struct RouteState {
     pub(crate) filters: ListingFilters,
     pub(crate) stores: Option<RoutedStores>,
     pub(crate) credentials: CredentialSnapshot,
+    pub(crate) user_model: Option<String>,
 }
 
 impl RouteState {
@@ -40,6 +41,7 @@ impl RouteState {
             filters,
             stores: routed_stores(state),
             credentials: CredentialSnapshot::new(Vec::new()),
+            user_model: state.shared.cli.user_model.clone(),
         }
     }
 }
