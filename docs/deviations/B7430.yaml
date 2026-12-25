@@ -1,0 +1,18 @@
+task: B7430
+deviations:
+  - what: >-
+      An upload crosses the generic router call as a JSON object under "file" with filename,
+      content_type and data_base64, and the container executor decodes it back into the upload
+      before it calls the SDK.
+    why: >-
+      The generic call's argument map is JSON and cannot hold raw buffers. The provider sees the
+      same filename, content type and bytes, so no client can tell.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7050-L7106
+  - what: >-
+      The nine synchronous Router container methods (create_container, list_containers and the
+      rest without the a prefix) are not built.
+    why: >-
+      Nothing calls them at the pin and the gateway has no blocking SDK surface. The proxy only
+      calls the a-prefixed names.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2160-L2170
+kept_bugs: []
