@@ -3,9 +3,7 @@ use crate::cost::call_price::model_names::{
     PrefetchTarget, ends_before_breakdown, normalized_usage, select_prefetch_target,
 };
 use crate::cost::completion::lookup::{CatalogLookup, LookupSettings, NoHfConfig};
-use crate::cost::completion::resolver::{
-    MetadataCacheKind, prefetch_target, together_category, uses_full_cache,
-};
+use crate::cost::completion::resolver::{MetadataCacheKind, prefetch_target, uses_full_cache};
 use crate::cost::completion::tool_source::{RecordedSource, ToolReads, tool_metadata};
 use crate::cost::context::ProviderInference as _;
 use crate::cost::image_dispatch::policy::ImageResponseView;
@@ -28,12 +26,13 @@ use betterlite_models::full_model_metadata::cache::ModelInfoCache;
 use betterlite_models::image_cost::ImageBilling;
 use betterlite_models::lemonade_model_metadata::{ModelInfoClient, ModelInfoRequest};
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
-use betterlite_models::model_metadata_resolution::names::NameNormalizers;
+use betterlite_models::model_metadata_resolution::names::{ModelCostMap, NameNormalizers};
 use betterlite_models::price_lookup::PriceLookup;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::ProviderIdentity;
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
 use betterlite_models::tiered_pricing::Scalar;
 use betterlite_models::tool_fees::model_info::Rate;
 use betterlite_models::tool_fees::ports::ToolPriceSource as _;
@@ -45,6 +44,7 @@ use std::future::{Future, pending, ready};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 mod json_registry;
+mod together;
 const CATALOG: &str = r#"{
     "gpt-4o": {
         "litellm_provider": "openai",
@@ -320,8 +320,10 @@ async fn prefetch_fills_hf_metadata() {
     assert_eq!(urls.lock().unwrap().as_slice(), [CONFIG]);
     assert_hf(&catalog, Some(4096));
     let priced = catalog.effective_priced_model(MODEL, HF).unwrap();
-    let mut pending_lookup = configured(PendingHf);
-    pending_lookup.cache = catalog.cache;
+    let pending_lookup = configured(PendingHf);
+    let filled = catalog.resolved(MODEL, HF).unwrap();
+    let pending = pending_lookup.caches(&pending_lookup.model_cost.load());
+    pending.cache.remember(MODEL, HF, &filled);
     let retained = pending_lookup.effective_priced_model(MODEL, HF).unwrap();
     let limit = retained.record.get("max_tokens");
     assert!(matches!(limit, Some(Scalar::Number(value)) if value.as_i64() == Some(4096)));
@@ -538,11 +540,13 @@ async fn config_limit(#[case] body: &[u8], #[case] expected: Option<i64>) {
 #[test]
 fn full_cache_mirrors_the_helper_cache_limit() {
     let cached = lookup().with_cache(ModelInfoCache::new(7));
-    assert_eq!(cached.cache.cache_info().maxsize, 7);
-    assert_eq!(cached.full_cache.cache_info().maxsize, 7);
+    let caches = cached.caches(&cached.model_cost.load());
+    assert_eq!(caches.cache.cache_info().maxsize, 7);
+    assert_eq!(caches.full_cache.cache_info().maxsize, 7);
     let mapped_catalog = mapped().0;
-    assert_eq!(mapped_catalog.cache.cache_info().maxsize, 64);
-    assert_eq!(mapped_catalog.full_cache.cache_info().maxsize, 64);
+    let mapped_caches = mapped_catalog.caches(&mapped_catalog.model_cost.load());
+    assert_eq!(mapped_caches.cache.cache_info().maxsize, 64);
+    assert_eq!(mapped_caches.full_cache.cache_info().maxsize, 64);
 }
 #[tokio::test]
 async fn prefetch_full_fills_only_the_full_cache() {
@@ -551,8 +555,9 @@ async fn prefetch_full_fills_only_the_full_cache() {
         .prefetch_with(MetadataCacheKind::Full, &catalog.hf, MODEL, "huggingface")
         .await;
     assert_eq!(urls.lock().unwrap().as_slice(), [CONFIG]);
-    assert!(catalog.cache.find(MODEL, HF, None).is_none());
-    assert!(catalog.full_cache.find(MODEL, HF, None).is_some());
+    let caches = catalog.caches(&catalog.model_cost.load());
+    assert!(caches.cache.find(MODEL, HF, None).is_none());
+    assert!(caches.full_cache.find(MODEL, HF, None).is_some());
     let priced = catalog.effective_priced_model(MODEL, HF).unwrap();
     assert!(
         matches!(priced.record.get("max_tokens"), Some(Scalar::Number(value)) if value.as_i64() == Some(4096))
@@ -782,84 +787,6 @@ fn response_usage_present_normalizes_decisions_usage() {
     assert!(normalized_usage(&args(Some(&absent))).is_none());
     assert!(normalized_usage(&args(Some(&mismatched))).is_none());
 }
-#[test]
-fn together_categories_use_the_first_matching_signed_limit() {
-    let tiers = TogetherLimits {
-        chat: [-1, 8, 21, 41, 80, 110],
-        embedding: [150, 355],
-    };
-    assert_eq!(
-        together_category(&tiers, "model-0B", CallType::Completion),
-        "together-ai-4.1b-8b"
-    );
-    assert_eq!(
-        together_category(&tiers, "mixtral-8x7B", CallType::Completion),
-        "together-ai-4.1b-8b"
-    );
-    assert_eq!(
-        together_category(&tiers, "embed-356M", CallType::Aembedding),
-        "embed-356m"
-    );
-}
-#[test]
-fn together_rounds_the_first_size_above_exact_binary_precision() {
-    let limits = TogetherLimits {
-        chat: [0x0020_0000_0000_0000, 8, 21, 41, 80, 110],
-        embedding: [150, 350],
-    };
-    let model = "togethercomputer/example-9007199254740993b-7b";
-    let tier = |name| together_category(&limits, name, CallType::Completion);
-    assert_eq!(tier(model), "together-ai-up-to-4b");
-    let larger = "togethercomputer/example-9007199254740994b-7b";
-    assert_eq!(tier(larger), larger);
-}
-#[test]
-fn configured_tiers_change_the_prefetch_target() {
-    let tiers = TogetherLimits {
-        chat: [7, 8, 21, 41, 80, 110],
-        embedding: [50, 350],
-    };
-    let chat = select_prefetch_target(
-        &lookup(),
-        &ProviderModelSets::default(),
-        target("togethercomputer/example-7b", None),
-        CallType::Completion,
-        &tiers,
-    )
-    .expect("a togethercomputer model is selected");
-    assert_eq!(chat.model, "together-ai-up-to-4b");
-    let embedding = select_prefetch_target(
-        &lookup(),
-        &ProviderModelSets::default(),
-        target("togethercomputer/embed-100m", None),
-        CallType::Embedding,
-        &tiers,
-    )
-    .expect("an embedding model is selected");
-    assert_eq!(embedding.model, "together-ai-embedding-151m-to-350m");
-    let platform = selected_target(
-        target("togethercomputer/example-7b", None),
-        CallType::Completion,
-    )
-    .expect("a togethercomputer model is selected");
-    assert_eq!(platform.model, "together-ai-4.1b-8b");
-}
-#[rstest]
-#[case::four("4b", "together-ai-up-to-4b")]
-#[case::eight("8b", "together-ai-4.1b-8b")]
-#[case::twenty_one("21b", "together-ai-8.1b-21b")]
-#[case::forty_one("41b", "together-ai-21.1b-41b")]
-#[case::eighty("80b", "together-ai-41.1b-80b")]
-#[case::last("110b", "together-ai-81.1b-110b")]
-#[case::above("111b", "111b")]
-#[case::first_match("base-21b-4b", "together-ai-8.1b-21b")]
-fn together_chat_thresholds_are_inclusive(#[case] model: &str, #[case] expected: &str) {
-    let limits = TogetherLimits::default();
-    assert_eq!(
-        together_category(&limits, model, CallType::Completion),
-        expected
-    );
-}
 #[rstest]
 #[case::speech(CallType::Speech)]
 #[case::async_speech(CallType::Aspeech)]
@@ -931,7 +858,8 @@ async fn a_soft_sync_read_cannot_mask_a_later_download() {
     let lookup = lookup().with_cache(ModelInfoCache::new(1));
     let soft = lookup.effective_priced_model(MODEL, HF).unwrap();
     assert!(matches!(soft.record.get("max_tokens"), Some(Scalar::Null)));
-    assert!(lookup.full_cache.find(MODEL, HF, None).is_none());
+    let caches = lookup.caches(&lookup.model_cost.load());
+    assert!(caches.full_cache.find(MODEL, HF, None).is_none());
     lookup
         .prefetch_with(MetadataCacheKind::Full, &catalog.hf, MODEL, "huggingface")
         .await;
@@ -944,9 +872,10 @@ async fn priced_catalog_reads_populate_the_full_cache() {
     let provider = Some("openai");
     catalog.prefetch_model_info("gpt-4o", provider, None).await;
     catalog.effective_priced_model("gpt-4o", provider).unwrap();
-    let entry = catalog.full_cache.find("gpt-4o", Some("openai"), None);
+    let caches = catalog.caches(&catalog.model_cost.load());
+    let entry = caches.full_cache.find("gpt-4o", Some("openai"), None);
     assert!(entry.is_some());
-    assert!(catalog.cache.find("gpt-4o", Some("openai"), None).is_some());
+    assert!(caches.cache.find("gpt-4o", Some("openai"), None).is_some());
 }
 #[tokio::test]
 async fn unresolved_base_model_prefetches_the_hugging_face_fallback() {
@@ -996,4 +925,71 @@ fn tool_reads_keep_the_first_provider_but_follow_a_new_model() {
     assert_eq!(reads.winner().unwrap().1.as_deref(), Some("openai"));
     reads.record("other", None);
     assert_eq!(reads.winner(), Some(("other".to_owned(), None)));
+}
+const SWAPPED: &str = r#"{
+    "gpt-4o": {
+        "litellm_provider": "openai",
+        "mode": "chat",
+        "input_cost_per_token": 0.003,
+        "output_cost_per_token": 0.004
+    }
+}"#;
+fn snapshot(map: &str) -> Arc<CatalogSnapshot> {
+    Arc::new(CatalogSnapshot {
+        catalog: Arc::new(ModelCatalog::parse(map.as_bytes(), UnknownFields::Warn).unwrap()),
+        cost_map: Arc::new(ModelCostMap::parse(map.as_bytes()).unwrap()),
+        provenance: CatalogProvenance::default(),
+    })
+}
+fn input_price(lookup: &CatalogLookup, model: &str) -> Option<String> {
+    let record = lookup.effective_model_info(model, Some("openai"))?;
+    let Some(Scalar::Number(value)) = record.get("input_cost_per_token") else {
+        return None;
+    };
+    Some(value.to_string())
+}
+#[test]
+fn live_lookup_answers_from_a_swapped_map() {
+    let store = Arc::new(CatalogStore::from(snapshot(CATALOG)));
+    let lookup = CatalogLookup::live(Arc::clone(&store), settings());
+    assert_eq!(input_price(&lookup, "gpt-4o").as_deref(), Some("0.001"));
+    store.store(snapshot(SWAPPED));
+    assert_eq!(input_price(&lookup, "gpt-4o").as_deref(), Some("0.003"));
+    let raw = lookup.raw_cost_map_entry("gpt-4o").unwrap();
+    assert!(
+        matches!(raw.get("input_cost_per_token"), Some(Scalar::Number(value)) if value.to_string() == "0.003")
+    );
+}
+#[test]
+fn live_lookup_unmaps_a_model_only_in_the_old_map() {
+    let store = Arc::new(CatalogStore::from(snapshot(CATALOG)));
+    let lookup = CatalogLookup::live(Arc::clone(&store), settings());
+    assert!(
+        lookup
+            .effective_model_info("tiered-chat", Some("openai"))
+            .is_some()
+    );
+    store.store(snapshot(SWAPPED));
+    assert!(
+        lookup
+            .effective_model_info("tiered-chat", Some("openai"))
+            .is_none()
+    );
+    assert!(lookup.raw_cost_map_entry("tiered-chat").is_none());
+}
+#[tokio::test]
+async fn live_lookup_starts_empty_caches_after_a_swap() {
+    let store = Arc::new(CatalogStore::from(snapshot(CATALOG)));
+    let lookup =
+        CatalogLookup::live(Arc::clone(&store), settings()).with_cache(ModelInfoCache::new(8));
+    lookup
+        .prefetch_model_info("gpt-4o", Some("openai"), None)
+        .await;
+    let before = lookup.caches(&store.load());
+    assert!(before.cache.find("gpt-4o", Some("openai"), None).is_some());
+    store.store(snapshot(SWAPPED));
+    let after = lookup.caches(&store.load());
+    assert!(after.cache.find("gpt-4o", Some("openai"), None).is_none());
+    assert_eq!(after.cache.cache_info().maxsize, 8);
+    assert_eq!(input_price(&lookup, "gpt-4o").as_deref(), Some("0.003"));
 }

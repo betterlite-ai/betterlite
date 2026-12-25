@@ -21,7 +21,7 @@ pub(super) struct ProviderTables<'router> {
 impl<'router> ProviderTables<'router> {
     pub(super) fn new(router: &'router ProxyRouter) -> Self {
         Self {
-            resolution: router.lookup.resolution(),
+            resolution: router.lookup.resolution(&router.lookup_snapshot),
         }
     }
     pub(super) const fn provider_names(&self) -> ProviderNames<'_> {

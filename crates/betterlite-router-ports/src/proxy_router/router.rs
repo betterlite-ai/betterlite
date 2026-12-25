@@ -11,6 +11,7 @@ use betterlite_models::full_model_metadata::cache::ModelInfoCache;
 use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_registration::ModelRegistry;
+use betterlite_models::source::CatalogSnapshot as LookupSnapshot;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router::catalog_queries::CatalogQueries;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
@@ -56,6 +57,8 @@ pub struct ProxyRouter {
     pub fast_mode: RawCatalog,
     pub inferred: InferredProvider,
     pub lookup: Arc<ModelCostLookup>,
+    // the lookup's private store holds this one snapshot, which no reload swaps, so resolution contexts borrow it for the router's lifetime
+    pub lookup_snapshot: Arc<LookupSnapshot>,
     pub hf: HfConfigClient<NoHfConfig>,
     // the resolved model info behind cached_deployment_model_info and the group info read
     pub model_info_cache: ModelInfoCache,
@@ -76,15 +79,15 @@ impl ProxyRouter {
     pub fn build(parts: RouterParts) -> Result<Self, ProxyRouterError> {
         log_initialized_models(&parts.entries);
         let bytes = (BundledCatalog::default().asset)()?;
-        let bundled_cost_map = ModelCostMap::parse(&bytes)?;
         // the lookup resolves against every config entry's name, before the update names any deployment
         let lookup = Arc::new(model_cost_lookup(&bytes, &parts)?);
+        let lookup_snapshot = lookup.model_cost.load();
         let mut registry = seeded_registry(&bytes)?;
         let hf = hf_client();
         let model_info_cache = ModelInfoCache::new(MODEL_INFO_CAPACITY);
         let model_info = RouterModelInfo {
-            cost_map: &bundled_cost_map,
-            resolution: &lookup.resolution(),
+            cost_map: &lookup_snapshot.cost_map,
+            resolution: &lookup.resolution(&lookup_snapshot),
             hf: &hf,
             cache: &model_info_cache,
         };
@@ -105,6 +108,7 @@ impl ProxyRouter {
             fast_mode: serde_json::from_slice(&bytes)?,
             inferred: inferred_names(Arc::clone(&lookup)),
             lookup,
+            lookup_snapshot,
             hf,
             model_info_cache,
             search_tools: Arc::new(SearchToolList::new(parts.search_tools)),

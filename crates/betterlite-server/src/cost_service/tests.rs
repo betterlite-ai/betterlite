@@ -1,6 +1,7 @@
 #![cfg(test)]
 use super::response::{ChargeResult, FullPrices, prefetch_for_charge, response_cost};
 use super::{Call, CostService, Policies};
+use crate::state::cost_service::{CostInputs, build_cost_service};
 use async_trait::async_trait;
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_config::cost_adjustments::{AdjustmentEntry, Settings as AdjustmentSettings};
@@ -34,10 +35,12 @@ use betterlite_models::decisions::Json;
 use betterlite_models::fetch_policy::response::FetchResponse;
 use betterlite_models::lemonade_model_metadata::{ModelInfoClient, ModelInfoRequest};
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::ocr_pricing::{OcrBilling, OcrResponseKind, OcrUsage};
 use betterlite_models::price_lookup::{PriceLookup as _, PriceRecord};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
 use betterlite_models::tiered_pricing::Scalar;
 use betterlite_models::tool_fees::billing::BuiltInToolParams;
 use betterlite_models::tool_signals::response::{OtherView, ToolBillingResponse};
@@ -58,6 +61,7 @@ use std::str::FromStr as _;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
+mod eviction;
 mod json_endpoint_lookup;
 mod slot_build;
 const CATALOG: &str = r#"{"gpt-4o": {"litellm_provider": "openai", "mode": "chat", "input_cost_per_token": 0.001, "output_cost_per_token": 0.002}, "dall-e-3": {"litellm_provider": "openai", "mode": "image_generation", "input_cost_per_token": 0, "output_cost_per_token": 0, "input_cost_per_image": 0.04}, "huggingface/eu/org/model": {"litellm_provider": "huggingface", "mode": "chat", "input_cost_per_token": 0, "output_cost_per_token": 0}}"#;
@@ -334,7 +338,8 @@ fn full_prices_preserve_all_catalog_views() {
     assert!(has_rate(&info));
     let resolved = prices.effective_priced_model(model, provider).unwrap();
     assert!(has_rate(&resolved.record));
-    assert_eq!(service.lookup.cache.cache_info().misses, 0);
+    let caches = service.lookup.caches(&service.lookup.model_cost.load());
+    assert_eq!(caches.cache.cache_info().misses, 0);
 }
 fn assert_soft(service: &HfService) {
     let lookup = &service.lookup;
@@ -347,7 +352,8 @@ fn assert_max_tokens(service: &HfService, key: &str) {
     assert!(matches!(max, Some(Scalar::Number(value)) if value.as_i64() == Some(4096)));
 }
 fn assert_no_helper_entry(service: &HfService, key: &str) {
-    assert!(service.lookup.cache.find(key, HF, None).is_none());
+    let caches = service.lookup.caches(&service.lookup.model_cost.load());
+    assert!(caches.cache.find(key, HF, None).is_none());
 }
 async fn prefetch_expect(service: &HfService, log: &FetchLog, args: &Args<'_>, key: Option<&str>) {
     let _tools = prefetch_for_charge(
@@ -498,12 +504,13 @@ async fn poll_runs_the_prefetch_before_pricing() {
     assert!(charge.as_mut().now_or_never().is_none());
     assert_eq!(log.calls(), 1);
     assert_no_helper_entry(&service, EXPLICIT_KEY);
-    let hits = service.lookup.cache.cache_info().hits;
+    let caches = service.lookup.caches(&service.lookup.model_cost.load());
+    let hits = caches.cache.cache_info().hits;
     release.notify_one();
     let settled = charge.await.expect("the model is priced");
     assert_eq!(settled, Decimal::ZERO);
     assert_eq!(log.calls(), 1);
-    assert!(service.lookup.cache.cache_info().hits > hits);
+    assert!(caches.cache.cache_info().hits > hits);
     assert_max_tokens(&service, EXPLICIT_KEY);
 }
 #[rstest]
@@ -906,49 +913,6 @@ async fn hf_image_response_prices_from_deployment_without_fetching() {
     assert_eq!(log.calls(), 0);
 }
 #[tokio::test]
-async fn full_record_eviction_rebuilds_each_charge() {
-    let (service, log) = hf_service(1);
-    let usage = chat_usage();
-    let response = hf_response(&usage, None, INFERRED_KEY);
-    let hf_call = billing_args(Some(&response), "org/model", HF, None);
-    let expected = (Decimal::ZERO, Some(Decimal::ZERO));
-    assert_eq!(logged_charge(&service, &hf_call).await, expected);
-    assert_eq!(log.urls().as_slice(), [EXPLICIT_URL, EXPLICIT_URL]);
-    let openai_response = hf_response(&usage, None, "gpt-4o");
-    let openai_args = billing_args(Some(&openai_response), "gpt-4o", Some("openai"), None);
-    assert_eq!(soft_charge(&service, &openai_args).await, dec("0.02"));
-    assert_eq!(log.calls(), 2);
-    assert_no_helper_entry(&service, EXPLICIT_KEY);
-    let mut custom = billing_args(Some(&response), "org/model", HF, None);
-    custom.charge.custom_cost_per_second = Some(dec("2"));
-    custom.charge.total_time = Some(dec("2000"));
-    let custom_expected = (dec("4"), Some(dec("4")));
-    assert_eq!(logged_charge(&service, &custom).await, custom_expected);
-    assert_eq!(log.urls().as_slice(), [EXPLICIT_URL; 3]);
-    assert_no_helper_entry(&service, EXPLICIT_KEY);
-    assert_max_tokens(&service, EXPLICIT_KEY);
-    assert_eq!(logged_charge(&service, &custom).await, custom_expected);
-    assert_eq!(log.calls(), 3);
-}
-#[tokio::test]
-async fn eviction_leaves_a_soft_record_until_the_next_charge() {
-    let (service, log) = hf_service(1);
-    let args = billing_args(None, INFERRED_KEY, HF, None);
-    soft_charge(&service, &args).await;
-    assert_max_tokens(&service, EXPLICIT_KEY);
-    let lookup = &service.lookup;
-    let provider = Some("openai");
-    lookup.prefetch_model_info("gpt-4o", provider, None).await;
-    assert_soft(&service);
-    soft_charge(&service, &args).await;
-    assert_max_tokens(&service, EXPLICIT_KEY);
-    assert_eq!(log.urls().as_slice(), [EXPLICIT_URL; 2]);
-    let (disabled, disabled_log) = hf_service(0);
-    assert_eq!(soft_charge(&disabled, &args).await, Decimal::ZERO);
-    assert_soft(&disabled);
-    assert_eq!(disabled_log.calls(), 1);
-}
-#[tokio::test]
 async fn winning_candidate_owns_the_deferred_tool_metadata_fetch() {
     let (service, log) = hf_service(64);
     let usage = chat_usage();
@@ -977,4 +941,43 @@ async fn realtime_prefetch_keeps_the_selected_model_for_pricing_overrides(
     args.billing.base_model = base_model;
     assert_eq!(soft_charge(&service, &args).await, Decimal::ZERO);
     assert_eq!(log.urls(), vec![config_url(selected), config_url(resolved)]);
+}
+const SWAPPED: &str = r#"{"gpt-4o": {"litellm_provider": "openai", "mode": "chat", "input_cost_per_token": 0.003, "output_cost_per_token": 0.004}}"#;
+fn fixture_snapshot(map: &str) -> Arc<CatalogSnapshot> {
+    Arc::new(CatalogSnapshot {
+        catalog: Arc::new(ModelCatalog::parse(map.as_bytes(), UnknownFields::Warn).unwrap()),
+        cost_map: Arc::new(ModelCostMap::parse(map.as_bytes()).unwrap()),
+        provenance: CatalogProvenance::default(),
+    })
+}
+#[tokio::test]
+async fn cost_follows_a_swapped_cost_map() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("{}")
+    .expect("an empty config loads");
+    let store = Arc::new(CatalogStore::from(fixture_snapshot(CATALOG)));
+    let environment = BTreeMap::new();
+    let http = transport();
+    let inputs = CostInputs {
+        environment: &environment,
+        model_cost: &store,
+        http: &http,
+    };
+    let service = build_cost_service(&config, inputs, TimeZoneDatabase::from_env()).unwrap();
+    let usage = chat_usage();
+    let response = hf_response(&usage, None, "gpt-4o");
+    let args = billing_args(Some(&response), "gpt-4o", Some("openai"), None);
+    let call = bill_call(&args);
+    let mut ticker = clock;
+    let first = service
+        .completion_cost::<Stored, _>(&call, &mut ticker, None)
+        .await;
+    assert_eq!(first.unwrap(), dec("0.02"));
+    store.store(fixture_snapshot(SWAPPED));
+    let second = service
+        .completion_cost::<Stored, _>(&call, &mut ticker, None)
+        .await;
+    assert_eq!(second.unwrap(), dec("0.05"));
 }

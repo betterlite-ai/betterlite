@@ -174,7 +174,8 @@ pub(crate) fn rerank_record(
     request: &RerankRequest,
 ) -> Result<(String, Option<PriceRecord>), RerankFailure> {
     let lookup = &settings.lookup;
-    let resolution = lookup.resolution();
+    let loaded = lookup.model_cost.load();
+    let resolution = lookup.resolution(&loaded);
     let resolved = resolve(
         &ResolutionRequest {
             model: &request.model,

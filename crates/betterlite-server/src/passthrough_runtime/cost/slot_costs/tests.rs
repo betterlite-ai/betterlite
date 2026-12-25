@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use betterlite_core::cost::completion::lookup::LookupError;
 use betterlite_core::cost::prepare::BillingTokenCounter;
 use betterlite_models::catalog::CatalogError;
 use betterlite_models::decisions::Json;
@@ -10,6 +11,7 @@ use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 
 use super::SlotCosts;
+use crate::cost_service::CostServiceError;
 use crate::pass_through_logging::response_costing::{ResponseCostRequest, ResponseCostService};
 use crate::passthrough_runtime::cost::B068Costs;
 use crate::routes::tests::{empty_config, state_for};
@@ -46,10 +48,9 @@ fn chat_request(body: &Json) -> ResponseCostRequest<'_> {
 fn slot_costs_price_a_chat_reply_as_b068_costs_do() {
     let state = state_for(&empty_config());
     let counter = counter_for(&state);
-    let snapshot = state.shared.model_cost.load();
     let inputs = CostInputs {
         environment: &state.shared.environment,
-        bundled_catalog: &snapshot.catalog,
+        model_cost: &state.shared.model_cost,
         http: &state.shared.http,
     };
     let service = build_cost_service(&state.config, inputs, TimeZoneDatabase::from_env()).unwrap();
@@ -73,10 +74,11 @@ fn slot_costs_price_a_chat_reply_as_b068_costs_do() {
 fn slot_costs_answer_a_failure_naming_the_slot_error() {
     let shared = state_for(&empty_config());
     let mut owned = Arc::into_inner(shared).unwrap();
-    owned.cost_service.service = Err(SlotError::Bundled(CatalogError::TooLarge {
+    let refused = LookupError::Catalog(CatalogError::TooLarge {
         size: 2_usize,
         limit: 1_usize,
-    }));
+    });
+    owned.cost_service.service = Err(SlotError::Service(CostServiceError::Lookup(refused)));
     let state = Arc::new(owned);
     let slot = SlotCosts {
         counter: counter_for(&state),

@@ -21,7 +21,8 @@ fn unprefixed(api_base: &str) -> ResolutionRequest<'_> {
 #[test]
 fn json_registry_every_provider_base_resolves_to_a_provider() {
     let lookup = lookup();
-    let resolution = lookup.resolution();
+    let loaded = lookup.model_cost.load();
+    let resolution = lookup.resolution(&loaded);
     let registry = JSONProviderRegistry::load();
     let unnamed: Vec<&str> = registry
         .providers
@@ -41,7 +42,8 @@ fn json_registry_every_provider_base_resolves_to_a_provider() {
 #[test]
 fn json_registry_cortecs_endpoint_answers_cortecs() {
     let lookup = lookup();
-    let resolved = resolve(&unprefixed(CORTECS), &lookup.resolution())
+    let loaded = lookup.model_cost.load();
+    let resolved = resolve(&unprefixed(CORTECS), &lookup.resolution(&loaded))
         .expect("the cortecs endpoint names its provider");
     assert_eq!(
         resolved.provider,

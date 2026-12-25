@@ -123,7 +123,7 @@ pub(super) async fn router_refresh(
                 return;
             };
             let catalogs: CatalogHandle = CatalogHandle::new(active.catalog_snapshot());
-            let resolution = active.lookup.resolution();
+            let resolution = active.lookup.resolution(&active.lookup_snapshot);
             let credentials = source();
             let context = RefreshContext {
                 catalogs: &catalogs,

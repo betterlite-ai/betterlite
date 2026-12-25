@@ -936,10 +936,10 @@ async fn runtime_pricing_builds_from_the_cost_recipe() {
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("the proxy policy");
     let http = ProxiedClient::outbound(&Arc::new(proxy_policy)).expect("the client");
     let environment = BTreeMap::new();
-    let catalog = BundledCatalog::default().get();
+    let model_cost = Arc::new(CatalogStore::bundled());
     let inputs = CostInputs {
         environment: &environment,
-        bundled_catalog: &catalog,
+        model_cost: &model_cost,
         http: &http,
     };
     let service = build_cost_service(&config, inputs, TimeZoneDatabase::none())

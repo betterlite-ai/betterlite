@@ -204,9 +204,12 @@ async fn judge_call(
 ) -> Result<JudgeCompletionResponse, CallFault> {
     let (messages, params) = judge_arguments(request).map_err(CallFault::Body)?;
     let current = guard.judge.router.handle.get();
-    let context = current.as_ref().map_or_else(
+    let serving = current
+        .as_ref()
+        .map(|router| (router, router.lookup.model_cost.load()));
+    let context = serving.as_ref().map_or_else(
         || guard.judge.tables.context(),
-        |router| router.lookup.resolution(),
+        |(router, loaded)| router.lookup.resolution(loaded),
     );
     // a provider cache answers for one resolution context, and the router behind this one can change between calls
     let cache = ProviderCache::default();

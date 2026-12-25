@@ -68,10 +68,14 @@ impl RouterView<StepKey> for ProxyRouterView {
             .iter()
             .filter_map(|entry| serde_json::from_value(entry.clone()).ok())
             .collect();
-        let resolution = self
+        let serving = self
             .router
             .as_ref()
-            .map_or_else(|| self.tables.context(), |held| held.lookup.resolution());
+            .map(|held| (held, held.lookup.model_cost.load()));
+        let resolution = serving.as_ref().map_or_else(
+            || self.tables.context(),
+            |(held, loaded)| held.lookup.resolution(loaded),
+        );
         let names = ProviderNames {
             catalog: resolution.catalog,
             known_model_names: resolution.known_model_names,

@@ -19,6 +19,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::decisions::openai::DecisionUsage;
 use betterlite_models::decisions::systemone::DecisionsUsage;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_models::tool_fees::prices::ToolPrices;
 use betterlite_provider::pricing::ProviderPricing;
 use betterlite_provider::pricing::grounding::{GroundingPricing, ProviderFormulas};
@@ -69,7 +70,8 @@ impl Engine {
         let input = request.input(pricing.as_ref(), rerank.as_ref());
         let mut clock = SystemTime::now;
         let moment = reading(&mut clock)?;
-        let resolution = self.settings.lookup.resolution();
+        let loaded = self.settings.lookup.model_cost.load();
+        let resolution = self.settings.lookup.resolution(&loaded);
         let env = CallPriceEnv {
             lookup: &self.settings.lookup,
             policy: &PRICING,
@@ -92,7 +94,8 @@ impl Engine {
         Clock: FnMut() -> SystemTime + Send,
         Target: CostBreakdownTarget + Send,
     {
-        let bound = self.bound(args.billing.model, clock)?;
+        let loaded = self.settings.lookup.model_cost.load();
+        let bound = self.bound(args.billing.model, clock, &loaded)?;
         let counter = NoCounting;
         let calculator = self.calculator(&bound, &counter);
         Ok(completion_cost(&calculator, args, clock, target).await?)
@@ -138,6 +141,7 @@ impl Engine {
         &'call self,
         model_key: Option<&'call str>,
         clock: &mut Clock,
+        loaded: &'call CatalogSnapshot,
     ) -> Result<Bound<'call>, EngineError>
     where
         Clock: FnMut() -> SystemTime,
@@ -157,7 +161,7 @@ impl Engine {
                 formulas: ProviderFormulas,
                 model_key,
             },
-            resolution: self.settings.lookup.resolution(),
+            resolution: self.settings.lookup.resolution(loaded),
         })
     }
 }

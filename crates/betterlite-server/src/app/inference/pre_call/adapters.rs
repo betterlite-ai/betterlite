@@ -120,7 +120,8 @@ impl StreamOptionsCheck for StreamOptions {
         let Some(router) = self.router.as_ref() else {
             return false;
         };
-        let resolution = router.lookup.resolution();
+        let loaded = router.lookup.model_cost.load();
+        let resolution = router.lookup.resolution(&loaded);
         let parameters = ChatParams {
             resolution: &resolution,
             cost_map: &router.cost_map,

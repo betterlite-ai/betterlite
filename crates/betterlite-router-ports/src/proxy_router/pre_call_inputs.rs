@@ -42,7 +42,7 @@ impl ParamSupport for RouterParams {
         custom_llm_provider: Option<&str>,
     ) -> Option<ResolvedProvider> {
         let router = self.source.current().ok()?;
-        let resolution = router.lookup.resolution();
+        let resolution = router.lookup.resolution(&router.lookup_snapshot);
         let request = ResolutionRequest {
             model,
             custom_llm_provider,
@@ -63,7 +63,7 @@ impl ParamSupport for RouterParams {
         base_model: Option<&str>,
     ) -> Option<Vec<String>> {
         let router = self.source.current().ok()?;
-        let resolution = router.lookup.resolution();
+        let resolution = router.lookup.resolution(&router.lookup_snapshot);
         let parameters = ChatParams {
             resolution: &resolution,
             cost_map: &router.cost_map,

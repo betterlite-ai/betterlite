@@ -9,6 +9,7 @@ use betterlite_core::cost::recording::success::{record_success, success_response
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::ports::SuccessCost;
 use betterlite_logging::logging_success::types::SuccessResult;
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_vertex::endpoint_target::cost_region::CatalogRegions;
 use betterlite_vertex::gemini_response::cost_conversion::ChatUsageConversion;
 use rust_decimal::Decimal;
@@ -40,12 +41,14 @@ impl SuccessCost for RealtimeSuccessCost {
         state: &mut LoggingState,
         result: &SuccessResult,
     ) -> Option<Decimal> {
-        let ports = self.ports();
+        let loaded = self.engine.settings.lookup.model_cost.load();
+        let ports = self.ports(&loaded);
         record_success(&self.recorder(&ports), state, result).await
     }
 
     fn hidden_cost(&self, state: &mut LoggingState, result: &SuccessResult, cost: Decimal) {
-        let ports = self.ports();
+        let loaded = self.engine.settings.lookup.model_cost.load();
+        let ports = self.ports(&loaded);
         let call_type = state.call_type.clone();
         let response = success_response(&call_type, result);
         record_hidden(&self.recorder(&ports), state, response, cost);
@@ -68,10 +71,10 @@ impl RealtimeSuccessCost {
         })
     }
 
-    fn ports(&self) -> RegionPorts<'_> {
+    fn ports<'call>(&'call self, loaded: &'call CatalogSnapshot) -> RegionPorts<'call> {
         RegionPorts {
             vertex: CatalogRegions {
-                catalog: self.engine.settings.lookup.resolution().catalog,
+                catalog: &loaded.catalog,
             },
             mantle: MantleRegions {
                 globals: &self.mantle,

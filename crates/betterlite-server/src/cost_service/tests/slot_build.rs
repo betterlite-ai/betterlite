@@ -29,5 +29,6 @@ fn the_slot_builds_the_shared_service_from_the_bundled_catalog() {
     assert_eq!(hf.base_url.as_str(), HF_CONFIG_BASE_URL);
     assert!(Arc::ptr_eq(&hf.client.policy, &state.http.policy));
     assert!(Arc::ptr_eq(&hf.client.deployments, &state.http.deployments));
-    assert_eq!(service.lookup.cache.cache_info().maxsize, 7);
+    let caches = service.lookup.caches(&service.lookup.model_cost.load());
+    assert_eq!(caches.cache.cache_info().maxsize, 7);
 }

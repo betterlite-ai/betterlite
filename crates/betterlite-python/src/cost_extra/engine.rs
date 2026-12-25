@@ -91,7 +91,8 @@ impl Engine {
         request: &VectorStoreRequest,
     ) -> Result<Pair, RerankFailure> {
         let lookup = &self.settings.lookup;
-        let resolution = lookup.resolution();
+        let loaded = lookup.model_cost.load();
+        let resolution = lookup.resolution(&loaded);
         let resolved = request
             .model
             .as_ref()
@@ -174,7 +175,8 @@ impl Engine {
         let usage = Usage::from(&request.usage);
         let cost_usage = CostUsage::from(&usage);
         let extras = prompt_extras(usage.prompt_tokens_details.as_ref());
-        let resolution = self.settings.lookup.resolution();
+        let loaded = self.settings.lookup.model_cost.load();
+        let resolution = self.settings.lookup.resolution(&loaded);
         let priced = batch_cost_per_token(
             &BatchCostRequest {
                 model: &request.model,
