@@ -11,7 +11,7 @@ use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::{fs, path::PathBuf};
 
 use super::callbacks::{SpanScope, TrustedCallbacks, callback_metadata, validate_environment};
@@ -742,7 +742,7 @@ fn owned_handler(privacy: Arc<dyn PrivacySource>) -> OwnedSuccessHandler {
         privacy: Arc::clone(&privacy),
     });
     OwnedSuccessHandler {
-        registry: Arc::new(CallbackRegistry::new(4)),
+        registry: Arc::new(RwLock::new(CallbackRegistry::new(4))),
         payload_builder: Arc::new(payload_builder),
         stream_assembler: Arc::new(ChatStreamAssembler),
         clock: Arc::new(SystemClock),
