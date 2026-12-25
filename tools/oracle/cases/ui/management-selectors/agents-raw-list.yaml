@@ -1,0 +1,37 @@
+# AgentPermissions and the agent selectors call getAgentsList with no health_check, so GET /v1/agents has no query.
+# The proxy answers a raw array and the client wraps it as {agents: data} itself; the selectors read agent_id,
+# agent_name, agent_card_params and agent_access_groups. The agent create is setup, as the Agents page makes it.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L6028-L6050
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L378-L506
+name: ui-management-selectors-agents-raw-list
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-management-selectors-agents-raw-list}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  - request:
+      method: POST
+      path: /v1/agents
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        agent_name: support_triage
+        agent_card_params:
+          protocolVersion: "1.0"
+          name: support_triage
+          description: Sorts incoming tickets
+          url: "http://127.0.0.1:9/agents/support"
+          version: "1.0.0"
+          capabilities: {streaming: false}
+          defaultInputModes: [text]
+          defaultOutputModes: [text]
+          skills: [{id: triage, name: Triage, description: Route a ticket, tags: [support]}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /agent_id, why: &id each peer generates its own agent uuid4},
+      {pointer: /created_at, why: &clock each peer stamps the row with its own database clock},
+      {pointer: /updated_at, why: *clock}]}
+  - request: {method: GET, path: /v1/agents, headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /0/agent_id, why: *id}, {pointer: /0/created_at, why: *clock}, {pointer: /0/updated_at, why: *clock}]}

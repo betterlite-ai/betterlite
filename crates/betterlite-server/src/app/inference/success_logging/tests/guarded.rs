@@ -7,6 +7,7 @@ use std::time::SystemTime;
 use async_trait::async_trait;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
@@ -40,6 +41,7 @@ use crate::guardrails::unified_guardrail::hooks::{
     CallResponse, GuardrailToRun, HookRequest, InputCall,
 };
 use crate::guardrails::unified_guardrail::recorder::MetadataGuardrailRecorder;
+use crate::proxy_logging::session_hooks::fields::CallerToolCallStore;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_logging::state::callbacks::add_guardrail_callbacks;
 use crate::proxy_logging::stream_guardrails::{
@@ -252,6 +254,10 @@ pub(crate) fn installed_parts() -> StreamParts {
         pipelines: Arc::new(PipelineExecution {
             executor: Arc::new(executor),
             hooks: Arc::new(hooks),
+            tool_calls: Arc::new(CallerToolCallStore {
+                store: Arc::new(ToolCallStore::new(Arc::new(|| 0.0_f64)).unwrap()),
+                master_key: false,
+            }),
         }),
         translations: Arc::new(Unused),
         deployments: None,

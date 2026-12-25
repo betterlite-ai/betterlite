@@ -438,6 +438,7 @@ fn empty_router() -> ProxyRouter {
         routing_groups: None,
         search_tools: Vec::new(),
         cache_responses: false,
+        environment: BTreeMap::new(),
         construction: RouterConstruction::default(),
         timezones: TimeZoneDatabase::from_env(),
     })

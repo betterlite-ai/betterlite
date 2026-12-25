@@ -13,6 +13,7 @@ pub mod google_count_tokens;
 pub mod google_generation;
 pub mod google_interactions;
 pub mod google_sdk_call;
+pub mod json_tail;
 pub mod limit_parity;
 pub mod native_compaction;
 pub mod pre_call;
@@ -46,20 +47,23 @@ use axum::{Extension, Router};
 
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_search_routes;
+use crate::app::inference::router_calls::RouterCalls;
 use crate::routes::with_request_timeout;
 use crate::state::ServerState;
 
-pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
+pub fn mount(router: Router, state: &Arc<ServerState>, calls: &RouterCalls) -> Router {
     let options = ProcessorSettings {
         version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-        user_model: None,
-        user_temperature: None,
-        user_request_timeout: None,
-        user_max_tokens: None,
-        user_api_base: None,
+        user_model: state.shared.cli.user_model.clone(),
+        user_temperature: state.shared.cli.cli_overrides.temperature,
+        user_request_timeout: state.shared.cli.cli_overrides.request_timeout,
+        user_max_tokens: state.shared.cli.cli_overrides.max_tokens,
+        user_api_base: state.shared.cli.cli_overrides.api_base.clone(),
     };
     let with_search = router.merge(vector_search_routes::routes(state, options));
-    evals::mount(with_search, state)
+    let with_evals = evals::mount(with_search, state);
+    let with_google = google::mount(with_evals, state, calls);
+    rag::mount(with_google, state)
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {

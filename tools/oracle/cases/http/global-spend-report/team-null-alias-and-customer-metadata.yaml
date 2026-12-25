@@ -1,0 +1,67 @@
+name: b8662-global-report-team-null-alias-and-customer-metadata
+config: |
+  general_settings:
+    master_key: oracle-b8662-global-alias
+env: {}
+native_feature_eligibility: true
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: u1}
+      - {user_id: u2}
+    teams:
+      - {team_id: team-a, team_alias: alpha}
+      - {team_id: team-b}
+    keys:
+      - {token: sk-b8662-global-alias-u1, user_id: u1, team_id: team-a, role: internal_user}
+      - {token: sk-b8662-global-alias-u2, user_id: u2, team_id: team-b, role: internal_user}
+    dashboard:
+      logs:
+        - {request_id: g-1, call_type: acompletion, start_time: "2026-07-20 01:00:00", end_time: "2026-07-20 01:00:01", key_index: 0, user: u1, team_id: team-a, end_user: cust-1, model: gpt-a, spend: 0.5, prompt_tokens: 10, completion_tokens: 2, total_tokens: 12, metadata: {user_api_key_alias: alias-one}}
+        - {request_id: g-2, call_type: acompletion, start_time: "2026-07-20 02:00:00", end_time: "2026-07-20 02:00:01", key_index: 1, user: u2, team_id: team-b, end_user: cust-1, model: gpt-b, spend: 1.25, prompt_tokens: 20, completion_tokens: 4, total_tokens: 24}
+        - {request_id: g-3, call_type: acompletion, start_time: "2026-07-21 03:00:00", end_time: "2026-07-21 03:00:01", key_index: 0, user: u1, team_id: team-a, end_user: cust-2, model: gpt-a, spend: 2.5, prompt_tokens: 30, completion_tokens: 6, total_tokens: 36}
+        - {request_id: g-4, call_type: acompletion, start_time: "2026-07-21 04:00:00", end_time: "2026-07-21 04:00:01", key_index: 1, user: u2, model: gpt-c, spend: 4.75, prompt_tokens: 40, completion_tokens: 8, total_tokens: 48}
+        - {request_id: g-5, call_type: acompletion, start_time: "2026-07-21 05:00:00", end_time: "2026-07-21 05:00:01", key_index: 1, user: u2, team_id: team-ghost, model: gpt-d, spend: 8.5, prompt_tokens: 50, completion_tokens: 10, total_tokens: 60}
+        - {request_id: g-6, call_type: acompletion, start_time: "2026-07-22 00:00:00", end_time: "2026-07-22 00:00:01", key_index: 0, user: u1, team_id: team-a, end_user: cust-1, model: gpt-a, spend: 64, prompt_tokens: 1, completion_tokens: 1, total_tokens: 2}
+steps:
+  - request:
+      method: GET
+      path: /global/spend/report?start_date=2026-07-20&end_date=2026-07-21
+      headers: {authorization: Bearer oracle-b8662-global-alias}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/report?start_date=2026-07-20&end_date=2026-07-21&group_by=team
+      headers: {authorization: Bearer oracle-b8662-global-alias}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/report?start_date=2026-07-20&end_date=2026-07-21&group_by=customer
+      headers: {authorization: Bearer oracle-b8662-global-alias}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/report?start_date=2026-07-21&end_date=2026-07-21&group_by=team&team_id=team-b
+      headers: {authorization: Bearer oracle-b8662-global-alias}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

@@ -1,0 +1,16 @@
+name: response-shape
+# A 200 from Nimble without its required results fails the response validation after transport, as LiteLLM's handled error.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: malformed-nimble, litellm_params: {search_provider: nimble, api_key: sk-nimble-malformed, api_base: "{{upstream}}/v2"}}
+env: {}
+request:
+  method: POST
+  path: /v1/search/malformed-nimble
+  headers: {authorization: Bearer search-parity, content-type: application/json}
+  body: {query: missing results}
+upstream:
+  - {status: 200, headers: {content-type: application/json}, body: {data: [{title: Not a Nimble result}]}}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization], ignore: [{pointer: /error/message, why: betterlite writes its own validation error prose}]}

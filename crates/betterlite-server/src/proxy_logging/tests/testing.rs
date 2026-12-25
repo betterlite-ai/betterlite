@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use async_trait::async_trait;
 use betterlite_auth::auth_cache::{AuthCache, gateway_cache};
 use betterlite_cache::backend::BackendError;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
@@ -21,6 +22,7 @@ use tokio_util::task::TaskTracker;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
+use crate::guardrails::callback_caps::traits::{GuardrailCallback, HookOverrides, ProxyCallback};
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
 use crate::proxy_logging::adapters::LimiterHookSet;
 use crate::proxy_logging::adapters::limiter::V3LimiterCallbacks;
@@ -282,4 +284,43 @@ fn memory_auth_cache(clock: Clock) -> Result<AuthCache<DualCache<LocalMemoryOps>
         },
         45.0_f64,
     ))
+}
+
+// a proxy callback that overrides nothing and answers to its name, for tests that only place or count callbacks
+struct StubCallback {
+    name: String,
+}
+
+#[async_trait]
+impl ProxyCallback for StubCallback {
+    fn overrides(&self) -> HookOverrides {
+        HookOverrides::default()
+    }
+
+    fn class_name(&self) -> &str {
+        &self.name
+    }
+
+    fn is_base_logger(&self) -> bool {
+        false
+    }
+
+    fn enforces_request_content(&self) -> bool {
+        false
+    }
+
+    fn use_native_lifecycle_hooks(&self) -> bool {
+        false
+    }
+
+    fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
+        None
+    }
+}
+
+#[must_use]
+pub fn stub_callback(name: &str) -> Arc<dyn ProxyCallback> {
+    Arc::new(StubCallback {
+        name: name.to_owned(),
+    })
 }

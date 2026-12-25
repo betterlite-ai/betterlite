@@ -7,7 +7,7 @@ use crate::api::vector_store_routes::projection::{self, FailureReply, error_resp
 use crate::messages_call::steps::mock_params_disallowed;
 use crate::messages_call::{MessagesCallError, merge_overrides};
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call::step_port::{PreCall as _, PreCallInput};
+use crate::pre_call::step_port::PreCallInput;
 use crate::sse_error_frames::{ErrorFields, exception_detail_parts};
 use crate::state::ServerState;
 use axum::http::request::Parts;
@@ -110,7 +110,7 @@ fn arguments(
     })
 }
 
-async fn invoke(
+pub(super) async fn invoke(
     server: &ServerState,
     stores: &Stores,
     route: RouteType,

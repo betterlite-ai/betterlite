@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use betterlite_auth::auth_cache::AuthCache;
@@ -17,6 +17,7 @@ use betterlite_env::EnvError;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::registry::CallbackRegistry;
 use betterlite_models::source::CatalogProvenance;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_redact::error::RedactionError;
@@ -24,6 +25,7 @@ use betterlite_redis::redis_client_reuse::store::RedisClientStore;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::redis_failure_policy::Settings as FailureSettings;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
@@ -47,7 +49,12 @@ use crate::routing::routing_value_store::wall_clock;
 use crate::shared_ports::cache::{CacheAttachTargets, CacheRuntime, CacheRuntimeEnv};
 use crate::state::end_user_identity::production_cache;
 use crate::state::shared::offline::{self, OfflineError};
-use crate::state::shared::{CacheEvents, SharedGuardrails, SharedModelSync, SharedRedis};
+use crate::state::shared::{
+    CacheEvents, SharedCli, SharedGuardrails, SharedModelSync, SharedRedis,
+};
+
+// LiteLLM's MAX_CALLBACKS default, the capacity of every callback list
+const MAX_CALLBACKS: usize = 100;
 
 type MemoryAuthCache = Arc<AuthCache<DualCache<LocalMemoryOps>>>;
 
@@ -89,7 +96,7 @@ struct MemoryValues {
 // the values that are built over the one outbound client
 struct ClientServices {
     model_sync: SharedModelSync,
-    secrets: Arc<SecretLookup>,
+    live_secrets: LiveSecrets,
     jwt_signer: Arc<JwtSignerSlot>,
     guards: SharedGuardrails,
     policies: Arc<PolicyRuntime>,
@@ -105,21 +112,21 @@ impl StartupOutputs {
             routed_db: None,
             redis: values.redis,
             model_sync: values.services.model_sync,
+            cli: SharedCli::default(),
             auth_cache: values.auth_cache,
             response_cache: values.cache.slot,
             cache_reinit: values.cache.reinit,
             cache_settings: values.cache.settings,
             cache_writes: values.cache_writes,
-            secrets: values.services.secrets,
+            secrets: Arc::clone(&values.services.live_secrets.lookup),
             plugins: Arc::default(),
             jwt_signer: values.services.jwt_signer,
-            guardrail_runtime: values.services.guards.runtime,
-            guardrail_classes: values.services.guards.classes,
-            router_guardrails: values.services.guards.router_list,
+            guardrails: values.services.guards,
             policy_registry: Arc::clone(&values.services.policies.policies),
             attachment_registry: Arc::clone(&values.services.policies.attachments),
             policies: values.services.policies,
             proxy_logging: values.services.proxy_logging,
+            callbacks: Arc::new(RwLock::new(CallbackRegistry::new(MAX_CALLBACKS))),
             router: values.router,
             credentials: Arc::default(),
             periodic_reloads: values.periodic_reloads,
@@ -137,7 +144,7 @@ impl StartupOutputs {
             prometheus_registry: values.prometheus_registry,
             in_flight: values.in_flight,
             shutdown: values.shutdown,
-            environment: Arc::default(),
+            live_secrets: values.services.live_secrets,
             tool_calls: values.services.tool_calls,
         })
     }
@@ -188,7 +195,10 @@ fn client_services(auth_cache: &MemoryAuthCache) -> Result<ClientServices, InMem
     Ok(ClientServices {
         model_sync: SharedModelSync::offline(&client)?,
         policies: Arc::new(PolicyRuntime::new(Arc::clone(&guards.runtime), None)),
-        secrets,
+        live_secrets: LiveSecrets {
+            lookup: secrets,
+            environment: Arc::default(),
+        },
         jwt_signer,
         guards,
         proxy_logging,

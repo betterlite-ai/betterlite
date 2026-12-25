@@ -111,6 +111,32 @@ pub fn failure(error: &VectorStoreSearchError, redactor: &Redactor) -> SdkRaise 
     })
 }
 
+// the failure exception_type builds, raised again as the class a RAG query step carries
+#[must_use]
+pub fn raised_class(
+    error: &VectorStoreSearchError,
+    redactor: &Redactor,
+    provider: &str,
+) -> ErrorClass {
+    let (kind, status, message) = match failure(error, redactor) {
+        SdkRaise::Exception(sdk) => (sdk.class, Some(sdk.status), sdk.message),
+        SdkRaise::TypeError(refusal) => (String::from("TypeError"), None, refusal.message),
+    };
+    dispatch(
+        &DispatchInput::Raw(Box::new(RawException {
+            model: String::new(),
+            custom_llm_provider: provider.to_owned(),
+            error_str: message.clone(),
+            status_code: status,
+            status_code_is_synthesized: false,
+            message: Some(message),
+            body: None,
+            exception_type: kind,
+        })),
+        redactor,
+    )
+}
+
 // The provider, its status, the exception class exception_type saw and the text it mapped
 fn raised(error: &VectorStoreSearchError) -> (&str, Option<u16>, String, String) {
     let (provider, status) = match error {

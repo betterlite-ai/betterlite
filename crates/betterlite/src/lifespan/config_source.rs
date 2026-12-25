@@ -28,6 +28,8 @@ pub(crate) const WORKER_CONFIG_VARIABLE: &str = "WORKER_CONFIG";
 const CONFIG_BUCKET_VARIABLE: &str = "LITELLM_CONFIG_BUCKET_NAME";
 const GENERAL_SETTINGS: &str = "general_settings";
 const PLUGINS: &str = "plugins";
+// initialize()'s signature default, applied only when the worker config omits the key
+const DEFAULT_REQUEST_TIMEOUT: f64 = 600.0;
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -40,7 +42,7 @@ pub struct CliValues {
     pub detailed_debug: Option<bool>,
     pub temperature: Option<f64>,
     pub max_tokens: Option<i64>,
-    pub request_timeout: Option<f64>,
+    pub request_timeout: CliTimeout,
     pub max_budget: Option<Decimal>,
     pub drop_params: Option<bool>,
     pub add_function_to_prompt: Option<bool>,
@@ -48,6 +50,17 @@ pub struct CliValues {
     pub use_queue: Option<bool>,
     pub save: Option<bool>,
     pub config: Option<String>,
+}
+
+// the CLI writes null for an absent --request_timeout, which sets no timeout; only a missing key gets the 600
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(transparent)]
+pub struct CliTimeout(pub Option<f64>);
+
+impl Default for CliTimeout {
+    fn default() -> Self {
+        Self(Some(DEFAULT_REQUEST_TIMEOUT))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

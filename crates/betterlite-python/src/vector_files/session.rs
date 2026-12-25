@@ -8,6 +8,7 @@ use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::Section as _;
 use betterlite_config::sections::openai_credentials::Raw as OpenAiCredentialsRaw;
+use betterlite_core::api::vector_file_read::service::configs::FileConfigs;
 use betterlite_env::EnvError;
 use betterlite_logging::logging_pre_post::env::{DebugSettings, GlobalFlags, PrePostEnv};
 use betterlite_logging::logging_privacy::request::Decision;
@@ -30,7 +31,6 @@ use uuid::Uuid;
 use crate::completion::setup::openai_defaults;
 
 use super::convert::{ConvertError, CreateWire, ListWire, ReadWire, WriteWire, parse};
-use super::service::Configs;
 use super::source::{ProxiedSource, SilentSink};
 
 // The Python-side settings snapshot: the module globals a vector store file call reads, and an environment when a test pins one.
@@ -62,7 +62,7 @@ pub(crate) struct Pending {
 
 // Everything one Python session owns: the environment snapshot, the configs it resolves and the client its requests use.
 pub(crate) struct SessionCore {
-    pub(crate) configs: Configs,
+    pub(crate) configs: FileConfigs,
     pub(crate) source: ProxiedSource,
     pub(crate) redactor: Redactor,
     pub(crate) request_timeout_seconds: f64,
@@ -94,7 +94,11 @@ impl SessionCore {
             organization: wire.organization,
         };
         Ok(Self {
-            configs: Configs::new(credentials, globals, env_api_key),
+            configs: FileConfigs {
+                credentials,
+                globals,
+                env_api_key,
+            },
             source: ProxiedSource::new(config, environment, routing),
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
                 .map_err(|source| SessionError::Redactor { source })?,

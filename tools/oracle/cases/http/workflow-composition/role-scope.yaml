@@ -1,0 +1,170 @@
+# The route policy and the run ownership together: granted internal users see only their own runs,
+# a full admin reads and writes a foreign run, and an admin viewer reads it but every write is a 403.
+name: workflow-composition-role-scope
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: workflow-composition-role-scope}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: workflow-alice}
+      - {user_id: workflow-bob}
+      - {user_id: workflow-admin}
+      - {user_id: workflow-viewer}
+    keys:
+      - {token: sk-workflow-alice, user_id: workflow-alice, role: internal_user}
+      - {token: sk-workflow-bob, user_id: workflow-bob, role: internal_user}
+      - {token: sk-workflow-admin, user_id: workflow-admin, role: proxy_admin}
+      - {token: sk-workflow-viewer, user_id: workflow-viewer, role: proxy_admin_viewer}
+steps:
+  # the pin's route policy refuses this family to an internal user before ownership runs, so the master grants it
+  - request:
+      method: POST
+      path: /key/update
+      headers: &master {authorization: Bearer oracle-master, content-type: application/json}
+      body: {key: sk-workflow-alice, allowed_routes: ["/v1/workflows/*"]}
+    compare: &update {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /created_at, why: independent database clocks},
+      {pointer: /updated_at, why: independent database clocks},
+      {pointer: /settings_updated_at, why: independent database clocks}]}
+  - request:
+      method: POST
+      path: /key/update
+      headers: *master
+      body: {key: sk-workflow-bob, allowed_routes: ["/v1/workflows/*"]}
+    compare: *update
+  - request:
+      method: POST
+      path: /v1/workflows/runs
+      headers: &alice {authorization: Bearer sk-workflow-alice, content-type: application/json}
+      body: {workflow_type: roi-audit, input: {owner: alice}}
+    captures:
+      - {name: alice_run, source: {body: {pointer: /run_id}}}
+    compare: &run {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /run_id, why: each proxy generates its own run id},
+      {pointer: /session_id, why: each proxy generates its own session id},
+      {pointer: /created_at, why: independent database clocks},
+      {pointer: /updated_at, why: independent database clocks},
+      {pointer: /events/0/event_id, why: each proxy generates its own event id},
+      {pointer: /events/0/run_id, why: the event names each proxy's generated run id},
+      {pointer: /events/0/created_at, why: independent database clocks}]}
+  - request:
+      method: POST
+      path: /v1/workflows/runs
+      headers: &bob {authorization: Bearer sk-workflow-bob, content-type: application/json}
+      body: {workflow_type: roi-audit, input: {owner: bob}}
+    compare: *run
+  - request:
+      method: GET
+      path: /v1/workflows/runs
+      headers: *alice
+      body: null
+    compare: &list {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /runs/0/run_id, why: each proxy generates its own run id},
+      {pointer: /runs/0/session_id, why: each proxy generates its own session id},
+      {pointer: /runs/0/created_at, why: independent database clocks},
+      {pointer: /runs/0/updated_at, why: independent database clocks},
+      {pointer: /runs/1/run_id, why: each proxy generates its own run id},
+      {pointer: /runs/1/session_id, why: each proxy generates its own session id},
+      {pointer: /runs/1/created_at, why: independent database clocks},
+      {pointer: /runs/1/updated_at, why: independent database clocks}]}
+  - request:
+      method: GET
+      path: /v1/workflows/runs/{{capture:alice_run:query}}
+      headers: *bob
+      body: null
+    compare: &foreign {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /detail, why: the 404 detail names each proxy's generated run id}]}
+  - request:
+      method: PATCH
+      path: /v1/workflows/runs/{{capture:alice_run:query}}
+      headers: *bob
+      body: {status: failed}
+    compare: *foreign
+  - request:
+      method: POST
+      path: /v1/workflows/runs/{{capture:alice_run:query}}/events
+      headers: *bob
+      body: {event_type: step.failed, step_name: takeover}
+    compare: *foreign
+  - request:
+      method: POST
+      path: /v1/workflows/runs/{{capture:alice_run:query}}/messages
+      headers: *bob
+      body: {role: user, content: not mine}
+    compare: *foreign
+  - request:
+      method: GET
+      path: /v1/workflows/runs/{{capture:alice_run:query}}
+      headers: &admin {authorization: Bearer sk-workflow-admin, content-type: application/json}
+      body: null
+    compare: *run
+  - request:
+      method: PATCH
+      path: /v1/workflows/runs/{{capture:alice_run:query}}
+      headers: *admin
+      body: {status: running, metadata: {reviewed_by: admin}}
+    compare: *run
+  - request:
+      method: POST
+      path: /v1/workflows/runs/{{capture:alice_run:query}}/events
+      headers: *admin
+      body: {event_type: hook.waiting, step_name: approve}
+    compare: &event {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /event_id, why: each proxy generates its own event id},
+      {pointer: /run_id, why: the event names each proxy's generated run id},
+      {pointer: /created_at, why: independent database clocks}]}
+  - request:
+      method: GET
+      path: /v1/workflows/runs
+      headers: &viewer {authorization: Bearer sk-workflow-viewer, content-type: application/json}
+      body: null
+    compare: *list
+  - request:
+      method: GET
+      path: /v1/workflows/runs/{{capture:alice_run:query}}
+      headers: *viewer
+      body: null
+    compare: *run
+  - request:
+      method: GET
+      path: /v1/workflows/runs/{{capture:alice_run:query}}/events
+      headers: *viewer
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /events/0/event_id, why: each proxy generates its own event id},
+      {pointer: /events/0/run_id, why: the event names each proxy's generated run id},
+      {pointer: /events/0/created_at, why: independent database clocks}]}
+  - request:
+      method: GET
+      path: /v1/workflows/runs/{{capture:alice_run:query}}/messages
+      headers: *viewer
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /v1/workflows/runs
+      headers: *viewer
+      body: {workflow_type: roi-audit}
+    compare: &refused {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /error/message, why: betterlite supplies its own wording}]}
+  - request:
+      method: PATCH
+      path: /v1/workflows/runs/{{capture:alice_run:query}}
+      headers: *viewer
+      body: {status: completed}
+    compare: *refused
+  - request:
+      method: POST
+      path: /v1/workflows/runs/{{capture:alice_run:query}}/events
+      headers: *viewer
+      body: {event_type: step.started, step_name: collect}
+    compare: *refused
+  - request:
+      method: POST
+      path: /v1/workflows/runs/{{capture:alice_run:query}}/messages
+      headers: *viewer
+      body: {role: user, content: read only}
+    compare: *refused
