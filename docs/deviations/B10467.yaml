@@ -1,0 +1,25 @@
+task: B10467
+deviations:
+  - what: >-
+      A user_config value that is an os.environ/ reference, anywhere in the kept Router arguments (a model_list row's
+      litellm_params included), answers a 400 "Environment variable references are not permitted in request
+      parameters." and no router is built; LiteLLM's Router.set_model_list resolves it with get_secret.
+    why: >-
+      A client could name a proxy secret as a row's api_key and point the row's api_base at its own host. LiteLLM
+      itself refuses such references only on the test-connection route (_reject_os_environ_references in
+      _health_endpoints.py), and the builder calls that same scan.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9560-L9567
+  - what: >-
+      redis_url, redis_host, redis_port, redis_password, redis_db and cache_kwargs in user_config answer a 400 that
+      names the key, with that key as the error's param; LiteLLM's per-request Router opens a RedisCache to that host.
+    why: >-
+      A client-chosen Redis host is a connection from the proxy's network to any address the client names. A null
+      value is the argument's default and is not refused.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L947-L970
+  - what: >-
+      cache_responses in user_config only sets the per-request router's caching flag, and only when the proxy already
+      has a response cache; LiteLLM's Router installs a process-wide litellm.cache when none exists.
+    why: >-
+      One client request would otherwise turn response caching on for every later request to the proxy.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L972-L976
+kept_bugs: []
