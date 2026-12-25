@@ -45,12 +45,8 @@ fn spec(id: &str, max_budget: Option<i32>, duration: Option<&str>) -> Deployment
 fn windowed(state: &ServerState) -> Vec<String> {
     let installed = state.routing_budgets.current.load_full().unwrap();
     let windows = installed.runtime.windows.load_full();
-    windows
-        .deployment
-        .iter()
-        .flatten()
-        .map(|(id, _budget)| id.clone())
-        .collect()
+    let ids = windows.deployment.iter().flat_map(IndexMap::keys);
+    ids.cloned().collect()
 }
 
 // the class names litellm.callbacks lists, in order
