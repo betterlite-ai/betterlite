@@ -154,6 +154,10 @@ description: >-
   empty-export cases stay; these exact omission/limit forms are the page contract.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/login/session.rs"
+    - "crates/betterlite-server/src/app/inference/response_cache/tests.rs"
+    - "crates/betterlite-server/src/app/inference/response_cache/facade.rs"
+    - "crates/betterlite-server/src/app/spend.rs"
     - crates/betterlite-server-spend/src/finops/vantage_exports.rs
     - crates/betterlite-server-spend/src/finops/vantage_exports/**
     - crates/betterlite-server/src/app/spend/finops.rs
@@ -163,6 +167,7 @@ scope:
     - tools/oracle/cases/http/finops-composition/**
     - tools/oracle/cases/ui/cost/cloudzero-modal-and-settings.yaml
     - tools/oracle/cases/ui/cost/cloudzero-preview-ten.yaml
+    - crates/betterlite-server/src/auth/route_match/spend.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/vantage_endpoints.py#L56-L63

@@ -1,0 +1,51 @@
+name: finops-lago-success-and-delivery-failure
+config: |
+  general_settings:
+    master_key: oracle-master
+    disable_budget_reservation: true
+  model_list:
+    - model_name: finops-chat
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}/v1", api_key: oracle-key}
+  router_settings: {num_retries: 0}
+  litellm_settings:
+    success_callback: [lago]
+env: {LAGO_API_BASE: "http://127.0.0.1:1", LAGO_API_KEY: sk-local, LAGO_API_EVENT_CODE: usage, LAGO_API_CHARGE_BY: end_user_id}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-finance
+      object: chat.completion
+      created: 1700000003
+      model: gpt-4o
+      choices: [{index: 0, message: {role: assistant, content: Hello}, finish_reason: stop}]
+      usage: {prompt_tokens: 3, completion_tokens: 2, total_tokens: 5}
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"chatcmpl-finance","object":"chat.completion.chunk","created":1700000003,"model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-finance","object":"chat.completion.chunk","created":1700000003,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"Hello"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-finance","object":"chat.completion.chunk","created":1700000003,"model":"gpt-4o","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '[DONE]'
+  - status: 400
+    headers: {content-type: application/json}
+    body: {error: {type: invalid_request_error, message: bad input, param: temperature, code: unsupported_value}}
+steps:
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {model: finops-chat, messages: [{role: user, content: hi}], user: shopper}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {model: finops-chat, messages: [{role: user, content: hi}], user: shopper, stream: true}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: [{pointer: /0/id, why: the proxy generates the stream id}, {pointer: /0/created, why: the proxy generates the stream created}, {pointer: /1/id, why: the proxy generates the stream id}, {pointer: /1/created, why: the proxy generates the stream created}, {pointer: /2/id, why: the proxy generates the stream id}, {pointer: /2/created, why: the proxy generates the stream created}]}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {model: finops-chat, messages: [{role: user, content: hi}], user: shopper, temperature: 0.5}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: [{pointer: /error/message, why: betterlite writes its own message}]}
