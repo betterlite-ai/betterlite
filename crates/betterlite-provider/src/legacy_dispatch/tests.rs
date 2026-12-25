@@ -225,8 +225,14 @@ fn experimental_handler(mut entry: Deployment) -> Deployment {
         lookup: Arc::new(SecretLookup::environment_only()),
         environment: Arc::default(),
     };
-    let mut runtime =
-        RegionalRuntime::new(&config, &client, Arc::new(ModelCatalog::default()), secrets).unwrap();
+    let mut runtime = RegionalRuntime::new(
+        &config,
+        &client,
+        Arc::new(ModelCatalog::default()),
+        Arc::new(config.sections.user_url_policy.clone()),
+        secrets,
+    )
+    .unwrap();
     runtime.hosted.experimental_handler = true;
     entry.regional = Some(Arc::new(runtime));
     entry
