@@ -24,6 +24,7 @@ use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
 use tokio::sync::Mutex as AsyncMutex;
+use tokio_util::task::TaskTracker;
 
 use super::super::loading::ConfigRead;
 use super::super::non_llm;
@@ -60,6 +61,7 @@ fn resolved(config: &Config, environment: BTreeMap<String, String>) -> Resolved 
         references: environment.clone(),
         environment: Arc::new(AsyncMutex::new(environment)),
         chat,
+        legacy_providers: Arc::default(),
         redis_factory: Arc::new(LiveClientFactory::new(None)),
         aws,
     }
@@ -97,7 +99,10 @@ async fn handoff_sync_non_llm_step_loads_the_configured_values() {
     let config = config_from(NON_LLM_CONFIG);
     let environment = BTreeMap::from([("VERTEX_PROJECT".to_owned(), "my-project".to_owned())]);
     let parts = resolved(&config, environment);
-    let loaded = non_llm::load(&config, None, &parts).await.unwrap();
+    let hooks = Arc::new(PythonHooks::new(None));
+    let loaded = non_llm::load(&config, None, &parts, &hooks, &TaskTracker::new())
+        .await
+        .unwrap();
     assert!(loaded.agents.get_agent_by_name("alpha").is_some());
     let router = loaded
         .pass_through
@@ -216,7 +221,10 @@ async fn rows_fixture(path: String) -> RowsFixture {
     let param_cache = config.sections.config_param_cache;
     let values = sync_values(&config.general_settings, param_cache, clock).unwrap();
     let parts = resolved(&config, BTreeMap::new());
-    let loaded = non_llm::load(&config, None, &parts).await.unwrap();
+    let python_hooks = Arc::new(PythonHooks::new(None));
+    let loaded = non_llm::load(&config, None, &parts, &python_hooks, &TaskTracker::new())
+        .await
+        .unwrap();
     let logging = test_proxy_logging().unwrap().logging;
     let handle = DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
@@ -237,7 +245,7 @@ async fn rows_fixture(path: String) -> RowsFixture {
         parts,
         loaded,
         logging,
-        python_hooks: Arc::new(PythonHooks::new(None)),
+        python_hooks,
         handle,
         read,
     }

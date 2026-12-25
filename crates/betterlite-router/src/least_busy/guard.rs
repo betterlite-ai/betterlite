@@ -107,6 +107,7 @@ impl Drop for InFlightCall {
         if self.released {
             return;
         }
-        self.service.release_locally(&self.key);
+        // a dropped callback cannot await, so the shared count expires with its ttl while this worker's returns at once
+        let _unlogged = self.service.add_local(&self.key, -1);
     }
 }

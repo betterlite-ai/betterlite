@@ -264,8 +264,8 @@ async fn shared_classes_keep_outputs() {
     let runtime = Arc::clone(&outputs.guardrails.runtime);
     let list = Arc::clone(&outputs.guardrails.router_list);
     let classes = Arc::clone(&outputs.guardrails.classes);
-    let policies = Arc::clone(&outputs.policy_registry);
-    let attachments = Arc::clone(&outputs.attachment_registry);
+    let policies = Arc::clone(&outputs.policies.policies);
+    let attachments = Arc::clone(&outputs.policies.attachments);
     let shared = from_outputs(outputs).await;
     assert!(Arc::ptr_eq(&runtime, &shared.guardrails.runtime));
     assert!(Arc::ptr_eq(&list, &shared.guardrails.router_list));
@@ -285,6 +285,14 @@ async fn shared_classes_keep_outputs() {
     assert_eq!(held.len(), 1);
     let logged = callbacks(&shared.proxy_logging).await;
     assert!(logged.iter().any(|entry| Arc::ptr_eq(entry, &held[0])));
+}
+
+#[tokio::test]
+async fn shared_mcp_registry_is_the_startup_registry() {
+    let outputs = StartupOutputs::in_memory().unwrap();
+    let registry = Arc::clone(&outputs.mcp_registry);
+    let shared = from_outputs(outputs).await;
+    assert!(Arc::ptr_eq(&registry, &shared.mcp_registry));
 }
 
 #[tokio::test]
@@ -316,7 +324,7 @@ async fn shared_tool_calls_offline_ports_read_the_startup_store() {
     .unwrap();
     let ports = offline::ports(
         chat.client,
-        &outputs.secrets,
+        &outputs.live_secrets.lookup,
         &outputs.proxy_logging,
         &outputs.tool_calls,
     )
@@ -360,13 +368,21 @@ async fn shared_classes_offline_ports() {
     let config = config_for("{}");
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(3)).unwrap();
     let logging = &outputs.proxy_logging;
-    let ports =
-        offline::ports(chat.client, &outputs.secrets, logging, &outputs.tool_calls).unwrap();
+    let ports = offline::ports(
+        chat.client,
+        &outputs.live_secrets.lookup,
+        logging,
+        &outputs.tool_calls,
+    )
+    .unwrap();
     assert!(Arc::ptr_eq(
         &ports.usage_cache,
         &logging.internal_usage_cache()
     ));
-    assert!(Arc::ptr_eq(&ports.aws.secrets, &outputs.secrets));
+    assert!(Arc::ptr_eq(
+        &ports.aws.secrets,
+        &outputs.live_secrets.lookup
+    ));
     assert!(ports.secrets.secret_str("UNSET").await.unwrap().is_none());
     assert!(ports.environment.lookup("UNSET").is_none());
     assert!(ports.strict_modes);

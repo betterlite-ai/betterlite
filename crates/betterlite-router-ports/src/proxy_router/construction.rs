@@ -134,7 +134,7 @@ pub(super) fn build_catalog(
     parts: &RouterParts,
     model_info: &RouterModelInfo<'_, '_>,
     registry: &mut ModelRegistry,
-) -> Result<(Arc<DeploymentCatalog>, ModelCostMap), ProxyRouterError> {
+) -> Result<(Arc<DeploymentCatalog>, Arc<ModelCostMap>), ProxyRouterError> {
     let handle = CatalogHandle::default();
     let policy = ConfigPolicy {
         environment: parts.construction.environment.as_deref(),
@@ -169,10 +169,19 @@ pub(super) fn build_catalog(
         },
     };
     // every port answers a ready future, so one poll settles the whole update
-    let Some(outcome) = updater.set_model_list(&parts.entries).now_or_never() else {
+    let update = updater.set_model_list(&parts.entries, &parts.generated_ids);
+    let Some(outcome) = update.now_or_never() else {
         return Err(ProxyRouterError::ConstructionPending);
     };
     outcome?;
-    let cost_map_bytes = serde_json::to_vec(&registry.model_cost)?;
-    Ok((handle.load_full(), ModelCostMap::parse(&cost_map_bytes)?))
+    Ok((handle.load_full(), registered_cost_map(registry)?))
+}
+
+// The cost map reads use: the registry's model_cost with every registration, parsed the way the bundled asset is.
+pub(super) fn registered_cost_map(
+    registry: &ModelRegistry,
+) -> Result<Arc<ModelCostMap>, ProxyRouterError> {
+    let bytes = serde_json::to_vec(&registry.model_cost)?;
+    let cost_map = ModelCostMap::parse(&bytes)?;
+    Ok(Arc::new(cost_map))
 }

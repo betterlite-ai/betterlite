@@ -12,7 +12,9 @@ use betterlite_http::proxy::multipart::MultipartPart;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_models::decisions::Json;
 use betterlite_models::utf8_text::decode_replacing_invalid;
-use betterlite_openai::api::image_contracts::records::{ImageFile, ImageParams, ImageResponse};
+use betterlite_openai::api::image_contracts::records::{
+    ImageFile, ImageFiles, ImageParams, ImageResponse,
+};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::credentials::OpenAiCredentials;
 use betterlite_openai::image_edits::environment::{complete_url, validate_environment};
@@ -101,6 +103,21 @@ pub(super) fn kept_reply(
         body: answered,
     });
     Ok(ImageResponse::default())
+}
+
+// OpenAI's form from every upload B999 handed the send, taken once by the handler's request transform, since the handler carries one image
+pub(super) struct HeldForm(pub(super) Mutex<Option<ImageEditForm>>);
+
+impl HeldForm {
+    pub(super) fn take(&self) -> Result<(ImageParams, ImageFiles), ImageEditError> {
+        let taken = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let form = taken.ok_or_else(|| {
+            ImageEditError::Raised(String::from(
+                "the image edit form was already handed to the request",
+            ))
+        })?;
+        Ok((form.data, form.files))
+    }
 }
 
 // OpenAIImageEditConfig.transform_image_edit_request over the uploads B999 handed the send

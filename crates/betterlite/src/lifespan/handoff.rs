@@ -42,6 +42,7 @@ impl From<&Started> for SharedGuardrails {
 impl Started {
     // the server clones each instance start made, so stop still holds its own after run returns
     #[must_use]
+    #[expect(clippy::too_many_lines, reason = "one line per StartupOutputs field")]
     pub fn outputs(&self) -> StartupOutputs {
         StartupOutputs {
             db: self.database.as_ref().map(|db| Arc::clone(&db.store)),
@@ -54,7 +55,7 @@ impl Started {
             cache_reinit: Arc::clone(&self.cache.reinit),
             cache_settings: Arc::clone(&self.cache.settings),
             cache_writes: Arc::clone(&self.cache_writes),
-            secrets: Arc::clone(&self.secrets),
+            legacy_providers: Arc::clone(&self.legacy_providers),
             live_secrets: LiveSecrets::from(self),
             plugins: Arc::clone(&self.plugins),
             jwt_signer: Arc::clone(&self.jwt_signer),
@@ -62,8 +63,6 @@ impl Started {
             callbacks: Arc::clone(&self.callbacks),
             guardrails: SharedGuardrails::from(self),
             policies: Arc::clone(&self.policies),
-            policy_registry: Arc::clone(&self.policy_registry),
-            attachment_registry: Arc::clone(&self.attachment_registry),
             router: Arc::clone(&self.router),
             credentials: Arc::clone(&self.credentials),
             periodic_reloads: Arc::clone(&self.periodic_reloads),
@@ -71,17 +70,20 @@ impl Started {
             gateway_requests: Arc::clone(&self.gateway_requests),
             vantage_loggers: Arc::clone(&self.vantage_loggers),
             spend_producer: Arc::clone(&self.spend_producer),
+            spend_runtime: Arc::clone(&self.spend_runtime),
             failure_alerts: Arc::clone(&self.failure_alerts),
             spend_counter_cache: Arc::clone(&self.spend_counter_cache),
             proxy_config: Arc::clone(&self.proxy_config),
             prompts: Arc::clone(&self.prompts),
             agents: Arc::clone(&self.agents),
+            mcp_registry: Arc::clone(&self.mcp_registry),
             vector_stores: Arc::clone(&self.vector_stores),
             python_hooks: Arc::clone(&self.python_hooks),
             prometheus_registry: Arc::clone(&self.prometheus_registry),
             in_flight: Arc::clone(&self.in_flight),
             shutdown: Arc::clone(&self.shutdown),
             tool_calls: Arc::clone(&self.tool_calls),
+            spend_logs_row_count: Arc::clone(&self.spend_logs_row_count),
         }
     }
 }

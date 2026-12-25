@@ -19,12 +19,12 @@ const THROTTLED: &str = r#"{"error":{"type":"requests","param":"p"}}"#;
 const REFUSED: &str = r#"{"error":{"message":"bad key"}}"#;
 
 #[rstest]
-#[case::aiohttp_without_a_key_sends_bearer_none(
+#[case::aiohttp_without_a_key_takes_openai_api_key(
     "aiohttp_openai/up",
     "",
     (200, ANSWER),
     None,
-    "authorization: bearer none"
+    "authorization: bearer env-key"
 )]
 #[case::custom_llm_provider_selects_aiohttp(
     "up, custom_llm_provider: aiohttp_openai",
@@ -59,7 +59,8 @@ async fn provider_framework_tests_behavior(
         Box::pin(call(model, PLAIN, key, upstream_reply)).await;
     assert_eq!(answered, upstream_reply.0);
     assert!(sent.contains(authorization));
-    assert!(!sent.contains("env-key"));
+    // a deployment with its own key never sends the OPENAI_API_KEY fallback
+    assert_eq!(sent.contains("env-key"), authorization.contains("env-key"));
     assert!(!sent.contains("openai-organization"));
     if let Some(expected) = error_type {
         let reply: Reply = serde_json::from_slice(&body).unwrap();

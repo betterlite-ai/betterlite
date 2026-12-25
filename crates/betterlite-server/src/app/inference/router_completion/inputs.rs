@@ -11,6 +11,7 @@ use betterlite_router::router_compaction::armings::Armings;
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_predicates::params::ParamSupport;
 use betterlite_router::routing_timeouts::plan::RouterTimeouts;
+use betterlite_router::static_eligibility::optional::DeploymentPreCallCheck;
 use betterlite_router::static_eligibility::tokens::{TokenCounter, TokenLimits};
 use betterlite_router_ports::completion_ports::clients::ClientsConfig;
 use betterlite_router_ports::completion_ports::compaction::CompactionAdapter;
@@ -32,6 +33,7 @@ use crate::routing::fallback_attempts::{FallbackAccess, FallbackBudget};
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
 use crate::routing::retry_policy;
 use crate::routing::router_core::RouterServices;
+use crate::routing::router_core::model_rate_limit_check::ModelRateLimitPreCall;
 use crate::routing::router_core::startup::startup_services;
 use crate::routing::routing_timeouts as timeouts;
 use crate::routing::strategy_dispatch::strategy_from_config;
@@ -130,6 +132,10 @@ impl Inputs {
         let plans = &state.config.sections.fallback_plans;
         let cooldown_policy = Arc::clone(&runtime.cooldowns);
         let cooldown: Arc<dyn SetCooldown> = cooldown_policy;
+        // the pre-call checks in the order Router.__init__ registers them; B10424's v2 usage check goes in front of the model rate limits
+        let rate_limits: Arc<dyn DeploymentPreCallCheck> = Arc::new(ModelRateLimitPreCall {
+            services: Arc::clone(&self.router_services),
+        });
         Ok(RoutingConfig {
             services: Arc::clone(&self.services),
             limits: Arc::clone(&self.limits),
@@ -141,7 +147,7 @@ impl Inputs {
                 .static_eligibility
                 .enable_pre_call_checks,
             drop_params: state.config.sections.drop_params.policy.global_drop_params,
-            checks: Vec::new(),
+            checks: vec![rate_limits],
             cooldown,
             cooldown_time: Seconds(state.config.sections.cooldown_decisions.cooldown_time),
             content_policy_fallbacks: chains_json(&plans.content_policy_fallbacks)?,
@@ -199,10 +205,7 @@ impl Inputs {
 fn started_services(state: &ServerState) -> Result<RouterServices, RouterPortError> {
     let started = startup_services(state)
         .map_err(|source| RouterPortError::Services(Box::new(source)))?
-        .with_routing_budgets(
-            state.routing_budgets.get().cloned().flatten(),
-            &state.config,
-        );
+        .with_routing_budgets(Arc::clone(&state.routing_budgets), &state.config);
     let Some(runtime) = &state.token_limits else {
         return Ok(started);
     };
