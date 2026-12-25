@@ -131,7 +131,9 @@ impl SyncFallbackStream {
             router: self.router.clone(),
             scope: self.scope.clone(),
         });
-        let run = self.router.fallback_run(self.request.clone());
+        let run = self
+            .router
+            .fallback_run(self.request.clone(), self.scope.caller.clone());
         let answer = parts
             .bridge
             .block_on(parts.fallbacks.run_sync(Box::new(run), attempt))?;
