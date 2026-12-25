@@ -53,6 +53,7 @@ fn record_call(state: &mut LoggingState, call: &PreCall, env: &PrePostEnv<'_>) -
             .as_ref()
             .and_then(|body| classifier_input_snapshot(body, args.openai_sdk == Some(true)));
     }
+    state.classifier_input = output.classifier_input.clone().map(Box::new);
     if let Some(model) = call.model.as_ref().filter(|name| !name.is_empty()) {
         state
             .model_call_details
