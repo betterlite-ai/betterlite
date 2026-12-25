@@ -1,4 +1,4 @@
-use std::sync::{Arc, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex as SyncMutex, PoisonError};
 
 use self::admin::AdminReaders;
 use crate::state::auth_key_lookup::Slot as KeySlot;
@@ -32,7 +32,7 @@ const KEYS_MISSING: &str =
 pub struct Slot {
     installed: Mutex<bool>,
     // the builder itself, so the MCP credential reads can run authorize_jwt without provisioning
-    pub builder: OnceLock<Arc<Backend>>,
+    builder: SyncMutex<Option<Arc<Backend>>>,
 }
 
 impl Slot {
@@ -40,7 +40,7 @@ impl Slot {
     pub fn new(_config: &Config, _shared: &Shared) -> Self {
         Self {
             installed: Mutex::new(false),
-            builder: OnceLock::new(),
+            builder: SyncMutex::new(None),
         }
     }
 
@@ -69,12 +69,18 @@ impl Slot {
             .auth_backend_dispatch
             .install(ports)
             .map_err(|error| errors::missing(&error.to_string()))?;
-        self.builder
-            .set(builder)
-            .map_err(|_installed| errors::missing("the JWT builder was installed twice"))?;
+        *self.builder.lock().unwrap_or_else(PoisonError::into_inner) = Some(builder);
         *installed = true;
         drop(installed);
         Ok(())
+    }
+
+    #[must_use]
+    pub fn builder(&self) -> Option<Arc<Backend>> {
+        self.builder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 

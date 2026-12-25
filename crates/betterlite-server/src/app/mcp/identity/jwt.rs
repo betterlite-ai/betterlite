@@ -88,7 +88,7 @@ impl JwtAdmission for ServerJwt {
     // JWTAuthManager.resolve_identity: authenticate_jwt, then _resolve_claim_identity with the builder's readers
     async fn resolve_identity(&self, token: &SecretString) -> Result<JwtIdentity, JwtFault> {
         let state = self.installed().await?;
-        let Some(builder) = state.jwt_auth.builder.get() else {
+        let Some(builder) = state.jwt_auth.builder() else {
             return Err(JwtFault::Validation {
                 kind: EXCEPTION.to_owned(),
             });
@@ -120,7 +120,7 @@ impl JwtAdmission for ServerJwt {
         request: AuthRequest<'_>,
     ) -> Result<AuthorizedJwt, JwtFault> {
         let state = self.installed().await?;
-        let Some(builder) = state.jwt_auth.builder.get() else {
+        let Some(builder) = state.jwt_auth.builder() else {
             return Err(JwtFault::Validation {
                 kind: EXCEPTION.to_owned(),
             });
