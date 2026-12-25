@@ -177,12 +177,18 @@ fn config_workers(
 
 // click's int type and uvicorn's int() run Python's int(), which ignores surrounding whitespace
 fn parse_integer(value: &str, integer: LaunchInteger) -> Result<i64, LaunchError> {
-    value.trim().parse::<i64>().map_err(|source| {
-        let value = value.to_owned();
-        match integer {
-            LaunchInteger::KeepAlive => LaunchError::InvalidKeepAlive { value, source },
-            LaunchInteger::Workers => LaunchError::InvalidWorkers { value, source },
-            LaunchInteger::WebConcurrency => LaunchError::InvalidWebConcurrency { value, source },
-        }
+    value.trim().parse::<i64>().map_err(|source| match integer {
+        LaunchInteger::KeepAlive => LaunchError::InvalidKeepAlive {
+            value: value.to_owned(),
+            source,
+        },
+        LaunchInteger::Workers => LaunchError::InvalidWorkers {
+            value: value.to_owned(),
+            source,
+        },
+        LaunchInteger::WebConcurrency => LaunchError::InvalidWebConcurrency {
+            value: value.to_owned(),
+            source,
+        },
     })
 }
