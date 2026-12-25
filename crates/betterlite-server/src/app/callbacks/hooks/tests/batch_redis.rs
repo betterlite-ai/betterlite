@@ -163,8 +163,8 @@ async fn startup_puts_the_hook_where_its_name_is_listed() {
             CallbackEntry::Named(_) => None,
         })
         .collect();
-    assert!(built.contains(&"_PROXY_BatchRedisRequests"));
     drop(callbacks);
+    assert!(built.contains(&"_PROXY_BatchRedisRequests"));
     logging_wiring::Slot::wiring(&state)
         .unwrap()
         .pipeline
