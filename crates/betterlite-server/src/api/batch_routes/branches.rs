@@ -106,9 +106,10 @@ async fn by_model(
 
 // the executed batch runner's factory wants the ManagedBatchStore hook, which this build never installs, so it raises before any row is read
 fn executed(call: &Call<'_>) -> TuningError {
-    let exception = match serving_router(call) {
-        Some(_router) => batch_error(400, DATABASE_REQUIRED_MESSAGE),
-        None => batch_error(500, ROUTER_MISSING),
+    let exception = if serving_router(call).is_some() {
+        batch_error(400, DATABASE_REQUIRED_MESSAGE)
+    } else {
+        batch_error(500, ROUTER_MISSING)
     };
     TuningError::Proxy(Box::new(exception))
 }

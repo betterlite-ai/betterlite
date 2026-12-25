@@ -26,37 +26,34 @@ fn unified(text: &str) -> String {
     Some("azure"),
     Some("azure"),
     Some("azure"),
-    Some("openai"),
-    "openai"
+    (Some("openai"), "openai")
 )]
 #[case::body_beats_header_and_query(
     None,
     Some("openai"),
     Some("azure"),
     Some("azure"),
-    Some("openai"),
-    "openai"
+    (Some("openai"), "openai")
 )]
-#[case::header_beats_query(None, None, Some("openai"), Some("azure"), Some("openai"), "openai")]
-#[case::query_alone(None, None, None, Some("openai"), Some("openai"), "openai")]
+#[case::header_beats_query(None, None, Some("openai"), Some("azure"), (Some("openai"), "openai"))]
+#[case::query_alone(None, None, None, Some("openai"), (Some("openai"), "openai"))]
 #[case::empty_path_and_body_fall_through(
     Some(""),
     Some(""),
     Some("azure"),
     None,
-    Some("azure"),
-    "azure"
+    (Some("azure"), "azure")
 )]
-#[case::empty_query_still_requests(None, Some(""), None, Some(""), Some(""), "openai")]
-#[case::nothing_requested(None, None, None, None, None, "openai")]
+#[case::empty_query_still_requests(None, Some(""), None, Some(""), (Some(""), "openai"))]
+#[case::nothing_requested(None, None, None, None, (None, "openai"))]
 fn cancellation_provider_precedence(
     #[case] path: Option<&str>,
     #[case] body: Option<&str>,
     #[case] header: Option<&str>,
     #[case] query: Option<&str>,
-    #[case] requested: Option<&str>,
-    #[case] provider: &str,
+    #[case] expected: (Option<&str>, &str),
 ) {
+    let (requested, provider) = expected;
     let providers = BatchCancelProviders {
         path: path.map(str::to_owned),
         body: body.map(str::to_owned),

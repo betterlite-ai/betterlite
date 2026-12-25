@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
-use axum::http::header::ALLOW;
 use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
+use axum::response::Response;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -138,27 +138,16 @@ impl Fakes {
     }
 
     // one request through the module's router, as B756 would have authenticated it
+    pub(super) async fn respond(&self, call: Call<'_>, caller: Option<AuthContext>) -> Response {
+        self.app().oneshot(request(call, caller)).await.unwrap()
+    }
+
     pub(super) async fn send(
         &self,
         call: Call<'_>,
         caller: Option<AuthContext>,
     ) -> (StatusCode, JsonValue) {
-        let response = self.app().oneshot(request(call, caller)).await.unwrap();
-        answer_of(response).await
-    }
-
-    // the status and the Allow header alone, since a HEAD answer carries no body
-    pub(super) async fn status(
-        &self,
-        call: Call<'_>,
-        caller: Option<AuthContext>,
-    ) -> (StatusCode, Option<String>) {
-        let response = self.app().oneshot(request(call, caller)).await.unwrap();
-        let allow = response
-            .headers()
-            .get(ALLOW)
-            .map(|value| value.to_str().unwrap().to_owned());
-        (response.status(), allow)
+        answer_of(self.respond(call, caller).await).await
     }
 }
 
@@ -171,27 +160,9 @@ pub(super) struct Call<'call> {
 }
 
 impl<'call> Call<'call> {
-    pub(super) const fn get(uri: &'call str) -> Self {
+    pub(super) const fn new(method: Method, uri: &'call str, body: &'call str) -> Self {
         Self {
-            method: Method::GET,
-            uri,
-            header: None,
-            body: "",
-        }
-    }
-
-    pub(super) const fn delete(uri: &'call str) -> Self {
-        Self {
-            method: Method::DELETE,
-            uri,
-            header: None,
-            body: "",
-        }
-    }
-
-    pub(super) const fn post(uri: &'call str, body: &'call str) -> Self {
-        Self {
-            method: Method::POST,
+            method,
             uri,
             header: None,
             body,

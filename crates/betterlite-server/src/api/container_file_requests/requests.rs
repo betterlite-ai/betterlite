@@ -108,12 +108,10 @@ impl ContainerFileRequests {
         let fields = get_form_data(&upload.form).map_err(FormReadError::from)?;
         let converted = convert_uploads_to_file_data(&fields).map_err(FormReadError::from)?;
         let mut form_data = upload_data(converted);
-        if !form_data.contains_key(FILE_FIELD) {
-            return Err(ContainerFileRequestError::MissingFileField);
-        }
         let first = match form_data.get(FILE_FIELD) {
             Some(ContainerFormValue::Tuples(files)) => files.first().cloned(),
-            Some(ContainerFormValue::Field(_) | ContainerFormValue::Single(_)) | None => None,
+            Some(ContainerFormValue::Field(_) | ContainerFormValue::Single(_)) => None,
+            None => return Err(ContainerFileRequestError::MissingFileField),
         };
         if let Some(tuple) = first {
             form_data.insert(FILE_FIELD.to_owned(), ContainerFormValue::Single(tuple));

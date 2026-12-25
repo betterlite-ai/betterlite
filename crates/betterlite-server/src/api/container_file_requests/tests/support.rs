@@ -27,6 +27,9 @@ use crate::api::container_file_requests::{
 use crate::auth::auth_identity::AuthContext;
 use crate::pre_call::failure::PreCallFailure;
 
+// the message of the exception the fake maps every failure to, unless a test sets its own
+pub(super) const MAPPED_FAILURE: &str = "mapped failure";
+
 pub(in crate::api) fn caller(subject: &str) -> AuthContext {
     let document = format!(
         r#"{{"principal_type":"human","subject":"{subject}","auth_method":"api_key","user":{{"id":"{subject}"}}}}"#
@@ -205,7 +208,7 @@ impl RequestProcessing for FakeProcessing {
     ) -> ProxyException {
         self.failures.lock().unwrap().push(failure);
         let mapped = self.mapped.lock().unwrap().take();
-        mapped.unwrap_or_else(mapped_exception)
+        mapped.unwrap_or_else(|| internal_exception(MAPPED_FAILURE))
     }
 }
 
@@ -236,9 +239,9 @@ fn data_model(data: &ContainerRequestData) -> Option<String> {
     }
 }
 
-pub(in crate::api) fn mapped_exception() -> ProxyException {
+pub(super) fn internal_exception(message: &str) -> ProxyException {
     ProxyException::new(ProxyExceptionInit {
-        message: "mapped failure".to_owned(),
+        message: message.to_owned(),
         error_type: "internal_server_error".to_owned(),
         param: None,
         code: ExceptionCode::Status(500),
@@ -249,15 +252,7 @@ pub(in crate::api) fn mapped_exception() -> ProxyException {
 }
 
 pub(in crate::api) fn proxy_failure() -> PreCallFailure {
-    PreCallFailure::Proxy(Box::new(ProxyException::new(ProxyExceptionInit {
-        message: "the router refused".to_owned(),
-        error_type: "internal_server_error".to_owned(),
-        param: None,
-        code: ExceptionCode::Status(500),
-        headers: BTreeMap::new(),
-        openai_code: None,
-        provider_specific_fields: BTreeMap::new(),
-    })))
+    PreCallFailure::Proxy(Box::new(internal_exception("the router refused")))
 }
 
 pub(in crate::api) fn bytes_reply(bytes: &[u8]) -> ContainerProcessingReply {

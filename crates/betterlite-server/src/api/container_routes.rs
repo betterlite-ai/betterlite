@@ -39,7 +39,6 @@ pub struct ContainerRoutes {
 }
 
 // endpoints.py registers each handler at /v1 and at the bare path; axum would hand HEAD to the GET handler, so it answers 405 too
-#[must_use]
 pub fn router(routes: ContainerRoutes) -> Router {
     // Starlette's 405 names the methods of the first route on the path: create's on the collection, retrieve's on one container
     let collection_only = || async { wrong_method("POST") };

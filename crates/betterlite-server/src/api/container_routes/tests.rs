@@ -1,24 +1,22 @@
 #![cfg(test)]
 
+mod error_bodies;
+mod list_scope;
 mod support;
 
 use std::sync::Arc;
 
+use axum::http::header::ALLOW;
 use axum::http::{Method, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::container_ownership::ContainerForwardingParams;
 use betterlite_core::api::container_ownership::errors::ContainerOwnershipError;
-use betterlite_prompts::arguments::json::Json;
 use rstest::rstest;
-use serde_json::Number;
 
-use self::support::{Call, FakeOwners, Fakes, OwnedCall, admin, object, reply};
+use self::support::{Call, FakeOwners, Fakes, admin, object, reply};
 use super::error::OwnerError;
-use crate::api::container_file_requests::tests::support::{
-    FakeAccess, FakeProcessing, caller, proxy_failure,
-};
-use crate::api::container_file_requests::{ContainerRequestData, RequestFailure};
-use crate::auth::auth_identity::AuthContext;
+use crate::api::container_file_requests::ContainerRequestData;
+use crate::api::container_file_requests::tests::support::{FakeAccess, FakeProcessing, caller};
 
 const CONTAINER: &str = r#"{"id":"cntr_1"}"#;
 
@@ -72,7 +70,12 @@ async fn route_aliases(
         header: None,
         body: "{}",
     };
-    let (status, allowed) = fakes.status(call, Some(admin())).await;
+    let response = fakes.respond(call, Some(admin())).await;
+    let status = response.status();
+    let allowed = response
+        .headers()
+        .get(ALLOW)
+        .map(|value| value.to_str().unwrap().to_owned());
     match route {
         Some(route_type) => {
             assert_eq!(status, StatusCode::OK, "{uri}");
@@ -185,7 +188,8 @@ async fn create_owner(
     if let Some(error) = failure {
         fakes.owners = Arc::new(FakeOwners::failing(error));
     }
-    let call = Call::post(
+    let call = Call::new(
+        Method::POST,
         "/v1/containers?custom_llm_provider=azure",
         r#"{"name":"box"}"#,
     );
@@ -224,7 +228,9 @@ async fn create_owner(
 #[tokio::test]
 async fn list_data(#[case] uri: &str, #[case] expected: &str) {
     let fakes = Fakes::new(FakeProcessing::replying(reply(r#"{"data":[]}"#)));
-    let (status, _body) = fakes.send(Call::get(uri), Some(admin())).await;
+    let (status, _body) = fakes
+        .send(Call::new(Method::GET, uri, ""), Some(admin()))
+        .await;
     assert_eq!(status, StatusCode::OK);
     let processed = fakes.processing.processed();
     assert_eq!(processed.len(), 1);
@@ -233,70 +239,6 @@ async fn list_data(#[case] uri: &str, #[case] expected: &str) {
         processed[0].data,
         ContainerRequestData::Json(object(expected))
     );
-}
-
-mod list_scope {
-    use super::*;
-
-    #[tokio::test]
-    async fn an_admin_reads_one_unfiltered_page() {
-        let fakes = Fakes::new(FakeProcessing::replying(reply(r#"{"data":[{"id":"a"}]}"#)));
-        let call = Call::get("/v1/containers?limit=7&after=cntr_9");
-        let (status, body) = fakes.send(call, Some(admin())).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body, json(r#"{"data":[{"id":"a"}]}"#));
-        let processed = fakes.processing.processed();
-        assert_eq!(processed.len(), 1);
-        let ContainerRequestData::Json(data) = &processed[0].data else {
-            panic!("the list sends JSON");
-        };
-        assert_eq!(data.get("limit"), Some(&Json::Number(Number::from(7_i64))));
-        assert!(fakes.owners.listed().is_empty());
-    }
-
-    #[tokio::test]
-    async fn another_caller_pages_through_list_owned() {
-        let pages = vec![
-            Ok(reply(r#"{"data":[{"id":"a"}]}"#)),
-            Ok(reply(r#"{"data":[{"id":"b"}]}"#)),
-        ];
-        let fakes = Fakes::new(FakeProcessing::queued(pages));
-        let call = Call::get("/v1/containers?limit=7&after=cntr_9");
-        let (status, body) = fakes.send(call, Some(caller("alice"))).await;
-        assert_eq!(status, StatusCode::OK);
-        let listed = OwnedCall {
-            after: Some("cntr_9".to_owned()),
-            limit: Some(7),
-            provider: "openai".to_owned(),
-        };
-        assert_eq!(fakes.owners.listed(), vec![listed]);
-        let cursors: Vec<ContainerRequestData> = fakes
-            .processing
-            .processed()
-            .into_iter()
-            .map(|call| call.data)
-            .collect();
-        assert_eq!(cursors.len(), 2, "one process call per page");
-        let second = r#"{"query_params":{"limit":"7","after":"cntr_9"},"model":null,"order":null,"custom_llm_provider":"openai","after":"cntr_100","limit":100}"#;
-        assert_eq!(cursors[1], ContainerRequestData::Json(object(second)));
-        assert_eq!(body["pages"][1]["data"][0]["id"], "b");
-    }
-
-    #[rstest]
-    #[case::admin(admin())]
-    #[case::owner(caller("alice"))]
-    #[tokio::test]
-    async fn a_limit_that_is_not_an_integer_answers_422(#[case] context: AuthContext) {
-        let fakes = Fakes::new(FakeProcessing::default());
-        let (status, body) = fakes
-            .send(Call::get("/v1/containers?limit=abc"), Some(context))
-            .await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        let detail = r#"{"detail":[{"type":"int_parsing","loc":["query","limit"],"msg":"Input should be a valid integer, unable to parse string as an integer"}]}"#;
-        assert_eq!(body, json(detail));
-        assert!(route_types(&fakes).is_empty());
-        assert!(fakes.owners.listed().is_empty());
-    }
 }
 
 #[rstest]
@@ -369,47 +311,4 @@ async fn item_access(#[case] method: Method) {
         checked,
         "the header pick reaches the check"
     );
-}
-
-mod error_bodies {
-    use super::*;
-
-    #[tokio::test]
-    async fn a_processing_failure_is_the_mapped_exception() {
-        let fakes = Fakes::new(FakeProcessing::failing(proxy_failure()));
-        let call = Call::post("/v1/containers", r#"{"name":"box"}"#);
-        let (status, body) = fakes.send(call, Some(caller("alice"))).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(body["error"]["message"], "mapped failure");
-        assert_eq!(body["error"]["type"], "internal_server_error");
-        let failures = fakes.processing.failures();
-        assert_eq!(failures, vec![RequestFailure::Process(proxy_failure())]);
-        assert!(fakes.owners.recorded().is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_denial_is_a_plain_detail() {
-        let mut access = FakeAccess::granting();
-        access.deny = true;
-        let mut fakes = Fakes::new(FakeProcessing::default());
-        fakes.access = Arc::new(access);
-        let (status, body) = fakes
-            .send(Call::delete("/containers/cntr_1"), Some(caller("mallory")))
-            .await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert_eq!(body, json(r#"{"detail":"Forbidden"}"#));
-        assert!(body.get("error").is_none());
-    }
-
-    #[tokio::test]
-    async fn an_untrackable_container_is_a_plain_500_detail() {
-        let mut fakes = Fakes::new(FakeProcessing::replying(reply(CONTAINER)));
-        let error = OwnerError::Ownership(ContainerOwnershipError::ConflictingPurpose);
-        fakes.owners = Arc::new(FakeOwners::failing(error));
-        let call = Call::post("/containers", "{}");
-        let (status, body) = fakes.send(call, Some(caller("alice"))).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(body, json(r#"{"detail":"Unable to track container"}"#));
-        assert!(fakes.processing.failures().is_empty());
-    }
 }
