@@ -18,7 +18,6 @@ use uuid::Uuid;
 
 use crate::api::anthropic_messages_routes::errors::diagnostics::TracingDiagnostics;
 use crate::api::anthropic_messages_routes::handler;
-use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{
     MessagesRouteParts, MessagesRouteServices, MessagesSettings,
 };
@@ -29,10 +28,9 @@ use crate::app::inference::route_pre_call::MessagesStep;
 use crate::app::inference::route_pre_call::messages_hooks::ProxyMessagesHooks;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_routing::router_routing;
+use crate::app::inference::shared_stream_ports::ProxyMessagesStreams;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use crate::messages_call::{MessagesCallError, MessagesCallParts};
-use crate::shared_stream::generator::SharedStreamGenerator;
-use crate::shared_stream::passthrough::PassThroughHooks as StreamPassThroughHooks;
 use crate::state::ServerState;
 
 use self::gateway::GatewayMessagesDispatch;
@@ -50,12 +48,12 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         mock: config.sections.mock_testing_params,
         user_model: None,
     };
-    let generator = SharedStreamGenerator::<MessagesKey, StreamPassThroughHooks>::standalone(Some(
-        Arc::clone(&state.redactor),
-    ));
     let parts = MessagesRouteParts {
         pre_call: Arc::new(MessagesStep(pre_call_step(state))),
-        generator,
+        streams: Arc::new(ProxyMessagesStreams {
+            state: Arc::clone(state),
+            redactor: Some(Arc::clone(&state.redactor)),
+        }),
         calls,
         router_slot: Some(Arc::clone(&state.shared.router_views)),
         hooks: Arc::new(ProxyMessagesHooks {
