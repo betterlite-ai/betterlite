@@ -34,6 +34,7 @@ use betterlite_server::admission_control::in_flight::InFlightRequests;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_router::handle::RouterHandle;
+use betterlite_server::server::chat_setup::legacy_providers::LegacyProviders;
 use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server::spend::{runtime::SpendRuntime, startup::SpendProducerHandle};
 use betterlite_server::state::auth_key_lookup::failure_hook::DbFailureAlerts;
@@ -76,6 +77,8 @@ pub struct Started {
     pub availability: Arc<Availability>,
     pub failure_alerts: Arc<DbFailureAlerts>,
     pub proxy_state: Arc<ProxyState>,
+    // reads proxy_state on each call, the reader the UI settings route gets through StartupOutputs
+    pub spend_logs_row_count: Arc<dyn Fn() -> i64 + Send + Sync>,
     pub database: Option<DatabaseHandle>,
     pub redis: Arc<SharedRedis>,
     pub redis_factory: Arc<LiveClientFactory>,
@@ -106,6 +109,8 @@ pub struct Started {
     pub credentials: Arc<CredentialRegistry>,
     pub jwt_signer: Arc<JwtSignerSlot>,
     pub python_hooks: Arc<PythonHooks>,
+    // the custom_provider_map handlers load_config imported, which the server serves custom providers from
+    pub legacy_providers: Arc<LegacyProviders>,
     pub gateway_requests: Arc<GatewayRequestAccumulator>,
     pub proxy_config: Arc<ProxyConfigState>,
     pub config_sync: ConfigSync,

@@ -205,10 +205,7 @@ impl Inputs {
 fn started_services(state: &ServerState) -> Result<RouterServices, RouterPortError> {
     let started = startup_services(state)
         .map_err(|source| RouterPortError::Services(Box::new(source)))?
-        .with_routing_budgets(
-            state.routing_budgets.get().cloned().flatten(),
-            &state.config,
-        );
+        .with_routing_budgets(Arc::clone(&state.routing_budgets), &state.config);
     let Some(runtime) = &state.token_limits else {
         return Ok(started);
     };
