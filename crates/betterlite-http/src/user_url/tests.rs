@@ -981,9 +981,9 @@ async fn live_fetch_reads_the_validation_flag_on_every_call() {
     assert!(blocked.contains("URL targets a blocked address (127.0.0.1)"));
     assert!(servers.seen().is_empty());
     *store.policy.lock().unwrap() = url_policy(false, &[]);
-    let fetched = fetcher
+    let allowed = fetcher
         .fetch(&client(), &url, &HeaderMap::new())
         .await
         .unwrap();
-    assert_eq!(fetched.response.status().as_u16(), 200);
+    assert_eq!(allowed.response.status().as_u16(), 200);
 }

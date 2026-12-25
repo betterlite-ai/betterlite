@@ -15,9 +15,11 @@ fn lookup(variable: Option<(&str, &str)>) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn parse_stored(raw: &str, variable: Option<(&str, &str)>) -> Result<Option<f64>, ConfigError> {
-    let value: JsonValue = serde_json::from_str(raw).unwrap();
-    parse_throttle_pct(&value, &lookup(variable))
+fn parse_stored(
+    value: &JsonValue,
+    variable: Option<(&str, &str)>,
+) -> Result<Option<f64>, ConfigError> {
+    parse_throttle_pct(value, &lookup(variable))
 }
 
 fn load_file(raw: &str, variable: Option<(&str, &str)>) -> Option<f64> {
@@ -50,7 +52,10 @@ fn stored_throttle_matches_the_file(
     #[case] variable: Option<(&str, &str)>,
     #[case] expected: Option<f64>,
 ) {
-    assert_eq!(parse_stored(raw, variable).unwrap(), expected);
+    assert_eq!(
+        parse_stored(&serde_json::from_str(raw).unwrap(), variable).unwrap(),
+        expected
+    );
     assert_eq!(load_file(raw, variable), expected);
 }
 
@@ -58,7 +63,7 @@ fn stored_throttle_matches_the_file(
 #[case::list("[0.5]")]
 #[case::object(r#"{"pct": 0.5}"#)]
 fn stored_throttle_of_another_type_is_refused(#[case] raw: &str) {
-    let error = parse_stored(raw, None).unwrap_err();
+    let error = parse_stored(&serde_json::from_str(raw).unwrap(), None).unwrap_err();
     assert!(
         matches!(error, ConfigError::InvalidScalar { .. }),
         "{error}"
@@ -67,7 +72,11 @@ fn stored_throttle_of_another_type_is_refused(#[case] raw: &str) {
 
 #[test]
 fn stored_throttle_reference_needs_the_variable() {
-    let error = parse_stored(r#""os.environ/THROTTLE""#, None).unwrap_err();
+    let error = parse_stored(
+        &serde_json::from_str(r#""os.environ/THROTTLE""#).unwrap(),
+        None,
+    )
+    .unwrap_err();
     assert!(
         matches!(error, ConfigError::MissingEnvironment { .. }),
         "{error}"
