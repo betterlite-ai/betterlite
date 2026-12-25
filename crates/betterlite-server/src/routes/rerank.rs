@@ -1,5 +1,5 @@
 use crate::api::rerank_routes;
-use crate::app::inference::route_ports::rerank_router;
+use crate::app::inference::route_ports::router_rerank::rerank_router;
 use crate::state::ServerState;
 use axum::Router;
 use std::sync::Arc;

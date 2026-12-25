@@ -45,7 +45,7 @@ pub fn team_id_from_data(data: &JsonMap) -> Option<String> {
 }
 
 // The request facts the route plan branches on
-pub(super) fn route_input(
+pub(crate) fn route_input(
     data: &JsonMap,
     is_proxy_admin: bool,
     user_model: Option<&str>,

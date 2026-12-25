@@ -2,6 +2,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::api::rerank_call::AsyncRerankArgs;
 use betterlite_core::routes::CallType;
@@ -79,12 +80,14 @@ async fn execute(
     let args = rerank_args(&hooked)
         .map_err(|error| Box::new((RerankFailure::internal(&error), hooked.clone())))?;
     let outcome = match &state.router {
-        Some(router) => router.arerank(args).await,
-        None => state.sdk.arerank(args).await,
+        Some(router) => router.route(args, auth_is_proxy_admin(key)).await,
+        None => state
+            .sdk
+            .arerank(args)
+            .await
+            .map_err(RerankFailure::from_exception),
     };
-    let response = outcome.map_err(|exception| {
-        Box::new((RerankFailure::from_exception(exception), hooked.clone()))
-    })?;
+    let response = outcome.map_err(|failure| Box::new((failure, hooked.clone())))?;
     state
         .hooks
         .update_request_status(call_id, RequestStatus::Success)

@@ -159,14 +159,19 @@ async fn call_router(
     input: &MessagesRouteInput,
     specific_deployment: bool,
 ) -> Result<MessagesOutcome, MessagesCallError> {
-    if !input.has_api_key_or_base.0
-        && !input.has_override.0
-        && let Some(team_id) = input.team_id.as_deref()
-        && let Some(mapped) = routing.map_team_model(input.model.as_deref(), team_id)
-    {
+    if let Some(mapped) = team_model(routing, input) {
         data.insert("model".to_owned(), JsonValue::String(mapped));
     }
     routing.route_call(data, specific_deployment).await
+}
+
+// route_request's team branch: the team's own name for the model, unless the call brings its own key, base or router overrides
+#[must_use]
+pub fn team_model(routing: &dyn MessagesRouting, input: &MessagesRouteInput) -> Option<String> {
+    if input.has_api_key_or_base.0 || input.has_override.0 {
+        return None;
+    }
+    routing.map_team_model(input.model.as_deref(), input.team_id.as_deref()?)
 }
 
 pub fn merge_overrides(data: &mut JsonMap) {

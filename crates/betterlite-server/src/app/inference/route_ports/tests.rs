@@ -5,17 +5,24 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::{Body, to_bytes};
+use axum::Router;
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::Extension;
 use axum::http::Request;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_core::api::rerank_call::AsyncRerankArgs;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
-use betterlite_openai::api::rerank_contracts::records::RerankResponse;
+use betterlite_models::decisions::Json;
+use betterlite_openai::api::rerank_contracts::records::{RerankDocument, RerankResponse};
 use betterlite_server_base::auth_context::testing::master_caller;
+use indexmap::IndexMap;
+use serde::Deserialize;
 use tower::ServiceExt as _;
 
+use crate::api::rerank_routes::RerankRouter as _;
+use crate::api::rerank_routes::direct::DirectRerank;
 use crate::routes::tests::state_for;
 use crate::routes::{rerank, responses};
 use crate::state::ServerState;
@@ -65,19 +72,8 @@ async fn rerank_retries_the_next_deployment() {
     )
     .unwrap();
     let state = fallback_server(primary.address, backup.address);
-    let request = Request::post("/v1/rerank")
-        .header("host", "proxy.local")
-        .header("content-type", "application/json")
-        .body(Body::from(RERANK_BODY))
-        .unwrap();
-    let response = rerank::routes(&state)
-        .layer(Extension(master_caller()))
-        .oneshot(request)
-        .await
-        .unwrap();
-    let status = response.status().as_u16();
-    let bytes = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
-    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let (status, bytes) = reranked(rerank::routes(&state), RERANK_BODY).await;
+    assert_eq!(status, 200, "{bytes:?}");
     let answer: RerankResponse = serde_json::from_slice(&bytes).unwrap();
     let order: Vec<i64> = answer
         .results
@@ -90,6 +86,104 @@ async fn rerank_retries_the_next_deployment() {
     assert!(failed.body.contains("primary-rerank"), "{}", failed.body);
     let answered = backup.finish().unwrap();
     assert!(answered.body.contains("backup-rerank"), "{}", answered.body);
+}
+
+// the refusal envelope's message, the part these tests compare
+#[derive(Deserialize)]
+struct Refusal {
+    error: RefusalFields,
+}
+
+#[derive(Deserialize)]
+struct RefusalFields {
+    message: String,
+}
+
+// one rerank call through the routes, as the master key
+async fn reranked(app: Router, body: &str) -> (u16, Bytes) {
+    let request = Request::post("/v1/rerank")
+        .header("host", "proxy.local")
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_owned()))
+        .unwrap();
+    let response = app
+        .layer(Extension(master_caller()))
+        .oneshot(request)
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let bytes = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
+    (status, bytes)
+}
+
+// one hosted vLLM rerank deployment named primary, served at the given base
+fn single_server(api_base: &str) -> Arc<ServerState> {
+    installed(&format!(
+        "model_list:\n  - model_name: primary\n    litellm_params:\n      model: hosted_vllm/primary-rerank\n      api_base: {api_base}\nrouter_settings:\n  num_retries: 0\n"
+    ))
+}
+
+#[tokio::test]
+async fn rerank_unknown_model_is_not_found() {
+    let state = single_server("http://127.0.0.1:9");
+    let body = r#"{"model":"missing-model","query":"q","documents":["a","b"]}"#;
+    let (status, bytes) = reranked(rerank::routes(&state), body).await;
+    assert_eq!(status, 400, "{bytes:?}");
+    let refusal: Refusal = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        refusal.error.message,
+        "400: {'error': '/rerank: Invalid model name passed in model=missing-model. Call `/v1/models` to view available models for your key.'}"
+    );
+}
+
+#[tokio::test]
+async fn rerank_deployment_name_pins_its_deployment() {
+    let upstream = serve(
+        reply("200 fixture", &JSON_HEADERS, RERANKED),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let state = single_server(&format!("http://{}", upstream.address));
+    let body = r#"{"model":"hosted_vllm/primary-rerank","query":"q","documents":["a","b"]}"#;
+    let (status, bytes) = reranked(rerank::routes(&state), body).await;
+    assert_eq!(status, 200, "{bytes:?}");
+    let called = upstream.finish().unwrap();
+    assert!(called.body.contains("primary-rerank"), "{}", called.body);
+}
+
+#[tokio::test]
+async fn rerank_router_failure_keeps_the_sdk_message() {
+    let refused = reply(
+        "400 fixture",
+        &JSON_HEADERS,
+        r#"{"error":{"message":"bad rerank input"}}"#,
+    );
+    let routed_upstream = serve(refused.clone(), Duration::ZERO).unwrap();
+    let direct_upstream = serve(refused, Duration::ZERO).unwrap();
+    let state = single_server(&format!("http://{}", routed_upstream.address));
+    let (status, bytes) = reranked(rerank::routes(&state), RERANK_BODY).await;
+    assert_eq!(status, 400, "{bytes:?}");
+    let refusal: Refusal = serde_json::from_slice(&bytes).unwrap();
+    let api_base = Json::Text(format!("http://{}", direct_upstream.address));
+    let args = AsyncRerankArgs {
+        model: String::from("hosted_vllm/primary-rerank"),
+        query: String::from("q"),
+        documents: vec![
+            RerankDocument::Text(String::from("a")),
+            RerankDocument::Text(String::from("b")),
+        ],
+        custom_llm_provider: None,
+        top_n: None,
+        rank_fields: None,
+        return_documents: None,
+        max_chunks_per_doc: None,
+        kwargs: IndexMap::from([(String::from("api_base"), api_base)]),
+    };
+    let exception = DirectRerank::from_server(&state)
+        .arerank(args)
+        .await
+        .unwrap_err();
+    assert_eq!(refusal.error.message, exception.message);
 }
 
 const RESPONSE: &str = r#"{"id":"resp_quiet","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o","output":[{"type":"message","id":"msg_quiet","status":"completed","role":"assistant","content":[{"type":"output_text","text":"late","annotations":[]}]}],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}"#;
