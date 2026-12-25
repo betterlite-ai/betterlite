@@ -86,4 +86,19 @@ pub(super) const ROUTES: &[Registration] = &[
     ),
     ("GET", "/model/settings", "model_settings"),
     ("GET", "/alerting/settings", "alerting_settings"),
+    ("POST", "/config/update", "update_config"),
+    (
+        "POST",
+        "/config/field/update",
+        "update_config_general_settings",
+    ),
+    ("GET", "/config/field/info", "get_config_general_settings"),
+    ("GET", "/config/list", "get_config_list"),
+    (
+        "POST",
+        "/config/field/delete",
+        "delete_config_general_settings",
+    ),
+    ("GET", "/api/plugins", "list_plugins"),
+    ("GET", "/api/plugins/auth-token", "plugin_auth_token"),
 ];
