@@ -1,4 +1,4 @@
-use crate::router_completion::tests::TestLookup;
+use crate::router_completion::tests::{NoMetadata, TestLookup};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::{Future, pending};
 use std::pin::Pin;
@@ -803,6 +803,7 @@ impl Fakes {
                 runtime: Handle::current(),
             },
             clock: Arc::new(FixedClock),
+            metadata: Arc::new(NoMetadata),
             bridge: Arc::new(InstantBridge),
             async_target: first_caller,
             sync_target: second_caller,

@@ -19,6 +19,7 @@ use crate::api::rerank_routes::direct::environment;
 use crate::app::inference::pre_call::{pre_call_step, step_over, step_settings};
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
+use crate::state::shared::SharedCli;
 
 struct ImageEnvironment<'state> {
     state: &'state ServerState,
@@ -58,7 +59,11 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             .with_image_media(Arc::new(images)),
         ),
         // generation resolves with B1102's image_generation kind before the step, so the step must not rewrite it again
-        pre_call_generation: step_over(state, step_settings(config, ModelDefaults::default())),
+        pre_call_generation: step_over(
+            state,
+            step_settings(config, ModelDefaults::default(), SharedCli::default()),
+        ),
+        // image edits run base_process_llm_request, which reads the CLI model and the user_* overrides
         pre_call_edit: pre_call_step(state),
         model_defaults: ModelDefaults::from(&config.sections.moderation_model),
         hooks: Arc::new(PassthroughHooks),
