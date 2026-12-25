@@ -49,6 +49,23 @@ pub(crate) struct ResolverSettings {
     pub(crate) defaults: Option<DefaultUserParams>,
 }
 
+impl ResolverSettings {
+    // the one read of these four settings; every user and team lookup builder starts from it
+    #[must_use]
+    pub(crate) fn new(config: &Config) -> Self {
+        Self {
+            registry: config.sections.end_user_registry.clone(),
+            cache: config.sections.auth_cache,
+            deadline_seconds: config.sections.database_failures.deadline_seconds,
+            defaults: config
+                .sections
+                .auth_user_lookup
+                .default_internal_user_params
+                .clone(),
+        }
+    }
+}
+
 enum Installed {
     Unbuilt,
     Failed,
@@ -81,16 +98,7 @@ impl Slot {
             request_headers: config.sections.request_headers.clone(),
             validation: Validation {
                 installed: Mutex::new(Installed::Unbuilt),
-                settings: ResolverSettings {
-                    registry: registry.clone(),
-                    cache: config.sections.auth_cache,
-                    deadline_seconds: config.sections.database_failures.deadline_seconds,
-                    defaults: config
-                        .sections
-                        .auth_user_lookup
-                        .default_internal_user_params
-                        .clone(),
-                },
+                settings: ResolverSettings::new(config),
             },
         }
     }

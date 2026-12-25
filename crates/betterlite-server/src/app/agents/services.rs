@@ -43,23 +43,17 @@ pub struct AgentServices {
 }
 
 impl AgentServices {
-    // None only when the user lookup's redaction patterns fail to build
     #[must_use]
-    pub fn new(config: &Config, shared: &Shared) -> Option<Self> {
-        let settings = ResolverSettings {
-            registry: config.sections.end_user_registry.clone(),
-            cache: config.sections.auth_cache,
-            deadline_seconds: config.sections.database_failures.deadline_seconds,
-            defaults: config
-                .sections
-                .auth_user_lookup
-                .default_internal_user_params
-                .clone(),
-        };
+    pub fn new(config: &Config, shared: &Shared) -> Self {
+        let settings = ResolverSettings::new(config);
         let teams = Arc::new(team_lookup(config, shared, &settings));
         let routed = shared.db.clone().map(RoutedStores::writer_only);
-        let tasks = &shared.http.tracker;
-        let users = user_lookup(routed.as_ref(), &shared.auth_cache, &settings, tasks)?;
+        let users = user_lookup(
+            routed.as_ref(),
+            &shared.auth_cache,
+            &settings,
+            &shared.http.tracker,
+        );
         let agents = Arc::clone(&shared.agents);
         let access_groups = ServerAccessGroupReads {
             registry: Arc::clone(&agents.registry),
@@ -67,13 +61,13 @@ impl AgentServices {
             has_database: shared.db.is_some(),
             teams: Arc::clone(&teams),
         };
-        Some(Self {
+        Self {
             store: identity_store(shared),
             grants: grant_sources(&access_groups, &teams, shared),
             callers: ServerCallerReads { teams, users },
             access_groups,
             agents,
-        })
+        }
     }
 }
 

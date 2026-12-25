@@ -42,7 +42,7 @@ use betterlite_provider::a2a_chat::registry::A2aAgentLookup as _;
 use super::a2a_lookup::RegistryA2aLookup;
 use super::access_groups::ServerAccessGroupReads;
 use super::agent_table::ServerAgentTable;
-use super::callers::ServerCallerReads;
+use super::callers::{NoUserLookup, ServerCallerReads};
 use super::grants::ServerGrantSources;
 use super::targets::{StoreTargets, identity_store};
 use super::{AgentServices, SharedAccessGroups};
@@ -283,8 +283,7 @@ fn caller_reads(state: &ServerState, groups: &Arc<Groups>) -> ServerCallerReads 
         &state.shared.auth_cache,
         &state.end_user_identity.validation.settings,
         &state.shared.http.tracker,
-    )
-    .unwrap();
+    );
     ServerCallerReads {
         teams: team_lookup(groups),
         users,
@@ -402,6 +401,18 @@ async fn callers_read_the_user_from_the_auth_cache_before_the_database() {
     assert!(matches!(
         reads.user("user-2").await,
         Err(UserLookupError::NoDatabase)
+    ));
+}
+
+#[tokio::test]
+async fn callers_without_a_user_lookup_fail_the_user_read_instead_of_finding_no_user() {
+    let reads = ServerCallerReads {
+        teams: team_lookup(&Arc::new(Groups::default())),
+        users: None,
+    };
+    assert!(matches!(
+        reads.user("user-1").await,
+        Err(UserLookupError::Unavailable(cause)) if cause.is::<NoUserLookup>()
     ));
 }
 
@@ -687,8 +698,8 @@ async fn agent_table_finds_the_agents_whose_groups_overlap() {
 #[tokio::test]
 async fn agent_services_share_the_one_registry_and_read_through() {
     let state = state_for(&empty_config());
-    let first = AgentServices::new(&state.config, &state.shared).unwrap();
-    let second = AgentServices::new(&state.config, &state.shared).unwrap();
+    let first = AgentServices::new(&state.config, &state.shared);
+    let second = AgentServices::new(&state.config, &state.shared);
     assert!(Arc::ptr_eq(&first.agents, &second.agents));
     assert!(Arc::ptr_eq(&first.agents, &state.shared.agents));
     let reads = &first.access_groups;
@@ -708,7 +719,7 @@ async fn agent_services_share_the_one_registry_and_read_through() {
 async fn agent_services_build_the_identity_store_only_with_a_database() {
     let state = state_for(&empty_config());
     let with_database = shared_with_database(&state);
-    let services = AgentServices::new(&state.config, &with_database).unwrap();
+    let services = AgentServices::new(&state.config, &with_database);
     assert!(services.store.is_some());
     assert!(services.access_groups.has_database);
     assert!(Arc::ptr_eq(&services.agents, &with_database.agents));
