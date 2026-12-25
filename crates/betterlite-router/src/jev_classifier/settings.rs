@@ -47,7 +47,7 @@ pub struct SettingsInputs<'input> {
     pub tiers: &'input TierSet,
     pub classifier_fallback: ClassifierFallback,
     pub context: ContextSettings,
-    // TYPESAFE_API_KEY and TYPESAFE_API_BASE, resolved once by the config crate
+    // TYPESAFE_API_KEY and TYPESAFE_API_BASE: the router's builder reads both through LiveSecrets, only when the classifier names no key or base
     pub typesafe_api_key: Option<&'input SecretString>,
     pub typesafe_api_base: Option<&'input str>,
 }

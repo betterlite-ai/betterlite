@@ -90,7 +90,7 @@ async fn handler_group_info(
     };
     let request = GroupInfoRequest {
         model_group: model_group.as_deref(),
-        user_model: None,
+        user_model: state.user_model.as_deref(),
         infer_model_from_keys: state.infer_model_from_keys,
     };
     // LiteLLM appends append_agents_to_model_group's rows after the model_group filter and before the callback filter.
