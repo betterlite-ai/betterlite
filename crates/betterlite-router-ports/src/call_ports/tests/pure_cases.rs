@@ -113,7 +113,8 @@ fn attempted_targets_parse() {
 #[test]
 fn provider_names_exposed() {
     let router = with_backup();
-    let tables = ProviderTables::new(&router);
+    let loaded = router.lookup.model_cost.load();
+    let tables = ProviderTables::new(&router, &loaded);
     let names = tables.provider_names();
     assert!(names.known_model_names.contains("chat"));
     assert!(names.known_model_names.contains("backup"));

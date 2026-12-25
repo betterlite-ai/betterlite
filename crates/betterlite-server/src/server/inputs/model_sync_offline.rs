@@ -20,6 +20,7 @@ use betterlite_db::queues::pod_lock::PodLockManager;
 use betterlite_db::queues::pod_lock::owner::{PodId, PodOwnerError};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_service_events::pod_lock::PipelineSlot;
+use betterlite_models::reload::NoRuntimeRegistrations;
 use betterlite_models::source::CatalogStore;
 use betterlite_server_inference::router_preview_validation::catalog::{
     AutoRouterCatalog, AutoRouterCatalogEntry,
@@ -92,7 +93,11 @@ impl SharedModelSync {
             auto_router_catalog: Arc::new(NoCatalog),
             eviction: Arc::new(NoCatalog),
             model_read_through: None,
-            cost_map: catalog_service(&settings, Arc::clone(model_cost)),
+            cost_map: catalog_service(
+                &settings,
+                Arc::clone(model_cost),
+                Arc::new(NoRuntimeRegistrations),
+            ),
             beta_headers: Arc::new(beta),
             spend_lock: Arc::new(spend_lock),
             lock_events: events,

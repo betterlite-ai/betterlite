@@ -201,7 +201,11 @@ fn catalog_service_follows_the_source_settings(
         url: URL.to_owned(),
     };
     let store = Arc::new(CatalogStore::default());
-    let service = catalog_service(&settings, Arc::clone(&store));
+    let service = catalog_service(
+        &settings,
+        Arc::clone(&store),
+        Arc::new(NoRuntimeRegistrations),
+    );
     assert_eq!(service.source, expected);
     assert!(Arc::ptr_eq(&service.current, &store));
 }

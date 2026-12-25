@@ -19,6 +19,7 @@ use betterlite_server::admission_control::in_flight::InFlightRequests;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::proxy_logging::state::{ProxyLogging, ProxyLoggingParts};
 use betterlite_server::proxy_router::handle::RouterHandle;
+use betterlite_server::proxy_router::registrations::RouterRegistrations;
 use betterlite_server::routing::routing_value_store::wall_clock;
 use betterlite_server::server::chat_setup::chat_executor_over;
 use betterlite_server::server::chat_setup::legacy_providers::LegacyProviders;
@@ -84,6 +85,8 @@ pub(super) struct Resolved {
     // the one cost map service the executor, Shared and the periodic check share, and the fetch it was seeded through
     pub(super) cost_map: Arc<CatalogService>,
     pub(super) fetch: Arc<HttpFetch>,
+    // the llm_router slot, made before the cost map service so each swap's replay reaches the router it later holds
+    pub(super) router: Arc<RouterHandle>,
 }
 
 // bootstrap_secrets and the env overlay, then the cost map seed, the one executor over its store, the Redis factory and the AWS chain
@@ -129,6 +132,7 @@ pub(super) async fn resolve(
         aws,
         cost_map: executor.cost_map,
         fetch: executor.fetch,
+        router: executor.router,
     })
 }
 
@@ -138,11 +142,20 @@ struct SeededExecutor {
     legacy_providers: Arc<LegacyProviders>,
     cost_map: Arc<CatalogService>,
     fetch: Arc<HttpFetch>,
+    router: Arc<RouterHandle>,
 }
 
 // LiteLLM's import-time load: one service over a fresh store, seeded through the port before the executor resolves against it
 async fn seeded_executor(inputs: &LifespanInputs) -> Result<SeededExecutor, LifespanError> {
-    let cost_map = catalog_service(&inputs.config.sections.catalog_source, Arc::default());
+    let router = Arc::new(RouterHandle::new(None));
+    let registrations = Arc::new(RouterRegistrations {
+        router: Arc::clone(&router),
+    });
+    let cost_map = catalog_service(
+        &inputs.config.sections.catalog_source,
+        Arc::default(),
+        registrations,
+    );
     let trust = inputs.config.litellm_settings.proxy_trust;
     let fetch = HttpFetch::new(trust, &inputs.environment)
         .map(Arc::new)
@@ -158,6 +171,7 @@ async fn seeded_executor(inputs: &LifespanInputs) -> Result<SeededExecutor, Life
         legacy_providers,
         cost_map,
         fetch,
+        router,
     })
 }
 
@@ -207,7 +221,7 @@ pub(super) fn shared(
         redis_factory: Arc::clone(&resolved.redis_factory),
         auth_cache,
         proxy_logging: Arc::new(proxy_logging),
-        router: Arc::new(RouterHandle::new(None)),
+        router: Arc::clone(&resolved.router),
         callbacks: Arc::new(RwLock::new(CallbackRegistry::new(max_callbacks))),
         plugins: Arc::new(PluginRegistry::default()),
         credentials: Arc::new(CredentialRegistry::default()),

@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use tokio::sync::Notify;
 
-use crate::catalog::{BundledCatalog, CatalogError, ModelCatalog};
+use crate::catalog::{BundledCatalog, CatalogError};
 use crate::fetch_policy::client::{
     CatalogClient, CatalogClientError, CatalogRequest, FetchErrorKind,
 };
@@ -17,7 +17,7 @@ use crate::fetch_policy::response::FetchResponse;
 use crate::fetch_policy::retry::{CatalogSleeper, JitterSource};
 use crate::fetch_policy::revision::git_blob_id;
 use crate::reload::{CatalogService, FetchLimits, NoRuntimeRegistrations, RuntimeRegistrations};
-use crate::source::{CatalogClock, CatalogSource};
+use crate::source::{CatalogClock, CatalogSnapshot, CatalogSource};
 
 pub(crate) const URL: &str = "https://catalog.test/model.json";
 pub(crate) const MOMENT: &str = "2026-01-02T03:04:05Z";
@@ -108,11 +108,12 @@ pub(crate) fn wide_bundled_service() -> Arc<TestService> {
 }
 
 pub(crate) fn registrations_service(
+    source: CatalogSource,
     registrations: Arc<dyn RuntimeRegistrations>,
 ) -> Arc<TestService> {
     let asset: fn() -> Result<Vec<u8>, CatalogError> =
         || Ok(catalog_body("bundled", 60).into_bytes());
-    build(remote_source(), asset, registrations)
+    build(source, asset, registrations)
 }
 
 #[derive(Clone, Debug)]
@@ -312,6 +313,7 @@ impl JitterSource for ScriptedJitter {
 pub(crate) struct RecordingRegistrations {
     pub(crate) applied: AtomicUsize,
     pub(crate) live: Mutex<BTreeSet<String>>,
+    pub(crate) handed: Mutex<Option<CatalogSnapshot>>,
 }
 
 impl RecordingRegistrations {
@@ -321,15 +323,25 @@ impl RecordingRegistrations {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
+
+    pub(crate) fn handed(&self) -> Option<CatalogSnapshot> {
+        self.handed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
 impl RuntimeRegistrations for RecordingRegistrations {
-    fn reapply(&self, catalog: &ModelCatalog) {
+    fn reapply(&self, snapshot: &CatalogSnapshot) {
         self.applied.fetch_add(1, Ordering::SeqCst);
         let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
         live.clear();
-        live.extend(catalog.entries.keys().cloned());
+        live.extend(snapshot.catalog.entries.keys().cloned());
         live.insert("runtime-override".to_owned());
+        drop(live);
+        let mut handed = self.handed.lock().unwrap_or_else(PoisonError::into_inner);
+        *handed = Some(snapshot.clone());
     }
 }
 

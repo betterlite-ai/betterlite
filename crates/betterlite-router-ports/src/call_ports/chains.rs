@@ -2,6 +2,7 @@ use crate::proxy_router::router::ProxyRouter;
 use betterlite_config::sections::fallback_plans::{self, chains::FallbackChainEntry};
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::CatalogSnapshot as LookupSnapshot;
 use betterlite_router::fallback_attempts::metadata::request_metadata;
 use betterlite_router::fallback_categories::contracts::{
     FallbackChain, OrdinaryFallbacks, RefusalRequest, RefusalResponse,
@@ -19,9 +20,10 @@ pub(super) struct ProviderTables<'router> {
     resolution: ResolutionContext<'router>,
 }
 impl<'router> ProviderTables<'router> {
-    pub(super) fn new(router: &'router ProxyRouter) -> Self {
+    // the provider names of the map the caller loaded, so every check in one call reads the same one
+    pub(super) fn new(router: &'router ProxyRouter, loaded: &'router LookupSnapshot) -> Self {
         Self {
-            resolution: router.lookup.resolution(&router.lookup_snapshot),
+            resolution: router.lookup.resolution(loaded),
         }
     }
     pub(super) const fn provider_names(&self) -> ProviderNames<'_> {

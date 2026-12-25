@@ -46,7 +46,8 @@ impl ParamSupport for RouterParams {
         custom_llm_provider: Option<&str>,
     ) -> Option<ResolvedProvider> {
         let router = self.source.current().ok()?;
-        let resolution = router.lookup.resolution(&router.lookup_snapshot);
+        let loaded = router.lookup.model_cost.load();
+        let resolution = router.lookup.resolution(&loaded);
         let request = ResolutionRequest {
             model,
             custom_llm_provider,
@@ -67,7 +68,8 @@ impl ParamSupport for RouterParams {
         base_model: Option<&str>,
     ) -> Option<Vec<String>> {
         let router = self.source.current().ok()?;
-        let resolution = router.lookup.resolution(&router.lookup_snapshot);
+        let loaded = router.lookup.model_cost.load();
+        let resolution = router.lookup.resolution(&loaded);
         let parameters = ChatParams {
             resolution: &resolution,
             cost_map: &router.cost_map_snapshot(),
@@ -84,7 +86,8 @@ pub struct RouterTokenLimits {
 impl TokenLimits for RouterTokenLimits {
     fn max_input_tokens(&self, spec: &DeploymentSpec, model: &str) -> Option<usize> {
         let router = self.source.current().ok()?;
-        let installed = InstalledRouter::new(&router);
+        let loaded = router.lookup.model_cost.load();
+        let installed = InstalledRouter::new(&router, &loaded);
         let catalog = CatalogSnapshot {
             catalog: &installed.snapshot,
         };

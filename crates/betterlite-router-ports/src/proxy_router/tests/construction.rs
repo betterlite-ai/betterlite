@@ -423,6 +423,7 @@ fn json_endpoint_deployment_stays_in_the_catalog() {
     assert!(snapshot.provider_unresolved.is_empty());
     assert_eq!(snapshot.models.len(), 1);
     assert_eq!(snapshot.models[0].model_name, "cortecs-chat");
+    let loaded = router.lookup.model_cost.load();
     let resolved = resolve(
         &ResolutionRequest {
             model: "some-model",
@@ -430,7 +431,7 @@ fn json_endpoint_deployment_stays_in_the_catalog() {
             api_base: Some(CORTECS),
             api_key: None,
         },
-        &router.lookup.resolution(&router.lookup_snapshot),
+        &router.lookup.resolution(&loaded),
     )
     .expect("the cortecs base names its provider");
     assert_eq!(
@@ -448,6 +449,7 @@ fn hosted_vllm_environment() -> BTreeMap<String, String> {
 
 // The api_base and api_key the router's lookup gives hosted_vllm/qwen, as the model info refresh reads them.
 fn hosted_vllm_defaults(router: &ProxyRouter) -> (Option<String>, Option<String>) {
+    let loaded = router.lookup.model_cost.load();
     let resolved = resolve(
         &ResolutionRequest {
             model: "hosted_vllm/qwen",
@@ -455,7 +457,7 @@ fn hosted_vllm_defaults(router: &ProxyRouter) -> (Option<String>, Option<String>
             api_base: None,
             api_key: None,
         },
-        &router.lookup.resolution(&router.lookup_snapshot),
+        &router.lookup.resolution(&loaded),
     )
     .expect("hosted_vllm resolves");
     let api_key = resolved

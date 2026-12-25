@@ -148,7 +148,8 @@ struct LiveContext<'router> {
 #[rustfmt::skip]
 impl LiveContext<'_> {
     fn apply(&self, registry: &mut ModelRegistry, catalog: &CatalogHandle, edit: CatalogEdit<'_>) -> CatalogEditOutcome {
-        let resolution = self.router.lookup.resolution(&self.router.lookup_snapshot);
+        let loaded = self.router.lookup.model_cost.load();
+        let resolution = self.router.lookup.resolution(&loaded);
         let lookup = LiveLookup { router: self.router };
         let environment = self.environment.get(LITELLM_ENVIRONMENT_ENV_VAR).map(String::as_str);
         let pricing = PricingInputs {

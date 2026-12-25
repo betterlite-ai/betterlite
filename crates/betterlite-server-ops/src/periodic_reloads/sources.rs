@@ -12,8 +12,8 @@ use betterlite_models::fetch_policy::retry::CatalogSleeper;
 use betterlite_models::fetch_policy::retry::JitterSource;
 use betterlite_models::reload::CatalogService;
 use betterlite_models::reload::FetchLimits;
-use betterlite_models::reload::NoRuntimeRegistrations;
 use betterlite_models::reload::ReloadOutcome;
+use betterlite_models::reload::RuntimeRegistrations;
 use betterlite_models::source::{CatalogSource, CatalogStore};
 use chrono::Utc;
 
@@ -79,17 +79,18 @@ where
     }
 }
 
-// the one cost map service a pod reloads into, over the store the executor, Shared and the requests hold
+// the one cost map service a pod reloads into, over the store the executor, Shared and the requests hold, and the replay each swap runs
 #[must_use]
 pub fn catalog_service(
     settings: &catalog_source::Settings,
     current: Arc<CatalogStore>,
+    registrations: Arc<dyn RuntimeRegistrations>,
 ) -> Arc<CatalogService> {
     Arc::new(CatalogService {
         source: CatalogSource::from_settings(settings.local, &settings.url),
         bundled: Mutex::new(BundledCatalog::default()),
         clock: Arc::new(Utc::now),
-        registrations: Arc::new(NoRuntimeRegistrations),
+        registrations,
         current,
     })
 }

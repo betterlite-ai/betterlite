@@ -90,7 +90,8 @@ impl OwnedTranslation {
             let owned_resolution = self.resolution.context(&loaded.catalog);
             return visit(&owned_resolution);
         };
-        let router_resolution = router.lookup.resolution(&router.lookup_snapshot);
+        let router_loaded = router.lookup.model_cost.load();
+        let router_resolution = router.lookup.resolution(&router_loaded);
         visit(&router_resolution)
     }
 

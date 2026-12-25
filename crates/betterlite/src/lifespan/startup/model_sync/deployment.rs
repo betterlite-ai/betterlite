@@ -8,7 +8,7 @@ use betterlite_db::spend_partitions::calendar::UtcPartitionClock;
 use betterlite_db::spend_partitions::manager::SpendPartitionManager;
 use betterlite_db::spend_retention::runner::clock::SystemCleanupClock;
 use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
-use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
+use betterlite_router_ports::proxy_router::model_info::{LiveSources, SelfHostedLookups};
 use betterlite_server_base::route_read_through::ModelReadThrough;
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use jiff::tz::TimeZoneDatabase;
@@ -128,9 +128,12 @@ fn one_deployment_sync(
         port: Arc::clone(&sync.config_overlay),
         installer: Arc::clone(&sync.route_installer),
     };
-    let lookups = SelfHostedLookups {
-        client: step.assembled.chat.client.clone(),
-        credentials: SelfHostedCredentials::from_config(step.config),
+    let live = LiveSources {
+        model_cost: Arc::clone(&step.assembled.chat.model_cost),
+        lookups: SelfHostedLookups {
+            client: step.assembled.chat.client.clone(),
+            credentials: SelfHostedCredentials::from_config(step.config),
+        },
     };
     build_deployment_sync(&DeploymentInputs {
         values: &step.assembled.loaded.values,
@@ -140,7 +143,7 @@ fn one_deployment_sync(
         config_params: step.config_params,
         object_sync: &sync.object_sync,
         router: &shared.router,
-        lookups: &lookups,
+        live: &live,
         callbacks: &shared.callbacks,
         credentials: &shared.credentials,
         auth_cache: &shared.auth_cache.cache,

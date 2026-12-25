@@ -13,7 +13,7 @@ use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_core::model_catalog_fetch::HttpFetch;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::fetch_policy::retry::JitterSource as _;
-use betterlite_models::reload::ReloadOutcome;
+use betterlite_models::reload::{NoRuntimeRegistrations, ReloadOutcome};
 use betterlite_models::source::SourceKind;
 use betterlite_server_ops::periodic_reloads::sources::{JitterFactory as _, catalog_service};
 use rand::SeedableRng as _;
@@ -131,7 +131,11 @@ async fn observed_route(
 // start's service over a fresh store and its fetch over the config's proxy trust, as resolve builds them
 fn sources_over(config: &Config, environment: &BTreeMap<String, String>) -> ReloadBuild {
     let client = proxied_client();
-    let cost_map = catalog_service(&config.sections.catalog_source, Arc::default());
+    let cost_map = catalog_service(
+        &config.sections.catalog_source,
+        Arc::default(),
+        Arc::new(NoRuntimeRegistrations),
+    );
     let fetch = HttpFetch::new(config.litellm_settings.proxy_trust, environment)
         .expect("the catalog fetch builds");
     reload_sources(ReloadSourceInputs {

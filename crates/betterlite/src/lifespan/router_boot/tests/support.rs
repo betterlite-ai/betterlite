@@ -12,7 +12,8 @@ use axum::routing::post;
 use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
 use betterlite_models::lemonade_model_metadata::LemonadeCredentials;
 use betterlite_models::ollama_model_metadata::{LiteLlmGlobals, OllamaSettings};
-use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
+use betterlite_models::source::CatalogStore;
+use betterlite_router_ports::proxy_router::model_info::{LiveSources, SelfHostedLookups};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
@@ -539,13 +540,20 @@ impl BootEnv {
         cache: &CacheBoot,
         plugins: BootPlugins,
     ) -> Result<(), RouterBootError> {
+        let live = LiveSources {
+            model_cost: Arc::new(CatalogStore::bundled()),
+            lookups: SelfHostedLookups {
+                client: self.client.clone(),
+                credentials: SelfHostedCredentials::from_config(config),
+            },
+        };
         boot_router(RouterBootInputs {
             config,
             secrets: &self.secrets,
             references: &self.references,
             environment: &self.environment,
             timezones: &self.timezones,
-            client: &self.client,
+            live,
             cache,
             handle: self.router.as_ref(),
             plugins,

@@ -5,16 +5,15 @@ use betterlite_config::sections::routing_groups::RoutingGroupSettings;
 use betterlite_core::cost::completion::lookup::{
     CatalogLookup as ModelCostLookup, LookupSettings, NoHfConfig,
 };
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
-use betterlite_models::model_registration::{JsonObject, ModelCostEntries, ModelRegistry};
+use betterlite_models::model_registration::{ModelCostEntries, ModelRegistry};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::inferred::inferred_provider;
-use betterlite_models::source::CatalogSnapshot;
+use betterlite_models::source::{CatalogSnapshot as LookupSnapshot, CatalogStore};
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::deployment_model_info::cache::DiscoveryCache;
@@ -104,39 +103,6 @@ fn raw_group(group: &RoutingGroupSettings) -> JsonMap {
     raw
 }
 
-// litellm.model_cost as the bundled map leaves it; the deployments' own entries arrive with B9710's registration.
-fn seeded_registry(bytes: &[u8]) -> Result<ModelRegistry, ProxyRouterError> {
-    let model_cost: JsonObject = serde_json::from_slice(bytes)?;
-    Ok(ModelRegistry {
-        model_cost,
-        runtime_registered: ModelCostEntries::new(),
-        provider_sets: ProviderModelSets::default(),
-        keys: ModelCostKeys::default(),
-        live_replay: None,
-    })
-}
-
-// B205 over the bundled cost map and the builder's environment, so litellm.get_model_info resolves a backend model the way a request would.
-fn model_cost_lookup(
-    bytes: &[u8],
-    parts: &RouterParts,
-) -> Result<ModelCostLookup, ProxyRouterError> {
-    let model_catalog = BundledCatalog::default().get();
-    let settings = LookupSettings {
-        known_model_names: parts
-            .entries
-            .iter()
-            .map(|entry| entry.model_name.clone())
-            .collect(),
-        custom_providers: BTreeSet::new(),
-        environment: parts.environment.clone(),
-        policies: ProviderPolicies::default(),
-        globals: GlobalCredentials::default(),
-        normalizers: name_normalizers(),
-    };
-    Ok(ModelCostLookup::new(bytes, model_catalog, settings)?)
-}
-
 // litellm's inferred_provider behind the wildcard lookup's closure.
 pub(super) fn inferred_names(lookup: Arc<ModelCostLookup>) -> InferredProvider {
     Box::new(move |model: &str| {
@@ -153,25 +119,45 @@ pub(super) fn hf_client() -> HfConfigClient<NoHfConfig> {
     }
 }
 
-// The bundled asset tables every build seeds from: the raw catalog, its lookup and that lookup's one snapshot, and the seeded registry.
-pub(super) struct BundledTables {
-    pub(super) bytes: Vec<u8>,
+// What every build seeds from the store it reads: B205's lookup over it, the snapshot loaded at build and the registry seeded from that snapshot.
+pub(super) struct SeededTables {
     pub(super) lookup: Arc<ModelCostLookup>,
-    pub(super) lookup_snapshot: Arc<CatalogSnapshot>,
+    pub(super) loaded: Arc<LookupSnapshot>,
     pub(super) registry: ModelRegistry,
 }
 
-impl BundledTables {
-    pub(super) fn load(parts: &RouterParts) -> Result<Self, ProxyRouterError> {
-        let bytes = (BundledCatalog::default().asset)()?;
+impl SeededTables {
+    pub(super) fn over(
+        parts: &RouterParts,
+        model_cost: Arc<CatalogStore>,
+    ) -> Result<Self, ProxyRouterError> {
         // the lookup resolves against every config entry's name, before the update names any deployment
-        let lookup = Arc::new(model_cost_lookup(&bytes, parts)?);
-        let lookup_snapshot = lookup.model_cost.load();
-        let registry = seeded_registry(&bytes)?;
+        let settings = LookupSettings {
+            known_model_names: parts
+                .entries
+                .iter()
+                .map(|entry| entry.model_name.clone())
+                .collect(),
+            custom_providers: BTreeSet::new(),
+            environment: parts.environment.clone(),
+            policies: ProviderPolicies::default(),
+            globals: GlobalCredentials::default(),
+            normalizers: name_normalizers(),
+        };
+        let lookup = Arc::new(ModelCostLookup::live(model_cost, settings));
+        let loaded = lookup.model_cost.load();
+        // litellm.model_cost as the loaded map leaves it; the deployments' own entries arrive with B9710's registration
+        let raw = serde_json::to_vec(&loaded.cost_map.entries)?;
+        let registry = ModelRegistry {
+            model_cost: serde_json::from_slice(&raw)?,
+            runtime_registered: ModelCostEntries::new(),
+            provider_sets: ProviderModelSets::default(),
+            keys: ModelCostKeys::default(),
+            live_replay: None,
+        };
         Ok(Self {
-            bytes,
             lookup,
-            lookup_snapshot,
+            loaded,
             registry,
         })
     }

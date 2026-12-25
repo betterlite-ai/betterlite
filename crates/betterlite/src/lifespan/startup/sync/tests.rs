@@ -17,6 +17,8 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_logging::testing::proxy_logging as test_proxy_logging;
+use betterlite_server::proxy_router::handle::RouterHandle;
+use betterlite_server::proxy_router::registrations::RouterRegistrations;
 use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::config_overlay_port::ConfigOverlayPortError;
@@ -59,10 +61,15 @@ fn resolved(config: &Config, environment: BTreeMap<String, String>) -> Resolved 
     let aws =
         AwsCredentialChain::from_environment(environment.clone(), client, Arc::clone(&secrets))
             .unwrap();
-    // one cost map service over the executor's store, as resolve builds it
+    // one cost map service over the executor's store, replaying into the router slot, as resolve builds it
+    let router = Arc::new(RouterHandle::new(None));
+    let registrations = Arc::new(RouterRegistrations {
+        router: Arc::clone(&router),
+    });
     let cost_map = catalog_service(
         &config.sections.catalog_source,
         Arc::clone(&chat.model_cost),
+        registrations,
     );
     let fetch =
         Arc::new(HttpFetch::new(config.litellm_settings.proxy_trust, &environment).unwrap());
@@ -82,6 +89,7 @@ fn resolved(config: &Config, environment: BTreeMap<String, String>) -> Resolved 
         aws,
         cost_map,
         fetch,
+        router,
     }
 }
 

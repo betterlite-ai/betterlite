@@ -2,13 +2,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use betterlite_models::catalog::ModelCatalog;
-use betterlite_models::catalog_generalizations::CatalogGeneralizations;
 use betterlite_models::decisions::systemone::DecisionsResponse;
+use betterlite_models::source::CatalogStore;
 use rust_decimal::Decimal;
 
 use super::{
-    BTreeMap, Cause, Config, Json, JsonMap, PluginMessages, REQUEST, Scorer, rstest, scoring, tiers,
+    Cause, Config, Json, JsonMap, PluginMessages, REQUEST, Scorer, rstest, scoring, tiers,
 };
 use crate::capability_classifier::call::{CapabilityCall, CapabilityCompletion};
 use crate::capability_classifier::service::CapabilityService;
@@ -108,19 +107,11 @@ fn jev_service() -> JevClassifierService {
         gate: ClassifierGate::DoesNotCallLlm,
         vision: VisionSettings::default(),
     };
-    let catalog = ModelCatalog {
-        entries: BTreeMap::new(),
-        lookup: BTreeMap::new(),
-        generalizations: CatalogGeneralizations::default(),
-        warnings: Vec::new(),
-        revision: None,
-        adopted_size: 0,
-    };
     let config = Config::resolve(&scoring::Config::default()).unwrap();
     let deps = JevServiceDeps {
         transport: Arc::new(Provider),
         scorer: Scorer::new(config).unwrap(),
-        catalog: Arc::new(catalog),
+        model_cost: Arc::new(CatalogStore::default()),
         observer: None,
         clock: Arc::new(|| 0.0_f64),
     };

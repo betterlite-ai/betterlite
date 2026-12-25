@@ -15,7 +15,7 @@ pub const DEFAULT_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(5);
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
 
 pub trait RuntimeRegistrations: Send + Sync {
-    fn reapply(&self, catalog: &ModelCatalog);
+    fn reapply(&self, snapshot: &CatalogSnapshot);
 }
 
 // A process without runtime registrations still adopts catalogs on the same path as one with them
@@ -23,7 +23,7 @@ pub trait RuntimeRegistrations: Send + Sync {
 pub struct NoRuntimeRegistrations;
 
 impl RuntimeRegistrations for NoRuntimeRegistrations {
-    fn reapply(&self, _catalog: &ModelCatalog) {}
+    fn reapply(&self, _snapshot: &CatalogSnapshot) {}
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -106,6 +106,8 @@ impl<F: Fn() -> Result<Vec<u8>, CatalogError> + Send + Sync> CatalogService<F> {
     ) -> Arc<CatalogSnapshot> {
         let snapshot = self.bundled_snapshot(source, loaded_at);
         self.current.store(Arc::clone(&snapshot));
+        // a local reload swaps the map through the same adopt_model_cost_map a remote one does
+        self.registrations.reapply(&snapshot);
         snapshot
     }
 

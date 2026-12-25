@@ -83,16 +83,15 @@ fn prompt_affinity_inputs(
             .minimum_token_override,
     };
     let policy = facts::cache_policy(&state.config, &state.shared.environment);
-    let catalog = Arc::clone(&state.shared.model_cost.load().catalog);
     Ok(PromptAffinityInputs {
         cache: Arc::clone(&state.shared.cache),
         gate: Arc::new(CountingGate {
             counter,
             settings,
-            catalog: Arc::clone(&catalog),
+            model_cost: Arc::clone(&state.shared.model_cost),
         }),
         facts: Arc::new(facts::bundled_facts()?),
-        catalog,
+        model_cost: Arc::clone(&state.shared.model_cost),
         settings,
         defaults: InjectionDefaults {
             global_enabled: policy.global_enabled,

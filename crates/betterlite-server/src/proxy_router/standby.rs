@@ -13,15 +13,11 @@ use crate::state::ServerState;
 
 mod tests;
 
-// load_config's Router over the same config, built away from the async threads since the build parses the catalog
+// load_config's Router over the same config and the server's cost map store, built away from the async threads since the build reads the whole map
 pub(crate) fn config_router(server: &ServerState) -> Result<Arc<ProxyRouter>, ProxyRouterError> {
     let construction = RouterConstruction::read(&server.shared.secrets, &server.shared.environment);
-    ProxyRouter::build(RouterParts::from_config(
-        &server.config,
-        false,
-        construction,
-    ))
-    .map(Arc::new)
+    let parts = RouterParts::from_config(&server.config, false, construction);
+    ProxyRouter::build_over(parts, Arc::clone(&server.shared.model_cost)).map(Arc::new)
 }
 
 pub(crate) type StandbyRouter = Shared<BoxFuture<'static, Option<Arc<ProxyRouter>>>>;

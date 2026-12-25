@@ -14,7 +14,7 @@ use super::deployment::{Deployment, DeploymentTarget};
 use super::error::DeploymentPricingError;
 use super::payload::deployment_cost_payload;
 
-fn log_warnings(warnings: Vec<RegistrationWarning>) {
+pub fn log_warnings(warnings: Vec<RegistrationWarning>) {
     for RegistrationWarning::MissingCachePricing { model } in warnings {
         tracing::warn!(
             "register_model: model={model} has custom pricing but not in built-in cost map and no prefix/region variant matched; cache_creation_input_token_cost and cache_read_input_token_cost will default to 0 for this model (input/output cost tracking is unaffected). To track cache cost, add them to model_info"

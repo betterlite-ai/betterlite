@@ -87,6 +87,7 @@ fn prompt_affinity_behaviors(#[case] name: &str) {
 #[case::an_empty_prompt_has_no_prefix("an_empty_prompt_has_no_prefix")]
 #[case::a_prompt_without_a_mark_never_pins("a_prompt_without_a_mark_never_pins")]
 #[case::long_base64_payloads_hash_by_size_only("long_base64_payloads_hash_by_size_only")]
+#[case::the_minimum_follows_a_swapped_cost_map("the_minimum_follows_a_swapped_cost_map")]
 fn prompt_affinity_boundaries(#[case] name: &str) {
     runtime().block_on(boundaries::run(name));
 }

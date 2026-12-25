@@ -13,7 +13,7 @@ use betterlite_models::fetch_policy::client::{
     CatalogClient, CatalogClientError, CatalogRequest, FetchErrorKind,
 };
 use betterlite_models::fetch_policy::response::FetchResponse;
-use betterlite_models::reload::CatalogService;
+use betterlite_models::reload::{CatalogService, NoRuntimeRegistrations};
 use betterlite_models::source::SourceKind;
 use betterlite_server_ops::periodic_reloads::sources::{JitterFactory as _, catalog_service};
 use tokio::time::Instant;
@@ -89,7 +89,7 @@ impl Seeding {
             url: URL.to_owned(),
         };
         Self {
-            service: catalog_service(&settings, Arc::default()),
+            service: catalog_service(&settings, Arc::default(), Arc::new(NoRuntimeRegistrations)),
             client: ScriptedCatalog::answering(answers),
             tasks: TaskTracker::new(),
             cancel: CancellationToken::new(),

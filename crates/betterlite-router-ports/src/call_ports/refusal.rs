@@ -29,7 +29,8 @@ impl RefusalChecks for RefusalChecksAdapter {
             Some(_) => RefusalResponse::RefusalWithStopDetails,
             None => RefusalResponse::NotRefusal,
         };
-        let tables = ProviderTables::new(router.as_ref());
+        let loaded = router.lookup.model_cost.load();
+        let tables = ProviderTables::new(router.as_ref(), &loaded);
         let names = tables.provider_names();
         let call = RefusalCall(function_name, kind);
         refusal_available(request, model, &self.config.settings, &names, &call)

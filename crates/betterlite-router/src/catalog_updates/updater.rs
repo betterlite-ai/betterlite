@@ -1,3 +1,4 @@
+use std::mem::take;
 use std::sync::Arc;
 
 use betterlite_config::loader::EnvironmentLookup;
@@ -9,7 +10,9 @@ use super::entries::{ModelEntry, deployment_inputs};
 use super::error::CatalogError;
 use super::ptu_warning::warn_unattributed_ptu;
 use super::skip::skip_or_raise;
-use crate::deployment_identity::construct::{Construction, ConstructionPolicy, create_deployment};
+use crate::deployment_identity::construct::{
+    Construction, ConstructionPolicy, DeploymentInput, create_deployment,
+};
 use crate::deployment_identity::error::{DeploymentError, InvalidDeployment};
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::deployment_pricing::register::register_deployment_pricing;
@@ -230,14 +233,7 @@ where
         warn_unattributed_ptu(entries, self.construction.pricing.ptu_cost_attribution);
         let mut working = DeploymentCatalog::default();
         for input in deployment_inputs(entries, generated_ids) {
-            let created = create_deployment(&mut self.construction, &input).await?;
-            let unresolved = match created.deployment {
-                Some(spec) => self.add_created(&mut working, spec)?,
-                None => created.provider_unresolved,
-            };
-            if unresolved {
-                working.provider_unresolved.push(input);
-            }
+            self.create_into(&mut working, input).await?;
         }
         working.model_names = entries
             .iter()
@@ -245,6 +241,37 @@ where
             .collect();
         self.effects.finalize_adaptive(&working);
         self.commit(working);
+        Ok(())
+    }
+
+    // _replay_model_cost_registrations' first step: each entry whose provider did not resolve is created again over the new map.
+    pub async fn retry_unresolved(&mut self) -> Result<(), Failure<Fetcher>> {
+        let mut working = (*self.catalog.load_full()).clone();
+        let queued = take(&mut working.provider_unresolved);
+        if queued.is_empty() {
+            return Ok(());
+        }
+        for input in queued {
+            self.create_into(&mut working, input).await?;
+        }
+        self.commit(working);
+        Ok(())
+    }
+
+    // _create_deployment with its add step; an input whose provider did not resolve waits for the next retry.
+    async fn create_into(
+        &mut self,
+        working: &mut DeploymentCatalog,
+        input: DeploymentInput,
+    ) -> Result<(), Failure<Fetcher>> {
+        let created = create_deployment(&mut self.construction, &input).await?;
+        let unresolved = match created.deployment {
+            Some(spec) => self.add_created(working, spec)?,
+            None => created.provider_unresolved,
+        };
+        if unresolved {
+            working.provider_unresolved.push(input);
+        }
         Ok(())
     }
 

@@ -17,14 +17,15 @@ use tracing::subscriber::with_default;
 use tracing_subscriber::fmt;
 
 use crate::reload::{FetchLimits, ReloadOutcome, RetryOutcome, StartupOutcome};
-use crate::source::CatalogSnapshot;
+use crate::source::{CatalogSnapshot, CatalogSource};
 
 use plans::Plan;
 
 use support::{
     BlockingSleeper, CapturedLog, RecordingRegistrations, RecordingSleeper, Reply, ScriptedClient,
     ScriptedJitter, StopFlag, TestService, URL, blob, body_with_entry, bundled_service,
-    catalog_body, limits, local_service, registrations_service, wide_bundled_service,
+    catalog_body, limits, local_service, registrations_service, remote_source,
+    wide_bundled_service,
 };
 
 fn runtime() -> Runtime {
@@ -197,7 +198,7 @@ fn runtime_registrations_replay_after_adoption() {
     let beta = catalog_body("beta", 60);
     let registrations = Arc::new(RecordingRegistrations::default());
     let shared = Arc::clone(&registrations);
-    let service = registrations_service(shared);
+    let service = registrations_service(remote_source(), shared);
     let client = Arc::new(ScriptedClient::new(vec![
         Reply::ok(&alpha),
         Reply::ok(&beta),
@@ -228,6 +229,50 @@ fn runtime_registrations_replay_after_adoption() {
         &["beta-00", "runtime-override"],
         &["alpha-00"],
     );
+}
+
+// reapply gets the snapshot the service stored, its raw map included
+fn assert_handed_the_stored(
+    registrations: &RecordingRegistrations,
+    service: &TestService,
+    key: &str,
+) {
+    let handed = registrations.handed().unwrap();
+    let stored = service.current.load();
+    assert!(Arc::ptr_eq(&handed.catalog, &stored.catalog));
+    assert!(Arc::ptr_eq(&handed.cost_map, &stored.cost_map));
+    assert!(handed.cost_map.entries.contains_key(key));
+}
+
+#[test]
+fn registrations_get_the_snapshot_a_remote_adoption_stored() {
+    let alpha = catalog_body("alpha", 60);
+    let beta = catalog_body("beta", 60);
+    let registrations = Arc::new(RecordingRegistrations::default());
+    let service = registrations_service(remote_source(), Arc::clone(&registrations));
+    let client = Arc::new(ScriptedClient::new(vec![
+        Reply::ok(&alpha),
+        Reply::ok(&beta),
+    ]));
+    let runtime = runtime();
+    runtime.block_on(start(&service, Arc::clone(&client)));
+    assert_handed_the_stored(&registrations, &service, "alpha-00");
+    runtime.block_on(reload_once(&service, &client, &RecordingSleeper::default()));
+    assert_handed_the_stored(&registrations, &service, "beta-00");
+    assert_eq!(registrations.applied.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn registrations_get_the_snapshot_a_local_reload_stored() {
+    let registrations = Arc::new(RecordingRegistrations::default());
+    let service = registrations_service(CatalogSource::Local, Arc::clone(&registrations));
+    let client = Arc::new(ScriptedClient::new(Vec::new()));
+    let outcome = runtime().block_on(reload_once(&service, &client, &RecordingSleeper::default()));
+    let reloaded = adopted(outcome);
+    assert_handed_the_stored(&registrations, &service, "bundled-00");
+    assert!(Arc::ptr_eq(&reloaded, &service.current.load()));
+    assert_eq!(registrations.applied.load(Ordering::SeqCst), 1);
+    assert_eq!(client.requests(), 0);
 }
 
 #[test]

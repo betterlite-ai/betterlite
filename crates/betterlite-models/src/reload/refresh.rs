@@ -138,14 +138,13 @@ where
             source,
         })?;
     log_unknown_fields(url, &parsed);
-    let catalog = Arc::new(parsed);
     let snapshot = Arc::new(CatalogSnapshot {
-        catalog: Arc::clone(&catalog),
+        catalog: Arc::new(parsed),
         cost_map: Arc::new(cost_map),
         provenance: remote_provenance(url, fetched, loaded_at),
     });
     service.current.store(Arc::clone(&snapshot));
-    service.registrations.reapply(&catalog);
+    service.registrations.reapply(&snapshot);
     Ok(snapshot)
 }
 

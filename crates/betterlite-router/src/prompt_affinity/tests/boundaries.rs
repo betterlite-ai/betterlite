@@ -6,9 +6,10 @@ use indexmap::IndexMap;
 use serde_json::Number;
 
 use super::support::{
-    FakePins, MARKED_MESSAGES, ToolBlocks, cache_key, catalog, deployment, ids,
-    image_message_source, json_messages, lookback, messages, pin, position_numbers, positions,
-    request, service, success, text_blocks_source, token_counter, tool_blocks_source,
+    CATALOG, FakePins, MARKED_MESSAGES, RAISED_CATALOG, ToolBlocks, cache_key, deployment, ids,
+    image_message_source, json_messages, lookback, messages, model_cost, pin, position_numbers,
+    positions, request, service, service_over, success, text_blocks_source, token_counter,
+    tool_blocks_source,
 };
 use crate::prompt_affinity::service::{CountingGate, TokenGate as _};
 
@@ -44,6 +45,7 @@ pub(super) async fn run(name: &str) {
         "an_empty_prompt_has_no_prefix" => an_empty_prompt_has_no_prefix().await,
         "a_prompt_without_a_mark_never_pins" => a_prompt_without_a_mark_never_pins().await,
         "long_base64_payloads_hash_by_size_only" => long_base64_payloads_hash_by_size_only(),
+        "the_minimum_follows_a_swapped_cost_map" => the_minimum_follows_a_swapped_cost_map().await,
         _ => panic!("unknown case {name}"),
     }
 }
@@ -71,11 +73,36 @@ async fn a_prompt_at_the_minimum_reads_the_pin() {
     assert_eq!(ids(&untouched), ["dep-a", "dep-b"]);
 }
 
+// the minimum is read from the map loaded at each check, so a swap that raises it stops the pin
+async fn the_minimum_follows_a_swapped_cost_map() {
+    let pins = Arc::new(FakePins::default());
+    let raw = json_messages(MARKED_MESSAGES);
+    pins.seed(&cache_key(&raw, None).unwrap(), pin("dep-a"));
+    let pool = [
+        deployment("dep-a", "claude-min"),
+        deployment("dep-b", "claude-plain"),
+    ];
+    let typed = messages(MARKED_MESSAGES);
+    let store = model_cost(CATALOG);
+    let affinity = service_over(Arc::clone(&pins), 400, false, Arc::clone(&store));
+    let before = affinity
+        .filter_deployments(&request(&pool, Some(&typed)))
+        .await
+        .unwrap();
+    assert_eq!(ids(&before), ["dep-a"]);
+    store.store(model_cost(RAISED_CATALOG).load());
+    let after = affinity
+        .filter_deployments(&request(&pool, Some(&typed)))
+        .await
+        .unwrap();
+    assert_eq!(ids(&after), ["dep-a", "dep-b"]);
+}
+
 async fn a_counting_gate_compares_the_prompt_against_the_minimum() {
     let gate = CountingGate {
         counter: Arc::new(token_counter()),
         settings: PromptCacheSettings::default(),
-        catalog: catalog(),
+        model_cost: model_cost(CATALOG),
     };
     let raw = json_messages(MARKED_MESSAGES);
     assert!(gate.meets_minimum("gpt-4o", &raw, Some(1)).await);

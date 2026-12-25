@@ -7,7 +7,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::model_catalog_lookup::cache::CacheClear as _;
 use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use betterlite_router::router_runtime_settings::target::RouterSettingsTarget;
-use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
+use betterlite_router_ports::proxy_router::model_info::LiveSources;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_router::handle::RouterHandle;
@@ -28,7 +28,8 @@ pub struct HandleRouter {
     environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     secrets: SecretLookup,
     timezones: TimeZoneDatabase,
-    lookups: SelfHostedLookups,
+    // the server's cost map store and the self-hosted servers a first build reads
+    live: LiveSources,
 }
 
 impl HandleRouter {
@@ -38,14 +39,14 @@ impl HandleRouter {
         environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
         secrets: SecretLookup,
         timezones: TimeZoneDatabase,
-        lookups: SelfHostedLookups,
+        live: LiveSources,
     ) -> Self {
         Self {
             handle,
             environment,
             secrets,
             timezones,
-            lookups,
+            live,
         }
     }
 
@@ -82,7 +83,7 @@ impl DeploymentRouter for HandleRouter {
 
     fn build(&self, build: RouterBuild) {
         let Some(environment) = self.environment_snapshot(format_args!("build router")) else { return };
-        build::build_router(&self.handle, build, &environment, &self.secrets, &self.lookups);
+        build::build_router(&self.handle, build, &environment, &self.secrets, &self.live);
     }
 
     fn set_search_tools(&self, tools: Vec<ConfigSearchTool>) {

@@ -12,6 +12,7 @@ use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_registration::{JsonObject, ModelInfoLookup as _};
+use betterlite_models::source::CatalogStore;
 use serde_json::Number;
 use serde_json::value::RawValue;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -19,7 +20,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 
 use super::tables::fireworks_catalog;
-use super::{RouterModelInfo, RouterModelInfoLookup as _, SelfHostedLookups};
+use super::{LiveSources, RouterModelInfo, RouterModelInfoLookup as _, SelfHostedLookups};
 use crate::proxy_router::parts::RouterParts;
 use crate::proxy_router::router::ProxyRouter;
 
@@ -92,7 +93,11 @@ fn live_router(config: &Config) -> ProxyRouter {
         client: ProxiedClient::outbound(&Arc::new(policy)).expect("the outbound client builds"),
         credentials: SelfHostedCredentials::from_config(config),
     };
-    ProxyRouter::build_live(parts, lookups).expect("the live router builds")
+    let live = LiveSources {
+        model_cost: Arc::new(CatalogStore::bundled()),
+        lookups,
+    };
+    ProxyRouter::build_live(parts, live).expect("the live router builds")
 }
 
 fn registered_entry(router: &ProxyRouter, key: &str) -> JsonObject {
@@ -256,7 +261,8 @@ fn cache_sizes(router: &ProxyRouter) -> (usize, usize, usize) {
 }
 
 fn clear_as_registration(router: &ProxyRouter) {
-    let resolution = router.lookup.resolution(&router.lookup_snapshot);
+    let current = router.lookup.model_cost.load();
+    let resolution = router.lookup.resolution(&current);
     let snapshot = router.live_snapshot();
     let lookup = RouterModelInfo {
         cost_map: &router.cost_map_snapshot(),

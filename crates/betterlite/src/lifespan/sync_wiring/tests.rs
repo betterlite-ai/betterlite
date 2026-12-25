@@ -56,9 +56,10 @@ use betterlite_models::fetch_policy::outcome::Unavailable;
 use betterlite_models::prompt_contracts::PromptManagementClient;
 use betterlite_models::reload::ReloadOutcome;
 use betterlite_models::source::CatalogProvenance;
+use betterlite_models::source::CatalogStore;
 use betterlite_prompts::registry::mutation::prompt_registry_mutation::callbacks::PromptCallbackManager;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
-use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
+use betterlite_router_ports::proxy_router::model_info::{LiveSources, SelfHostedLookups};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings};
@@ -309,7 +310,7 @@ struct Base {
     python_hooks: Arc<PythonHooks>,
     logging: Arc<ProxyLogging>,
     pass_through: Arc<PassThroughState>,
-    lookups: SelfHostedLookups,
+    live: LiveSources,
 }
 
 struct Registries {
@@ -342,7 +343,7 @@ impl World {
             config_params: &self.config_params,
             object_sync: &self.object_sync,
             router: &self.registries.router,
-            lookups: &self.base.lookups,
+            live: &self.base.live,
             callbacks: &self.registries.callbacks,
             credentials: &self.registries.credentials,
             auth_cache: &self.registries.auth_cache,
@@ -425,9 +426,12 @@ fn base() -> Base {
         python_hooks: Arc::new(PythonHooks::new(None)),
         logging: test_proxy_logging().unwrap().logging,
         pass_through: pass_through_state(),
-        lookups: SelfHostedLookups {
-            client: test_client(),
-            credentials: SelfHostedCredentials::default(),
+        live: LiveSources {
+            model_cost: Arc::new(CatalogStore::bundled()),
+            lookups: SelfHostedLookups {
+                client: test_client(),
+                credentials: SelfHostedCredentials::default(),
+            },
         },
     }
 }
