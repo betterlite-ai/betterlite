@@ -35,7 +35,7 @@ fn rust_image_matches_toolchain(#[case] image: &str) {
     assert!(!tags.is_empty(), "{image}: no Rust builder");
     for tag in &tags {
         assert!(
-            tag.starts_with(&prefix),
+            tag.starts_with(prefix.as_str()),
             "{image}: {tag} must start with {prefix}"
         );
     }
