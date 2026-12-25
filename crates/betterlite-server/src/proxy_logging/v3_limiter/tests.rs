@@ -77,7 +77,7 @@ use super::scripts::{
 };
 use super::{HookPorts, ScriptSet, V3Limiter, V3LimiterInputs, v3_limiter};
 
-mod support;
+pub(crate) mod support;
 use support::*;
 
 #[test]

@@ -69,6 +69,7 @@ fn production_policy(state: &Arc<ServerState>) -> ProductionPolicy {
         ports,
         stage: *common,
         release: None,
+        counter: None,
     }
 }
 

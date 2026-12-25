@@ -260,6 +260,8 @@ fn input(model: Option<&str>, has_model: bool) -> MessagesRouteInput {
         has_user_config: RouteFlag(false),
         has_override: RouteFlag(false),
         skips_model_routing: RouteFlag(false),
+        direct_without_model: RouteFlag(false),
+        model_optional: RouteFlag(false),
         user_model: None,
     }
 }
@@ -963,4 +965,5 @@ fn the_step_errors_answer_their_status_and_detail() {
 mod agents;
 mod edges;
 mod overrides;
+mod route_lists;
 mod standalone;
