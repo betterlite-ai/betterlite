@@ -168,7 +168,10 @@ pub(super) fn fixed_clock() -> SystemTime {
 }
 
 // Purview over the given tool-call store, so a test can seed one key's view first
-pub(super) fn purview_live(base: &str, tool_calls: Arc<dyn CallerToolCalls>) -> LiveGuardrail {
+pub(in crate::guardrail_dispatch) fn purview_live(
+    base: &str,
+    tool_calls: Arc<dyn CallerToolCalls>,
+) -> LiveGuardrail {
     let mut settings = ports();
     settings.tool_calls = tool_calls;
     assemble(

@@ -2,7 +2,10 @@
 
 pub(crate) mod applied;
 mod cache;
+mod callers;
 mod compaction_calls;
+mod compaction_messages;
+mod encrypted_affinity;
 mod errors;
 mod flows;
 mod no_deployment_mapping;
@@ -114,7 +117,7 @@ async fn router_pick(router: &ProxyRouter, request: &RequestMap, skipped: &[Stri
         authority: Authority::default(),
         environment: None,
         specific_deployment: false,
-        affinity_pinned: false,
+        affinity: None,
         excluded_deployment_ids: &[],
         retry_skipped_deployment_ids: skipped,
         scoped_weights: None,
@@ -130,6 +133,7 @@ async fn router_pick(router: &ProxyRouter, request: &RequestMap, skipped: &[Stri
             prompt: PromptInputs::default(),
         },
         clients: None,
+        catalog: None,
     };
     let (mut dispatch, resolved) = prepare_pick(router, &context);
     let mut random = StdRng::seed_from_u64(7);
@@ -353,6 +357,7 @@ async fn fallback_takes_second_pick() {
         context_window_fallbacks: Json::Null,
         content_policy_fallbacks: Json::Null,
         include_fallback_errors: false,
+        caller: None,
     };
     let handed: Arc<dyn AsyncAttempt> = Arc::<FirstPickFails>::clone(&attempt);
     let answer = fallbacks.run(Box::new(run), handed).await.unwrap();

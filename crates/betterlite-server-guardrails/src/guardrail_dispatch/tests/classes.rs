@@ -1,6 +1,5 @@
 #![cfg(test)]
 
-use std::future::ready;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -12,17 +11,14 @@ use betterlite_guardrails::guardrail_registry::callback::{CallbackSpec, Guardrai
 use betterlite_guardrails::guardrail_registry::classes::{ClassBuildError, ClassBuilder as _};
 use betterlite_guardrails::guardrail_registry::error::RegistryError;
 use betterlite_guardrails::guardrail_registry::handler::InMemoryGuardrailHandler;
-use betterlite_guardrails::guardrail_startup::reconcile::GuardrailReconcile as _;
-use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
+use betterlite_guardrails::guardrail_registry::handler::locked::reinitialize_guardrail;
+use betterlite_guardrails::guardrail_startup::reconcile::sync_guardrail_from_db;
 use rstest::rstest;
-use secrecy::SecretString;
 use serde::Deserialize;
 use tempfile::{TempDir, tempdir};
 use tokio::fs;
 use tokio::net::TcpListener;
-use tokio::runtime::Handle;
 use tokio::task::JoinSet;
-use tokio_util::task::TaskTracker;
 
 use super::super::classes::{ClassStore, GuardrailClasses};
 use super::super::live::LiveGuardrail;
@@ -50,7 +46,7 @@ async fn classes_presidio_resolution_rolls_back_every_callback_after_one_failure
     let directory = tempdir().unwrap();
     last.presidio_ad_hoc_recognizers = Some(directory.path().join("missing").display().to_string());
     assert!(matches!(
-        store.build(&update, &group),
+        store.build(&update, &group).await,
         Err(ClassBuildError::Presidio(_))
     ));
     assert!(Arc::ptr_eq(
@@ -80,10 +76,8 @@ async fn classes_presidio_failed_input_only_update_keeps_output_hooks() {
         r#"{{"guardrail":"presidio","mode":"pre_call","presidio_filter_scope":"input","presidio_ad_hoc_recognizers":{file}}}"#
     );
     let broken = row("pii", &params);
-    held.handler()
-        .write()
+    reinitialize_guardrail(held.handler(), &broken, GuardrailDefinitionLocation::Db)
         .await
-        .reinitialize_guardrail(&broken, GuardrailDefinitionLocation::Db)
         .unwrap_err();
     let restored = source.callbacks().await;
     assert_eq!(restored.len(), 3);
@@ -105,11 +99,13 @@ async fn classes_repeated_updates_release_superseded_instances() {
     install(&held, "tools", PERMISSION).await;
     let classes = GuardrailClasses::new(Arc::clone(&held), store);
     let first = Arc::downgrade(&classes.live("tools").await.unwrap());
-    held.handler()
-        .write()
-        .await
-        .reinitialize_guardrail(&row("tools", POLICY), GuardrailDefinitionLocation::Db)
-        .unwrap();
+    reinitialize_guardrail(
+        held.handler(),
+        &row("tools", POLICY),
+        GuardrailDefinitionLocation::Db,
+    )
+    .await
+    .unwrap();
     let second = Arc::downgrade(&classes.live("tools").await.unwrap());
     let registered = {
         let handler = held.handler().read().await;
@@ -119,11 +115,13 @@ async fn classes_repeated_updates_release_superseded_instances() {
     };
     let old_registration = Arc::downgrade(&registered);
     drop(registered);
-    held.handler()
-        .write()
-        .await
-        .reinitialize_guardrail(&row("tools", PERMISSION), GuardrailDefinitionLocation::Db)
-        .unwrap();
+    reinitialize_guardrail(
+        held.handler(),
+        &row("tools", PERMISSION),
+        GuardrailDefinitionLocation::Db,
+    )
+    .await
+    .unwrap();
     let current = classes.live("tools").await.unwrap();
     assert!(current.overrides().request.pre_call);
     assert!(old_registration.upgrade().is_none());
@@ -145,10 +143,8 @@ async fn classes_duplicate_replacements_keep_their_own_revisions() {
         "shared",
         r#"{"guardrail":"presidio","mode":"pre_call","output_parse_pii":true}"#,
     );
-    held.handler()
-        .write()
+    reinitialize_guardrail(held.handler(), &updated, GuardrailDefinitionLocation::Db)
         .await
-        .reinitialize_guardrail(&updated, GuardrailDefinitionLocation::Db)
         .unwrap();
     let current = classes.live("second").await.unwrap();
     assert!(!Arc::ptr_eq(&original, &current));
@@ -174,18 +170,17 @@ async fn classes_reinitialize_appends_rebuilt_guardrail_behind_shared_name() {
     let classes = Arc::new(GuardrailClasses::new(Arc::clone(&held), store));
     let before = classes.by_name("shared").await.unwrap();
     assert!(matches!(before.as_ref(), LiveGuardrail::ToolPermission(_)));
-    held.handler()
-        .write()
-        .await
-        .reinitialize_guardrail(
-            &row_named(
-                "first",
-                "shared",
-                r#"{"guardrail":"presidio","mode":"pre_call","output_parse_pii":true}"#,
-            ),
-            GuardrailDefinitionLocation::Db,
-        )
-        .unwrap();
+    reinitialize_guardrail(
+        held.handler(),
+        &row_named(
+            "first",
+            "shared",
+            r#"{"guardrail":"presidio","mode":"pre_call","output_parse_pii":true}"#,
+        ),
+        GuardrailDefinitionLocation::Db,
+    )
+    .await
+    .unwrap();
     let rebuilt = classes.live("first").await.unwrap();
     assert!(matches!(rebuilt.as_ref(), LiveGuardrail::Presidio(_)));
     let after = classes.by_name("shared").await.unwrap();
@@ -220,14 +215,13 @@ async fn classes_credential_rotation_replaces_only_changed_instances(
     install(&held, "guard", &config(before)).await;
     let classes = GuardrailClasses::new(Arc::clone(&held), store);
     let previous = classes.live("guard").await.unwrap();
-    held.handler()
-        .write()
-        .await
-        .reinitialize_guardrail(
-            &row("guard", &config(after)),
-            GuardrailDefinitionLocation::Db,
-        )
-        .unwrap();
+    reinitialize_guardrail(
+        held.handler(),
+        &row("guard", &config(after)),
+        GuardrailDefinitionLocation::Db,
+    )
+    .await
+    .unwrap();
     let current = classes.live("guard").await.unwrap();
     assert!(!Arc::ptr_eq(&previous, &current));
     assert!(Arc::ptr_eq(&current, &classes.live("guard").await.unwrap()));
@@ -247,19 +241,15 @@ async fn classes_presidio_explicit_retry_enables_output_masking() {
     let directory = tempdir().unwrap();
     let path = directory.path().join("recognizers.json");
     let update = row("pii", &recognizer_params(&path));
-    held.handler()
-        .write()
+    reinitialize_guardrail(held.handler(), &update, GuardrailDefinitionLocation::Db)
         .await
-        .reinitialize_guardrail(&update, GuardrailDefinitionLocation::Db)
         .unwrap_err();
     let rejected = source.callbacks().await;
     assert_eq!(rejected.len(), 1);
     fs::write(&path, "[]").await.unwrap();
     assert_eq!(source.callbacks().await.len(), 1);
-    held.handler()
-        .write()
+    reinitialize_guardrail(held.handler(), &update, GuardrailDefinitionLocation::Db)
         .await
-        .reinitialize_guardrail(&update, GuardrailDefinitionLocation::Db)
         .unwrap();
     let retried = source.callbacks().await;
     assert_eq!(retried.len(), 2);
@@ -285,11 +275,8 @@ async fn classes_presidio_failed_update_restores_and_identical_retry_rebuilds() 
     let directory = tempdir().unwrap();
     let path = directory.path().join("recognizers.json");
     let update = row("pii", &recognizer_params(&path));
-    let failure = held
-        .handler()
-        .write()
+    let failure = sync_guardrail_from_db(held.handler(), update.clone())
         .await
-        .sync_guardrail_from_db(update.clone())
         .unwrap_err();
     assert!(matches!(failure, RegistryError::InitFailed { .. }));
     let handler = held.handler().read().await;
@@ -297,10 +284,8 @@ async fn classes_presidio_failed_update_restores_and_identical_retry_rebuilds() 
     drop(handler);
     fs::write(&path, "[]").await.unwrap();
     assert_eq!(source.callbacks().await.len(), 1);
-    held.handler()
-        .write()
+    sync_guardrail_from_db(held.handler(), update)
         .await
-        .sync_guardrail_from_db(update)
         .unwrap()
         .unwrap();
     let retried = source.callbacks().await;
@@ -322,20 +307,15 @@ async fn classes_duplicate_name_identical_retry_rebuilds_second_id() {
     let directory = tempdir().unwrap();
     let path = directory.path().join("recognizers.json");
     let update = row_named("second", "shared", &recognizer_params(&path));
-    let failure = held
-        .handler()
-        .write()
+    let failure = sync_guardrail_from_db(held.handler(), update.clone())
         .await
-        .sync_guardrail_from_db(update.clone())
         .unwrap_err();
     assert!(matches!(failure, RegistryError::InitFailed { .. }));
     let restored = classes.live("second").await.unwrap();
     assert!(matches!(restored.as_ref(), LiveGuardrail::ToolPolicy(_)));
     fs::write(&path, "[]").await.unwrap();
-    held.handler()
-        .write()
+    sync_guardrail_from_db(held.handler(), update)
         .await
-        .sync_guardrail_from_db(update)
         .unwrap()
         .unwrap();
     let retried = classes.live("second").await.unwrap();
@@ -419,11 +399,13 @@ async fn classes_presidio_reinitialize_same_config_reloads_recognizer_file() {
     let classes = GuardrailClasses::new(Arc::clone(&held), store);
     let original = classes.live("pii").await.unwrap();
     scan(&original).await;
-    held.handler()
-        .write()
-        .await
-        .reinitialize_guardrail(&row("pii", &probe.params), GuardrailDefinitionLocation::Db)
-        .unwrap();
+    reinitialize_guardrail(
+        held.handler(),
+        &row("pii", &probe.params),
+        GuardrailDefinitionLocation::Db,
+    )
+    .await
+    .unwrap();
     fs::remove_file(&probe.path).await.unwrap();
     let current = classes.live("pii").await.unwrap();
     scan(&current).await;
@@ -444,10 +426,14 @@ async fn classes_presidio_failed_restore_keeps_previous_guardrail_enforcing() {
         r#""presidio_filter_scope":"input""#,
         r#""presidio_filter_scope":"both""#,
     );
-    let mut handler = held.handler().write().await;
-    let failure = handler
-        .reinitialize_guardrail(&row("pii", &updated), GuardrailDefinitionLocation::Db)
-        .unwrap_err();
+    let failure = reinitialize_guardrail(
+        held.handler(),
+        &row("pii", &updated),
+        GuardrailDefinitionLocation::Db,
+    )
+    .await
+    .unwrap_err();
+    let handler = held.handler().read().await;
     assert!(matches!(failure, RegistryError::InitFailed { .. }));
     assert_eq!(
         handler.get_source("pii"),
@@ -480,13 +466,13 @@ fn assert_input_only(handler: &InMemoryGuardrailHandler) {
     );
 }
 
-#[test]
-fn classes_require_an_assigned_id() {
+#[tokio::test]
+async fn classes_require_an_assigned_id() {
     let mut unregistered = row("tools", POLICY);
     unregistered.guardrail_id = None;
     let store = ClassStore::new(ports());
     assert!(matches!(
-        store.build(&unregistered, &[]),
+        store.build(&unregistered, &[]).await,
         Err(ClassBuildError::MissingId)
     ));
 }
@@ -516,22 +502,10 @@ async fn classes_delete_releases_group_without_a_lookup() {
     );
 }
 
-struct TrackedLookup(TaskTracker);
-
-impl SecretLookup for TrackedLookup {
-    fn get_secret_str(&self, _name: &str) -> Option<SecretString> {
-        // Tokio rejects a nested block_on unless the worker has handed off its executor duties.
-        Handle::current().block_on(ready(()));
-        assert_eq!(self.0.len(), 1);
-        Some(SecretString::from("https://example.test"))
-    }
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn classes_file_build_and_restore_are_tracked_off_executor() {
-    let mut settings = ports();
+    let settings = ports();
     let tracker = settings.client.tracker.clone();
-    settings.secrets = Arc::new(TrackedLookup(tracker.clone()));
     let (held, store) = runtime(settings);
     let directory = tempdir().unwrap();
     let path = directory.path().join("valid.json");
@@ -545,10 +519,8 @@ async fn classes_file_build_and_restore_are_tracked_off_executor() {
     let mut tasks = JoinSet::new();
     tasks.spawn(async move {
         install(&held, "pii", &prior).await;
-        held.handler()
-            .write()
+        sync_guardrail_from_db(held.handler(), broken)
             .await
-            .sync_guardrail_from_db(broken)
             .unwrap_err()
     });
     let failure = tasks.join_next().await.unwrap().unwrap();

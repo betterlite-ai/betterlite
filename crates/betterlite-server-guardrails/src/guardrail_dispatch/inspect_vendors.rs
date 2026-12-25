@@ -5,4 +5,4 @@ pub(super) mod panw;
 pub(super) mod purview;
 pub(super) mod straiker;
 mod stream_buffer;
-mod tests;
+pub(super) mod tests;

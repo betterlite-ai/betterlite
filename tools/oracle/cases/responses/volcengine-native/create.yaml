@@ -1,0 +1,48 @@
+kind: http_scenario
+name: responses-volcengine-native-create
+# a volcengine deployment goes to Volcengine's own /responses endpoint with the sanitized body, not through the chat bridge
+config: |-
+  model_list:
+    - model_name: volc
+      litellm_params:
+        model: volcengine/doubao-seed-2-0-pro-260215
+        api_base: "{{upstream}}/api/v3"
+        api_key: sk-volc-provider
+  general_settings:
+    master_key: sk-test-master
+  litellm_settings:
+    drop_params: true
+env: {}
+steps:
+  - name: create-posts-the-sanitized-body-to-volcengine
+    request:
+      method: POST
+      path: /v1/responses
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {model: volc, input: hello, instructions: be brief, max_output_tokens: 5, parallel_tool_calls: true}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_volc
+          object: response
+          created_at: 1741476542
+          status: completed
+          model: doubao-seed-2-0-pro-260215
+          output:
+            - type: message
+              id: msg_volc
+              status: completed
+              role: assistant
+              content:
+                - {type: output_text, text: hello, annotations: []}
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage: {input_tokens: 2, output_tokens: 3, total_tokens: 5}
+    compare:
+      body: whole
+      headers: [content-type]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /id, why: Response ID encryption uses a fresh random nonce.}
