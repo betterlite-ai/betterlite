@@ -78,6 +78,7 @@ impl Dispatched {
             state: Arc::new(Mutex::new(logging)),
             exit,
             bridged: Arc::clone(&self.pipeline.provider.bridged),
+            cache: None,
         })
     }
 }

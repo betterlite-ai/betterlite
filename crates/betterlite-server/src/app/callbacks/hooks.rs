@@ -1,3 +1,4 @@
+pub mod batch_redis;
 mod tests;
 
 use std::sync::Arc;

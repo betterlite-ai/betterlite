@@ -6,11 +6,11 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 const METADATA: &str = "metadata";
 const MODEL_GROUP: &str = "model_group";
 
-// router.py's input_kwargs: the deployment's litellm_params, the prompt, the router's caching flag, then the request's own fields
-pub(crate) fn call_kwargs(
+// router.py's forwarded kwargs: the deployment's litellm_params, the prompt a chat attempt names, the router's caching flag, then the request's own fields
+pub(crate) fn generic_kwargs(
     deployment: &ChatDeployment,
     data: &JsonMap,
-    prompt_field: &str,
+    prompt_field: Option<&str>,
     cache_responses: bool,
 ) -> Result<KeyObject, serde_json::Error> {
     let mut kwargs = KeyObject::new();
@@ -18,20 +18,33 @@ pub(crate) fn call_kwargs(
     kwargs.insert("model".to_owned(), model);
     let api_base = KeyValue::String(deployment.api_base.clone());
     kwargs.insert("api_base".to_owned(), api_base);
-    if let Some(prompt) = data.get(prompt_field) {
+    if let Some(name) = prompt_field
+        && let Some(prompt) = data.get(name)
+    {
         let value = serde_json::from_value::<KeyValue>(JsonValue::clone(prompt))?;
-        kwargs.insert(prompt_field.to_owned(), value);
+        kwargs.insert(name.to_owned(), value);
     }
     kwargs.insert("caching".to_owned(), KeyValue::Bool(cache_responses));
     for (name, field) in data {
-        // Router._acompletion takes the model group apart from the kwargs it forwards
+        // Router._acompletion takes the model group apart, and the generic attempt writes the deployment model over it in place
         if name == "model" {
             continue;
         }
         let value = serde_json::from_value::<KeyValue>(JsonValue::clone(field))?;
         kwargs.insert(name.clone(), value);
     }
-    // _update_kwargs_with_deployment: the cache key reads the group from the metadata instead of the deployment model
+    Ok(kwargs)
+}
+
+// the chat attempt's kwargs, which _update_kwargs_with_deployment gives the group under metadata
+pub(crate) fn call_kwargs(
+    deployment: &ChatDeployment,
+    data: &JsonMap,
+    prompt_field: &str,
+    cache_responses: bool,
+) -> Result<KeyObject, serde_json::Error> {
+    let mut kwargs = generic_kwargs(deployment, data, Some(prompt_field), cache_responses)?;
+    // the cache key reads the group from the metadata instead of the deployment model
     let group = KeyValue::String(deployment.model_group.clone());
     match kwargs.get_mut(METADATA) {
         Some(KeyValue::Object(metadata)) => {

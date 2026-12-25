@@ -23,11 +23,11 @@ use tracing::subscriber::set_default;
 use tracing_subscriber::fmt::MakeWriter;
 
 use super::{mount, mount_public, start, wrap};
+use crate::app::inference::router_calls::router_calls;
 use crate::proxy_logging::adapters::limiter::loggers::logger_identity;
 use crate::proxy_logging::startup::PROXY_HOOKS;
 use crate::proxy_logging::state::callbacks::{callbacks, get_proxy_hook};
-use crate::routes::router;
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{empty_config, router, state_for};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::server::{ServerError, application as build_application};
@@ -82,9 +82,10 @@ async fn aggregator_keeps_area_routes_behind_auth() {
 #[tokio::test]
 async fn aggregator_stubs_pass_router_through() {
     let state = state_for(&empty_config());
+    let calls = router_calls(&state).unwrap();
     let route = Router::new().route("/through", get(|| async { "ok" }));
     assert_eq!(
-        status_through(mount(route.clone(), &state)).await,
+        status_through(mount(route.clone(), &state, &calls)).await,
         StatusCode::OK
     );
     assert_eq!(

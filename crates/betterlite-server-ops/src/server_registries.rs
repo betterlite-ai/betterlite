@@ -6,8 +6,9 @@ use betterlite_vertex::credential_sources::sdk::CredentialClock;
 use betterlite_vertex::token_cache::CredentialCache;
 use betterlite_vertex::token_cache::executor::CredentialExecutor;
 
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_passthrough::pass_through_credentials::{
-    PassThroughSecrets, PassthroughEndpointRouter, ProviderResolver,
+    PassthroughEndpointRouter, ProviderResolver,
 };
 use betterlite_server_passthrough::passthrough::route_registration::{
     PassThroughRoutes, SharedPassThroughRoutes,
@@ -31,7 +32,7 @@ impl PassThroughState {
         executor: Arc<dyn CredentialExecutor>,
         resolve_provider: ProviderResolver,
         credentials: CredentialSnapshot,
-        secrets: PassThroughSecrets,
+        secrets: LiveSecrets,
     ) -> Self {
         Self {
             credentials: Arc::new(RwLock::new(PassthroughEndpointRouter {

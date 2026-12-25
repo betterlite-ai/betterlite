@@ -19,6 +19,7 @@ use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use crate::app::inference;
+use crate::app::inference::router_calls::router_calls;
 use crate::routes::key_auth::with_key_auth;
 use crate::routes::tests::state_for;
 
@@ -135,7 +136,8 @@ fn gateway(settings: &str) -> Router {
         .router
         .install_from_config(&server.config, false, construction)
         .unwrap();
-    with_key_auth(inference::mount(Router::new(), &server), &server)
+    let calls = router_calls(&server).unwrap();
+    with_key_auth(inference::mount(Router::new(), &server, &calls), &server)
 }
 
 async fn send(app: &Router, path: &str, key: Option<&str>, body: &str) -> Response {

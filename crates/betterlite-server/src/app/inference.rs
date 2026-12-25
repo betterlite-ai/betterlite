@@ -46,10 +46,11 @@ use axum::{Extension, Router};
 
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_search_routes;
+use crate::app::inference::router_calls::RouterCalls;
 use crate::routes::with_request_timeout;
 use crate::state::ServerState;
 
-pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
+pub fn mount(router: Router, state: &Arc<ServerState>, calls: &RouterCalls) -> Router {
     let options = ProcessorSettings {
         version: Some(env!("CARGO_PKG_VERSION").to_owned()),
         user_model: None,
@@ -60,7 +61,8 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     };
     let with_search = router.merge(vector_search_routes::routes(state, options));
     let with_evals = evals::mount(with_search, state);
-    rag::mount(with_evals, state)
+    let with_google = google::mount(with_evals, state, calls);
+    rag::mount(with_google, state)
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {

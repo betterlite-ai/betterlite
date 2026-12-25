@@ -1,0 +1,32 @@
+kind: http_scenario
+name: genai-generate-content-basic
+config: |-
+  model_list:
+    - model_name: studio-flash
+      litellm_params:
+        model: gemini/gemini-2.0-flash
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: v1beta-generate-content
+    request:
+      method: POST
+      path: /v1beta/models/studio-flash:generateContent
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-genai-generate}
+      body:
+        contents: [{role: user, parts: [{text: Say hello.}]}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          candidates:
+            - {content: {parts: [{text: hello from generateContent}], role: model}, finishReason: STOP, index: 0}
+          usageMetadata: {promptTokenCount: 4, candidatesTokenCount: 4, totalTokenCount: 8}
+          modelVersion: gemini-2.0-flash
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-model-id]
+      upstream_headers: [x-goog-api-key, content-type]

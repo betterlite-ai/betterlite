@@ -1,6 +1,3 @@
-use std::sync::Arc;
-
-use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::routes::CallType;
 use betterlite_guardrails::llm_passthrough_dispatch::LlmPassthroughRouteHandler;
@@ -44,7 +41,6 @@ pub struct RegistryConfig<S, A, H> {
     pub stamps: S,
     pub assembler: A,
     pub limits: ApiLimits,
-    pub cache: Arc<DualLocalCache>,
     pub hook: H,
     pub bedrock_skip: SkipFlags,
     pub guardrail_name: Option<String>,
@@ -139,7 +135,6 @@ where
         UnifiedTranslation::Responses(ResponsesTranslation {
             stamps: config.stamps.clone(),
             limits: config.limits,
-            cache: Arc::clone(&config.cache),
         })
     });
     push_table(entries, &ANTHROPIC_CALL_TYPES, || {
