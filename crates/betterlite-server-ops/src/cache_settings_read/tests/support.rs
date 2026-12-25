@@ -2,8 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::PoisonError;
 
 use async_trait::async_trait;
 use axum::Router;
@@ -17,14 +15,18 @@ use betterlite_auth::auth_identity::roles::AuthMethod;
 use betterlite_auth::auth_identity::roles::PrincipalType;
 use betterlite_auth::auth_identity::roles::Role;
 use betterlite_db::auxiliary_repository::repository::TableError;
-use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings};
 use secrecy::SecretString;
 use serde_json::{Map, Value};
+use tokio::runtime::Builder;
+use tokio::sync::Mutex as AsyncMutex;
 use tower::ServiceExt as _;
 
 use betterlite_server_base::auth_context::AuthContext;
 
+use super::overlay::overlay_environment;
 use super::stored::CacheConfigStore;
 
 pub(crate) fn parse(text: &str) -> Value {
@@ -42,41 +44,31 @@ pub(crate) fn environment(entries: &[(&str, &str)]) -> BTreeMap<String, String> 
         .collect()
 }
 
-pub(crate) fn lookup(entries: &[(&str, &str)]) -> Arc<dyn EnvironmentLookup + Send + Sync> {
-    Arc::new(environment(entries))
+pub(crate) fn secrets(entries: &[(&str, &str)]) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(environment(entries))),
+    }
+}
+
+// the overlay a sync test reads, run on a runtime of its own since get_secret's read is async
+pub(crate) fn overlaid(
+    stored: &Map<String, Value>,
+    entries: &[(&str, &str)],
+) -> Map<String, Value> {
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a test runtime");
+    runtime
+        .block_on(overlay_environment(stored, &secrets(entries)))
+        .expect("an environment-only read")
 }
 
 pub(crate) fn cipher_settings(key: Option<&str>) -> CipherSettings {
     CipherSettings {
         signing_key: key.map(SecretString::from),
         algorithm: Algorithm::XSalsa20Poly1305,
-    }
-}
-
-pub(crate) struct SwitchableEnvironment {
-    values: Mutex<BTreeMap<String, String>>,
-}
-
-impl SwitchableEnvironment {
-    pub(crate) fn new(entries: &[(&str, &str)]) -> Self {
-        Self {
-            values: Mutex::new(environment(entries)),
-        }
-    }
-
-    pub(crate) fn replace(&self, entries: &[(&str, &str)]) {
-        let mut values = self.values.lock().unwrap_or_else(PoisonError::into_inner);
-        *values = environment(entries);
-    }
-}
-
-impl EnvironmentLookup for SwitchableEnvironment {
-    fn lookup(&self, name: &str) -> Option<String> {
-        self.values
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(name)
-            .cloned()
     }
 }
 
