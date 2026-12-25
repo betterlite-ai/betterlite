@@ -21,7 +21,6 @@ use betterlite_ocr::ocr_config::connection::OcrInputSource;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
-use serde_json::json;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
@@ -116,7 +115,7 @@ async fn aliases_use_aocr(#[case] path: &str) {
     assert_eq!(calls.failures, 0);
     let (_, sent) = capture_request(server).await;
     assert_eq!(sent["model"], "mistral-ocr-latest");
-    assert_eq!(sent["pages"], json!([0]));
+    assert_eq!(sent["pages"], JsonValue::from([0_u32]));
     assert_eq!(sent["include_image_base64"], false);
     assert_eq!(
         sent["document"]["document_url"],
@@ -139,11 +138,10 @@ async fn format_after_success(
     recorded
         .hooks
         .set_headers(BTreeMap::from([("x-hook".to_owned(), "kept".to_owned())]));
-    recorded
-        .hooks
-        .set_success(Ok(json!({"pages":[{"markdown":"masked"}]})));
+    let masked = serde_json::from_str(r#"{"pages":[{"markdown":"masked"}]}"#).unwrap();
+    recorded.hooks.set_success(Ok(masked));
     let mut data: JsonValue = serde_json::from_str(DOCUMENT).unwrap();
-    data["req_format"] = json!(format);
+    data["req_format"] = JsonValue::from(format);
     let mut request = input("/ocr", "application/json", &data.to_string());
     request
         .headers_mut()
@@ -259,17 +257,17 @@ struct Reject;
 impl PreCall<UserAPIKeyAuth> for Reject {
     async fn pre_call(
         &self,
-        call: PreCallInput<'_, UserAPIKeyAuth>,
+        input: PreCallInput<'_, UserAPIKeyAuth>,
     ) -> Result<PreCallOutput, PreCallError> {
-        assert_eq!(call.route_type, RouteType::Ocr);
-        assert!(!call.skip_guardrails);
-        assert!(call.model.is_none());
-        assert_eq!(call.data["document"]["type"], "document_url");
+        assert_eq!(input.route_type, RouteType::Ocr);
+        assert!(!input.skip_guardrails);
+        assert!(input.model.is_none());
+        assert_eq!(input.data["document"]["type"], "document_url");
         Err(PreCallError {
-            data: call.data,
+            data: input.data,
             failure: PreCallFailure::Http {
                 status: 403,
-                detail: json!("blocked"),
+                detail: JsonValue::from("blocked"),
             },
         })
     }
@@ -368,10 +366,9 @@ async fn production_hooks(#[case] path: &str, #[case] field: &str) {
     let answer = reply("200 OK", &[("content-type", "application/json")], pages);
     let server = serve(answer, Duration::ZERO).unwrap();
     let app = guarded(&format!("http://{}", server.address)).await;
-    let mut data = json!({
-        "model":"scan",
-        "document":{"type":field,(field):"https://example.org/forbidden"}
-    });
+    let mut data: JsonValue = serde_json::from_str(r#"{"model":"scan","document":{}}"#).unwrap();
+    data["document"]["type"] = JsonValue::from(field);
+    data["document"][field] = JsonValue::from("https://example.org/forbidden");
     let blocked = input(path, "application/json", &data.to_string());
     let (_, failure) = send(&app, blocked, StatusCode::BAD_REQUEST).await;
     assert!(
@@ -380,7 +377,7 @@ async fn production_hooks(#[case] path: &str, #[case] field: &str) {
             .unwrap()
             .contains("forbidden")
     );
-    data["document"][field] = json!("https://example.org/clean");
+    data["document"][field] = JsonValue::from("https://example.org/clean");
     let clean = input(path, "application/json", &data.to_string());
     let (_, body) = send(&app, clean, StatusCode::OK).await;
     let changed = body["pages"][0]["markdown"].as_str().unwrap();
@@ -434,7 +431,7 @@ guardrails:
 async fn invalid_timeout_stops_dispatch() {
     let (app, recorded) = state("http://127.0.0.1:1");
     let mut data: JsonValue = serde_json::from_str(DOCUMENT).unwrap();
-    data["timeout"] = json!(-1);
+    data["timeout"] = JsonValue::from(-1_i32);
     let request = input("/ocr", "application/json", &data.to_string());
     let (_, body) = send(&app, request, StatusCode::BAD_REQUEST).await;
     assert_eq!(body["error"]["code"], "400");
@@ -445,14 +442,14 @@ async fn invalid_timeout_stops_dispatch() {
 async fn forwards_body_and_headers() {
     let (app, _recorded, server) = provider("200 OK", OK);
     let mut data: JsonValue = serde_json::from_str(DOCUMENT).unwrap();
-    data["extra_body"] = json!({"pages":[2],"provider_flag":"custom"});
-    data["extra_headers"] = json!({"x-ocr-test":"forwarded"});
+    data["extra_body"] = serde_json::from_str(r#"{"pages":[2],"provider_flag":"custom"}"#).unwrap();
+    data["extra_headers"] = serde_json::from_str(r#"{"x-ocr-test":"forwarded"}"#).unwrap();
     let request = input("/v1/ocr", "application/json", &data.to_string());
     let (_, body) = send(&app, request, StatusCode::OK).await;
     assert_eq!(body["object"], "ocr");
     let (headers, sent) = capture_request(server).await;
     assert!(headers.contains("x-ocr-test: forwarded"));
-    assert_eq!(sent["pages"], json!([2]));
+    assert_eq!(sent["pages"], JsonValue::from([2_u32]));
     assert_eq!(sent["provider_flag"], "custom");
     assert!(sent.get("extra_body").is_none());
     assert!(sent.get("extra_headers").is_none());
@@ -465,7 +462,7 @@ async fn forwards_body_and_headers() {
 async fn response_byte_limit(#[case] limit: usize, #[case] expected: StatusCode) {
     let (app, recorded, server) = provider("200 OK", OK);
     let mut data: JsonValue = serde_json::from_str(DOCUMENT).unwrap();
-    data["max_response_bytes"] = json!(limit);
+    data["max_response_bytes"] = JsonValue::from(limit);
     let request = input("/v1/ocr", "application/json", &data.to_string());
     let (_, body) = send(&app, request, expected).await;
     if expected.is_success() {
@@ -485,18 +482,18 @@ async fn response_byte_limit(#[case] limit: usize, #[case] expected: StatusCode)
 }
 
 #[rstest]
-#[case::zero_limit("max_response_bytes", json!(0_u64))]
-#[case::oversize_limit("max_response_bytes", json!(0x0400_0001_u64))]
-#[case::null_limit("max_response_bytes", json!(null))]
-#[case::invalid_limit_type("max_response_bytes", json!("small"))]
-#[case::invalid_headers("extra_headers", json!(["bad"]))]
-#[case::invalid_header_value("extra_headers", json!({"x-test":true}))]
-#[case::invalid_body("extra_body", json!(true))]
+#[case::zero_limit("max_response_bytes", "0")]
+#[case::oversize_limit("max_response_bytes", "67108865")]
+#[case::null_limit("max_response_bytes", "null")]
+#[case::invalid_limit_type("max_response_bytes", r#""small""#)]
+#[case::invalid_headers("extra_headers", r#"["bad"]"#)]
+#[case::invalid_header_value("extra_headers", r#"{"x-test":true}"#)]
+#[case::invalid_body("extra_body", "true")]
 #[tokio::test]
-async fn rejects_invalid_options(#[case] name: &str, #[case] value: JsonValue) {
+async fn rejects_invalid_options(#[case] name: &str, #[case] value: &str) {
     let (app, recorded) = state("http://127.0.0.1:1");
     let mut data: JsonValue = serde_json::from_str(DOCUMENT).unwrap();
-    data[name] = value;
+    data[name] = serde_json::from_str(value).unwrap();
     let request = input("/v1/ocr", "application/json", &data.to_string());
     let (_, body) = send(&app, request, StatusCode::BAD_REQUEST).await;
     assert_eq!(body["error"]["type"], "invalid_request_error");

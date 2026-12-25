@@ -126,7 +126,7 @@ async fn signs_textract_once() {
         .map(|(key, value)| (key.to_ascii_lowercase(), value.as_str()))
         .collect();
     assert_eq!(values.get("x-amz-security-token"), Some(&"session"));
-    let auth = values.get("authorization").unwrap();
+    let auth = values["authorization"];
     assert!(auth.contains("Credential=local-id/"));
     assert!(auth.contains("/us-west-2/textract/aws4_request"));
     assert!(values.contains_key("x-amz-date"));
