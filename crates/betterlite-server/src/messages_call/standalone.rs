@@ -24,7 +24,7 @@ struct StandaloneRouting {
     cache: Option<MessagesCache>,
 }
 
-// B081's stand-in, replaced by B8804's router routing; B125's messages cache runs only here until it moves into the router's per-deployment messages call
+// B081's stand-in, which B8804's router routing replaced on /v1/messages; there each deployment's call reaches B125's cache through cached::routed
 #[must_use]
 pub fn standalone_routing(
     route_type: &'static str,
