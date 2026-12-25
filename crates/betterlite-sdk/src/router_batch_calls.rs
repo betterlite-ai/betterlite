@@ -6,6 +6,7 @@ mod tests;
 use std::sync::Arc;
 
 use betterlite_core::api::batch_records::BatchRecords;
+use betterlite_core::api::response_synthetic_events::python_value::has_content;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::ResolvedModel;
@@ -117,14 +118,15 @@ impl RouterBatchCalls {
         model: Option<&str>,
         mut request: RequestMap,
     ) -> Result<GenericOutcome, GenericError> {
+        // the factory wrapper binds custom_llm_provider and puts it back into kwargs only when it is truthy, before the model branch
+        if !request.get(CUSTOM_LLM_PROVIDER).is_some_and(has_content) {
+            request.shift_remove(CUSTOM_LLM_PROVIDER);
+        }
         let Some(group) = model else {
-            // the call type table's vector store branch sees no model in kwargs, so it is the SDK call itself without client or a null custom_llm_provider
+            // the call type table's vector store branch sees no model in kwargs, so it is the SDK call itself without client
             let call_type = OneDeploymentCall::VectorCreate.names().call_type;
             let executor = self.executors.executor(call_type)?;
             request.shift_remove(CLIENT);
-            if matches!(request.get(CUSTOM_LLM_PROVIDER), Some(Json::Null)) {
-                request.shift_remove(CUSTOM_LLM_PROVIDER);
-            }
             let direct = GenericRequest {
                 call_type: call_type.to_owned(),
                 args: request,

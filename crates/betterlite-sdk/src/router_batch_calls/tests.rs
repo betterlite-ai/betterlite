@@ -432,12 +432,17 @@ async fn batch_forward_retrieve_without_its_executor_answers_unknown_call_type()
     assert_eq!(name, "aretrieve_batch");
 }
 
+#[rstest]
+#[case::no_provider(r#"{"name":"docs","specific_deployment":true}"#)]
+#[case::empty_provider(r#"{"name":"docs","specific_deployment":true,"custom_llm_provider":""}"#)]
+#[case::null_provider(r#"{"name":"docs","specific_deployment":true,"custom_llm_provider":null}"#)]
 #[tokio::test]
-async fn vector_create_routes_by_model() {
+async fn vector_create_routes_by_model(#[case] given: &str) {
     let scenario = Arc::new(fakes(&[(PLAIN_PARAMS, r#"{"id":"dep-1"}"#)], None));
     let calls = scenario.calls(&ALL_CALLS);
-    let given = request(r#"{"name":"docs","specific_deployment":true}"#);
-    let answer = calls.avector_store_create(Some("jobs"), given).await;
+    let answer = calls
+        .avector_store_create(Some("jobs"), request(given))
+        .await;
     assert_eq!(answer_id(answer), json(r#""batch-1""#));
     let sent = scenario.sent();
     let (call_type, args) = only_call(&sent);
@@ -499,6 +504,11 @@ async fn vector_create_without_a_deployment_counts_the_group() {
     r#"{"name":"docs","custom_llm_provider":null,"client":null}"#,
     r#"{"name":"docs"}"#
 )]
+#[case::empty_provider(r#"{"name":"docs","custom_llm_provider":""}"#, r#"{"name":"docs"}"#)]
+#[case::false_provider(r#"{"name":"docs","custom_llm_provider":false}"#, r#"{"name":"docs"}"#)]
+#[case::zero_provider(r#"{"name":"docs","custom_llm_provider":0}"#, r#"{"name":"docs"}"#)]
+#[case::empty_list_provider(r#"{"name":"docs","custom_llm_provider":[]}"#, r#"{"name":"docs"}"#)]
+#[case::empty_object_provider(r#"{"name":"docs","custom_llm_provider":{}}"#, r#"{"name":"docs"}"#)]
 #[tokio::test]
 async fn vector_create_without_a_model_calls_the_executor_directly(
     #[case] given: &str,
