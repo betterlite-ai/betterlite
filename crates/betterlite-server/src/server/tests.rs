@@ -71,9 +71,12 @@ async fn hold_open(listener: TcpListener) {
     pending::<()>().await;
 }
 
+// a full startup takes over 30 s on a loaded CI runner, so this matches the logging pipeline tests' 120 s
+const STARTUP_CEILING: Duration = Duration::from_secs(120);
+
 // a server that never logs the listening line fails the test instead of waiting for nextest's slow-timeout
 async fn wait_until_listening(log: &Path) {
-    timeout(Duration::from_secs(30), async {
+    timeout(STARTUP_CEILING, async {
         while !async_fs::read_to_string(log)
             .await
             .unwrap()
@@ -140,7 +143,7 @@ async fn http_pool_tests_behavior(#[case] release: Option<Duration>, #[case] war
     // startup alone takes seconds on a loaded runner, so the ceiling only turns a hung shutdown into a failure
     let limit = CONNECTION_DRAIN_TIMEOUT
         .saturating_add(OUTBOUND_DRAIN_TIMEOUT)
-        .saturating_add(Duration::from_secs(30));
+        .saturating_add(STARTUP_CEILING);
     let (served, _kept) = tokio::join!(
         timeout(limit, run_with_listener(inputs(config, chat, 0), listener)),
         shut_down(&path, held, release)
