@@ -2,6 +2,7 @@
 
 mod behaviors;
 mod boundaries;
+mod budgets;
 mod encrypted_affinity;
 pub(crate) mod support;
 

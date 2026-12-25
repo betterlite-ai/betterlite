@@ -175,6 +175,7 @@ pub(crate) fn route_request<'request>(
         affinity: None,
         excluded_deployment_ids: &[],
         retry_skipped_deployment_ids: &[],
+        scoped_weights: None,
     }
 }
 
@@ -415,6 +416,7 @@ impl RequestSetup {
             affinity: self.affinity.as_ref(),
             excluded_deployment_ids: &self.excluded,
             retry_skipped_deployment_ids: &self.retry_skipped,
+            scoped_weights: None,
         }
     }
 

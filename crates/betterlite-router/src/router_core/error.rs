@@ -7,6 +7,7 @@ use crate::prompt_affinity::service::PromptAffinityError;
 use crate::responses_affinity::error::AffinityError;
 use crate::router_core::no_deployment::NoDeployment;
 use crate::router_core::services::Cancelled;
+use crate::routing_budgets::BudgetExceeded;
 use crate::simple_shuffle::error::ShuffleError;
 use crate::static_eligibility::error::EligibilityError;
 use crate::tag_routing::error::TagRoutingError;
@@ -49,6 +50,9 @@ pub enum RoutingError {
     // the tag policy keeps no healthy deployment for the request's tags
     #[error(transparent)]
     TagRouting(#[from] TagRoutingError),
+    // the budget callback raises a bare ValueError once every deployment left crossed a provider, deployment or tag budget
+    #[error(transparent)]
+    Budget(#[from] BudgetExceeded),
 }
 
 impl RoutingError {
@@ -67,7 +71,8 @@ impl RoutingError {
             | Self::Shuffle { .. }
             | Self::Metric { .. }
             | Self::LeastBusy(_)
-            | Self::TagRouting(_) => None,
+            | Self::TagRouting(_)
+            | Self::Budget(_) => None,
         }
     }
 }

@@ -30,10 +30,11 @@ pub(super) async fn run_check(
         checks: &checks,
     };
     let model = text(&deployment.litellm_params, "model").unwrap_or_default();
+    let cooldown_time = router.applied_settings().cooldown_time;
     let checked = pre_call.run_async(
         adapter.config.cooldown.as_ref(),
         &router.catalog_queries(&snapshot).lookup,
-        adapter.config.cooldown_time,
+        cooldown_time.unwrap_or(adapter.config.cooldown_time),
     );
     checked.await.map_err(|error| pre_call_error(&error, model))
 }

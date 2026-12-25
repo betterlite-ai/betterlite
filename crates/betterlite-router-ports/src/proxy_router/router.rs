@@ -20,6 +20,7 @@ use betterlite_router::model_catalog_lookup::alias::AliasMap;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::model_group_lookups::access_groups::AccessGroups;
 use betterlite_router::model_group_lookups::group_info::GroupInfoCache;
+use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
 use betterlite_router::routing_plugins::{RoutingPlugin, TierPlugins};
 use betterlite_router::search_tool_routing::entry::SearchToolList;
@@ -66,6 +67,8 @@ pub struct ProxyRouter {
     // startup's resolved operator plugins: router_settings.plugins in order, and each complexity router's own by its deployment id
     pub routing_plugins: Vec<Arc<dyn RoutingPlugin>>,
     pub tier_plugins: BTreeMap<String, TierPlugins>,
+    // the router_settings values update_settings applied at runtime, empty until the database sync runs
+    pub applied: RwLock<Arc<AppliedSettings>>,
 }
 
 impl ProxyRouter {
@@ -110,6 +113,7 @@ impl ProxyRouter {
             redis: RwLock::new(None),
             routing_plugins: Vec::new(),
             tier_plugins: BTreeMap::new(),
+            applied: RwLock::new(Arc::new(AppliedSettings::default())),
         })
     }
 
@@ -147,6 +151,15 @@ impl ProxyRouter {
         let snapshot = Arc::clone(&held);
         drop(held);
         snapshot
+    }
+
+    // The runtime router_settings of this moment; the next update swaps in a new value and keeps this one readable.
+    #[must_use]
+    pub fn applied_settings(&self) -> Arc<AppliedSettings> {
+        let held = self.applied.read().unwrap_or_else(PoisonError::into_inner);
+        let applied = Arc::clone(&held);
+        drop(held);
+        applied
     }
 
     // CatalogQueries over the snapshot and the router's live lookup handles.

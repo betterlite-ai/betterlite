@@ -254,6 +254,13 @@ pub struct FallbackRun {
     pub include_fallback_errors: bool,
 }
 
+// Router.fallbacks and context_window_fallbacks as update_settings left them, None where no runtime value replaced the startup one
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RouterChains {
+    pub fallbacks: Option<Json>,
+    pub context_window_fallbacks: Option<Json>,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CallCounts {
     pub total: u64,
