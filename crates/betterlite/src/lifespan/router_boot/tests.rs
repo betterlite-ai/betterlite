@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod declared_ids;
 mod plugins;
 mod pre_overlay;
 mod startup;

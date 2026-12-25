@@ -16,6 +16,7 @@ testing = ["betterlite-server-base/testing", "betterlite-server-management/testi
 arc-swap = "1.9.2"
 async-stream = "0.3.6"
 async-trait = "0.1.92"
+aws-lc-rs = "1.19.0"
 axum = { workspace = true, features = ["query", "ws"] }
 base64 = "0.23.1"
 betterlite-a2a = { path = "../betterlite-a2a" }
@@ -121,7 +122,6 @@ url = "2.5.8"
 uuid.workspace = true
 
 [dev-dependencies]
-aws-lc-rs = "1.19.0"
 betterlite-auth = { path = "../betterlite-auth", features = ["mcp-test-fixtures"] }
 betterlite-db = { path = "../betterlite-db", features = ["fixtures"] }
 betterlite-http-fixture = { path = "../../tools/http-fixture" }
