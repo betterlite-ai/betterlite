@@ -19,6 +19,7 @@ use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::ChatStream;
 use crate::call_wrapper::error::{CallError, CallErrorKind, plain_error};
 use crate::call_wrapper::response_headers::ResponseHeaders;
+use crate::call_wrapper::state::LoggingHandle;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Deployment {
@@ -167,8 +168,15 @@ pub struct Selection<'request>(
     pub Option<&'request dyn CallCompaction>,
 );
 
+// litellm_logging_obj and the authenticated key: every attempt of one router call gets the ones the call was handed
+#[derive(Clone, Default)]
+pub struct AttemptScope {
+    pub logging: Option<LoggingHandle>,
+    pub caller: Option<Arc<UserAPIKeyAuth>>,
+}
+
 // The two calls _prompt_management_factory ends in, over the RouterCompletion that runs the factory.
-pub struct PromptCalls<'router>(pub &'router RouterCompletion);
+pub struct PromptCalls<'router>(pub &'router RouterCompletion, pub &'router AttemptScope);
 
 impl PromptCalls<'_> {
     // litellm.acompletion(**kwargs) once original_function is popped; model_info and the kwargs stand in for a deployment.
@@ -191,12 +199,14 @@ impl PromptCalls<'_> {
             model_name: Some(model.clone()),
             group: model,
             request,
+            scope: self.1.clone(),
         };
         let parts = self.0.parts.as_ref();
         let compaction = parts.compaction.begin(CHAT_SURFACE);
         let arguments = context.request.clone();
         let target = parts.async_target.as_ref();
-        let answered = timed_call(parts, target, ASYNC_CALL, arguments).await?;
+        let logging = self.1.logging.as_ref();
+        let answered = timed_call(parts, target, ASYNC_CALL, arguments, logging).await?;
         finish_outcome(self.0, &context, &compaction, None, answered).await
     }
 
@@ -205,6 +215,7 @@ impl PromptCalls<'_> {
         let attempt: Arc<dyn AsyncAttempt> = Arc::new(RouterAsyncAttempt {
             router: self.0.clone(),
             compaction: self.0.parts.compaction.begin(CHAT_SURFACE),
+            scope: self.1.clone(),
         });
         let run = self.0.fallback_run(request);
         self.0.parts.fallbacks.run(Box::new(run), attempt).await

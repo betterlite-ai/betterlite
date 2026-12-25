@@ -126,6 +126,7 @@ async fn served(stream_guards: &StreamGuardrails) -> Vec<String> {
         tool_calls: &tool_calls,
         request_route: Some(ROUTE),
         logging: None,
+        live_data: None,
     };
     let key = api_key();
     let mut data = RequestData::new();

@@ -7,6 +7,7 @@ use crate::call_setup::correlation::CallOutcome;
 use crate::call_wrapper::error::CallError;
 use crate::call_wrapper::metadata::{MetadataUpdate, update_answer};
 use crate::call_wrapper::ports::CallTimes;
+use crate::call_wrapper::state::LoggingHandle;
 use crate::call_wrapper::target::CallTarget;
 
 // the call types litellm.acompletion's and litellm.completion's @client wrapper hands update_response_metadata
@@ -27,10 +28,11 @@ pub(super) async fn timed_call(
     target: &dyn CallTarget,
     call_type: &'static str,
     arguments: RequestMap,
+    logging: Option<&LoggingHandle>,
 ) -> Result<Answered, CallError> {
     let request = arguments.clone();
     let start = parts.clock.now();
-    let outcome = target.call(arguments, None).await?;
+    let outcome = target.call(arguments, logging).await?;
     let times = CallTimes {
         start,
         end: parts.clock.now(),
@@ -43,7 +45,7 @@ pub(super) async fn timed_call(
     })
 }
 
-// B8630's model_id and api_base, then update_response_metadata on the answer's _hidden_params or the stream's takeover seed; no logging handle until B10463
+// B8630's model_id and api_base, then update_response_metadata on the answer's _hidden_params or the stream's takeover seed, with the attempt's logging handle
 pub(super) async fn stamped(
     parts: &RouterCompletionParts,
     context: &AttemptContext,
@@ -57,7 +59,7 @@ pub(super) async fn stamped(
         times,
     } = answered;
     let update = MetadataUpdate {
-        logging: None,
+        logging: context.scope.logging.as_ref(),
         call_type,
         model: context.model_name.as_deref(),
         request: &request,
