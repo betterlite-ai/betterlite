@@ -42,7 +42,6 @@ use crate::state::{ServerState, logging_wiring};
 const KEY: &str = "sk-priority-parity";
 pub(super) const HELLO: &str =
     r#"{"model":"limited-chat","messages":[{"role":"user","content":"Say hello."}]}"#;
-const BODY_LIMIT: usize = 1_048_576;
 // the success log runs on the server's tracker, which also holds long-lived waiters, so the wait polls the cache for at most 10 s
 const POLL: Duration = Duration::from_millis(20);
 const POLLS: u16 = 500;
@@ -175,7 +174,7 @@ pub(super) async fn chat(proxy: &Proxy, body: &str) -> Answer {
     let response = proxy.router.clone().oneshot(request).await.unwrap();
     let status = response.status();
     let headers = response.headers().clone();
-    let bytes = to_bytes(response.into_body(), BODY_LIMIT).await.unwrap();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     Answer {
         status,
         headers,

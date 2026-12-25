@@ -39,7 +39,7 @@ async fn roomy_minute() -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn legacy_time_header() {
     let auth = key(r#"{"max_parallel_requests":0}"#);
-    let proxy = boot(CONFIG, LEGACY, auth, ANSWER).await;
+    let proxy = Box::pin(boot(CONFIG, LEGACY, auth, ANSWER)).await;
     let refused = chat(&proxy, HELLO).await;
     assert_eq!(
         refused.status,
@@ -60,7 +60,7 @@ async fn legacy_time_header() {
 async fn legacy_completion_releases() {
     let auth = key(r#"{"max_parallel_requests":1}"#);
     let hash = hashed(&auth);
-    let proxy = boot(CONFIG, LEGACY, auth, ANSWER).await;
+    let proxy = Box::pin(boot(CONFIG, LEGACY, auth, ANSWER)).await;
     let counter = format!("{hash}::{}::request_count", roomy_minute().await);
     let first = chat(&proxy, HELLO).await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.text);
@@ -80,7 +80,7 @@ async fn legacy_completion_releases() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn session_rejections_keep_count() {
     let auth = key(r#"{"metadata":{"max_iterations":1}}"#);
-    let proxy = boot(CONFIG, &[], auth, ANSWER).await;
+    let proxy = Box::pin(boot(CONFIG, &[], auth, ANSWER)).await;
     assert_eq!(chat(&proxy, FIRST_SESSION).await.status, StatusCode::OK);
     let refused = chat(&proxy, FIRST_SESSION).await;
     assert_eq!(
