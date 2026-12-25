@@ -19,7 +19,7 @@ use crate::state::ServerState;
 // the memory paths in LiteLLM's route syntax, for the route gate and the dependency-style 401
 pub(crate) const MEMORY_ROUTES: [&str; 2] = [MEMORY_PATH, "/v1/memory/{key:path}"];
 
-// the keyed SSO status routes the gate admits; the debug pair stays out and answers 404, since admitted here it would want a key LiteLLM never asks for
+// the keyed SSO status routes the gate admits; the debug pair is in the public router, since LiteLLM asks no key for it
 pub(crate) const SSO_ROUTES: [&str; 2] = ["/sso/get/ui_settings", "/sso/readiness"];
 
 // B8541's memory router, merged as is since the key path keeps its slashes, and B063's keyed SSO router

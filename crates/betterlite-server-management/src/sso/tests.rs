@@ -185,21 +185,28 @@ async fn public_handlers(#[case] path: &str, #[case] status: u16) {
 }
 
 #[rstest]
-#[case::settings("/sso/get/ui_settings", 401, 200)]
-#[case::readiness("/sso/readiness", 401, 200)]
-#[case::debug_login("/sso/debug/login", 404, 200)]
-#[case::debug_callback("/sso/debug/callback", 404, 400)]
+#[case::settings("/sso/get/ui_settings", true, 401, 200)]
+#[case::readiness("/sso/readiness", true, 401, 200)]
+#[case::debug_login("/sso/debug/login", false, 404, 200)]
+#[case::debug_callback("/sso/debug/callback", false, 404, 400)]
 #[tokio::test]
-async fn status_and_debug_gates(#[case] path: &str, #[case] initial: u16, #[case] enabled: u16) {
+async fn status_and_debug_gates(
+    #[case] path: &str,
+    #[case] keyed: bool,
+    #[case] initial: u16,
+    #[case] enabled: u16,
+) {
     let app = setup(false).await;
     let protected = routes(&app.services).unwrap();
     let public = public_routes(&app.services).unwrap();
+    // LiteLLM keys the status pair and serves the debug pair with no key
+    let (serving, other) = if keyed {
+        (protected, public)
+    } else {
+        (public, protected)
+    };
     assert_eq!(
-        send(&public, Method::GET, path, false).await.status(),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        send(&protected, Method::GET, path, false)
+        send(&serving, Method::GET, path, false)
             .await
             .status()
             .as_u16(),
@@ -207,7 +214,11 @@ async fn status_and_debug_gates(#[case] path: &str, #[case] initial: u16, #[case
     );
     publish(&app.env, &[("ENABLE_SSO_DEBUG", Some("true"))]);
     assert_eq!(
-        send(&protected, Method::GET, path, true)
+        send(&other, Method::GET, path, true).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(&serving, Method::GET, path, keyed)
             .await
             .status()
             .as_u16(),
@@ -585,11 +596,11 @@ async fn saml_disabled_by_update() {
 #[tokio::test]
 async fn debug_callback_without_db() {
     let app = setup(false).await;
-    let status = routes(&app.services).unwrap();
+    let public = public_routes(&app.services).unwrap();
     let idp = provider(&app.env, "debug");
     publish(&app.env, &[("ENABLE_SSO_DEBUG", Some("true"))]);
     let response = send(
-        &status,
+        &public,
         Method::GET,
         "/sso/debug/callback?code=ok&state=xyz",
         false,

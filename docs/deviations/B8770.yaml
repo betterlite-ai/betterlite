@@ -1,8 +1,5 @@
 task: B8770
 deviations:
-  - what: GET /sso/debug/login and GET /sso/debug/callback answer 404 {"detail":"Not Found"} even with ENABLE_SSO_DEBUG=true, where LiteLLM serves both with no key.
-    why: B063's keyed router carries the debug pair, so the server mounts it inside the key check; the route gate leaves the pair out, since admitting it there would answer 401 without a key, until B063's public router carries the pair. With the flag off both answers match LiteLLM's 404.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L4686-L4736
   - what: An SSO login keeps the identity assertion only when a stored MCP server row has auth_type oauth2_id_jag; an oauth2_id_jag server declared in config.yaml alone does not turn retention on.
     why: Shared holds no MCP registry with the config.yaml servers until B9997 builds it at boot, so the SSO store gets config_declares_id_jag false.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/outbound_credentials/sso_assertion_store.py#L192-L194
