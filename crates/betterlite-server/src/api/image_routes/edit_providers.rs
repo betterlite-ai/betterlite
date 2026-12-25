@@ -31,6 +31,7 @@ use serde::de::DeserializeOwned;
 
 use self::azure::AzureEdits;
 use self::bedrock::BedrockEdits;
+use self::hosted_vllm::HostedVllmEdits;
 use self::openai::OpenAiEdits;
 use self::stability::StabilityEdits;
 use super::operations::answer::generated;
@@ -40,6 +41,7 @@ use super::{ImageCalls, error};
 mod azure;
 mod bedrock;
 mod handler;
+mod hosted_vllm;
 mod openai;
 mod stability;
 mod tests;
@@ -50,6 +52,7 @@ struct RouteEditProviders<'call> {
     azure: AzureEdits<'call>,
     stability: StabilityEdits<'call>,
     bedrock: BedrockEdits<'call>,
+    hosted_vllm: HostedVllmEdits<'call>,
 }
 
 impl<'call> RouteEditProviders<'call> {
@@ -76,6 +79,7 @@ impl<'call> RouteEditProviders<'call> {
                 catalog: resolution.catalog,
             },
             bedrock: BedrockEdits { calls, resolution },
+            hosted_vllm: HostedVllmEdits { calls, kept },
         }
     }
 }
@@ -87,9 +91,9 @@ impl ImageEditProviderSource for RouteEditProviders<'_> {
             ImageEditConfigTag::Azure => Some(&self.azure),
             ImageEditConfigTag::Stability(_model) => Some(&self.stability),
             ImageEditConfigTag::Bedrock(_model) => Some(&self.bedrock),
-            // B046 adds the hosted vLLM, Recraft, Black Forest Labs and fal.ai edits; the studio and Vertex ports serve theirs
-            ImageEditConfigTag::HostedVllm(_)
-            | ImageEditConfigTag::Recraft
+            ImageEditConfigTag::HostedVllm(_model) => Some(&self.hosted_vllm),
+            // B046 adds the Recraft, Black Forest Labs and fal.ai edits; the studio and Vertex ports serve theirs
+            ImageEditConfigTag::Recraft
             | ImageEditConfigTag::BlackForestLabs
             | ImageEditConfigTag::FalAi(_)
             | ImageEditConfigTag::AzureAi(_)

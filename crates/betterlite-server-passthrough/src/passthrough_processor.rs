@@ -40,6 +40,18 @@ pub struct UpstreamReply {
     pub body: Bytes,
 }
 
+impl UpstreamReply {
+    // the upstream status and body, its headers merged over the call's response headers
+    #[must_use]
+    pub fn into_response(self, response_headers: &HeaderMap) -> Response {
+        let headers = get_response_headers(&self.headers, None, Some(response_headers));
+        let mut response = Response::new(Body::from(self.body));
+        *response.status_mut() = self.status;
+        *response.headers_mut() = headers;
+        response
+    }
+}
+
 #[async_trait]
 pub trait LlmRequestProcessor<Key, Router> {
     type Error;
@@ -106,12 +118,7 @@ where
                 Ok(response)
             }
             Ok(ProcessedReply::Upstream(upstream)) => {
-                let headers =
-                    get_response_headers(&upstream.headers, None, Some(&call.response_headers));
-                let mut response = Response::new(Body::from(upstream.body));
-                *response.status_mut() = upstream.status;
-                *response.headers_mut() = headers;
-                Ok(response)
+                Ok(upstream.into_response(&call.response_headers))
             }
             Err(error) => {
                 let mapped = self

@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_auth::auth_cache::AuthCache;
@@ -43,14 +43,7 @@ pub(crate) struct Collaborators {
 // The interval jobs and their event deliveries run on the spend runtime's tracker and stop on its shutdown token; before one is installed a job gets a pair of its own.
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn job_tasks(state: &ServerState) -> (TaskTracker, CancellationToken) {
-    let slot = state
-        .spend_runtime
-        .runtime
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let installed = slot.clone();
-    drop(slot);
-    installed.map_or_else(
+    state.spend_runtime.runtime.get().map_or_else(
         || (TaskTracker::new(), CancellationToken::new()),
         |running| (running.tasks.clone(), running.shutdown_signal.clone()),
     )
