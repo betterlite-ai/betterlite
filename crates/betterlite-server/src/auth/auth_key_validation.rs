@@ -1,5 +1,6 @@
 use betterlite_auth::auth_key_validation::ports::Dependencies;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
+use betterlite_config::sections::budget_primitives::parse_throttle_pct;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 
 use crate::state::auth_key_validation::Slot;
@@ -21,7 +22,12 @@ pub(crate) fn dependencies<'deps>(
         admin_name: LITELLM_PROXY_ADMIN_NAME,
         global_alert_emails: slot.global_alert_emails.as_ref(),
         alert_fraction: slot.alert_fraction,
-        throttle_pct: slot.throttle_pct,
+        // budget_throttle_percentage reads the module attribute per request, which a stored row sets
+        throttle_pct: slot.overrides.current(
+            "budget_exceeded_throttle_percentage",
+            &slot.throttle_pct,
+            |value| parse_throttle_pct(value, &slot.environment),
+        ),
         clock: &ports.clock,
         durations: &ports.durations,
         access: None,

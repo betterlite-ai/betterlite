@@ -1,0 +1,31 @@
+kind: websocket
+name: responses-ws-auth-precall-error-frame
+path: /v1/responses
+headers:
+  Authorization: Bearer sk-fixed
+requested_subprotocols: []
+expected_http_status: 101
+negotiated_subprotocol: null
+config: |
+  general_settings:
+    master_key: sk-fixed
+    disable_model_info_refresh: true
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: __HTTP_PROVIDER__/v1
+        api_key: sk-provider
+no_upstream: true
+frames:
+  - direction: client_to_provider
+    action: send
+    text: "{\"type\":\"response.create\",\"model\":1}"
+  - direction: provider_to_client
+    action: expect
+    text: "{\"type\": \"error\", \"error\": {\"type\": \"invalid_request_error\", \"message\": \"'model' must be a string.\"}}"
+close:
+  initiator: provider
+  code: 1008
+  reason: "Pre-call error"
+execution_seconds: 15

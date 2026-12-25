@@ -1,12 +1,29 @@
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+use axum::body::Body as ResponseBody;
+use axum::response::Response;
 use http_body::{Body, Frame, SizeHint};
 
 // the guard releases a slot when the response body finishes or the client drops it
 pub(super) struct GuardedBody<Inner, Guard> {
     pub(super) inner: Inner,
     pub(super) guard: Option<Guard>,
+}
+
+// the response keeps its head, and its body carries the guard until it ends
+pub(crate) fn guard_body<Guard>(response: Response, guard: Guard) -> Response
+where
+    Guard: Send + Unpin + 'static,
+{
+    let (parts, body) = response.into_parts();
+    Response::from_parts(
+        parts,
+        ResponseBody::new(GuardedBody {
+            inner: body,
+            guard: Some(guard),
+        }),
+    )
 }
 
 impl<Inner, Guard> Body for GuardedBody<Inner, Guard>

@@ -19,6 +19,7 @@ use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::model::scalars::IntOrText;
 use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
 use betterlite_server_base::route_read_through::ModelReadThrough;
+use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_ops::redis_cache_wiring::build::RedisCacheRequest;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -32,6 +33,7 @@ use super::{ServerInputs, StartupOutputs};
 use crate::budget_services::error::BudgetServicesError;
 use crate::budget_services::production::counter_cache;
 use crate::server::chat_setup::chat_executor;
+use crate::server::listener::ListenerOptions;
 use crate::server::shared_state::{SharedStateError, shared_from_startup};
 use crate::server::tests::run_with_listener;
 use crate::server::{ServerError, application, run};
@@ -66,8 +68,9 @@ fn executor(config: &Config) -> ChatExecutor {
 }
 
 async fn shared_over(outputs: StartupOutputs) -> Arc<Shared> {
-    let chat = executor(&empty_config());
-    shared_from_startup(&chat, outputs, &TaskTracker::new(), false)
+    let config = empty_config();
+    let chat = executor(&config);
+    shared_from_startup(&config, &chat, outputs, &TaskTracker::new(), false)
         .await
         .unwrap()
 }
@@ -82,7 +85,7 @@ async fn unreachable_redis(outputs: &StartupOutputs) -> Arc<RedisCache> {
         namespace: None,
         redis_flush_size: None,
     };
-    let wiring = &outputs.cache_reinit.env.wiring;
+    let wiring = &outputs.cache.reinit.env.wiring;
     let environment: BTreeMap<String, String> = BTreeMap::new();
     Arc::new(wiring.build(request, &environment).await.unwrap())
 }
@@ -103,7 +106,7 @@ async fn inputs_shared_holds_the_startup_instances() {
     let in_flight = Arc::clone(&outputs.in_flight);
     let secrets = Arc::clone(&outputs.live_secrets.lookup);
     let factory = Arc::clone(&outputs.redis.factory);
-    let response_cache = Arc::clone(&outputs.response_cache);
+    let response_cache = Arc::clone(&outputs.cache.slot);
     let proxy_config = Arc::clone(&outputs.proxy_config);
     let shared = shared_over(outputs).await;
     assert!(Arc::ptr_eq(shared.db.as_ref().unwrap(), &store));
@@ -249,6 +252,7 @@ fn database_less_inputs(config: Config, port: u16) -> ServerInputs {
         host: "127.0.0.1".to_owned(),
         port,
         startup: StartupOutputs::in_memory().unwrap(),
+        listener: ListenerOptions::default(),
     }
 }
 
@@ -345,6 +349,46 @@ async fn inputs_model_sync_in_memory_group_is_offline() {
     assert!(group.model_read_through.is_none());
     assert!(group.lock_events.get().is_none());
     group.deployment_sync.add_deployment().await;
+}
+
+#[tokio::test]
+async fn inputs_config_sync_is_the_outputs_group() {
+    let outputs = StartupOutputs::in_memory().unwrap();
+    let group = outputs.config_sync.clone();
+    let shared = shared_over(outputs).await;
+    let held = &shared.config_sync;
+    assert!(Arc::ptr_eq(&held.pass_through, &group.pass_through));
+    assert!(Arc::ptr_eq(&held.config_overlay, &group.config_overlay));
+    assert!(Arc::ptr_eq(
+        &held.runtime_overrides,
+        &group.runtime_overrides
+    ));
+}
+
+#[tokio::test]
+async fn inputs_config_sync_in_memory_group_is_empty() {
+    let outputs = StartupOutputs::in_memory().unwrap();
+    let group = &outputs.config_sync;
+    let routes = &group.pass_through.routes;
+    assert!(routes.lock().unwrap().table.order().is_empty());
+    assert!(routes.lock().unwrap().endpoints.is_empty());
+    let credentials = &group.pass_through.credentials;
+    assert!(credentials.read().unwrap().deployments.is_empty());
+    assert!(
+        credentials
+            .read()
+            .unwrap()
+            .vertex_by_deployment_key
+            .is_empty()
+    );
+    assert!(group.runtime_overrides.get("default_team_params").is_none());
+    let reloaded = group.config_overlay.reload_config().await.unwrap();
+    assert_eq!(reloaded, ConfigWithBaseline::default());
+    group
+        .config_overlay
+        .serve_pass_through_endpoints(&[])
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
