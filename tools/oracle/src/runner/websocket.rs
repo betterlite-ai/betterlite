@@ -161,7 +161,7 @@ async fn capture(
             return Err(error);
         }
     };
-    let upstream = if observed.handshake.status == 101 {
+    let upstream = if observed.handshake.status == 101 && !case.no_upstream_connection {
         Some(
             provider
                 .finish(Duration::from_secs(case.execution_seconds))
@@ -171,7 +171,7 @@ async fn capture(
         let connections = provider.cancel().await?;
         if connections != 0 {
             return Err(DriverError::Transport(
-                "preaccept refusal opened an upstream connection".to_owned(),
+                "the gateway opened an upstream connection the case does not expect".to_owned(),
             ));
         }
         None

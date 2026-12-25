@@ -15,6 +15,7 @@ headers:
 requested_subprotocols: []
 expected_http_status: 101
 negotiated_subprotocol: null
+no_upstream_connection: true
 frames:
 - direction: provider_to_client
   action: expect
