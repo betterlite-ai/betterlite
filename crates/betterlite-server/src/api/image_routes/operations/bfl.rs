@@ -136,7 +136,7 @@ async fn configured(
     let names = [API_BASE_SECRET];
     let found = configured_secret(operations, base_unset, &names, model, PROVIDER).await?;
     if let Some(secret) = found {
-        base = secret.expose_secret().to_owned();
+        secret.expose_secret().clone_into(&mut base);
     }
     Ok(Configured { key, base })
 }

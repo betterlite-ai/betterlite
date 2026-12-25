@@ -5,13 +5,14 @@ config: |-
     - model_name: bfl-image
       litellm_params:
         model: black_forest_labs/flux-pro-1.1
-        api_base: "{{upstream}}"
   general_settings:
     master_key: sk-test
   router_settings:
     num_retries: 0
+# LiteLLM hands the BFL handler no deployment key or base, so both come from the variables
 env:
   BFL_API_KEY: bfl-env-key
+  BFL_API_BASE: "{{upstream}}"
 steps:
   # the submission answer carries no polling_url, so both proxies stop before any poll with BFL's 500
   - name: submission-without-a-polling-url

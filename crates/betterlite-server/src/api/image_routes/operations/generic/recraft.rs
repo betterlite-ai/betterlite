@@ -114,27 +114,23 @@ pub(super) async fn resolved_config(
     let own_key = request
         .api_key
         .filter(|key| !key.expose_secret().is_empty());
-    let key_unset = own_key.is_none();
-    let names = [API_KEY_SECRET];
     config.settings.api_key = configured_secret(
         operations,
-        key_unset,
-        &names,
+        own_key.is_none(),
+        &[API_KEY_SECRET],
         request.model,
         request.provider,
     )
     .await?;
-    let auth = match config.validate_environment(ImageHeaders::new(), own_key) {
-        Ok(headers) => headers,
-        Err(missing) => {
-            let message = missing.to_string();
-            return Err(Box::new(value_failure(
-                &message,
+    let auth = config
+        .validate_environment(ImageHeaders::new(), own_key)
+        .map_err(|missing| {
+            Box::new(value_failure(
+                &missing.to_string(),
                 request.model,
                 Some(request.provider),
-            )));
-        }
-    };
+            ))
+        })?;
     let base_unset = text_param(request.litellm_params, "api_base").is_none_or(str::is_empty);
     let base = configured_secret(
         operations,
@@ -144,7 +140,9 @@ pub(super) async fn resolved_config(
         request.provider,
     );
     if let Some(found) = base.await? {
-        config.settings.api_base = found.expose_secret().to_owned();
+        found
+            .expose_secret()
+            .clone_into(&mut config.settings.api_base);
     }
     Ok(RecraftGeneration { config, auth })
 }

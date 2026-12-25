@@ -579,17 +579,18 @@ async fn route_recraft_deployment_without_a_key_raises_before_the_base_read() {
     assert_eq!(reads(&reader), ["RECRAFT_API_KEY"]);
 }
 
-// the BFL arm posts the mapped body with x-key to the model's endpoint and refuses a polling URL outside bfl.ai before any poll
+// the deployment's own key and base never reach the BFL handler, so it posts with BFL_API_KEY to BFL_API_BASE and refuses a polling URL outside bfl.ai
 #[tokio::test]
 async fn route_bfl_deployment_submits_and_refuses_an_untrusted_poll() {
     let serving = answering(BFL_SUBMITTED);
     let base = format!("http://{}", serving.address);
     let config = loaded(
         "black_forest_labs/flux-pro-1.1",
-        Some(&base),
-        Some("bfl-key"),
+        Some("http://127.0.0.1:9"),
+        Some("sk-ignored"),
     );
-    let (route, reader) = recorded(&config, &[]);
+    let answers = [("BFL_API_KEY", "bfl-key"), ("BFL_API_BASE", base.as_str())];
+    let (route, reader) = recorded(&config, &answers);
     let Err(failure) = generated(&route, &sized("1792x1024")).await else {
         panic!("the polling URL is not trusted");
     };
@@ -611,8 +612,7 @@ async fn route_bfl_deployment_submits_and_refuses_an_untrusted_poll() {
         panic!("the body is an object");
     };
     assert!(!entries.contains_key("n"), "{entries:?}");
-    // the deployment sets its key and base, so no secret is read
-    assert!(reads(&reader).is_empty());
+    assert_eq!(reads(&reader), ["BFL_API_KEY", "BFL_API_BASE"]);
 }
 
 // without a key of its own the BFL arm reads BFL_API_KEY, then BLACK_FOREST_LABS_API_KEY, and then BFL_API_BASE
