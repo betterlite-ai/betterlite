@@ -3,6 +3,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
@@ -47,6 +48,7 @@ pub(crate) fn applied(guardrail: &FakeGuardrail) -> GuardrailToApply<FakeGuardra
             r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
         )
         .unwrap(),
+        tool_calls: Arc::new(DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap()),
         skip_flags: GuardrailSkipFlags::default(),
         global_flags: GlobalSkipFlags::default(),
     }
