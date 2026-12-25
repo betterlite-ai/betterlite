@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use betterlite_postgres_fixture::seed::{FixtureSeed, UserRow};
 
 // The UI_USERNAME login updates this proxy admin row, so it has to exist before the first sign-in.
@@ -24,5 +26,6 @@ pub(crate) fn admin_seed() -> FixtureSeed {
         credentials: None,
         dashboard: None,
         dashboard_governance: None,
+        config_overrides: BTreeMap::new(),
     }
 }

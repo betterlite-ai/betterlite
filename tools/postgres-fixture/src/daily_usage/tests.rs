@@ -340,6 +340,7 @@ fn usage_seed_with(rows: Vec<DailyUsageRow>) -> FixtureSeed {
         credentials: None,
         dashboard: None,
         dashboard_governance: None,
+        config_overrides: BTreeMap::new(),
     }
 }
 
