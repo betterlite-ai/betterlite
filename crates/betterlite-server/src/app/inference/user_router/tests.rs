@@ -367,6 +367,10 @@ async fn refuse_a_keyless_row_the_proxy_key_on_generate_content() {
     );
     let config = format!(r#"{{"model_list":[{row}]}}"#);
     let built = users.build(user_config(&config)).await.unwrap();
+    assert!(!Arc::ptr_eq(
+        &built.calls.genai.executor,
+        &users.state.executor
+    ));
     let Err(_refused) = Box::pin(call_leg(&built, CallLeg::GenerateContent)).await else {
         panic!("the keyless row answered");
     };
