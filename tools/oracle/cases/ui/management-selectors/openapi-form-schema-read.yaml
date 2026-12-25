@@ -1,0 +1,91 @@
+# The key form's advanced settings mount SchemaFormFields for GenerateKeyRequest. It GETs /openapi.json with no key
+# and no body, even with a master key set, and reads components.schemas.GenerateKeyRequest: each property's title is
+# the label, the anyOf types pick the input, description is the tooltip and default the start value. The form leaves
+# out key_alias, models, max_budget and the other fields the main form shows, so the asserted nodes are fields it
+# renders, plus LiteLLMKeyType behind key_type's $ref. These assertions are the whole claim: the rest of the document
+# stays masked, since betterlite's document lists only the LLM routes and its own version, and serves this one request
+# component without the /key/generate path (docs/deviations/B8681.yaml, docs/deviations/B145.yaml).
+name: ui-management-selectors-openapi-form-schema-read
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-management-selectors-openapi-form-schema-read}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /openapi.json
+      headers: {}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: ""
+          why: past the asserted form nodes the document lists only the LLM routes and the WebSocket stubs, info.version is the betterlite version, and GenerateKeyRequest comes without its /key/generate path (docs/deviations/B8681.yaml, docs/deviations/B145.yaml)
+      expected_difference:
+        - pointer: /components/schemas/GenerateKeyRequest/type
+          reference: object
+          rust: object
+          why: the form walks the component's properties object, so the component must be served under its pydantic name
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/organisms/create_key_button.tsx#L1793-L1820
+        - pointer: /components/schemas/GenerateKeyRequest/properties/max_parallel_requests/title
+          reference: Max Parallel Requests
+          rust: Max Parallel Requests
+          why: the field label is the pydantic title before any formatted key name
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/common_components/check_openapi_schema.tsx#L162-L168
+        - pointer: /components/schemas/GenerateKeyRequest/properties/max_parallel_requests/anyOf/0/type
+          reference: integer
+          rust: integer
+          why: an integer in the nullable anyOf makes a whole number input
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/common_components/check_openapi_schema.tsx#L150-L160
+        - pointer: /components/schemas/GenerateKeyRequest/properties/soft_budget/anyOf/0/type
+          reference: number
+          rust: number
+          why: the soft budget is a float field, so it gets the numeric input too
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L1376-L1394
+        - pointer: /components/schemas/GenerateKeyRequest/properties/config/anyOf/0/type
+          reference: object
+          rust: object
+          why: config is a bare dict field, which the form edits as JSON text
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L1289-L1321
+        - pointer: /components/schemas/GenerateKeyRequest/properties/config/default
+          reference: {}
+          rust: {}
+          why: the dict fields carry an empty object default, not null
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L1289-L1321
+        - pointer: /components/schemas/GenerateKeyRequest/properties/rpm_limit_type/anyOf/0/enum
+          reference: [guaranteed_throughput, best_effort_throughput, dynamic]
+          rust: [guaranteed_throughput, best_effort_throughput, dynamic]
+          why: the Literal's values sit inside the nullable anyOf, not on the property, so the form shows a text input for it
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L1340-L1362
+        - pointer: /components/schemas/GenerateKeyRequest/properties/key_type/anyOf/0/$ref
+          reference: "#/components/schemas/LiteLLMKeyType"
+          rust: "#/components/schemas/LiteLLMKeyType"
+          why: key_type points at the shared enum component and has no title of its own
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L1376-L1385
+        - pointer: /components/schemas/GenerateKeyRequest/properties/key_type/description
+          reference: Type of key that determines default allowed routes.
+          rust: Type of key that determines default allowed routes.
+          why: the description is the field's tooltip
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/common_components/check_openapi_schema.tsx#L162-L168
+        - pointer: /components/schemas/GenerateKeyRequest/properties/key_type/default
+          reference: default
+          rust: default
+          why: the enum default is written as its value
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L1376-L1385
+        - pointer: /components/schemas/GenerateKeyRequest/properties/auto_rotate/default
+          reference: false
+          rust: false
+          why: auto rotation is off unless the form sets it
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L1376-L1394
+        - pointer: /components/schemas/GenerateKeyRequest/properties/key/title
+          reference: Key
+          rust: Key
+          why: the custom key field renders unless disable_custom_api_keys is on
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/organisms/create_key_button.tsx#L1793-L1820
+        - pointer: /components/schemas/LiteLLMKeyType/enum
+          reference: [llm_api, management, read_only, default]
+          rust: [llm_api, management, read_only, default]
+          why: the referenced enum component is served next to the request, in declaration order
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L1365-L1373
