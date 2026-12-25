@@ -18,7 +18,6 @@ use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
 use betterlite_guardrails::custom_code::runtime::ModuleHost;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::guardrail_records::record::GuardrailSpanSink;
-use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
 use betterlite_guardrails::mcp_end_user_permission::ports::{
     AccessGroupServers, EndUserPermissions,
 };
@@ -28,6 +27,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_vertex::credential_sources::sdk::CredentialClock;
 use betterlite_vertex::token_cache::executor::CredentialExecutor;
@@ -47,7 +47,7 @@ pub struct ClassPortInputs {
     pub client: ProxiedClient,
     pub tls: TlsPolicy,
     pub token: PreCallToken,
-    pub secrets: Arc<dyn SecretLookup + Send + Sync>,
+    pub secrets: LiveSecrets,
     pub embedder: Arc<EmbedderSlot>,
     pub tool_calls: Arc<dyn CallerToolCalls>,
     pub presidio: presidio_runtime::Settings,
@@ -76,7 +76,7 @@ pub struct ClassPorts {
     pub client: ProxiedClient,
     pub tls: TlsPolicy,
     pub token: PreCallToken,
-    pub secrets: Arc<dyn SecretLookup + Send + Sync>,
+    pub secrets: LiveSecrets,
     pub embedder: Arc<EmbedderSlot>,
     pub tool_calls: Arc<dyn CallerToolCalls>,
     pub presidio: presidio_runtime::Settings,

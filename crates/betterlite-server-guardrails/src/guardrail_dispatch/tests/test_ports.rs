@@ -35,7 +35,6 @@ use betterlite_guardrails::custom_code_execution::sandbox::CompiledProgram;
 use betterlite_guardrails::custom_code_execution::sandbox::globals::SandboxGlobals;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::guardrail_message_scope::Object;
-use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
 use betterlite_guardrails::mcp_end_user_permission::ports::{
     AccessGroupServers, EndUserPermissions,
 };
@@ -44,13 +43,14 @@ use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
-use betterlite_secret_managers::secret_lookup::SecretLookup as AwsSecrets;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_vertex::credential_sources::sdk::CredentialClock;
 use betterlite_vertex::token_cache::error::CredentialCacheError;
 use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
 use betterlite_vertex::token_cache::record::CredentialSnapshot;
 use futures_util::future::BoxFuture;
-use secrecy::SecretString;
+use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 use super::super::ports::{
@@ -95,22 +95,30 @@ impl CredentialExecutor for NoVertexCredentials {
     }
 }
 
-pub(in crate::guardrail_dispatch) struct TestSecrets {
-    pub(in crate::guardrail_dispatch) presidio: bool,
-    pub(in crate::guardrail_dispatch) vendor: bool,
+pub(in crate::guardrail_dispatch) const PRESIDIO_BASES: &[(&str, &str)] = &[
+    ("PRESIDIO_ANALYZER_API_BASE", "https://example.test"),
+    ("PRESIDIO_ANONYMIZER_API_BASE", "https://example.test"),
+];
+
+pub(in crate::guardrail_dispatch) const VENDOR_SECRETS: &[(&str, &str)] = &[
+    ("TYPESAFE_API_KEY", "from-lookup"),
+    ("VIGIL_GUARD_API_KEY", "from-lookup"),
+    ("TYPESAFE_API_BASE", "https://lookup.test/"),
+    ("VIGIL_GUARD_URL", "https://lookup.test/"),
+];
+
+pub(in crate::guardrail_dispatch) fn entries(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
 }
 
-impl SecretLookup for TestSecrets {
-    fn get_secret_str(&self, name: &str) -> Option<SecretString> {
-        let value = match name {
-            "PRESIDIO_ANALYZER_API_BASE" | "PRESIDIO_ANONYMIZER_API_BASE" if self.presidio => {
-                "https://example.test"
-            }
-            "TYPESAFE_API_KEY" | "VIGIL_GUARD_API_KEY" if self.vendor => "from-lookup",
-            "TYPESAFE_API_BASE" | "VIGIL_GUARD_URL" if self.vendor => "https://lookup.test/",
-            _ => return None,
-        };
-        Some(SecretString::from(value))
+// a lookup with no manager over the test's own live map
+pub(in crate::guardrail_dispatch) fn test_secrets(pairs: &[(&str, &str)]) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(entries(pairs))),
     }
 }
 
@@ -145,7 +153,7 @@ fn usage_cache() -> Arc<DualCache<LocalMemoryOps>> {
 fn outbound() -> (ProxiedClient, AwsCredentialChain, TlsPolicy) {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    let secrets = Arc::new(AwsSecrets::environment_only());
+    let secrets = Arc::new(SecretLookup::environment_only());
     let aws = AwsCredentialChain::from_environment(BTreeMap::new(), &client, secrets).unwrap();
     let tls = TlsPolicy {
         verification: Verification::Enabled,
@@ -368,10 +376,7 @@ pub(in crate::guardrail_dispatch) fn inputs() -> ClassPortInputs {
         client,
         tls,
         token: PreCallToken("test-token".to_owned()),
-        secrets: Arc::new(TestSecrets {
-            presidio: true,
-            vendor: false,
-        }),
+        secrets: test_secrets(PRESIDIO_BASES),
         presidio: presidio_runtime::Settings::default(),
         xecguard: xecguard_runtime::Settings::default(),
         clock: clock(),

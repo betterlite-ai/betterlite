@@ -8,7 +8,6 @@ use super::{
     apply_vendors, code_kind, decisions, detect_vendors, inspect_vendors, mcp_kinds, model_armor,
     pillar, prompt_security, prompt_vendors, router_kinds, scan_vendors,
 };
-use betterlite_config::sections::vigil_runtime::{API_KEY_VARIABLE, Settings, URL_VARIABLE};
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_initializers::presidio::PresidioArgs;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
@@ -23,54 +22,56 @@ use betterlite_guardrails::third_party_init_b::typesafe::TypeSafeArgs;
 use betterlite_guardrails::third_party_init_b::vigil_guard::VigilGuardArgs;
 use betterlite_guardrails::third_party_init_b::xecguard::XecGuardArgs;
 use betterlite_guardrails::typesafe_runtime::{TypeSafeDefaults, TypeSafeGuard};
-use betterlite_guardrails::vigil_runtime::{VigilGuard, VigilGuardParams};
+use betterlite_guardrails::vigil_runtime::{
+    API_KEY_VARIABLE, URL_VARIABLE, VigilDefaults, VigilGuard, VigilGuardParams,
+};
 use betterlite_guardrails::xecguard_runtime::XecGuardGuard;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::runtime::{Handle, RuntimeFlavor};
+use tokio::task::block_in_place;
+
+type Fallback<T> = Result<Option<T>, ClassBuildError>;
 
 // Every hook kind has an arm; the detect and prompt vendor lists share one builder shape.
 macro_rules! vendor_dispatch {
-    ($($detect:ident => $module:ident),+ $(,)?; $($prompt:ident => $prompt_module:ident),+ $(,)?) => {
-        pub(super) fn vendor(
+    ($($detect:ident => $module:ident),+ $(,)?; $($prompt:ident => $prompt_module:ident),+ $(,)?; $($apply:ident => $apply_fn:ident),+ $(,)?) => {
+        pub(super) async fn vendor(
             &self, kind: &HookKind, base: &GuardrailBase
         ) -> Result<LiveGuardrail, ClassBuildError> {
             match kind {
-                HookKind::SemanticGuard(args) => semantic_guard(self, args, base),
-                HookKind::VigilGuard(args) => self.vigil((**args).clone()),
-                HookKind::Typesafe(args) => self.typesafe(args, base.clone()),
+                HookKind::SemanticGuard(args) => self.off_executor(|| semantic_guard(self, args, base)),
+                HookKind::VigilGuard(args) => self.vigil((**args).clone()).await,
+                HookKind::Typesafe(args) => self.typesafe(args, base.clone()).await,
                 HookKind::Xecguard(args) => build_xecguard(self, args, base),
                 HookKind::Conduct(args) => conduct_not_built(args),
                 HookKind::Headroom(_) | HookKind::Compresr(_) => Ok(LiveGuardrail::Compression),
                 HookKind::ModelArmor(args) => model_armor::build(self, args, base),
-                HookKind::Akto(args) => apply_vendors::akto(self, args, base),
-                HookKind::BlockCodeExecution(args) => apply_vendors::block_code_execution(self, args, base),
-                HookKind::CrowdstrikeAidr(args) => apply_vendors::crowdstrike_aidr(self, args, base),
-                HookKind::Deepkeep(args) => apply_vendors::deepkeep(self, args, base),
-                HookKind::GenericGuardrailApi(args) => apply_vendors::generic_guardrail_api(self, args, base),
-                HookKind::Grayswan(args) => apply_vendors::grayswan(self, args, base),
-                HookKind::Hiddenlayer(args) => apply_vendors::hiddenlayer(self, args, base),
                 HookKind::PromptSecurity(args) => prompt_security::build(self, args),
-                HookKind::Promptguard(args) => apply_vendors::promptguard(self, args, base),
-                HookKind::QostodianNexus(args) => apply_vendors::qostodian_nexus(self, args, base),
-                HookKind::Qualifire(args) => apply_vendors::qualifire(self, args, base),
-                HookKind::Singulr(args) => apply_vendors::singulr(self, args, base),
-                HookKind::ZscalerAiGuard(args) => apply_vendors::zscaler_ai_guard(self, args, base),
+                HookKind::Qualifire(args) => apply_vendors::qualifire(self, args, base).await,
                 HookKind::McpEndUserPermission(_) => Ok(mcp_kinds::end_user_permission(self)),
                 HookKind::McpSecurity(args) => Ok(mcp_kinds::security(self, args, base)),
                 HookKind::Pillar(args) => pillar::build(self, args, base),
                 HookKind::DecisionModel(args) => decisions::build(self, args),
-                HookKind::LitellmContentFilter(args) => router_kinds::content_filter::build(self, args),
+                HookKind::LitellmContentFilter(args) => {
+                    self.off_executor(|| router_kinds::content_filter::build(self, args))
+                }
                 HookKind::LlmAsAJudge(params) => router_kinds::judge::build(self, params, base),
-                HookKind::CustomCode(params) => code_kind::build(self, params, base),
+                HookKind::CustomCode(params) => self.off_executor(|| code_kind::build(self, params, base)),
                 HookKind::Alice(_) | HookKind::Onyx(_) | HookKind::OpenaiModeration(_)
                 | HookKind::NomaV2(_) | HookKind::Ovalix(_) | HookKind::McpJwtSigner(_)
                 | HookKind::Rubrik(_) | HookKind::AzurePromptShield(_)
-                | HookKind::AzureTextModerations(_) | HookKind::Agent365(_) => scan_vendors::build(self, kind, base),
+                | HookKind::AzureTextModerations(_) | HookKind::Agent365(_) => {
+                    scan_vendors::build(self, kind, base).await
+                }
                 HookKind::CiscoAiDefense(args) => inspect_vendors::cisco::build(self, args, base),
                 HookKind::PanwPrismaAirs(args) => inspect_vendors::panw::build(self, args, base),
                 HookKind::MicrosoftPurview(args) => inspect_vendors::purview::build(self, args, base),
                 HookKind::Straiker(args) => inspect_vendors::straiker::build(self, args, base),
+                HookKind::Repelloai(args) => detect_vendors::repello::build(self, args, base).await,
+                HookKind::Javelin(args) => prompt_vendors::javelin::build(self, args, base).await,
                 $(HookKind::$detect(args) => detect_vendors::$module::build(self, args, base),)+
                 $(HookKind::$prompt(args) => prompt_vendors::$prompt_module::build(self, args, base),)+
+                $(HookKind::$apply(args) => apply_vendors::$apply_fn(self, args, base),)+
             }
         }
     };
@@ -82,30 +83,60 @@ impl ClassPorts {
         Lasso => lasso,
         Noma => noma,
         Pangea => pangea,
-        GuardrailsAi => guardrails_ai,
-        Repelloai => repello;
+        GuardrailsAi => guardrails_ai;
         Aim => aim,
         Aporia => aporia,
         CatoNetworks => cato,
         Dynamoai => dynamoai,
-        Enkryptai => enkryptai,
-        Javelin => javelin,
+        Enkryptai => enkryptai;
+        Akto => akto,
+        BlockCodeExecution => block_code_execution,
+        CrowdstrikeAidr => crowdstrike_aidr,
+        Deepkeep => deepkeep,
+        GenericGuardrailApi => generic_guardrail_api,
+        Grayswan => grayswan,
+        Hiddenlayer => hiddenlayer,
+        Promptguard => promptguard,
+        QostodianNexus => qostodian_nexus,
+        Singulr => singulr,
+        ZscalerAiGuard => zscaler_ai_guard,
     }
-    fn fallback_secret(&self, present: bool, key: &str) -> Option<SecretString> {
-        if present {
-            return None;
+    // Tokio hands off the server worker before a constructor reads files, and a current-thread runtime builds in place.
+    fn off_executor<F, T>(&self, construct: F) -> T
+    where
+        F: FnOnce() -> T,
+    {
+        let multi_thread = Handle::try_current()
+            .is_ok_and(|handle| handle.runtime_flavor() == RuntimeFlavor::MultiThread);
+        if !multi_thread {
+            return construct();
         }
-        self.secrets.get_secret_str(key)
+        let _tracked = self.client.tracker.token();
+        block_in_place(construct)
     }
-    fn fallback_text(&self, present: bool, key: &str) -> Option<String> {
-        self.fallback_secret(present, key)
-            .map(|value| value.expose_secret().to_owned())
+    // a name the guardrail's own params set is never asked for
+    async fn fallback_secret(&self, present: bool, key: &str) -> Fallback<SecretString> {
+        if present {
+            return Ok(None);
+        }
+        Ok(self.secrets.secret_str(key).await?)
     }
-    fn vigil(&self, args: VigilGuardArgs) -> Result<LiveGuardrail, ClassBuildError> {
-        let defaults = Settings {
-            api_base: self.fallback_text(args.api_base.is_some(), URL_VARIABLE),
-            api_key: self.fallback_secret(args.api_key.is_some(), API_KEY_VARIABLE),
-        };
+    async fn fallback_text(&self, present: bool, key: &str) -> Fallback<String> {
+        Ok(self
+            .fallback_secret(present, key)
+            .await?
+            .map(|value| value.expose_secret().to_owned()))
+    }
+    async fn vigil(&self, args: VigilGuardArgs) -> Result<LiveGuardrail, ClassBuildError> {
+        let api_base = self
+            .fallback_text(args.api_base.is_some(), URL_VARIABLE)
+            .await?;
+        // LiteLLM raises the missing-base error before it reads VIGIL_GUARD_API_KEY
+        let base_missing = api_base.is_none() && args.api_base.as_deref().is_none_or(str::is_empty);
+        let api_key = self
+            .fallback_secret(args.api_key.is_some() || base_missing, API_KEY_VARIABLE)
+            .await?;
+        let defaults = VigilDefaults { api_base, api_key };
         let guard = VigilGuard::new(VigilGuardParams {
             args,
             defaults,
@@ -119,35 +150,40 @@ impl ClassPorts {
         })?;
         Ok(LiveGuardrail::VigilGuard(Box::new(guard)))
     }
-    fn typesafe(
+    async fn typesafe(
         &self,
         args: &TypeSafeArgs,
         base: GuardrailBase,
     ) -> Result<LiveGuardrail, ClassBuildError> {
-        Ok(LiveGuardrail::Typesafe(Box::new(TypeSafeGuard::new(
-            args,
-            TypeSafeDefaults {
-                api_base: self.fallback_text(args.api_base.is_some(), "TYPESAFE_API_BASE"),
-                api_key: self.fallback_secret(args.api_key.is_some(), "TYPESAFE_API_KEY"),
-            },
-            base,
-            self.client.client.clone(),
-        )?)))
+        let defaults = TypeSafeDefaults {
+            api_base: self
+                .fallback_text(args.api_base.is_some(), "TYPESAFE_API_BASE")
+                .await?,
+            api_key: self
+                .fallback_secret(args.api_key.is_some(), "TYPESAFE_API_KEY")
+                .await?,
+        };
+        let guard = TypeSafeGuard::new(args, defaults, base, self.client.client.clone())?;
+        Ok(LiveGuardrail::Typesafe(Box::new(guard)))
     }
-    pub(super) fn presidio(
+    pub(super) async fn presidio(
         &self,
         args: &PresidioArgs,
         base: GuardrailBase,
     ) -> Result<LiveGuardrail, ClassBuildError> {
         let defaults = PresidioDefaults {
-            analyzer_api_base: self.fallback_text(
-                args.presidio_analyzer_api_base.is_some(),
-                "PRESIDIO_ANALYZER_API_BASE",
-            ),
-            anonymizer_api_base: self.fallback_text(
-                args.presidio_anonymizer_api_base.is_some(),
-                "PRESIDIO_ANONYMIZER_API_BASE",
-            ),
+            analyzer_api_base: self
+                .fallback_text(
+                    args.presidio_analyzer_api_base.is_some(),
+                    "PRESIDIO_ANALYZER_API_BASE",
+                )
+                .await?,
+            anonymizer_api_base: self
+                .fallback_text(
+                    args.presidio_anonymizer_api_base.is_some(),
+                    "PRESIDIO_ANONYMIZER_API_BASE",
+                )
+                .await?,
         };
         let params = PresidioGuardParams {
             defaults,
@@ -155,7 +191,8 @@ impl ClassPorts {
             logging_only: false,
             callback_role: Some(args.role),
         };
-        let guard = PresidioGuard::new(args, &params, base, self.client.client.clone())?;
+        let client = self.client.client.clone();
+        let guard = self.off_executor(|| PresidioGuard::new(args, &params, base, client))?;
         Ok(LiveGuardrail::Presidio(Box::new(guard)))
     }
 }

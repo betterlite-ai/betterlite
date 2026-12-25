@@ -13,5 +13,6 @@ mod post_call_hook;
 mod pre_call_hook;
 mod silent_sinks;
 mod streaming_hook;
+mod tests;
 mod transient_error;
 mod verdict_classification;
