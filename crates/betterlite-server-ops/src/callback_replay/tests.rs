@@ -777,11 +777,8 @@ fn replayer() -> (
         emitter: Arc::<RecordingEmitter>::clone(&emitter),
         cost: None,
     }));
-    (
-        CallbackReplayer::new(lifecycle, registry, redactor),
-        emitter,
-        logger,
-    )
+    let target = CallbackReplayer::new(lifecycle, registry, redactor);
+    (target, emitter, logger)
 }
 
 #[tokio::test]
