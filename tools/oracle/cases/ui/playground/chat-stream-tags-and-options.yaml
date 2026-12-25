@@ -44,9 +44,16 @@ upstream:
     events:
       - '{"id":"chatcmpl-playground","object":"chat.completion.chunk","created":1700000000,"model":"playground-upstream","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
       - '{"id":"chatcmpl-playground","object":"chat.completion.chunk","created":1700000000,"model":"playground-upstream","choices":[{"index":0,"delta":{"reasoning_content":"Thinking it over."},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-playground","object":"chat.completion.chunk","created":1700000000,"model":"playground-upstream","choices":[{"index":0,"delta":{"content":"A fig."},"finish_reason":null}]}'
+      - >-
+        {"id":"chatcmpl-playground","object":"chat.completion.chunk","created":1700000000,"model":"playground-upstream",
+        "choices":[{"index":0,"delta":{"content":"A fig.","provider_specific_fields":{"search_results":[
+        {"object":"vector_store.search_results.page","search_query":"fruit","data":[{"score":0.93,"file_id":"file-fruit",
+        "filename":"fruit.txt","content":[{"type":"text","text":"A fig grows on a tree."}]}]}]}},"finish_reason":null}]}
       - '{"id":"chatcmpl-playground","object":"chat.completion.chunk","created":1700000000,"model":"playground-upstream","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
-      - '{"id":"chatcmpl-playground","object":"chat.completion.chunk","created":1700000000,"model":"playground-upstream","choices":[],"usage":{"prompt_tokens":9,"completion_tokens":5,"total_tokens":14,"prompt_tokens_details":{"cached_tokens":3},"completion_tokens_details":{"reasoning_tokens":2}}}'
+      - >-
+        {"id":"chatcmpl-playground","object":"chat.completion.chunk","created":1700000000,"model":"playground-upstream","choices":[],
+        "usage":{"prompt_tokens":9,"completion_tokens":5,"total_tokens":14,"cost":0.0025,
+        "prompt_tokens_details":{"cached_tokens":3},"completion_tokens_details":{"reasoning_tokens":2}}}
       - '[DONE]'
 compare:
   headers: [content-type]
