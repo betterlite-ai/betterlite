@@ -1,4 +1,4 @@
-use crate::router_completion::tests::TestLookup;
+use crate::router_completion::tests::{NoMetadata, TestLookup};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
@@ -208,7 +208,7 @@ pub(crate) struct FakeChecks {
 }
 
 impl PreCallChecks for FakeChecks {
-    fn check(&self, deployment: &Deployment) -> Result<(), RouterError> {
+    fn check(&self, deployment: &Deployment, _request: &RequestMap) -> Result<(), RouterError> {
         lock(&self.checked).push(deployment.model_name.clone());
         take_failure(&self.error)
     }
@@ -749,6 +749,7 @@ impl Fakes {
                 runtime: Handle::current(),
             },
             clock: Arc::new(FixedClock),
+            metadata: Arc::new(NoMetadata),
             bridge: Arc::new(InstantBridge),
             async_target: Arc::new(StubTarget),
             sync_target: Arc::new(StubTarget),

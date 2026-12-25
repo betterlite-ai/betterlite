@@ -31,6 +31,7 @@ use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_guardrails::guardrail_registry::build::GuardrailFactories;
 use betterlite_guardrails::guardrail_registry::error::RegistryError;
+use betterlite_guardrails::guardrail_registry::handler::locked::initialize_guardrail;
 use betterlite_guardrails::guardrail_registry::handler::{
     HandlerSettings, InMemoryGuardrailHandler,
 };

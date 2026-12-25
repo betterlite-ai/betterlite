@@ -9,6 +9,7 @@ use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_prometheus::multiprocess::writer::MultiProcessWriter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::shared_ports::secrets::production_secret_lookup;
+use betterlite_server::state::shared::SharedCli;
 
 use crate::lifespan::LifespanInputs;
 use crate::lifespan::config_source::{self, ConfigSource};
@@ -32,6 +33,7 @@ mod non_llm;
 pub mod redis;
 mod runner;
 mod shared;
+mod spend;
 mod sync;
 
 const PROMETHEUS_DIR: &str = "PROMETHEUS_MULTIPROC_DIR";
@@ -56,7 +58,7 @@ pub(super) async fn start_with_secrets(
     inputs: &mut LifespanInputs,
     secrets: Arc<SecretLookup>,
 ) -> Result<Startup, LifespanError> {
-    let first = first::made_first()?;
+    let first = first::made_first(inputs.startup.spend_runtime())?;
     let (tasks, health_cancel) = (first.tasks.clone(), first.health_cancel.clone());
     inputs
         .startup
@@ -173,7 +175,7 @@ impl Runner<'_> {
     }
 
     // proxy_startup_event's config source branch, initialize included
-    async fn configuration(&mut self) -> Result<(Option<String>, bool), LifespanError> {
+    async fn configuration(&mut self) -> Result<(Option<String>, SharedCli, bool), LifespanError> {
         if let Some(text) = config_source::redact_worker_config(
             self.inputs
                 .environment
@@ -187,16 +189,16 @@ impl Runner<'_> {
         match config_source::resolve(&self.inputs.environment)? {
             ConfigSource::ConfigFile(path) | ConfigSource::WorkerFile(path) => {
                 self.inputs.load_config_file(&path, &self.secrets).await?;
-                Ok((Some(path), false))
+                Ok((Some(path), SharedCli::default(), false))
             }
             ConfigSource::Bucket => Err(LifespanError::NotBuilt {
                 feature: "LITELLM_CONFIG_BUCKET_NAME",
             }),
             ConfigSource::WorkerObject(values) => {
                 let (path, model) = initialize::run(self.inputs, &values, &self.secrets).await?;
-                Ok((path, model.general.add_function_to_prompt))
+                Ok((path, model.cli, model.general.add_function_to_prompt))
             }
-            ConfigSource::None => Ok((None, false)),
+            ConfigSource::None => Ok((None, SharedCli::default(), false)),
         }
     }
 

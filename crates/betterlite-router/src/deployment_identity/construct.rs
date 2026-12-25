@@ -5,6 +5,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::{
     CostMapFetcher, JsonObject, ModelInfoLookup, ModelRegistry, RegistrationEnvironment,
 };
+use betterlite_models::ptu_pricing::{PtuModelInfo, ptu_bounds_error};
 use betterlite_models::tiered_pricing::Scalar;
 
 use super::error::{DeploymentError, InvalidDeployment};
@@ -92,6 +93,9 @@ where
     let config_sourced = !matches!(input.model_info.get("db_model"), Some(Json::Bool(true)));
     let info: BTreeMap<String, Scalar> =
         serde_json::from_value(serde_json::to_value(&input.model_info)?)?;
+    if let Some(message) = ptu_bounds_error(&PtuModelInfo::from(&info)) {
+        return Err(InvalidDeployment::Ptu { message });
+    }
     if config_sourced
         && ptu_enabled
         && let Some(message) = ptu::config_error(input, &info)

@@ -112,7 +112,12 @@ pub(crate) fn scripted_replies(
             upstream: upstream.len(),
         });
     }
-    Ok(waits
+    Ok(paired_replies(waits, upstream))
+}
+
+// answers past the last wait are served the moment they are asked for
+pub(crate) fn paired_replies(waits: Vec<Wait>, upstream: &[UpstreamAnswer]) -> Vec<ScriptedReply> {
+    waits
         .into_iter()
         .chain(repeat(Wait::None))
         .zip(upstream.iter().cloned())
@@ -120,7 +125,7 @@ pub(crate) fn scripted_replies(
             wait,
             then: Outcome::Answer(answer),
         })
-        .collect())
+        .collect()
 }
 
 fn validate(scenario: &Scenario) -> Result<(), String> {

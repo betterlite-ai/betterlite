@@ -16,11 +16,11 @@ use betterlite_core::dispatch::Dispatch;
 use betterlite_openai::chat::execution::ChatExecutor;
 use tokio_util::task::TaskTracker;
 
-use crate::api::anthropic_messages_routes::errors::answer::missing_key_response;
 use crate::api::vector_file_routes::failure::detail_response;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::body_buffering::{BufferError, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
+use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::pre_call::step_port::PreCall;
 
@@ -68,9 +68,9 @@ async fn read(
     limit: usize,
 ) -> Result<Incoming, Box<Response>> {
     let source_key = caller.and_then(|Extension(context)| context.principal.source_key.0);
-    let Some(auth) = source_key else {
-        return Err(Box::new(missing_key_response()));
-    };
+    // without a master key the auth stage forwards a keyless caller, and LiteLLM serves it as a bare UserAPIKeyAuth
+    let auth = default_management_auth(source_key.as_ref())
+        .map_err(|error| Box::new(detail_response(500, &error.to_string())))?;
     let (parts, body) = request.into_parts();
     let call_id = resolve_call_id(
         parts

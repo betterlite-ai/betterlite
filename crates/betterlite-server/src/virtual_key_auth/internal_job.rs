@@ -206,7 +206,7 @@ async fn admit_job(
             api_key: SecretString::from(
                 key_identity(auth).token_hash.unwrap_or_default().to_owned(),
             ),
-            cli_model: None,
+            cli_model: state.shared.cli.user_model.clone(),
         },
     )
     .await?;

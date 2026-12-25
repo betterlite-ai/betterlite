@@ -3,6 +3,7 @@ use std::time::TryFromFloatSecsError;
 
 use betterlite_logging::rubrik_delivery::error::RubrikError;
 use betterlite_logging::rubrik_delivery::transport::ClientBuildError;
+use rand::rngs::SysError;
 use thiserror::Error;
 
 use crate::agent_365_tokens::error::Agent365Error;
@@ -30,6 +31,8 @@ pub enum ScanVendorError {
     Rubrik(#[from] RubrikError),
     #[error(transparent)]
     RubrikClient(#[from] ClientBuildError),
+    #[error("the Rubrik event sampler could not be seeded from the OS: {0}")]
+    RubrikSampler(#[from] SysError),
     #[error(transparent)]
     PromptShield(#[from] PromptShieldError),
     #[error(transparent)]
@@ -71,7 +74,10 @@ impl ScanVendorError {
                     | OnyxGuardrailError::TimeoutNegative(_, _)
                     | OnyxGuardrailError::UnrepresentableTimeout { .. }
             ),
-            Self::Moderation(error) => matches!(error, ModerationError::MissingApiKey),
+            Self::Moderation(error) => matches!(
+                error,
+                ModerationError::MissingApiKey | ModerationError::Secret(_)
+            ),
             Self::NomaV2(error) => matches!(
                 error,
                 NomaV2Error::MissingApiKey
@@ -81,22 +87,15 @@ impl ScanVendorError {
                     | NomaV2Error::Base { .. }
             ),
             // OvalixGuardrailMissingSecrets is a plain Exception, outside the startup handler's ValueError catch
-            Self::Ovalix(_) | Self::RubrikClient(_) | Self::NotScanVendor => false,
+            Self::Ovalix(_)
+            | Self::RubrikClient(_)
+            | Self::RubrikSampler(_)
+            | Self::NotScanVendor => false,
             Self::Rubrik(error) => matches!(
                 error,
                 RubrikError::MissingWebhookUrl | RubrikError::InvalidApiKey { .. }
             ),
-            Self::PromptShield(error) => matches!(
-                error,
-                PromptShieldError::UnsetSecret { .. }
-                    | PromptShieldError::InvalidCostTier { .. }
-                    | PromptShieldError::PaidTierWithoutPrice
-                    | PromptShieldError::PriceNotANumber { .. }
-                    | PromptShieldError::InvalidPrice { .. }
-                    | PromptShieldError::ApiVersionNotAString { .. }
-                    | PromptShieldError::InvalidTimeout { .. }
-                    | PromptShieldError::Base(_)
-            ),
+            Self::PromptShield(error) => prompt_shield_skips_startup(error),
             Self::Agent365(Agent365Error::Guardrail(_) | Agent365Error::Timeout { .. })
             | Self::InvalidParam { .. }
             | Self::InvalidTimeout { .. }
@@ -104,4 +103,20 @@ impl ScanVendorError {
             | Self::OutOfRange { .. } => true,
         }
     }
+}
+
+// the Prompt Shield errors its initializer raises as ValueError, the ones the startup handler skips
+const fn prompt_shield_skips_startup(error: &PromptShieldError) -> bool {
+    matches!(
+        error,
+        PromptShieldError::UnsetSecret { .. }
+            | PromptShieldError::Secret(_)
+            | PromptShieldError::InvalidCostTier { .. }
+            | PromptShieldError::PaidTierWithoutPrice
+            | PromptShieldError::PriceNotANumber { .. }
+            | PromptShieldError::InvalidPrice { .. }
+            | PromptShieldError::ApiVersionNotAString { .. }
+            | PromptShieldError::InvalidTimeout { .. }
+            | PromptShieldError::Base(_)
+    )
 }
