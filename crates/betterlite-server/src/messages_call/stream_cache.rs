@@ -24,9 +24,7 @@ use uuid::Uuid;
 
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::shared_stream::call::SharedSource;
-use crate::sse_data_generator::types::{
-    FailureKind, FailureParam, FailureType, ItemStream, StreamFailure,
-};
+use crate::sse_data_generator::types::{ItemStream, StreamFailure};
 use crate::stream_chunks::StreamItem;
 use crate::stream_chunks::frames::sse_data_frame;
 use crate::stream_chunks::serialize::serialize_chunk;
@@ -74,7 +72,7 @@ impl MessagesStreamCacheTarget for StreamTarget {
     }
 }
 
-// the Messages route keeps no logging object at the cache step, as on a stored message, so the replay records nothing on one
+// the Messages route logs no success yet (B10347, B10348), so the replay has no logging object to stamp or bill; docs/deviations/B125.yaml
 struct UnloggedReplay;
 
 impl CachedStreamLogging for UnloggedReplay {
@@ -150,7 +148,7 @@ fn writer(attempt: Box<CacheAttempt>, items: ItemStream) -> MessagesStreamCacheW
     MessagesStreamCacheWriter::new(ItemChunks { items }, settings, deps)
 }
 
-// the writer's chunks go back out as the route's items; a store decision that fails at the end surfaces like a provider failure
+// the writer's chunks go back out as the route's items; its store step runs after the last chunk, and LiteLLM never turns a cache write problem into a stream error
 fn writer_items(mut writer: MessagesStreamCacheWriter<ItemChunks>) -> ItemStream {
     async_stream::stream! {
         loop {
@@ -162,15 +160,7 @@ fn writer_items(mut writer: MessagesStreamCacheWriter<ItemChunks>) -> ItemStream
                     break;
                 }
                 Err(error) => {
-                    yield Err(StreamFailure {
-                        message: error.to_string(),
-                        error_type: FailureType::Missing,
-                        param: FailureParam::Null,
-                        status_code: Some(500),
-                        code: None,
-                        body: None,
-                        kind: FailureKind::Other,
-                    });
+                    tracing::warn!(%error, "the stream was not stored in the response cache");
                     break;
                 }
             }

@@ -58,7 +58,7 @@ pub(super) async fn cached_dispatch(
     }
 }
 
-// the route keeps no logging state at this step, so a hit is not recorded on one
+// the Messages route logs no success yet (B10347, B10348), so a hit is recorded on no logging state; docs/deviations/B125.yaml
 async fn begin(
     cache: Option<&MessagesCache>,
     data: &JsonMap,
