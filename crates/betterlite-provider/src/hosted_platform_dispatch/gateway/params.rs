@@ -52,9 +52,10 @@ pub(super) struct Context<'context> {
     pub(super) deployment: &'context Deployment,
 }
 
+// Together, Groq and Cloudflare extend the plain OpenAIGPTConfig, so an unknown model gets no reasoning_effort from the base list
 fn config() -> OpenAiConfig {
     OpenAiConfig {
-        family: ConfigFamily::OpenAi,
+        family: ConfigFamily::Other,
         api_key: None,
         headers: OpenAiHeaders::new(),
         settings: OpenAiSettings::default(),
@@ -67,9 +68,8 @@ pub(super) fn optional_params(
     request: &ChatRequest,
     context: Context<'_>,
 ) -> Result<Object, OperationError> {
-    let openai = config();
     let model = context.deployment.model.as_str();
-    let supported = supported(platform, model, &openai, &context)?;
+    let supported = supported(platform, model, context.catalog, context.capabilities)?;
     let listed = standard_parameters(request, context.deployment, &supported)?;
     let mut optional: Object = mapped(
         platform,
@@ -92,35 +92,37 @@ pub(super) fn optional_params(
     Ok(optional)
 }
 
-fn supported(
+// get_supported_openai_params of the platform's config, which ChatParams answers for the same tags; capabilities is the cost map the platform's gates read
+pub(crate) fn supported(
     platform: HostedPlatform,
     model: &str,
-    openai: &OpenAiConfig,
-    context: &Context<'_>,
+    catalog: &CatalogCapabilities,
+    capabilities: &ModelCatalog,
 ) -> Result<Vec<&'static str>, OperationError> {
     match platform {
         HostedPlatform::FireworksAi => {
-            let mut capabilities = context.capabilities;
+            let mut reader = capabilities;
             let fireworks = FireworksCatalog::new();
             Ok(block_on(fireworks_supported(
-                &mut capabilities,
+                &mut reader,
                 &fireworks,
                 model,
             )))
         }
-        HostedPlatform::TogetherAi => Ok(TogetherAiChatConfig {
-            base: openai.clone(),
-        }
-        .supported_params(model, context.catalog, context.capabilities)),
+        HostedPlatform::TogetherAi => Ok(TogetherAiChatConfig { base: config() }.supported_params(
+            model,
+            catalog,
+            capabilities,
+        )),
         HostedPlatform::Groq => get_supported_openai_params(&SupportedParams {
             model,
-            config: openai,
-            catalog: context.catalog,
-            capabilities: context.capabilities,
+            config: &config(),
+            catalog,
+            capabilities,
         })
         .map_err(|error| map_error(&MapError::Groq(error))),
-        HostedPlatform::Cloudflare => Ok(openai.supported_params(model, context.catalog)),
-        HostedPlatform::Perplexity => Ok(perplexity_supported(context.capabilities, model)),
+        HostedPlatform::Cloudflare => Ok(config().supported_params(model, catalog)),
+        HostedPlatform::Perplexity => Ok(perplexity_supported(capabilities, model)),
         HostedPlatform::NvidiaNim => Ok(NvidiaNimConfig::supported_params(model)),
     }
 }

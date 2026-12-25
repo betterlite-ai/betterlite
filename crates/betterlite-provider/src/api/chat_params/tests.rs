@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod dispatch_families;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -141,7 +143,7 @@ fn each_filled_config_answers_its_list(
 }
 
 #[rstest]
-#[case::unported_config("llama3-8b-8192", Some("groq"))]
+#[case::unported_config("llama3.1-8b", Some("cerebras"))]
 #[case::no_provider("not-a-model-anyone-maps", None)]
 #[case::unknown_provider("gpt-4o", Some("not-a-provider"))]
 fn a_config_without_a_port_or_a_provider_has_no_list(

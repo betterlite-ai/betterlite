@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use crate::app::inference::router_calls::router_calls;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -25,8 +26,6 @@ use std::sync::atomic::Ordering;
 use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 
-use super::router;
-
 pub(crate) mod xai_failure;
 
 #[must_use]
@@ -41,6 +40,12 @@ pub(crate) fn empty_config() -> Config {
 #[must_use]
 pub(crate) fn state_for(config: &Config) -> Arc<ServerState> {
     state_over(config, None)
+}
+
+// routes::router over the RouterCalls application() builds from the same state once at startup
+pub(crate) fn router(state: Arc<ServerState>, chat: Router, embeddings: Router) -> Router {
+    let calls = router_calls(&state).unwrap();
+    super::router(state, chat, embeddings, &calls)
 }
 
 // a server whose startup handed over routed stores, as a lifespan with a read replica does
