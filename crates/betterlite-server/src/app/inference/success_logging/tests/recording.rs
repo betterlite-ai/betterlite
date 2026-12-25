@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use async_trait::async_trait;
 use betterlite_logging::callback_logger::CallbackLogger;
@@ -86,7 +86,7 @@ pub(crate) fn record_successes(state: &Arc<ServerState>, seen: &Arc<SeenSuccesse
     );
     assert_eq!(registration, Registration::Registered);
     let mut success = OwnedSuccessHandler::clone(&wiring.success);
-    success.registry = Arc::new(registry);
+    success.registry = Arc::new(RwLock::new(registry));
     let _installed = Slot::install(
         state,
         LoggingWiring {

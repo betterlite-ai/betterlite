@@ -154,15 +154,15 @@ async fn aggregator_start_completes() {
 
 #[tokio::test]
 async fn application_stops_on_an_uninstalled_callback_before_start() {
-    let config = loaded("litellm_settings:\n  callbacks: [bitbucket]\n");
+    let config = loaded("litellm_settings:\n  callbacks: [wandb]\n");
     let Err(error) = application_state(&config).await else {
-        panic!("bitbucket has no installed adapter");
+        panic!("wandb has no installed adapter");
     };
-    assert!(error.to_string().contains("bitbucket"));
+    assert!(error.to_string().contains("wandb"));
     let ServerError::CallbackLoggers(RegistryError::UnavailableAdapter { name }) = error else {
         panic!("unexpected startup error: {error}");
     };
-    assert_eq!(name, "bitbucket");
+    assert_eq!(name, "wandb");
 }
 
 #[tokio::test]
@@ -191,8 +191,11 @@ async fn start_stops_on_a_configured_hook_name_naming_it() {
 async fn application_fills_the_success_registry_through_the_resolver() {
     let state = started_state(&loaded("litellm_settings:\n  callbacks: [prometheus]\n")).await;
     let wiring = logging_wiring::Slot::wiring(&state).unwrap();
-    let registry = &wiring.success.registry;
-    let classes: Vec<String> = registry
+    let classes: Vec<String> = wiring
+        .success
+        .registry
+        .read()
+        .unwrap()
         .list_identities(CallbackList::Callbacks)
         .iter()
         .map(|identity| identity.class_name.clone())
@@ -209,7 +212,15 @@ async fn application_fills_the_success_registry_through_the_resolver() {
             "PromptCacheObserver".to_owned(),
         ]
     );
-    assert!(registry.failure_counter().is_some());
+    assert!(
+        wiring
+            .success
+            .registry
+            .read()
+            .unwrap()
+            .failure_counter()
+            .is_some()
+    );
     assert!(state.shared.proxy_logging.skills_hook().is_some());
     wiring.pipeline.stop().await;
 }
@@ -241,7 +252,7 @@ impl MakeWriter<'_> for LogBuffer {
 
 #[rstest]
 #[case::no_logger("generic_api", true)]
-#[case::unavailable("bitbucket", true)]
+#[case::unavailable("wandb", true)]
 #[case::built_logger("pagerduty", false)]
 #[tokio::test]
 async fn application_warns_for_a_service_callback_it_builds_no_logger_for(
@@ -264,11 +275,12 @@ async fn application_warns_for_a_service_callback_it_builds_no_logger_for(
     let installed = wiring
         .success
         .registry
-        .list_identities(CallbackList::Service);
-    assert_eq!(
-        installed.iter().any(|entry| entry.class_name == name),
-        !warned
-    );
+        .read()
+        .unwrap()
+        .list_identities(CallbackList::Service)
+        .iter()
+        .any(|entry| entry.class_name == name);
+    assert_eq!(installed, !warned);
     let logs = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
     let line = format!("service_callback={name}");
     assert_eq!(

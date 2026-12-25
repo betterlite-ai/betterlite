@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use chrono::{DateTime, FixedOffset};
 use thiserror::Error;
@@ -34,7 +34,7 @@ pub(crate) struct PipelineConfig {
     pub(crate) settings: WorkerSettings,
     pub(crate) clock: Arc<dyn SuccessClock>,
     pub(crate) sink: Arc<dyn ServiceEventSink>,
-    pub(crate) registry: Arc<CallbackRegistry>,
+    pub(crate) registry: Arc<RwLock<CallbackRegistry>>,
 }
 
 // The service event track: every call enqueues its pre-call and terminal events here for B191 to deliver.
@@ -42,7 +42,7 @@ pub struct ServicePipeline {
     pub(crate) worker: LoggingWorker<Delivery>,
     pub(super) clock: Arc<dyn SuccessClock>,
     sink: Arc<dyn ServiceEventSink>,
-    registry: Arc<CallbackRegistry>,
+    registry: Arc<RwLock<CallbackRegistry>>,
     redactor: Redactor,
 }
 

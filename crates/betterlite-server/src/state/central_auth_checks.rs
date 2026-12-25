@@ -95,6 +95,14 @@ impl PortsInstall {
             Installed::Failed | Installed::Unbuilt => None,
         }
     }
+
+    // the ProxyAlerts fill_failure_alerts last wrote, so the proxy failure hook shares the one alerting object
+    pub(crate) fn installed_alerts(&self) -> Option<Arc<ProxyAlerts>> {
+        self.alerts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
 pub struct Slot {
