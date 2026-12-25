@@ -145,10 +145,10 @@ struct Mapped {
     stream: bool,
 }
 
-async fn mapped_request(
+async fn mapped_request<'catalog>(
     runtime: &AnthropicRuntime,
-    capabilities: &mut CapabilityEnvironment<'_, NoDynamicMetadata, NoHfConfig>,
-    catalogs: &CatalogSources<'_>,
+    capabilities: &mut CapabilityEnvironment<'catalog, NoDynamicMetadata, NoHfConfig>,
+    catalogs: &CatalogSources<'catalog>,
     deployment: &Deployment,
     request: Request,
 ) -> Result<Mapped, OperationError> {

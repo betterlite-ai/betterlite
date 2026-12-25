@@ -1,10 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
-use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_config::sections::anthropic_capability_catalog::Settings as Budgets;
 use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
-use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
 use betterlite_core::api::messages_native_call::seams::NativeMessagesCall;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::messages_reasoning_route::seams::{
@@ -17,10 +15,8 @@ use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_capability_predicates::CapabilityEnvironment;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
-use betterlite_models::model_metadata_resolution::MetadataEnvironment;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
-use betterlite_models::model_metadata_resolution::names::NameNormalizers;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve as route_model};
@@ -62,17 +58,7 @@ impl AnthropicMessagesHost {
         resolution: &'stack ResolutionContext<'stack>,
     ) -> CapabilityEnvironment<'stack, NoDynamicMetadata, NoHfConfig> {
         CapabilityEnvironment {
-            metadata: MetadataEnvironment {
-                model_cost: &loaded.snapshot.cost_map.entries,
-                vertex: &loaded.snapshot.cost_map.vertex,
-                generalizations: &loaded.snapshot.catalog.generalizations,
-                resolution,
-                normalizers: NameNormalizers {
-                    bedrock_base_model: get_bedrock_base_model,
-                    bedrock_routing_prefix: strip_bedrock_routing_prefix,
-                    mantle_region_split: split_region_prefix,
-                },
-            },
+            metadata: loaded.metadata(resolution),
             keys,
             dynamic: &NoDynamicMetadata,
             hf: &self.hf,

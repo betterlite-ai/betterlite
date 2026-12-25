@@ -1,7 +1,6 @@
 use super::super::http::{convert, internal_error};
 use crate::anthropic_dispatch::gateway::files::{Files, prefetch};
 use betterlite_anthropic::request::PreparedRequest;
-use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_config::sections::image_url_download::Settings as ImageSettings;
 use betterlite_config::tls::Verification;
 use betterlite_http::proxy::ProxiedClient;
@@ -19,7 +18,6 @@ use betterlite_anthropic::option_primitives::OptionDefaults;
 use betterlite_anthropic::params::DEFAULT_MAX_TOKENS;
 use betterlite_anthropic::request::{AnthropicRequest, BillingHeader};
 use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
-use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
@@ -27,10 +25,8 @@ use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_capability_predicates::CapabilityEnvironment;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
-use betterlite_models::model_metadata_resolution::MetadataEnvironment;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
-use betterlite_models::model_metadata_resolution::names::NameNormalizers;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
@@ -104,17 +100,7 @@ impl<'call> Runtime<'call> {
         resolution: &'stack ResolutionContext<'stack>,
     ) -> CapabilityEnvironment<'stack, NoDynamicMetadata, NoHfConfig> {
         CapabilityEnvironment {
-            metadata: MetadataEnvironment {
-                model_cost: &self.loaded.snapshot.cost_map.entries,
-                vertex: &self.loaded.snapshot.cost_map.vertex,
-                generalizations: &self.loaded.snapshot.catalog.generalizations,
-                resolution,
-                normalizers: NameNormalizers {
-                    bedrock_base_model: get_bedrock_base_model,
-                    bedrock_routing_prefix: strip_bedrock_routing_prefix,
-                    mantle_region_split: split_region_prefix,
-                },
-            },
+            metadata: self.loaded.metadata(resolution),
             keys,
             dynamic: &NoDynamicMetadata,
             hf: &self.hf,

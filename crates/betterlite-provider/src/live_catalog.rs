@@ -1,10 +1,13 @@
 use std::sync::Arc;
 
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
+use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
 use betterlite_context::anthropic_catalog_lookup::{CatalogRecord, RawCatalog};
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::model_metadata_resolution::MetadataEnvironment;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
+use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::derived::CatalogDerived;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use serde::de::IgnoredAny;
@@ -65,6 +68,21 @@ impl LoadedCatalog {
             patterns,
             runtime: &self.raw,
             packaged: &self.raw,
+        }
+    }
+
+    // get_model_info's inputs over this snapshot's cost map and catalog, which the capability lookups read
+    #[must_use]
+    pub fn metadata<'call>(
+        &'call self,
+        resolution: &'call ResolutionContext<'call>,
+    ) -> MetadataEnvironment<'call> {
+        MetadataEnvironment {
+            model_cost: &self.snapshot.cost_map.entries,
+            vertex: &self.snapshot.cost_map.vertex,
+            generalizations: &self.snapshot.catalog.generalizations,
+            resolution,
+            normalizers: name_normalizers(),
         }
     }
 }
