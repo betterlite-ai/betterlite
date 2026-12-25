@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use betterlite_models::decisions::Json;
 use rstest::rstest;
+use serde_json::Number;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
@@ -239,12 +240,14 @@ async fn acompletion_attempt_keeps_the_counters() {
     assert_eq!(error.num_retries, Some(3));
 }
 
-// specific_deployment is bool | None: True pins the group's deployment, False and None leave the pick open
+// LiteLLM pins only on `specific_deployment is True`, so every other value leaves the pick open
 #[rstest]
 #[case::pinned(Some(Json::Bool(true)), Some("group"))]
 #[case::open(Some(Json::Bool(false)), None)]
 #[case::null(Some(Json::Null), None)]
 #[case::absent(None, None)]
+#[case::text(Some(text("x")), None)]
+#[case::number(Some(Json::Number(Number::from(1_u8))), None)]
 fn specific_deployment_true_pins_the_group(
     #[case] given: Option<Json>,
     #[case] pinned: Option<&str>,
@@ -253,20 +256,7 @@ fn specific_deployment_true_pins_the_group(
     if let Some(value) = given {
         request.insert(String::from("specific_deployment"), value);
     }
-    let read = specific_deployment_removed(&mut request, "group").unwrap();
+    let read = specific_deployment_removed(&mut request, "group");
     assert_eq!(read.as_deref(), pinned);
     assert!(!request.contains_key("specific_deployment"));
-}
-
-#[test]
-fn specific_deployment_of_another_type_names_the_field() {
-    let mut request = chat_request("group");
-    request.insert(String::from("specific_deployment"), text("dep-1"));
-    let error = specific_deployment_removed(&mut request, "group").unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("specific_deployment must be a boolean"),
-        "{error}"
-    );
 }

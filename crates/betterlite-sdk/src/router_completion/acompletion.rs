@@ -261,7 +261,7 @@ pub(crate) fn attempt_request(
     let messages = Json::List(message_list(request)?);
     let mut stream_request = request.clone();
     stream_request.insert(String::from("model"), Json::Text(group.clone()));
-    let specific = specific_deployment_removed(request, &group)?;
+    let specific = specific_deployment_removed(request, &group);
     Ok((group, messages, stream_request, specific))
 }
 
