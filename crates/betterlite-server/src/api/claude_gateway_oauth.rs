@@ -11,6 +11,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use betterlite_auth::session_token_codec::builders::{SessionTokenCodec, SessionTokenError};
+use betterlite_config::loader::ConfigError;
 use betterlite_config::types::Config;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::claude_gateway_oauth::{
@@ -37,9 +38,11 @@ const PREFIX: &str = "/claude_code_gateway";
 const AUTHORIZATION: &str = "/claude_code_gateway/oauth/device_authorization";
 const TOKEN: &str = "/claude_code_gateway/oauth/token";
 
+pub(crate) type UrlSource = Arc<dyn Fn() -> Result<CustomUrls, ConfigError> + Send + Sync>;
+
 pub(crate) struct Gateway {
     enabled: bool,
-    urls: CustomUrls,
+    urls: UrlSource,
     public: Option<Router>,
     stores: Stores,
     codec: SessionTokenCodec<SharedEntropy, TracingDiagnostics>,
@@ -48,7 +51,7 @@ pub(crate) struct Gateway {
 }
 
 pub(crate) struct GatewayDependencies {
-    pub(crate) urls: CustomUrls,
+    pub(crate) urls: UrlSource,
     pub(crate) public: Option<Router>,
     pub(crate) stores: Stores,
     pub(crate) entropy: SharedEntropy,
@@ -81,10 +84,31 @@ impl Gateway {
         }
     }
 
-    fn url(&self, request: &Request, path: &str) -> String {
+    fn resolve(&self, request: &Request) -> Result<ResolvedUrls, GatewayError> {
+        let urls = (self.urls)().map_err(|error| {
+            tracing::error!(category = error.category(), "SSO configuration is invalid");
+            GatewayError::Settings(error)
+        })?;
         let root = get_request_root_path(request.extensions(), "");
-        let base = RequestHost::read(request.uri(), request.headers()).base_url(&root);
-        self.urls.custom_route_url(&base, &root, path)
+        let request_base = RequestHost::read(request.uri(), request.headers()).base_url(&root);
+        Ok(ResolvedUrls {
+            urls,
+            request_base,
+            root,
+        })
+    }
+}
+
+struct ResolvedUrls {
+    urls: CustomUrls,
+    request_base: String,
+    root: String,
+}
+
+impl ResolvedUrls {
+    fn route(&self, path: &str) -> String {
+        self.urls
+            .custom_route_url(&self.request_base, &self.root, path)
     }
 }
 
@@ -104,6 +128,8 @@ enum GatewayError {
     Mint(#[from] SessionTokenError),
     #[error("Could not read CLI login")]
     Load(#[source] LoginError),
+    #[error("Could not resolve the SSO URL settings")]
+    Settings(#[source] ConfigError),
     #[error("Could not claim CLI session")]
     Claim(#[from] LoginError),
     #[error("Could not remove CLI session")]
@@ -123,6 +149,7 @@ impl IntoResponse for GatewayError {
             | Self::Session(_)
             | Self::Mint(_)
             | Self::Load(_)
+            | Self::Settings(_)
             | Self::Claim(_)
             | Self::Delete(_) => internal_error(),
         }
@@ -154,10 +181,11 @@ async fn discovery(
     if !gateway.enabled {
         return Err(GatewayError::Rejected(Rejection::Disabled));
     }
+    let urls = gateway.resolve(&request)?;
     Ok(Json(Metadata {
-        issuer: gateway.url(&request, PREFIX),
-        device_authorization_endpoint: gateway.url(&request, AUTHORIZATION),
-        token_endpoint: gateway.url(&request, TOKEN),
+        issuer: urls.route(PREFIX),
+        device_authorization_endpoint: urls.route(AUTHORIZATION),
+        token_endpoint: urls.route(TOKEN),
         grant_types_supported: GRANTS,
     }))
 }
@@ -178,7 +206,7 @@ async fn authorize(
     if !gateway.enabled {
         return Err(GatewayError::Rejected(Rejection::Disabled));
     }
-    let base = gateway.url(&request, "sso/key/generate");
+    let base = gateway.resolve(&request)?.route("sso/key/generate");
     // Run the same CLI start service so IP throttling, hashes and browser state are shared.
     let public = gateway.public.as_ref().ok_or(GatewayError::Unavailable)?;
     let mut parts = request.uri().clone().into_parts();
@@ -192,14 +220,19 @@ async fn authorize(
     let start: Started = serde_json::from_slice(&bytes)?;
     let id = start.login_id;
     let device_code = SecretString::from(format!("{id}.{}", start.poll_secret.expose_secret()));
+    let verification_uri = format!("{base}?source={SOURCE}&key={id}");
+    // LiteLLM builds both verification URLs from the one per-request base.
+    let verification_uri_complete = start.verification_uri_complete.as_ref().map(|_| {
+        format!(
+            "{verification_uri}&user_code={}",
+            start.user_code.expose_secret()
+        )
+    });
     Ok(Json(Authorization {
         device_code: device_code.expose_secret(),
         user_code: start.user_code.expose_secret(),
-        verification_uri: format!("{base}?source={SOURCE}&key={id}"),
-        verification_uri_complete: start
-            .verification_uri_complete
-            .as_ref()
-            .map(|value| value.expose_secret()),
+        verification_uri,
+        verification_uri_complete: verification_uri_complete.as_deref(),
         expires_in: start.expires_in,
         interval: 5,
     })

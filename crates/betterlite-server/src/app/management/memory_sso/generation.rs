@@ -68,7 +68,6 @@ pub async fn load(state: &Arc<ServerState>) -> Result<(), SsoLoadError> {
         keyed: mounted.keyed,
         public: mounted.public,
         stores: mounted.stores,
-        urls: mounted.urls,
         entropy: mounted.entropy,
         settings,
         environment,
