@@ -1,0 +1,40 @@
+# A database agent's switch comes from its agents table row: the stored URL is tried and its refused connection answers 502
+name: management-agent-admin-actions-kill-switch-resolve-db
+config: |
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: management-agent-admin-actions-kill-switch-resolve-db}
+upstream: []
+database:
+  seed: {}
+steps:
+  # the agents table has no fixture seed, so each proxy stores the row through its own create route
+  - request:
+      method: POST
+      path: /v1/agents
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        agent_name: db-stopper
+        agent_card_params: {name: db-stopper, description: Stored with a switch, url: "http://agent.example/db-stopper"}
+        kill_switch: {url: "http://127.0.0.1:9/stop", method: DELETE, query_params: {mode: hard}}
+    captures:
+      - {name: agent, source: {body: {pointer: /agent_id}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: "", why: this step only stores the row; B4785's own cases check the create answer}
+  - request:
+      method: POST
+      path: /v1/agents/{{capture:agent:query}}/kill_switch
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail/agent_id, why: each proxy creates the row under its own uuid}
+        - {pointer: /detail/error, why: the refused connection is reported in each HTTP client's own words}

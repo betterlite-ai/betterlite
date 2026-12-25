@@ -20,7 +20,7 @@ use tokio_postgres::Row;
 
 use super::{AgentKeyRow, AgentReadError, AgentReads, AgentSpendRow};
 use crate::agent_rows::AGENT_SELECT_SQL;
-use crate::agent_rows::codec::{AgentRowCodec, RowDecodeError};
+use crate::agent_rows::codec::{AgentRowCodec, RowDecodeError, StoredAgent};
 
 const KEY_SELECT_SQL: &str = "SELECT \"agent_id\", \"token\", \"key_alias\", \"key_name\" FROM \"LiteLLM_VerificationToken\" WHERE \"agent_id\" = ANY($1::text[])";
 
@@ -47,6 +47,17 @@ impl AgentReads for PgAgentReads {
     }
 
     async fn agent_row(&self, agent_id: &str) -> Result<Option<AgentResponse>, AgentReadError> {
+        let found = self.stored_agent(agent_id).await?;
+        Ok(found.map(|stored| stored.agent))
+    }
+}
+
+impl PgAgentReads {
+    // agents_table.find_unique with the raw columns too, since the kill switch route parses the stored JSON itself
+    pub async fn stored_agent(
+        &self,
+        agent_id: &str,
+    ) -> Result<Option<StoredAgent>, AgentReadError> {
         let client = self.session().await?;
         let statement = format!("{AGENT_SELECT_SQL} WHERE a.agent_id = $1");
         let found = client
@@ -58,14 +69,11 @@ impl AgentReads for PgAgentReads {
         let Some(row) = found else {
             return Ok(None);
         };
-        let decoded = AgentRowCodec
+        AgentRowCodec
             .decode(&row)
-            .map_err(|source| row_error(&source))?;
-        Ok(decoded.map(|stored| stored.agent))
+            .map_err(|source| row_error(&source))
     }
-}
 
-impl PgAgentReads {
     async fn session(&self) -> Result<Client, AgentReadError> {
         let store = self.store.as_deref().ok_or_else(no_database)?;
         store

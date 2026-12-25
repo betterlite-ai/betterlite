@@ -15,8 +15,10 @@ use thiserror::Error;
 
 use super::support::{ADMIN, Fixture, caller, kill_switch_path, lock, post};
 use crate::agent_endpoints::admin_actions::ports::{
-    AgentRegistryLookup, DeliveringTrigger, KillSwitchAuditWriter, KillSwitchTrigger as _,
+    AgentRegistryLookup, AgentRowLookup, DeliveringTrigger, KillSwitchAuditWriter,
+    KillSwitchTrigger as _,
 };
+use crate::agent_endpoints::agent_reads::postgres::PgAgentReads;
 use betterlite_server_base::audit_events::callbacks::{
     AuditCallbackConfig, AuditCallbackDispatcher, AuditCallbackError, AuditCallbackFuture,
     AuditCallbackRegistry, AuditLogCallback, AuditTaskSpawner,
@@ -222,4 +224,13 @@ async fn the_sink_writer_records_the_kill_switch_row() {
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].id, "audit-1");
     assert_eq!(stored[0].object_id, "agent-1");
+}
+
+#[tokio::test]
+async fn the_table_lookup_without_a_store_reports_the_missing_database() {
+    let reads = PgAgentReads { store: None };
+    let failure = AgentRowLookup::agent_row(&reads, "agent-1")
+        .await
+        .unwrap_err();
+    assert_eq!(failure.to_string(), "no database is connected");
 }

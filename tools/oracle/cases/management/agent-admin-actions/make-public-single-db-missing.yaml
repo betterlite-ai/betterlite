@@ -1,0 +1,21 @@
+# Without a database the single make_public route answers 500 db_not_connected before it looks the agent up
+name: management-agent-admin-actions-make-public-single-db-missing
+config: |
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: researcher
+      agent_card_params: {name: researcher, description: Finds papers, url: "http://agent.example/researcher"}
+env: {}
+request:
+  method: POST
+  path: /v1/agents/3588bb7219b1faa3d01f132a0c60a394258ccc3049d8e4a243b737e62524d147/make_public
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

@@ -1,0 +1,21 @@
+# A registered agent without a kill_switch answers 400 before any webhook call
+name: management-agent-admin-actions-kill-switch-no-config
+config: |
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: silent
+      agent_card_params: {name: silent, description: Has no switch, url: "http://agent.example/silent"}
+env: {}
+request:
+  method: POST
+  path: /v1/agents/5a9b9fc8e986cc2fc9439778b39f965ea4b55fa030548123d951986d386d4c70/kill_switch
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

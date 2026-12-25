@@ -1,0 +1,30 @@
+# With a database the config agent has no row, so the lookup falls back to the registry and its switch fires
+name: management-agent-admin-actions-kill-switch-resolve-registry
+config: |
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: stopper
+      agent_card_params: {name: stopper, description: Stops on demand, url: "http://agent.example/stopper"}
+      kill_switch:
+        url: "{{upstream}}/stop"
+        auth: {type: api_key, header_name: x-switch-key, api_key: sk-switch}
+env: {ORACLE_CASE_GROUP: management-agent-admin-actions-kill-switch-resolve-registry}
+request:
+  method: POST
+  path: /v1/agents/e433ce2913c874a7f4e5dc739a92b9bfae95bae5b4884dce81698826058f0223/kill_switch
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream:
+  - status: 202
+    headers: {content-type: application/json}
+    body: {accepted: true}
+database:
+  seed: {}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [x-switch-key]
+  ignore:
+    - {pointer: /url, why: the result names the mock upstream's address, which each run picks}

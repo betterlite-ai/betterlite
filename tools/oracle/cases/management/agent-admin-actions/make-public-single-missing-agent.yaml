@@ -1,0 +1,20 @@
+# An id that is neither in the registry nor in the agents table answers 404
+name: management-agent-admin-actions-make-public-single-missing-agent
+config: |
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /v1/agents/missing-agent/make_public
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+database:
+  seed: {}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
