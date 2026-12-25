@@ -982,6 +982,7 @@ mod audio;
 mod dispatch;
 mod endpoints;
 mod execution;
+mod live_audio;
 mod parameters;
 mod request_headers;
 mod runtime;
