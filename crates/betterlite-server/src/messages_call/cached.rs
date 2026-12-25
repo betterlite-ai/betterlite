@@ -18,7 +18,7 @@ use crate::app::inference::response_cache::{CacheStepSlot, Found, cache_step};
 use crate::state::ServerState;
 
 // the route's cache step and the server state it is built from on the first call
-pub(crate) struct MessagesCache {
+pub struct MessagesCache {
     pub(crate) slot: CacheStepSlot,
     pub(crate) server: Arc<ServerState>,
 }
