@@ -58,7 +58,8 @@ impl RouterFailures {
             self.cooldowns
                 .cool_deployment(&queries.lookup, CooldownSource::Callback(&attempt))
         };
-        if let Err(error) = cooling.await {
+        // boxed as SetCooldown boxes it: inlined, the listener's future overflows rustc's layout query depth (run 51696389421)
+        if let Err(error) = Box::pin(cooling).await {
             tracing::error!(%error, "deployment_callback_on_failure could not cool the deployment");
         }
     }
