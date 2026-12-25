@@ -22,6 +22,7 @@ use crate::proxy_logging::failure_ports::runtime::failure_runtime;
 use crate::proxy_logging::failure_ports::tests::record_failures;
 use crate::proxy_logging::testing::{TestProxyLogging, proxy_logging};
 use crate::routes::tests::{empty_config, state_for};
+use crate::routing::cooldown_policy::tests::listener::{STAMPED, object, routed_state};
 use crate::sse_data_generator::types::{FailureKind, FailureParam, FailureType, StreamFailure};
 use crate::state::ServerState;
 
@@ -190,4 +191,34 @@ async fn failure_log_stream_step_writes_the_partial_usage_and_its_cost() {
     assert_eq!(details["response_cost"].to_string(), "0.75");
     // the failure the call step logs carries the partial usage
     assert_eq!(seen.total_tokens(), vec![5_i64]);
+}
+
+#[tokio::test]
+async fn failure_log_call_step_cools_the_picked_deployment_through_the_routers_listener() {
+    let server = routed_state();
+    let exit = FailureExit::for_server(&server).unwrap();
+    let state = request_state(&exit);
+    state
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .litellm_params
+        .extend(object(STAMPED));
+    let report = FailureReport {
+        exception: Arc::new(failure_facts(
+            "RateLimitError",
+            "slow down".to_owned(),
+            Some(429),
+        )),
+        traceback: String::new(),
+        start_time: None,
+        end_time: None,
+    };
+    exit.log_call(&state, report).await;
+    let runtime = server.token_limits.as_ref().unwrap();
+    assert_eq!(runtime.counters.failures_for_minute("dep-a"), 1);
+    let group = ["dep-a".to_owned(), "dep-b".to_owned()];
+    assert_eq!(
+        runtime.cooldowns.local_cooling_ids(&group).unwrap(),
+        vec!["dep-a".to_owned()]
+    );
 }
