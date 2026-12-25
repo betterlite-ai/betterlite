@@ -1,4 +1,4 @@
-mod assemble;
+pub(crate) mod assemble;
 mod check_loggers;
 mod inputs;
 mod settings;
