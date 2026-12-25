@@ -3,22 +3,16 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::declared::authenticating_provider;
-use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::{ResolutionRequest, resolve};
 use betterlite_provider::api::chat_params::ChatParams;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
-use betterlite_router::deployment_model_info::router_info::{
-    SuppliedDeployment, get_router_model_info,
-};
 use betterlite_router::router_predicates::params::{ParamSupport, ResolvedProvider};
 use betterlite_router::static_eligibility::tokens::{TokenCountError, TokenCounter, TokenLimits};
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::request::{Message, TokenRequest};
-use futures_util::FutureExt as _;
 
-use super::model_info::InstalledRouter;
+use super::deployment_info::deployment_model_info;
 use crate::router_source::RouterSource;
 
 mod tests;
@@ -80,25 +74,7 @@ pub struct RouterTokenLimits {
 impl TokenLimits for RouterTokenLimits {
     fn max_input_tokens(&self, spec: &DeploymentSpec, model: &str) -> Option<usize> {
         let router = self.source.current().ok()?;
-        let installed = InstalledRouter::new(&router);
-        let catalog = CatalogSnapshot {
-            catalog: &installed.snapshot,
-        };
-        let deployment = SuppliedDeployment {
-            model_info: &spec.model_info,
-            litellm_params: Some(&spec.litellm_params),
-        };
-        let mut keys = ModelCostKeys::default();
-        let info = get_router_model_info(
-            &installed.metadata(&catalog),
-            Some(deployment),
-            model,
-            None,
-            &mut keys,
-        )
-        .now_or_never()?
-        .ok()
-        .flatten()?;
+        let info = deployment_model_info(&router, spec, model).ok().flatten()?;
         declared_window(&info)
     }
 }

@@ -169,7 +169,6 @@ impl FailureLogging for ProxyFailureLogging {
     async fn async_failure_handler(&self, error: &ProxyHookError, traceback: &str) {
         let run = StateRun {
             runtime: Arc::clone(&self.runtime),
-            listeners: Arc::new(Vec::new()),
             state: Arc::clone(&self.state),
         };
         dispatch_on_state(run, failure_report(error, traceback), FailureEntry::Async).await;
@@ -178,7 +177,7 @@ impl FailureLogging for ProxyFailureLogging {
     fn failure_handler(&self, error: &ProxyHookError, traceback: &str) {
         let report = failure_report(error, traceback);
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        run_failure(&self.runtime, &[], &mut state, &report, None);
+        run_failure(&self.runtime, &mut state, &report, None);
     }
 
     async fn langfuse_trace_url(&self) -> Option<String> {

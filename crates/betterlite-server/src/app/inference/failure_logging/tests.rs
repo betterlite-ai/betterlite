@@ -22,7 +22,9 @@ use crate::proxy_logging::failure_ports::runtime::failure_runtime;
 use crate::proxy_logging::failure_ports::tests::record_failures;
 use crate::proxy_logging::testing::{TestProxyLogging, proxy_logging};
 use crate::routes::tests::{empty_config, state_for};
-use crate::routing::cooldown_policy::tests::listener::{STAMPED, object, routed_state};
+use crate::routing::cooldown_policy::tests::listener::{
+    STAMPED, TWO_DEPLOYMENTS, object, routed_state,
+};
 use crate::sse_data_generator::types::{FailureKind, FailureParam, FailureType, StreamFailure};
 use crate::state::ServerState;
 
@@ -33,30 +35,26 @@ const ROUTE: &str = "/v1/chat/completions";
 fn exit(server: &ServerState, test: &TestProxyLogging) -> FailureExit {
     FailureExit {
         runtime: Arc::new(failure_runtime(server).unwrap()),
-        listeners: Arc::new(Vec::new()),
         proxy_logging: Arc::clone(&test.logging),
         costs: None,
     }
 }
 
-// the pre-call's logging object, as function_setup builds it for the request
-fn request_state(exit: &FailureExit) -> Arc<Mutex<LoggingState>> {
+// the pre-call's logging object, as function_setup builds it for the request, with the litellm_params the router stamped on it
+fn request_state(exit: &FailureExit, stamped: &str) -> Arc<Mutex<LoggingState>> {
     let factory = StateLoggingFactory {
         runtime: Arc::clone(&exit.runtime),
     };
-    let state = factory
+    let mut state = factory
         .logging_state("acompletion", CALL_ID, &JsonMap::new())
         .unwrap();
+    state.litellm_params.extend(object(stamped));
     Arc::new(Mutex::new(state))
 }
 
-fn report() -> FailureReport {
+fn report(class: &str, status: u16) -> FailureReport {
     FailureReport {
-        exception: Arc::new(failure_facts(
-            "InternalServerError",
-            "boom".to_owned(),
-            Some(500),
-        )),
+        exception: Arc::new(failure_facts(class, "boom".to_owned(), Some(status))),
         traceback: String::new(),
         start_time: None,
         end_time: None,
@@ -69,9 +67,11 @@ async fn failure_log_call_step_logs_once_on_the_requests_state() {
     let seen = record_failures(&server);
     let test = proxy_logging().unwrap();
     let exit = exit(&server, &test);
-    let state = request_state(&exit);
-    exit.log_call(&state, report()).await;
-    exit.log_call(&state, report()).await;
+    let state = request_state(&exit, "{}");
+    exit.log_call(&state, report("InternalServerError", 500))
+        .await;
+    exit.log_call(&state, report("InternalServerError", 500))
+        .await;
     assert_eq!(seen.call_ids(), vec![Some(CALL_ID.to_owned())]);
 }
 
@@ -80,7 +80,7 @@ async fn failure_log_call_step_unbinds_the_budget_reservation() {
     let server = state_for(&empty_config());
     let test = proxy_logging().unwrap();
     let exit = exit(&server, &test);
-    let state = request_state(&exit);
+    let state = request_state(&exit, "{}");
     let reservation = IndexMap::from([("callback_bound".to_owned(), Json::Bool(true))]);
     let metadata = IndexMap::from([(
         "user_api_key_budget_reservation".to_owned(),
@@ -91,7 +91,8 @@ async fn failure_log_call_step_unbinds_the_budget_reservation() {
         .unwrap_or_else(PoisonError::into_inner)
         .litellm_params
         .insert("metadata".to_owned(), Json::Object(metadata));
-    exit.log_call(&state, report()).await;
+    exit.log_call(&state, report("InternalServerError", 500))
+        .await;
     let locked = state.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(Json::Object(stamped)) = locked.litellm_params.get("metadata") else {
         panic!("the metadata bucket should stay an object");
@@ -108,7 +109,7 @@ async fn failure_log_hook_step_hands_the_hook_the_requests_state() {
     let seen = record_failures(&server);
     let test = proxy_logging().unwrap();
     let exit = exit(&server, &test);
-    let state = request_state(&exit);
+    let state = request_state(&exit, "{}");
     let key = default_management_auth(None).unwrap();
     let error = ProxyHookError::Other("boom".to_owned());
     let data = JsonMap::new();
@@ -137,7 +138,7 @@ async fn failure_log_hook_step_answers_the_callbacks_replacement() {
     };
     test.hooks.set_failure(Some(replacement.clone()));
     let exit = exit(&server, &test);
-    let state = request_state(&exit);
+    let state = request_state(&exit, "{}");
     let key = default_management_auth(None).unwrap();
     let error = ProxyHookError::Other("boom".to_owned());
     let data = JsonMap::new();
@@ -166,7 +167,7 @@ async fn failure_log_stream_step_writes_the_partial_usage_and_its_cost() {
     let test = proxy_logging().unwrap();
     let mut exit = exit(&server, &test);
     exit.costs = Some(Arc::new(FixedCost));
-    let state = request_state(&exit);
+    let state = request_state(&exit, "{}");
     let wire: JsonValue = serde_json::from_str(
         r#"{"usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}}"#,
     )
@@ -195,25 +196,10 @@ async fn failure_log_stream_step_writes_the_partial_usage_and_its_cost() {
 
 #[tokio::test]
 async fn failure_log_call_step_cools_the_picked_deployment_through_the_routers_listener() {
-    let server = routed_state();
+    let server = routed_state(TWO_DEPLOYMENTS);
     let exit = FailureExit::for_server(&server).unwrap();
-    let state = request_state(&exit);
-    state
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .litellm_params
-        .extend(object(STAMPED));
-    let report = FailureReport {
-        exception: Arc::new(failure_facts(
-            "RateLimitError",
-            "slow down".to_owned(),
-            Some(429),
-        )),
-        traceback: String::new(),
-        start_time: None,
-        end_time: None,
-    };
-    exit.log_call(&state, report).await;
+    let state = request_state(&exit, STAMPED);
+    exit.log_call(&state, report("RateLimitError", 429)).await;
     let runtime = server.token_limits.as_ref().unwrap();
     assert_eq!(runtime.counters.failures_for_minute("dep-a"), 1);
     let group = ["dep-a".to_owned(), "dep-b".to_owned()];
@@ -221,4 +207,19 @@ async fn failure_log_call_step_cools_the_picked_deployment_through_the_routers_l
         runtime.cooldowns.local_cooling_ids(&group).unwrap(),
         vec!["dep-a".to_owned()]
     );
+}
+
+#[tokio::test]
+async fn failure_log_proxy_only_failure_reaches_the_routers_listener() {
+    let server = routed_state(TWO_DEPLOYMENTS);
+    let exit = FailureExit::for_server(&server).unwrap();
+    let state = request_state(&exit, STAMPED);
+    let error = ProxyHookError::Http {
+        status: 429,
+        detail: "slow down".to_owned(),
+    };
+    // _handle_logging_proxy_only_error runs the async failure handler, so the router's failure callbacks run too
+    exit.logging(&state).async_failure_handler(&error, "").await;
+    let runtime = server.token_limits.as_ref().unwrap();
+    assert_eq!(runtime.counters.failures_for_minute("dep-a"), 1);
 }
