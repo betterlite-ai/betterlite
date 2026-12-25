@@ -1,0 +1,123 @@
+# Access policy for the identity and UI settings pages. A proxy_admin_viewer may make every GET these pages make and
+# sees client secrets masked like the admin does, but the viewer check refuses each PATCH and the SCIM button's key
+# request with 403. An internal user may read the banner, an info route, and is refused the SSO read and both settings
+# writes by the admin-only route check. With no key, only the public GET /get/ui_settings answers; every other route
+# answers 401. The admin's reloads at the end show that none of the refused writes saved anything.
+name: ui-identity-settings-viewer-and-missing-key
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+env: {ORACLE_CASE_GROUP: ui-identity-settings-viewer-and-missing-key}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin, user_email: admin@example.com}, {user_id: ui-viewer}, {user_id: ui-member}]
+    keys:
+      - {token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}
+      - {token: sk-ui-viewer, user_id: ui-viewer, role: proxy_admin_viewer}
+      - {token: sk-ui-member, user_id: ui-member, role: internal_user}
+steps:
+  # setup: the admin saves a Google provider
+  - request:
+      method: PATCH
+      path: /update/sso_settings
+      headers: &admin {authorization: Bearer sk-ui-admin, content-type: application/json}
+      body: {sso_provider: google, google_client_id: oracle-google-client, google_client_secret: google-oracle-secret, user_email: admin@example.com, proxy_base_url: "https://proxy.example.test"}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # the viewer's reads all pass the safe-method rule
+  - request: {method: GET, path: /get/sso_settings, headers: &viewer {authorization: Bearer sk-ui-viewer, content-type: application/json}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/google_client_id, reference: oracle-google-client, rust: oracle-google-client, why: a viewer reads the stored record, link: &viewer_check "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/route_checks.py#L835-L951"}
+        - {pointer: /values/google_client_secret, reference: "goog************cret", rust: "goog************cret", why: the read masks the secret for every caller, link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1130-L1183"}
+  - request: {method: GET, path: /get/default_team_settings, headers: *viewer, body: null}
+    compare: *json
+  - request: {method: GET, path: /get/user_banner, headers: *viewer, body: null}
+    compare: *json
+  # the viewer's writes: PATCH is not a safe method and none of these routes is on the viewer allow lists
+  - request: {method: PATCH, path: /update/sso_settings, headers: *viewer, body: {ui_access_mode: "none"}}
+    compare: &refused
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own message}]
+  - request:
+      method: PATCH
+      path: /update/default_team_settings
+      headers: *viewer
+      body: {max_budget: 10, budget_duration: 7d, tpm_limit: null, rpm_limit: null, models: [], team_member_permissions: [], organization_id: null}
+    compare: *refused
+  - request: {method: PATCH, path: /update/ui_settings, headers: *viewer, body: {disable_custom_api_keys: true}}
+    compare: *refused
+  - request: {method: PATCH, path: /update/user_banner, headers: *viewer, body: {enabled: true, message: viewer banner, severity: info}}
+    compare: *refused
+  # the SCIM button's exact body from a viewer session: /key/generate is on the blocked write list
+  - request:
+      method: POST
+      path: /key/generate
+      headers: *viewer
+      body: {user_id: ui-viewer, key_alias: SCIM Access Token, team_id: null, models: [], allowed_routes: ["/scim/*"]}
+    compare: *refused
+  # an internal user: the banner is an info route, the rest are admin-only
+  - request: {method: GET, path: /get/user_banner, headers: &member {authorization: Bearer sk-ui-member, content-type: application/json}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /enabled, reference: false, rust: false, why: any signed-in user reads the banner, and none is published, link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L660-L684"}
+  - request: {method: GET, path: /get/sso_settings, headers: *member, body: null}
+    compare: *refused
+  - request: {method: PATCH, path: /update/ui_settings, headers: *member, body: {disable_custom_api_keys: true}}
+    compare: *refused
+  - request: {method: PATCH, path: /update/user_banner, headers: *member, body: {enabled: true, message: member banner, severity: info}}
+    compare: *refused
+  # no key at all
+  - request: {method: GET, path: /get/ui_settings, headers: {}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/disable_custom_api_keys, reference: false, rust: false, why: the read has no auth dependency, and no refused write saved the flag, link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1745-L1821"}
+  - request: {method: PATCH, path: /update/ui_settings, headers: {content-type: application/json}, body: {disable_custom_api_keys: true}}
+    compare: *refused
+  - request: {method: GET, path: /get/sso_settings, headers: {}, body: null}
+    compare: *refused
+  - request: {method: GET, path: /get/default_team_settings, headers: {}, body: null}
+    compare: *refused
+  - request: {method: GET, path: /get/user_banner, headers: {}, body: null}
+    compare: *refused
+  - request: {method: PATCH, path: /update/user_banner, headers: {content-type: application/json}, body: {enabled: true, message: anonymous banner, severity: info}}
+    compare: *refused
+  # the admin's reloads: the stored provider, defaults and banner are untouched
+  - request: {method: GET, path: /get/sso_settings, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/google_client_id, reference: oracle-google-client, rust: oracle-google-client, why: the viewer's access-mode PATCH never replaced the record, link: *viewer_check}
+        - {pointer: /values/ui_access_mode, reference: null, rust: null, why: no access mode was stored, link: *viewer_check}
+  - request: {method: GET, path: /get/default_team_settings, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/max_budget, reference: null, rust: null, why: the viewer's team defaults were not saved, link: *viewer_check}
+  - request: {method: GET, path: /get/user_banner, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /message, reference: "", rust: "", why: no refused banner write was stored, link: *viewer_check}

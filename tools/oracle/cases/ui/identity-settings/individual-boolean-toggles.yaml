@@ -1,0 +1,114 @@
+# The UI Settings page reads GET /get/ui_settings with no credential and PATCHes /update/ui_settings as a Bearer admin
+# with only the switch that changed. The handler merges that key into the saved record, so each answer's settings holds
+# every flag saved before it. The twelve switches the open-source page renders go on one at a time, each "allow ... for
+# team admins" switch after the "disable ..." switch that enables it, then three go back off, and the reload shows those
+# three false while the other nine stay true. enable_projects_ui renders only when the schema lists it, which the
+# open-source build never does, so a PATCH of it is refused with 403 and saves nothing.
+name: ui-identity-settings-individual-boolean-toggles
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+env: {ORACLE_CASE_GROUP: ui-identity-settings-individual-boolean-toggles}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin, user_email: admin@example.com}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  # nothing saved: every switch reads its UISettings default
+  - request: &read {method: GET, path: /get/ui_settings, headers: {}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/disable_model_add_for_internal_users, reference: false, rust: false, why: no record is saved, so the field default shows, link: &model "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L235-L339"}
+        - {pointer: /values/enable_chat_ui, reference: false, rust: false, why: no record is saved, so the field default shows, link: *model}
+        - {pointer: /source/disable_model_add_for_internal_users, reference: default, rust: default, why: neither the record nor the config sets it, link: &source "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1806-L1820"}
+        - {pointer: /field_schema/properties/disable_model_add_for_internal_users/type, reference: boolean, rust: boolean, why: the switch takes its description from this schema entry, link: &get "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1745-L1821"}
+  - request:
+      method: PATCH
+      path: /update/ui_settings
+      headers: &admin {authorization: Bearer sk-ui-admin, content-type: application/json}
+      body: {disable_model_add_for_internal_users: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /settings, reference: {disable_model_add_for_internal_users: true}, rust: {disable_model_add_for_internal_users: true}, why: only the sent key is stored, not the model's other defaults, link: &merge "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1894-L1923"}
+  - request: {method: PATCH, path: /update/ui_settings, headers: *admin, body: {disable_team_admin_delete_team_user: true}}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: PATCH, path: /update/ui_settings, headers: *admin, body: {require_auth_for_public_ai_hub: true}}
+    compare: *json
+  - request: {method: PATCH, path: /update/ui_settings, headers: *admin, body: {forward_client_headers_to_llm_api: true}}
+    compare: *json
+  - request: {method: PATCH, path: /update/ui_settings, headers: *admin, body: {forward_llm_provider_auth_headers: true}}
+    compare: *json
+  - request: {method: PATCH, path: /update/ui_settings, headers: *admin, body: {enable_chat_ui: true}}
+    compare: *json
+  - request: {method: PATCH, path: /update/ui_settings, headers: *admin, body: {disable_agents_for_internal_users: true}}
+    compare: *json
+  - request: {method: PATCH, path: /update/ui_settings, headers: *admin, body: {allow_agents_for_team_admins: true}}
+    compare: *json
+  - request: {method: PATCH, path: /update/ui_settings, headers: *admin, body: {disable_vector_stores_for_internal_users: true}}
+    compare: *json
+  - request: {method: PATCH, path: /update/ui_settings, headers: *admin, body: {allow_vector_stores_for_team_admins: true}}
+    compare: *json
+  - request: {method: PATCH, path: /update/ui_settings, headers: *admin, body: {scope_user_search_to_org: true}}
+    compare: *json
+  - request: {method: PATCH, path: /update/ui_settings, headers: *admin, body: {disable_custom_api_keys: true}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /settings
+          reference: &all_on {disable_model_add_for_internal_users: true, disable_team_admin_delete_team_user: true, require_auth_for_public_ai_hub: true, forward_client_headers_to_llm_api: true, forward_llm_provider_auth_headers: true, enable_chat_ui: true, disable_agents_for_internal_users: true, allow_agents_for_team_admins: true, disable_vector_stores_for_internal_users: true, allow_vector_stores_for_team_admins: true, scope_user_search_to_org: true, disable_custom_api_keys: true}
+          rust: *all_on
+          why: each one-key PATCH merged into the saved record, so the twelfth answer holds all twelve switches
+          link: *merge
+  # the page hides this switch on the open-source build; sent anyway it is an Enterprise-only key
+  - request: {method: PATCH, path: /update/ui_settings, headers: *admin, body: {enable_projects_ui: true}}
+    compare: *json
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/disable_model_add_for_internal_users, reference: true, rust: true, why: the first switch survived the eleven later saves, link: *get}
+        - {pointer: /values/allow_agents_for_team_admins, reference: true, rust: true, why: the dependent switch is stored like any other, link: *get}
+        - {pointer: /values/disable_custom_api_keys, reference: true, rust: true, why: the last switch is read back, link: *get}
+        - {pointer: /source/disable_model_add_for_internal_users, reference: db, rust: db, why: the saved record now sets it, link: *source}
+  # three switches go back off, each again as a one-key PATCH
+  - request: {method: PATCH, path: /update/ui_settings, headers: *admin, body: {disable_agents_for_internal_users: false}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /settings/disable_agents_for_internal_users, reference: false, rust: false, why: false is stored as a value, not dropped, link: *merge}
+        - {pointer: /settings/allow_agents_for_team_admins, reference: true, rust: true, why: the page only greys out the dependent switch, and the record keeps it, link: &page "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/Settings/AdminSettings/UISettings/UISettings.tsx#L185-L211"}
+  - request: {method: PATCH, path: /update/ui_settings, headers: *admin, body: {enable_chat_ui: false}}
+    compare: *json
+  - request: {method: PATCH, path: /update/ui_settings, headers: *admin, body: {disable_model_add_for_internal_users: false}}
+    compare: *json
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/disable_model_add_for_internal_users, reference: false, rust: false, why: the switch turned off reads false, link: *get}
+        - {pointer: /values/enable_chat_ui, reference: false, rust: false, why: the switch turned off reads false, link: *get}
+        - {pointer: /values/disable_agents_for_internal_users, reference: false, rust: false, why: the switch turned off reads false, link: *get}
+        - {pointer: /values/allow_agents_for_team_admins, reference: true, rust: true, why: the dependent switch keeps its saved value, link: *get}
+        - {pointer: /values/forward_client_headers_to_llm_api, reference: true, rust: true, why: switches not sent again stay on, link: *get}
+        - {pointer: /values/scope_user_search_to_org, reference: true, rust: true, why: switches not sent again stay on, link: *get}
+        - {pointer: /source/disable_model_add_for_internal_users, reference: db, rust: db, why: a stored false still comes from the record, link: *source}

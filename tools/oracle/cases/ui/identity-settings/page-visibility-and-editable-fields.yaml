@@ -1,0 +1,111 @@
+# Two list settings on the UI Settings pages, each saved alone through PATCH /update/ui_settings. The page visibility
+# editor sends its checked page keys, and both Reset and a Save with nothing checked send null, never an empty list. The
+# team admin editor offers the enum members the schema lists under items.enum, sends the checked ones in that order, and
+# sends [] once every box is cleared. The public GET shows that null and [] stay distinct, and each save keeps the other
+# setting.
+name: ui-identity-settings-page-visibility-and-editable-fields
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+env: {ORACLE_CASE_GROUP: ui-identity-settings-page-visibility-and-editable-fields}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin, user_email: admin@example.com}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  # the editors' inputs: an untyped page list, and the five supported team admin fields as an enum in sorted order
+  - request: &read {method: GET, path: /get/ui_settings, headers: {}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /field_schema/properties/enabled_ui_pages_internal_users/items, reference: {type: string}, rust: {type: string}, why: the optional list keeps its array schema with plain string items, link: &items "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L723-L757"}
+        - pointer: /field_schema/properties/team_admin_editable_team_fields/items
+          reference: {type: string, enum: [max_budget, member_key_budgets, projects, rpm_limit, tpm_limit]}
+          rust: {type: string, enum: [max_budget, member_key_budgets, projects, rpm_limit, tpm_limit]}
+          why: the field's json_schema_extra lists every supported permission, sorted
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L232
+        - {pointer: /values/enabled_ui_pages_internal_users, reference: null, rust: null, why: unset means every page is visible, link: &model "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L235-L339"}
+        - {pointer: /values/team_admin_editable_team_fields, reference: [], rust: [], why: the default is an empty sequence, not null, link: *model}
+  # Save Page Visibility Settings with three internal-user pages checked
+  - request:
+      method: PATCH
+      path: /update/ui_settings
+      headers: &admin {authorization: Bearer sk-ui-admin, content-type: application/json}
+      body: {enabled_ui_pages_internal_users: [api-keys, llm-playground, logs]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /settings, reference: {enabled_ui_pages_internal_users: [api-keys, llm-playground, logs]}, rust: {enabled_ui_pages_internal_users: [api-keys, llm-playground, logs]}, why: the checked keys are stored in click order, link: &visibility "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/Settings/AdminSettings/UISettings/PageVisibilitySettings.tsx#L47-L54"}
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/enabled_ui_pages_internal_users, reference: [api-keys, llm-playground, logs], rust: [api-keys, llm-playground, logs], why: the badge counts three selected pages, link: &get "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1745-L1821"}
+        - {pointer: /source/enabled_ui_pages_internal_users, reference: db, rust: db, why: the list comes from the saved record, link: &source "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1806-L1820"}
+  # Reset to Default (All Pages) sends null
+  - request: {method: PATCH, path: /update/ui_settings, headers: *admin, body: {enabled_ui_pages_internal_users: null}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /settings, reference: {enabled_ui_pages_internal_users: null}, rust: {enabled_ui_pages_internal_users: null}, why: an explicit null is a sent key, so it replaces the list instead of being dropped, link: &merge "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1894-L1923"}
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/enabled_ui_pages_internal_users, reference: null, rust: null, why: the stored null reads as not set, link: *get}
+        - {pointer: /source/enabled_ui_pages_internal_users, reference: db, rust: db, why: the key is in the saved record even though its value is null, link: *source}
+  # three supported fields checked, sent in the schema's enum order
+  - request: {method: PATCH, path: /update/ui_settings, headers: *admin, body: {team_admin_editable_team_fields: [max_budget, projects, tpm_limit]}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /settings
+          reference: {enabled_ui_pages_internal_users: null, team_admin_editable_team_fields: [max_budget, projects, tpm_limit]}
+          rust: {enabled_ui_pages_internal_users: null, team_admin_editable_team_fields: [max_budget, projects, tpm_limit]}
+          why: the team field list merges beside the stored page null
+          link: &editable "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/Settings/AdminSettings/UISettings/TeamAdminEditableFieldsSettings.tsx#L83-L121"
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/team_admin_editable_team_fields, reference: [max_budget, projects, tpm_limit], rust: [max_budget, projects, tpm_limit], why: the editor checks the saved fields that the schema still supports, link: *get}
+  # every box cleared: the editor sends an empty list, unlike the page editor's null
+  - request: {method: PATCH, path: /update/ui_settings, headers: *admin, body: {team_admin_editable_team_fields: []}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /settings, reference: {enabled_ui_pages_internal_users: null, team_admin_editable_team_fields: []}, rust: {enabled_ui_pages_internal_users: null, team_admin_editable_team_fields: []}, why: the empty list is stored as sent, link: *editable}
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/team_admin_editable_team_fields, reference: [], rust: [], why: team admins can edit no team setting again, link: *get}
+        - {pointer: /values/enabled_ui_pages_internal_users, reference: null, rust: null, why: the page setting stays null beside it, link: *get}
+        - {pointer: /source/team_admin_editable_team_fields, reference: db, rust: db, why: the empty list is a saved value, not the default, link: *source}

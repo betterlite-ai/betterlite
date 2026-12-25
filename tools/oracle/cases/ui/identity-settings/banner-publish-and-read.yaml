@@ -1,0 +1,91 @@
+# UserBannerSettings loads GET /get/user_banner with the session key and saves its whole draft, enabled, message and
+# severity, through PATCH /update/user_banner. The answer's banner carries a fresh revision on every save, which the page
+# keys its form on before the reload. Nothing saved reads as the model defaults with an empty revision. The case publishes
+# a warning, edits it to an error, then unpublishes it with the message and severity kept, as the draft holds them.
+name: ui-identity-settings-banner-publish-and-read
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+env: {ORACLE_CASE_GROUP: ui-identity-settings-banner-publish-and-read}
+upstream: []
+database:
+  seed:
+    users: [{user_id: banner-admin, user_email: admin@example.com}]
+    keys: [{token: sk-banner-admin, user_id: banner-admin, role: proxy_admin}]
+steps:
+  - request: &read {method: GET, path: /get/user_banner, headers: &session {authorization: Bearer sk-banner-admin}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /enabled, reference: false, rust: false, why: no banner row is stored, so the model defaults answer, link: &model "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/user_banner_endpoints.py#L20-L54"}
+        - {pointer: /message, reference: "", rust: "", why: the default message is empty, link: *model}
+        - {pointer: /severity, reference: info, rust: info, why: the default severity is info, link: *model}
+        - {pointer: /revision, reference: "", rust: "", why: no publish has stamped a revision yet, link: *model}
+  - request:
+      method: PATCH
+      path: /update/user_banner
+      headers: &admin {authorization: Bearer sk-banner-admin, content-type: application/json}
+      body: {enabled: true, message: "**Scheduled maintenance** tonight at 22:00 UTC. See [status](https://status.example.test).", severity: warning}
+    captures: [{name: first-revision, source: {body: {pointer: /banner/revision}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [&revision {pointer: /banner/revision, why: each gateway stamps its own random uuid hex on every save}]
+      expected_difference:
+        - {pointer: /message, reference: User banner updated successfully, rust: User banner updated successfully, why: the fixed success message, link: &update "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/user_banner_endpoints.py#L87-L130"}
+        - {pointer: /banner/enabled, reference: true, rust: true, why: the published flag is stored as sent, link: *update}
+        - {pointer: /banner/severity, reference: warning, rust: warning, why: the chosen severity is stored as sent, link: *update}
+  # the reload the page does after the save
+  - request: *read
+    captures: [{name: first-revision-read, source: {body: {pointer: /revision}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [&read_revision {pointer: /revision, why: the stored revision is the random value the save stamped}]
+      expected_difference:
+        - {pointer: /enabled, reference: true, rust: true, why: the published banner is read back, link: &get "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/user_banner_endpoints.py#L67-L82"}
+        - {pointer: /message, reference: "**Scheduled maintenance** tonight at 22:00 UTC. See [status](https://status.example.test).", rust: "**Scheduled maintenance** tonight at 22:00 UTC. See [status](https://status.example.test).", why: the markdown is stored unchanged, link: *get}
+  # an edit of the published banner: new text and severity
+  - request:
+      method: PATCH
+      path: /update/user_banner
+      headers: *admin
+      body: {enabled: true, message: "Gateway **read-only** until 23:00 UTC.", severity: error}
+    captures: [{name: second-revision, source: {body: {pointer: /banner/revision}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [*revision]
+      expected_difference:
+        - {pointer: /banner/message, reference: "Gateway **read-only** until 23:00 UTC.", rust: "Gateway **read-only** until 23:00 UTC.", why: the edit replaces the message, link: *update}
+        - {pointer: /banner/severity, reference: error, rust: error, why: the edit replaces the severity, link: *update}
+  # Publish switched off: the draft still holds the message and severity, so both go out again
+  - request:
+      method: PATCH
+      path: /update/user_banner
+      headers: *admin
+      body: {enabled: false, message: "Gateway **read-only** until 23:00 UTC.", severity: error}
+    captures: [{name: third-revision, source: {body: {pointer: /banner/revision}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [*revision]
+      expected_difference:
+        - {pointer: /banner/enabled, reference: false, rust: false, why: unpublishing is a save with enabled false, link: &page "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/Settings/AdminSettings/UserBannerSettings/UserBannerSettings.tsx#L56-L75"}
+  - request: *read
+    captures: [{name: third-revision-read, source: {body: {pointer: /revision}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [*read_revision]
+      expected_difference:
+        - {pointer: /enabled, reference: false, rust: false, why: the banner is no longer shown, link: *get}
+        - {pointer: /message, reference: "Gateway **read-only** until 23:00 UTC.", rust: "Gateway **read-only** until 23:00 UTC.", why: the unpublished banner keeps its text for the next publish, link: *get}
+        - {pointer: /severity, reference: error, rust: error, why: the unpublished banner keeps its severity, link: *get}
