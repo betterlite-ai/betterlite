@@ -4,6 +4,7 @@ pub(crate) use super::admission::create;
 use super::answer::{AnswerRequest, CalledRequest, answer};
 use super::chat::BridgedReply;
 use super::{blocked, hooked, processing};
+use crate::app::inference::response_cache::{CacheStepSlot, cache_step};
 use crate::app::inference::success_logging::SuccessExit;
 use crate::custom_headers::{custom_headers, input::CustomHeadersInput};
 use crate::data_generator_select::AsyncDataGenerator;
@@ -32,7 +33,7 @@ use crate::api::responses_read_routes::processor::ProviderFailure;
 use crate::api::responses_read_routes::state::ResponsesReadState;
 use crate::auth::auth_identity::AuthContext;
 use crate::management_effects::wrapper::default_management_auth;
-use crate::pre_call_step::{PreCall, PreCallOutput};
+use crate::pre_call::step_port::{PreCall, PreCallOutput};
 use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
 use crate::routes::chat::call_hooks::RouteHooks;
 use crate::routes::chat::streaming::ChatCalls;
@@ -58,6 +59,8 @@ pub(crate) struct CreateState {
     pub(crate) failure: Option<Arc<dyn blocked::FailureDispatch>>,
     // built once per mount, like the Messages gateway keeps its chat; a setup error answers at request time
     pub(crate) chat: Result<Arc<ChatCalls>, Arc<ChatCallsError>>,
+    // B9560's cache step, built on the first create that needs it
+    pub(crate) cache: CacheStepSlot,
 }
 
 // what the route read from the request beside the pre-call step's output; the headers are what the headers hook receives
@@ -117,7 +120,8 @@ pub(super) async fn execute(
         client_model: caller.client_model.as_deref(),
         counter: caller.counter.as_ref(),
     };
-    let outcome = Box::pin(hooked::call(planned, prepared)).await;
+    let step = cache_step(&state.cache, &state.server).await;
+    let outcome = Box::pin(hooked::call(planned, prepared, step)).await;
     Box::pin(complete(state, outcome, &mut headers, &request)).await
 }
 
@@ -130,6 +134,8 @@ async fn complete(
     let (mut response, hook_headers) = match called {
         Ok((created, mut served)) => {
             let produced = answered(state, created, headers, request, &mut served).await;
+            // get_custom_headers reads the key a cache hit stamped, on the hidden params or beside a replayed stream
+            headers.cache_key = served.cache_key;
             (produced, served.headers)
         }
         Err(failure) => (ProducedResponse::Plain(*failure), HeaderMap::new()),

@@ -36,7 +36,7 @@ use crate::auth::auth_identity::AuthContext;
 use crate::auth::entity_model_access::EntityModelRule;
 use crate::auth::team_budget_admission::TeamBudgetRule;
 use crate::cache_settings_read::route::stored_cipher;
-use crate::routes::router as application_router;
+use crate::routes::tests::router as application_router;
 use crate::routes::tests::{empty_config, state_for};
 
 use super::client_secret;
