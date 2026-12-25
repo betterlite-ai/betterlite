@@ -6,10 +6,11 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::resolution::{ProviderIdentity, ResolvedModel};
 
 use crate::call_setup::RequestMap;
 use crate::call_wrapper::error::plain_error;
-use crate::router_batch_calls::DeploymentCredentials;
+use crate::router_batch_calls::{DeploymentCredentials, LlmProviderLookup};
 use crate::router_batch_retrieve::{
     HealthyAnswer, HealthyDeploymentList, HealthyListError, ModelDeploymentList, ModelListError,
 };
@@ -23,7 +24,8 @@ use crate::router_generic::ports::{
     GenericAttempt, GenericDeployments, GenericFallbacks, GenericProviders,
 };
 
-pub(super) const ALL_CALLS: [&str; 5] = [
+pub(super) const ALL_CALLS: [&str; 6] = [
+    "acreate_file",
     "acreate_batch",
     "aretrieve_batch",
     "acancel_batch",
@@ -236,5 +238,23 @@ impl DeploymentCredentials for Fakes {
     fn credentials_with_provider(&self, model_id: &str) -> Result<Option<JsonObject>, RouterError> {
         self.lookups.lock().unwrap().push(model_id.to_owned());
         Ok(self.credentials.clone())
+    }
+}
+
+// get_llm_provider over a provider/model name: the prefix names the provider unless the deployment declares one.
+impl LlmProviderLookup for Fakes {
+    fn get_llm_provider(
+        &self,
+        model: &str,
+        custom_llm_provider: Option<&str>,
+    ) -> Result<ResolvedModel, RouterError> {
+        let (prefix, stripped) = model.split_once('/').unwrap_or(("openai", model));
+        let provider = custom_llm_provider.unwrap_or(prefix);
+        Ok(ResolvedModel {
+            model: stripped.to_owned(),
+            provider: ProviderIdentity::Custom(provider.to_owned()),
+            api_base: None,
+            api_key: None,
+        })
     }
 }

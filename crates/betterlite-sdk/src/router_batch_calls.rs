@@ -1,15 +1,20 @@
+pub(crate) mod file;
 mod list;
 
 mod tests;
 
 use std::sync::Arc;
 
+use betterlite_core::api::batch_records::BatchRecords;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::resolution::ResolvedModel;
 
+use self::file::FileUploads;
 use self::list::list_batches;
 use crate::call_setup::RequestMap;
-use crate::router_batch_create::{CreateAttempt, OneDeploymentCall, RouterBatchCreate};
+use crate::router_batch_create::call::OneDeploymentCall;
+use crate::router_batch_create::{CreateAttempt, RouterBatchCreate};
 use crate::router_batch_retrieve::{
     BatchRetrieveError, HealthyDeploymentList, ModelDeploymentList, RouterBatchRetrieve,
 };
@@ -29,18 +34,30 @@ pub trait DeploymentCredentials: Send + Sync {
     fn credentials_with_provider(&self, model_id: &str) -> Result<Option<JsonObject>, RouterError>;
 }
 
-// B10142's model list and healthy deployment list, and B303's credential lookup, which the batch calls read beside the generic parts.
+// B014's get_llm_provider on a deployment's model and custom_llm_provider, a port because only the router holds the resolution context.
+pub trait LlmProviderLookup: Send + Sync {
+    fn get_llm_provider(
+        &self,
+        model: &str,
+        custom_llm_provider: Option<&str>,
+    ) -> Result<ResolvedModel, RouterError>;
+}
+
+// B10142's model list and healthy deployment list, B303's credential lookup, B014's provider lookup and B1035's JSONL rewrite, which the batch and file calls read beside the generic parts.
 pub struct BatchCallPorts {
     pub models: Arc<dyn ModelDeploymentList>,
     pub healthy: Arc<dyn HealthyDeploymentList>,
     pub credentials: Arc<dyn DeploymentCredentials>,
+    pub llm_providers: Arc<dyn LlmProviderLookup>,
+    pub records: BatchRecords,
 }
 
-// The two batch calls that run B10143's fallback walk over one picked deployment.
+// The calls that run B10143's fallback walk: batch create and cancel on one picked deployment, and the file upload to every healthy deployment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BatchCall {
     Create,
     Cancel,
+    File,
 }
 
 // Router's batch and vector store create calls over B6020's services and one B10154 executor per call type.
@@ -64,18 +81,14 @@ impl RouterBatchCalls {
         })
     }
 
-    // Router.acreate_batch and Router.acancel_batch: B10143's fallback walk over one picked deployment, whose credentials a cancel merges in.
+    // Router.acreate_batch, Router.acancel_batch and Router.acreate_file: B10143's fallback walk; a cancel merges the deployment credentials in, and a file upload asks the healthy list for its deployments.
     pub async fn batch_call(
         &self,
         call: BatchCall,
         model: &str,
         request: RequestMap,
     ) -> Result<GenericOutcome, GenericError> {
-        let picked = match call {
-            BatchCall::Create => OneDeploymentCall::Create,
-            BatchCall::Cancel => OneDeploymentCall::Cancel(Arc::clone(&self.ports.credentials)),
-        };
-        let attempt = self.attempt(picked)?;
+        let attempt = self.attempt(self.walked(call))?;
         let walk = RouterBatchCreate {
             fallbacks: Arc::clone(&self.parts.fallbacks),
             attempt: Arc::new(attempt),
@@ -126,8 +139,21 @@ impl RouterBatchCalls {
         Ok(list_batches(executor.as_ref(), deployments, request).await)
     }
 
+    // the attempt a walked call runs, with the ports a cancel or a file upload reads beside the parts
+    fn walked(&self, call: BatchCall) -> OneDeploymentCall {
+        match call {
+            BatchCall::Create => OneDeploymentCall::Create,
+            BatchCall::Cancel => OneDeploymentCall::Cancel(Arc::clone(&self.ports.credentials)),
+            BatchCall::File => OneDeploymentCall::File(FileUploads {
+                healthy: Arc::clone(&self.ports.healthy),
+                llm_providers: Arc::clone(&self.ports.llm_providers),
+                records: self.ports.records,
+            }),
+        }
+    }
+
     fn attempt(&self, call: OneDeploymentCall) -> Result<CreateAttempt, GenericError> {
-        let executor = self.executors.executor(call.call_type())?;
+        let executor = self.executors.executor(call.names().call_type)?;
         Ok(CreateAttempt {
             completion: self.parts.completion.clone(),
             deployments: Arc::clone(&self.parts.deployments),

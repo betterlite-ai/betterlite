@@ -3,11 +3,12 @@
 use std::sync::{Arc, Mutex};
 
 use betterlite_auth::auth_model_lists::credential::{CredentialEntry, CredentialSnapshot};
+use betterlite_error::error::ErrorClass;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_sdk::router_batch_calls::DeploymentCredentials as _;
+use betterlite_sdk::router_batch_calls::{DeploymentCredentials as _, LlmProviderLookup as _};
 use betterlite_sdk::router_completion::types::RouterError;
 
-use super::BatchCredentialsAdapter;
+use super::{BatchCredentialsAdapter, LlmProviderAdapter};
 use crate::completion_ports::tests::support::{Absent, entry, parts, text};
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::{NoRouter, RouterSource};
@@ -119,5 +120,55 @@ fn a_missing_router_answers_the_no_router_error() {
         credentials: Arc::new(CredentialSnapshot::default),
     };
     let error = lookup.credentials_with_provider("dep-a").unwrap_err();
+    assert_eq!(error, RouterError::from(NoRouter));
+}
+
+fn providers() -> LlmProviderAdapter {
+    let router =
+        ProxyRouter::build(parts(vec![entry("batches", "dep-a", "openai/gpt-4o")])).unwrap();
+    let source: Arc<dyn RouterSource> = Arc::new(Arc::new(router));
+    LlmProviderAdapter { source }
+}
+
+#[test]
+fn the_provider_lookup_strips_the_provider_prefix() {
+    let resolved = providers()
+        .get_llm_provider("azure/batch-deployment", None)
+        .unwrap();
+    assert_eq!(resolved.model, "batch-deployment");
+    assert_eq!(resolved.provider.slug(), "azure");
+}
+
+#[test]
+fn the_provider_lookup_keeps_a_declared_provider() {
+    let resolved = providers()
+        .get_llm_provider("batch-deployment", Some("azure"))
+        .unwrap();
+    assert_eq!(resolved.model, "batch-deployment");
+    assert_eq!(resolved.provider.slug(), "azure");
+}
+
+#[test]
+fn the_provider_lookup_refuses_an_unknown_provider_as_a_bad_request() {
+    let error = providers()
+        .get_llm_provider("no-such-provider/mystery", None)
+        .unwrap_err();
+    let ErrorClass::BadRequest(details) = error.class else {
+        panic!("expected a BadRequestError");
+    };
+    assert!(details.message.starts_with("GetLLMProvider Exception - "));
+    assert!(
+        details
+            .message
+            .ends_with("original model: no-such-provider/mystery")
+    );
+}
+
+#[test]
+fn the_provider_lookup_without_a_router_answers_the_no_router_error() {
+    let lookup = LlmProviderAdapter {
+        source: Arc::new(Absent),
+    };
+    let error = lookup.get_llm_provider("azure/batch", None).unwrap_err();
     assert_eq!(error, RouterError::from(NoRouter));
 }

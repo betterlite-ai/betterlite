@@ -12,4 +12,12 @@ deviations:
       LiteLLM reads those attributes outside its try block, so a page missing one raises AttributeError
       and the whole list call fails with a 500 instead of merging the other deployments' pages.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6519-L6562
+  - what: >-
+      Router.acreate_file waits for every deployment's upload to end before it raises the first failure,
+      and a file crosses the generic call as a filename, content_type and data_base64 object.
+    why: >-
+      asyncio.gather raises at once and leaves the other uploads running unwatched; waiting keeps their
+      counts and slots settled before the caller sees the error. The JSON request map has no bytes value,
+      so the file travels as the same base64 object the video calls already use.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6020-L6137
 kept_bugs: []

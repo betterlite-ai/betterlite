@@ -1,10 +1,13 @@
 #![cfg(test)]
 
+mod file_upload;
 mod support;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::batch_records::BatchRecords;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use rstest::rstest;
@@ -41,6 +44,10 @@ impl Fakes {
             models: Arc::<Self>::clone(self),
             healthy: Arc::<Self>::clone(self),
             credentials: Arc::<Self>::clone(self),
+            llm_providers: Arc::<Self>::clone(self),
+            records: BatchRecords {
+                limits: ApiLimits::default(),
+            },
         };
         let completion = RouterCompletion {
             parts: Arc::new(self.parts()),
@@ -377,6 +384,7 @@ async fn batch_forward_retrieve_reaches_the_retrieve_search() {
 #[case::cancel("acancel_batch")]
 #[case::list("alist_batches")]
 #[case::vector("avector_store_create")]
+#[case::file("acreate_file")]
 #[tokio::test]
 async fn batch_forward_without_an_executor_answers_unknown_call_type(#[case] missing: &str) {
     let scenario = Arc::new(fakes(&[(PLAIN_PARAMS, "{}")], None));
@@ -397,6 +405,10 @@ async fn batch_forward_without_an_executor_answers_unknown_call_type(#[case] mis
             .await
             .map(|_| ()),
         "alist_batches" => calls.alist_batches("jobs", &given).await.map(|_| ()),
+        "acreate_file" => calls
+            .batch_call(BatchCall::File, "jobs", given)
+            .await
+            .map(|_| ()),
         _ => calls.avector_store_create("jobs", given).await.map(|_| ()),
     };
     let Err(GenericError::UnknownCallType(name)) = answer else {
