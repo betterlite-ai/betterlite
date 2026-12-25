@@ -1,5 +1,16 @@
-#[derive(Debug, Clone, Copy)]
-pub struct ContainerCallRequest;
+use std::sync::Arc;
 
-#[derive(Debug, Clone, Copy)]
-pub struct ContainerCallResult;
+use crate::api::container_router_calls::types::{
+    ContainerCallArgs, ContainerCalls, ContainerReply, ContainerRouteType,
+};
+
+pub struct ContainerCallRequest {
+    pub route: ContainerRouteType,
+    pub args: ContainerCallArgs,
+    // the CLI's --model, the one setting that lets a proxy without a router call the SDK
+    pub user_model: Option<String>,
+    pub router: Option<Arc<dyn ContainerCalls>>,
+    pub direct: Arc<dyn ContainerCalls>,
+}
+
+pub type ContainerCallResult = ContainerReply;
