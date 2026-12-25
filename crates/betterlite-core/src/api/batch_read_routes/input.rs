@@ -64,16 +64,21 @@ fn picked(data: &JsonObject, names: &[&str]) -> JsonObject {
         .collect()
 }
 
-// prepare_data_with_credentials wrote file_id; the read moves it to batch_id, names the model and keeps any model_group
+// prepare_data_with_credentials wrote file_id; data["batch_id"] = data.pop("file_id", original_batch_id) moves it back
+pub fn batch_id_from_file_id(data: &mut JsonObject, original_batch_id: &str) {
+    let batch_id = data
+        .shift_remove("file_id")
+        .unwrap_or_else(|| Json::Text(original_batch_id.to_owned()));
+    data.insert("batch_id".to_owned(), batch_id);
+}
+
+// the read moves file_id to batch_id, names the model and keeps any model_group
 pub fn model_read_data(
     data: &mut JsonObject,
     original_batch_id: &str,
     model: &str,
 ) -> Result<(), MetadataError> {
-    let batch_id = data
-        .shift_remove("file_id")
-        .unwrap_or_else(|| Json::Text(original_batch_id.to_owned()));
-    data.insert("batch_id".to_owned(), batch_id);
+    batch_id_from_file_id(data, original_batch_id);
     // provider-config providers such as bedrock need model in the kwargs to load their batches config
     data.insert("model".to_owned(), Json::Text(model.to_owned()));
     litellm_metadata_of(data)?
