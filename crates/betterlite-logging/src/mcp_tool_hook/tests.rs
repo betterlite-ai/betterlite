@@ -2,7 +2,7 @@
 
 use std::io::{Result as IoResult, Write};
 use std::iter::once;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -382,7 +382,7 @@ fn execute(scenario: &Scenario) -> Outcome {
     let result = with_default(subscriber, || {
         runtime.block_on(async_post_mcp_tool_call_hook(
             &mut logging,
-            &registry,
+            &RwLock::new(registry),
             scenario.result.clone(),
             start_time(),
             end_time(),
@@ -689,7 +689,7 @@ async fn a_logger_with_the_default_hook_leaves_the_result_unchanged() {
     };
     let final_result = async_post_mcp_tool_call_hook(
         &mut logging,
-        &registry,
+        &RwLock::new(registry),
         result.clone(),
         start_time(),
         end_time(),

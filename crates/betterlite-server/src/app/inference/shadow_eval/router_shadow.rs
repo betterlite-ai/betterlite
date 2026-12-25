@@ -3,10 +3,11 @@ use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::class_name;
 use betterlite_sdk::router_completion::RouterCompletion;
+use betterlite_server_inference::keyword_arguments::keyword_arguments;
 use betterlite_server_inference::shadow_calls::{ShadowCall, ShadowRouter, ShadowRouterError};
 use serde_json::Number;
 
-use super::router_call::{keyword_arguments, routed_body};
+use super::router_call::routed_body;
 
 const STREAM_ANSWER: &str = "the shadow router call answered a stream";
 const REPEATED_KEYWORD_CLASS: &str = "TypeError";

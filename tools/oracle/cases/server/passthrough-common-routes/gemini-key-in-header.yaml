@@ -1,0 +1,29 @@
+name: passthrough-common-routes-gemini-key-in-header
+# With no key query value the route reads the proxy key from x-goog-api-key and adds key=GEMINI_API_KEY to the upstream query.
+config: |
+  general_settings:
+    master_key: oracle-master
+env:
+  GEMINI_API_BASE: "{{upstream}}"
+  GEMINI_API_KEY: oracle-gemini-upstream-key
+request:
+  method: POST
+  path: /gemini/v1beta/models/gemini-2.0-flash:countTokens
+  headers:
+    content-type: application/json
+    x-goog-api-key: oracle-master
+  body:
+    contents:
+      - role: user
+        parts:
+          - text: Count these tokens.
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      totalTokens: 4
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, x-goog-api-key]
+  ignore: []
