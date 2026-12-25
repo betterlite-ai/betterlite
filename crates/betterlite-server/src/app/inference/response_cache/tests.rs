@@ -28,13 +28,14 @@ use betterlite_openai::embedding::{
     EmbeddingRecord, EmbeddingResponse, EmbeddingUsage, EmbeddingVector,
 };
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_sdk::call_setup::RequestMap;
 use chrono::Utc;
 use rstest::rstest;
 use serde_json::Number;
 
 use super::embedding::{client_answer, merged_answer};
 use super::facade::slot_facade;
-use super::kwargs::call_kwargs;
+use super::kwargs::{call_kwargs, formed_kwargs};
 use super::replay::{AnswerShape, CachedAnswer, GatewayReplay};
 use super::stored_chat;
 
@@ -102,6 +103,28 @@ fn kwargs_keep_the_router_order_for_the_key() {
             "temperature",
             "stream",
             "metadata"
+        ]
+    );
+}
+
+#[test]
+fn formed_kwargs_keep_the_router_order() {
+    let args: RequestMap = serde_json::from_str(
+        r#"{"model":"anthropic/claude-sonnet-4-20250514","api_base":"http://upstream","caching":true,"max_tokens":16,"messages":[],"stream":true}"#,
+    )
+    .unwrap();
+    let (model, kwargs) = formed_kwargs(&args).unwrap();
+    assert_eq!(model, "anthropic/claude-sonnet-4-20250514");
+    let names: Vec<&str> = kwargs.keys().map(String::as_str).collect();
+    assert_eq!(
+        names,
+        [
+            "model",
+            "api_base",
+            "caching",
+            "max_tokens",
+            "messages",
+            "stream"
         ]
     );
 }
