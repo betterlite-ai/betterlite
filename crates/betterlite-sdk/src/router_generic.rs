@@ -151,7 +151,7 @@ impl RouterGeneric {
             .fallbacks
             .update(&model, &mut request, METADATA_KEY)
             .map_err(|error| GenericError::from(error.class))?;
-        let run = self.parts.completion.fallback_run(request);
+        let run = self.parts.completion.fallback_run(request, None);
         self.parts.fallbacks.run(Box::new(run), walker).await
     }
 

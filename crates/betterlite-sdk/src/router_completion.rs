@@ -125,7 +125,11 @@ impl RouterCompletion {
     }
 
     // initial_kwargs.get(key, self.key): a request may carry its own chain, and an explicit null is one.
-    pub(crate) fn fallback_run(&self, request: RequestMap) -> FallbackRun {
+    pub(crate) fn fallback_run(
+        &self,
+        request: RequestMap,
+        caller: Option<Arc<UserAPIKeyAuth>>,
+    ) -> FallbackRun {
         let settings = self.settings.as_ref();
         // self.fallbacks is what update_settings last set, the startup value until then
         let router = self.parts.fallbacks.router_chains();
@@ -144,6 +148,7 @@ impl RouterCompletion {
                 Some(Json::Bool(true))
             ),
             request,
+            caller,
         }
     }
 

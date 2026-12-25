@@ -276,6 +276,7 @@ pub(super) fn fallback_run(request: RequestMap, chain: &str) -> FallbackRun {
         context_window_fallbacks: Json::Null,
         content_policy_fallbacks: Json::Null,
         include_fallback_errors: false,
+        caller: None,
     }
 }
 

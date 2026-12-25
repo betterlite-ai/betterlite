@@ -2,6 +2,7 @@
 
 pub(crate) mod applied;
 mod cache;
+mod callers;
 mod compaction_calls;
 mod errors;
 mod flows;
@@ -353,6 +354,7 @@ async fn fallback_takes_second_pick() {
         context_window_fallbacks: Json::Null,
         content_policy_fallbacks: Json::Null,
         include_fallback_errors: false,
+        caller: None,
     };
     let handed: Arc<dyn AsyncAttempt> = Arc::<FirstPickFails>::clone(&attempt);
     let answer = fallbacks.run(Box::new(run), handed).await.unwrap();
