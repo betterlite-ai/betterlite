@@ -65,7 +65,10 @@ struct Reply {
 }
 
 impl Reply {
-    fn read<T: DeserializeOwned>(&self) -> T {
+    fn read<T>(&self) -> T
+    where
+        T: DeserializeOwned,
+    {
         serde_json::from_slice(&self.body).unwrap()
     }
 }

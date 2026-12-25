@@ -133,7 +133,10 @@ pub(super) struct Reply {
 }
 
 impl Reply {
-    pub(super) fn read<T: DeserializeOwned>(&self) -> T {
+    pub(super) fn read<T>(&self) -> T
+    where
+        T: DeserializeOwned,
+    {
         serde_json::from_str(&self.body).unwrap()
     }
 }
