@@ -151,7 +151,7 @@ fn edit_request(
     })
 }
 
-// the route reads uploads with no name, so the SDK names them image.png and mask.png
+// the proxy hands BytesIO uploads, not BufferedReaders, so the transform names them image.png and mask.png
 fn nameless(file: &ImageFile) -> ImageEditFile {
     ImageEditFile {
         content: file.content.clone(),
