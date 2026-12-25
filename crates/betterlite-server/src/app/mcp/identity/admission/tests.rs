@@ -18,8 +18,17 @@ use betterlite_server_mcp::mcp::live_admission::testing::fault;
 use rstest::rstest;
 use tokio::time::timeout;
 
-use super::{ServerUserReads, permission_fault, user_fault};
+use super::{ReadFailure, ServerUserReads, read_fault, read_outage};
 use crate::routes::tests::{empty_config, state_for};
+
+// the two reads map their failures as user_by_id and object_permission do
+fn user_fault(error: &UserLookupError) -> ReadFault {
+    read_fault(read_outage(ReadFailure::User(error)), error)
+}
+
+fn permission_fault(error: &PermissionError) -> ReadFault {
+    read_fault(read_outage(ReadFailure::Permission(error)), error)
+}
 
 fn transient() -> ReadFault {
     ReadFault::DatabaseUnavailable {
