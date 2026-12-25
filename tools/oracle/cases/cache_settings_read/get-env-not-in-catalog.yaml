@@ -1,0 +1,9 @@
+# REDIS_SOCKET_TIMEOUT is no catalog field, so current_values stays empty
+name: cache-settings-read-get-env-not-in-catalog
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {REDIS_SOCKET_TIMEOUT: "5"}
+request: {method: GET, path: /cache/settings, headers: {Authorization: Bearer oracle-master}, body: null}
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

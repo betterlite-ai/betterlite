@@ -26,7 +26,7 @@ use super::client;
 use super::execution::{composed, dispatch_settings, request, resolution};
 use crate::vertex_dispatch::{convert, gemini, partner};
 
-const ANSWER: &str = r#"{"candidates":[{"content":{"parts":[{"text":"hello"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}"#;
+pub(super) const ANSWER: &str = r#"{"candidates":[{"content":{"parts":[{"text":"hello"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}"#;
 const CHAT: &str = r#"{"id":"chatcmpl-fixture","object":"chat.completion","created":1,"model":"fixture","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}"#;
 
 fn supplied(model: &str, first: &str, second: &str, auth: &str) -> VertexChatRequest {
@@ -38,7 +38,7 @@ fn supplied(model: &str, first: &str, second: &str, auth: &str) -> VertexChatReq
     call
 }
 
-fn recorded(body: &str) -> (String, Serving) {
+pub(super) fn recorded(body: &str) -> (String, Serving) {
     let serving = serve(
         reply("200 OK", &[("content-type", "application/json")], body),
         Duration::ZERO,
