@@ -1,0 +1,77 @@
+# With token_rate_limit_type output and a model tpm of 10, a call whose completion uses 25 tokens still passes: tokens are charged after the response, so the call reports its usage and the pre-charge headers.
+name: legacy-dynamic-limits-dynamic-token-accounting
+config: |
+  general_settings:
+    master_key: oracle-master
+    token_rate_limit_type: output
+  litellm_settings:
+    callbacks: [dynamic_rate_limiter_v3]
+  model_list:
+    - model_name: limited-chat
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+        tpm: 10
+  router_settings: {num_retries: 0}
+env: {}
+database:
+  seed:
+    users: [{user_id: limits-owner}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-token-accounting
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o-mini-2024-07-18
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: A long answer., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 3, completion_tokens: 25, total_tokens: 28}
+steps:
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {user_id: limits-owner}
+    captures:
+      - {name: token-key, source: {body: {pointer: /key}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+  # the next call's token refusal waits on the background success event, so the native test dynamic_callback_shares_state checks it
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer {{capture:token-key:raw}}
+      body:
+        model: limited-chat
+        messages:
+          - {role: user, content: Answer at length.}
+        stream: false
+    compare:
+      headers:
+        - content-type
+        - x-ratelimit-model_saturation_check-remaining-tokens
+        - x-ratelimit-model_saturation_check-limit-tokens
+        - x-litellm-priority
+        - x-litellm-rate-limiter-version
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []

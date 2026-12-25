@@ -1,0 +1,189 @@
+# priority_reservation low 0.25 and high 0.75 over rpm 4: two low calls borrow while the model is under half full, the third low call meets the 0.50 threshold and is refused, and a high call still passes.
+name: legacy-dynamic-limits-dynamic-priority-pools
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    callbacks: [dynamic_rate_limiter_v3]
+    priority_reservation: {low: 0.25, high: 0.75}
+    # a cached saturation read could hide the threshold crossing, so every check reads the counter fresh
+    priority_reservation_settings: {saturation_check_cache_ttl: 0}
+  model_list:
+    - model_name: limited-chat
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+        rpm: 4
+  router_settings: {num_retries: 0}
+env: {}
+database:
+  seed:
+    users: [{user_id: limits-owner}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-low-first
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o-mini-2024-07-18
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Low one., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 0, completion_tokens: 0, total_tokens: 0}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-low-second
+      object: chat.completion
+      created: 1700000001
+      model: gpt-4o-mini-2024-07-18
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Low two., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 0, completion_tokens: 0, total_tokens: 0}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-high-first
+      object: chat.completion
+      created: 1700000002
+      model: gpt-4o-mini-2024-07-18
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: High one., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 0, completion_tokens: 0, total_tokens: 0}
+steps:
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {user_id: limits-owner, metadata: {priority: low}}
+    captures:
+      - {name: low-key, source: {body: {pointer: /key}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {user_id: limits-owner, metadata: {priority: high}}
+    captures:
+      - {name: high-key, source: {body: {pointer: /key}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+  # saturation 0 of 4: the low pool's limit of 1 is tracked but not enforced
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer {{capture:low-key:raw}}
+      body:
+        model: limited-chat
+        messages:
+          - {role: user, content: Low priority one.}
+        stream: false
+    compare:
+      headers:
+        - content-type
+        - x-ratelimit-model_saturation_check-remaining-requests
+        - x-ratelimit-model_saturation_check-limit-requests
+        - x-litellm-priority
+        - x-litellm-rate-limiter-version
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  # saturation 1 of 4 is still under 0.50, so the low key borrows a second slot
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer {{capture:low-key:raw}}
+      body:
+        model: limited-chat
+        messages:
+          - {role: user, content: Low priority two.}
+        stream: false
+    compare:
+      headers:
+        - content-type
+        - x-ratelimit-model_saturation_check-remaining-requests
+        - x-ratelimit-model_saturation_check-limit-requests
+        - x-litellm-priority
+        - x-litellm-rate-limiter-version
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  # saturation 2 of 4 meets the threshold: the low pool is enforced and refuses without counting the model slot
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer {{capture:low-key:raw}}
+      body:
+        model: limited-chat
+        messages:
+          - {role: user, content: Low priority three.}
+        stream: false
+    compare:
+      headers: [content-type, retry-after, rate_limit_type, x-litellm-priority, x-litellm-saturation]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message
+  # the high pool's limit is 3 of rpm 4 and the refused low call took no slot, so the high key passes
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer {{capture:high-key:raw}}
+      body:
+        model: limited-chat
+        messages:
+          - {role: user, content: High priority one.}
+        stream: false
+    compare:
+      headers:
+        - content-type
+        - x-ratelimit-model_saturation_check-remaining-requests
+        - x-ratelimit-model_saturation_check-limit-requests
+        - x-litellm-priority
+        - x-litellm-rate-limiter-version
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
