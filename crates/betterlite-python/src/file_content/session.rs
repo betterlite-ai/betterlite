@@ -20,6 +20,8 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::files::FilesApi;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::Utc;
 use pyo3::PyErr;
 use pyo3::exceptions::PyValueError;
@@ -73,6 +75,7 @@ pub(crate) struct FileContentCore {
     registry: JSONProviderRegistry,
     policies: ProviderPolicies,
     globals: GlobalCredentials,
+    secrets: LiveSecrets,
 }
 
 impl FileContentCore {
@@ -100,7 +103,7 @@ impl FileContentCore {
         Ok(Self {
             client,
             settings,
-            environment,
+            environment: environment.clone(),
             endpoints,
             catalog: BundledCatalog::default().get(),
             known_models: BTreeSet::new(),
@@ -108,6 +111,10 @@ impl FileContentCore {
             registry: JSONProviderRegistry::load(),
             policies: ProviderPolicies::default(),
             globals,
+            secrets: LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(Mutex::new(environment)),
+            },
         })
     }
 
@@ -147,6 +154,7 @@ impl FileContentCore {
             resolution: &resolution,
             clock: || Utc::now().fixed_offset(),
             call_ids: Uuid::new_v4,
+            secrets: self.secrets.clone(),
         };
         let logging = Arc::new(SilentLogging::default());
         let context = ContentContext {
