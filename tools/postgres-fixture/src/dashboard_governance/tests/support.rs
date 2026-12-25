@@ -78,6 +78,7 @@ fn spend_log(request_id: &str, key_index: usize) -> SpendLogSeed {
         custom_llm_provider: None,
         user: None,
         team_id: None,
+        organization_id: None,
         end_user: None,
         session_id: None,
         status: None,
@@ -160,11 +161,15 @@ fn tool_log() -> SpendLogSeed {
 pub(super) fn sample_dashboard() -> DashboardSeed {
     DashboardSeed {
         logs: vec![blocked_log(), tool_log()],
+        error_logs: Vec::new(),
     }
 }
 
 pub(super) fn empty_dashboard() -> DashboardSeed {
-    DashboardSeed { logs: Vec::new() }
+    DashboardSeed {
+        logs: Vec::new(),
+        error_logs: Vec::new(),
+    }
 }
 
 fn sample_metrics() -> Vec<GuardrailMetricRow> {

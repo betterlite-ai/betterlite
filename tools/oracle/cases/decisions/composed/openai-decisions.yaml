@@ -1,0 +1,92 @@
+kind: http_scenario
+name: decisions-composed-openai-decisions
+config: |-
+  model_list:
+    - model_name: luna
+      litellm_params:
+        model: openai/gpt-6-luna
+        api_key: sk-openai-oracle-dummy
+        api_base: "{{upstream}}"
+  general_settings:
+    master_key: oracle-master
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: image-and-safety-identifier-reach-the-native-route-intact
+    request:
+      method: POST
+      path: /v1/decisions
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: decisions-openai-native-image}
+      body:
+        model: luna
+        input:
+          - role: user
+            content:
+              - {type: input_text, text: "Customer wrote: the screen in this photo cracked on arrival."}
+              - {type: input_image, image_url: "data:image/png;base64,iVBORw0KGgo=", detail: low}
+        questions: &questions
+          - {type: predicate, name: is_damaged, instructions: "Does the photo show damage?"}
+          - type: choice
+            name: next_step
+            instructions: "What should support do next?"
+            choices: [{value: refund, description: "Refund the order"}, {value: replace}]
+          - type: score
+            name: severity
+            instructions: "How severe is the damage?"
+            levels: [{label: cosmetic}, {label: partial, description: "Still usable"}, {label: broken}]
+        safety_identifier: end-user-7f3a
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          model: gpt-6-luna-2026-05-14
+          answers: &answers
+            - {type: predicate, name: is_damaged, probability: 0.94}
+            - type: choice
+              name: next_step
+              choice: replace
+              probabilities: [{value: refund, probability: 0.35}, {value: replace, probability: 0.65}]
+              confidence: 0.65
+            - type: score
+              name: severity
+              score: 1.8
+              probabilities:
+                - {value: 0, label: cosmetic, probability: 0.05}
+                - {value: 1, label: partial, probability: 0.2}
+                - {value: 2, label: broken, probability: 0.75}
+              confidence: 0.75
+          usage:
+            input_tokens: 1290
+            input_tokens_details: {cached_tokens: 1024, cache_write_tokens: 0}
+            output_tokens: 14
+            output_tokens_details: {reasoning_tokens: 9}
+            total_tokens: 1304
+    compare: &success
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization, content-type]
+      ignore: []
+      body: whole
+  - name: bare-alias-with-text-input-sends-no-safety-identifier
+    request:
+      method: POST
+      path: /decisions
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: decisions-openai-native-text}
+      body:
+        model: luna
+        input: "Customer wrote: the replacement also arrived cracked."
+        questions: *questions
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          model: gpt-6-luna
+          answers: *answers
+          usage:
+            input_tokens: 58
+            input_tokens_details: {cached_tokens: 0, cache_write_tokens: 0}
+            output_tokens: 12
+            output_tokens_details: {reasoning_tokens: 3}
+            total_tokens: 70
+    compare: *success
