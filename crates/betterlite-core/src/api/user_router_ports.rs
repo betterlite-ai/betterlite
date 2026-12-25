@@ -29,6 +29,9 @@ impl UserConfigRefusal {
 
 // _route_user_config_request's Router(**filtered), handed to a route family as its own router port
 #[async_trait]
-pub trait UserRouterPorts<Port: ?Sized + Send + Sync>: Send + Sync {
+pub trait UserRouterPorts<Port>: Send + Sync
+where
+    Port: ?Sized + Send + Sync,
+{
     async fn for_config(&self, user_config: Json) -> Result<Arc<Port>, UserConfigRefusal>;
 }
