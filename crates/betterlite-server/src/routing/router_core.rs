@@ -168,7 +168,7 @@ impl RouteServices for RouterServices {
     }
 
     fn model_rate_limits(&self) -> Option<&ModelRateLimits> {
-        self.optional.model_rate_limit_check().map(Arc::as_ref)
+        self.optional.model_rate_limit_check()
     }
 
     fn routing_budgets(&self) -> Option<BudgetStage<'_>> {

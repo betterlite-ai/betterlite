@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use betterlite_config::types::Config;
 use betterlite_router::deployment_affinity::DeploymentAffinity;
@@ -23,7 +23,7 @@ struct Reconciled {
 pub struct OptionalChecks {
     state: Mutex<Reconciled>,
     prompt_affinity: PromptAffinity,
-    model_rate_limits: Option<Arc<ModelRateLimits>>,
+    model_rate_limits: Option<ModelRateLimits>,
     deployment_affinity: Option<DeploymentAffinity>,
     // _ensure_deployment_affinity_callback appends the check after every listed one when no global flag registered it first
     pub(crate) affinity_after_listed: bool,
@@ -63,7 +63,7 @@ impl OptionalChecks {
     // ModelRateLimitingCheck(dual_cache=self.cache) over the stores and io hook startup hands over after the config
     #[must_use]
     pub fn with_model_rate_limits(mut self, inputs: Option<ModelRateLimitInputs>) -> Self {
-        self.model_rate_limits = inputs.map(model_rate_limits::build).map(Arc::new);
+        self.model_rate_limits = inputs.map(model_rate_limits::build);
         self
     }
 
@@ -98,7 +98,7 @@ impl OptionalChecks {
 
     // the one check the route's model_rate_limits stage and the ModelRateLimitLogger both count on
     #[must_use]
-    pub fn model_rate_limit_check(&self) -> Option<&Arc<ModelRateLimits>> {
+    pub fn model_rate_limit_check(&self) -> Option<&ModelRateLimits> {
         self.model_rate_limits
             .as_ref()
             .filter(|_| self.holds(OptionalPreCallCheck::EnforceModelRateLimits))
