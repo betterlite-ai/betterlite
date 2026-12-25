@@ -171,7 +171,7 @@ impl ResponseCacheStep {
     fn attempt(
         &self,
         call_type: CachingSupportedCallType,
-        source: &KwargsSource<'_>,
+        kwargs_source: &KwargsSource<'_>,
         logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<Option<Box<CacheAttempt>>, ResponseCacheError> {
         let Some(cache) = self.slot.get() else {
@@ -182,7 +182,7 @@ impl ResponseCacheStep {
             .router
             .get()
             .is_some_and(|router| router.cache_responses.load(Ordering::SeqCst));
-        let (model, kwargs) = attempt_kwargs(call_type, source, cache_responses)?;
+        let (model, kwargs) = attempt_kwargs(call_type, kwargs_source, cache_responses)?;
         let dependencies = HandlerDependencies {
             original_function: OriginalFunction {
                 name: call_type_name(call_type).to_owned(),
