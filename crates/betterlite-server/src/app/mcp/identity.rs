@@ -1,3 +1,4 @@
+pub mod access;
 pub mod admission;
 pub mod jwt;
 pub mod settings;
