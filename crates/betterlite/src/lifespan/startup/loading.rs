@@ -57,18 +57,17 @@ pub(super) async fn load(
     shared: &Shared,
     startup: StartupConfig<'_>,
 ) -> Result<(Loaded, ConfigRead), LifespanError> {
-    let config_path = startup.path;
     let settings = &runner.inputs.config;
     let param_cache = settings.sections.config_param_cache;
     let clock = Arc::clone(&first.clock);
     let values = sync_values(&settings.general_settings, param_cache, clock)?;
-    let (config_state, read) = file_state(runner, &values, config_path).await?;
+    let (config_state, read) = file_state(runner, &values, startup.path).await?;
     let cache = caches(runner, first, shared, &values, startup.resolved)?;
     let audit = start_audit(runner, first, shared, &startup.resolved.chat.client).await?;
     apply_alerting(&runner.inputs.config, Arc::clone(&shared.proxy_logging))?;
     register_plugins(shared, config_state.as_ref())?;
     fill_alerts(runner, first, shared)?;
-    let file = config_path.map(Path::new);
+    let file = startup.path.map(Path::new);
     router(runner, shared, startup.resolved, &cache, file).await?;
     let guardrails = guardrails::load(runner.inputs, first, shared, startup, &cache).await?;
     let prompts = load_prompts(&runner.inputs.config, file, Arc::clone(&shared.callbacks)).await?;
@@ -106,6 +105,7 @@ async fn router(
         references: &resolved.references,
         environment: &runner.inputs.environment,
         timezones: &timezones,
+        client: &resolved.chat.client,
         cache,
         handle: shared.router.as_ref(),
         plugins,
