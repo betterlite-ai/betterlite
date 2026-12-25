@@ -272,9 +272,9 @@ async fn refuse_invalid_config(#[case] config: &str, #[case] param: Option<&str>
     let refused = source().build(user_config(config)).await.err().unwrap();
     match refused {
         UserConfigRefusal::Invalid {
-            message: _,
+            message,
             param: named,
-        } => assert_eq!(named.as_deref(), param),
+        } => assert_eq!(named.as_deref(), param, "{message}"),
         UserConfigRefusal::Build(message) => panic!("not a 400: {message}"),
     }
 }

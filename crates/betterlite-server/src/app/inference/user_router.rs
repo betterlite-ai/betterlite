@@ -171,7 +171,7 @@ fn load(
 }
 
 // absent or null is Router.__init__'s False; any other type names the field, as docs/compatibility.md says
-fn cache_flag(value: Option<&Json>) -> Result<bool, UserRouterError> {
+const fn cache_flag(value: Option<&Json>) -> Result<bool, UserRouterError> {
     match value {
         None | Some(Json::Null) => Ok(false),
         Some(Json::Bool(flag)) => Ok(*flag),
