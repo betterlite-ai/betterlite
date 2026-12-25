@@ -6,8 +6,9 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, FixedOffset};
 
+use super::picked::Picked;
 use super::types::{
-    AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, FallbackRun, Picked, PreparedHidden,
+    AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, FallbackRun, PreparedHidden,
     PromptCalls, RouterChains, RouterError, RouterService, RouterStream, Selection, StreamTakeover,
     SyncAnswer, SyncAttempt,
 };

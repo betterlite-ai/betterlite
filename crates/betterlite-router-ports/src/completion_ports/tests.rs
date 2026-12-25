@@ -10,6 +10,7 @@ mod errors;
 mod flows;
 mod no_deployment_mapping;
 mod observations;
+mod pre_routing;
 mod retry_after_reads;
 mod router_compaction_behaviors;
 mod routes;

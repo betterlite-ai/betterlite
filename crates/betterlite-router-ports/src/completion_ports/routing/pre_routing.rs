@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
@@ -8,19 +10,24 @@ use betterlite_prompts::message_content::Message;
 use betterlite_router::automatic_router_pipeline::HookCall;
 use betterlite_router::automatic_router_pipeline::error::HookError;
 use betterlite_router::automatic_router_pipeline::seams::CompactionArm;
-use betterlite_router::cache_cost_routing::PreRoutingResponse;
 use betterlite_router::compaction_executor::is_native_compaction_call;
-use betterlite_router::complexity_placement::params_on_request::TierTarget;
+use betterlite_router::complexity_placement::error::TierPlacementError;
+use betterlite_router::complexity_placement::params_on_request::{
+    TierTarget, pin_tier_params_onto_request,
+};
 use betterlite_router::deployment_catalog::types::Authority;
 use betterlite_router::pre_routing_registry::Request;
 use betterlite_router::responses_affinity::history::typed_messages;
 use betterlite_router::router_core::error::RoutingError;
-use betterlite_router::router_core::pipeline::pre_routing::PreRoutingHook;
-use betterlite_router::router_core::pipeline::select::{Selected, apply};
+use betterlite_router::router_core::pipeline::select::{
+    RouteMessages, SelectError, SelectRoute, select,
+};
+use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::tag_routing::request::tags_from_request_kwargs;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_completion::types::{Deployment, Picked, RouterError, Selection};
+use betterlite_sdk::router_completion::picked::Picked;
+use betterlite_sdk::router_completion::types::{Deployment, RouterError, Selection};
 
 use super::RoutingAdapter;
 use crate::completion_ports::affinity_parts::AffinityParts;
@@ -60,6 +67,65 @@ impl CompactionArm for SelectionArm<'_, '_> {
     }
 }
 
+// The pick over the model and messages the selection settles on, lent to the encrypted content affinity check, which hands back the keys it rewrote
+struct SelectionRoute<'route, 'request> {
+    adapter: &'route RoutingAdapter,
+    router: &'route Arc<ProxyRouter>,
+    selection: &'route Selection<'request>,
+}
+
+#[async_trait]
+impl SelectRoute for SelectionRoute<'_, '_> {
+    type Routed = (Deployment, RequestMap);
+    type Error = RouterError;
+
+    fn pin(
+        &self,
+        model: &str,
+        tier_params: &JsonMap,
+        request_kwargs: &mut JsonMap,
+        responses_call: bool,
+    ) -> Result<bool, TierPlacementError> {
+        let snapshot = self.router.catalog_snapshot();
+        let queries = self.router.catalog_queries(&snapshot);
+        let support = DynSupport(self.adapter.config.params.as_ref());
+        let target = TierTarget {
+            lookup: &queries.lookup,
+            support: &support,
+        };
+        pin_tier_params_onto_request(&target, model, tier_params, request_kwargs, responses_call)
+    }
+
+    async fn route(
+        &self,
+        model: &str,
+        messages: RouteMessages<'_>,
+        request_kwargs: &JsonMap,
+    ) -> Result<(Deployment, RequestMap), RouterError> {
+        let selection = self.selection;
+        let replaced = match messages {
+            RouteMessages::Own => None,
+            RouteMessages::Replaced(listed) => Some(message_json(listed)?),
+        };
+        let routed = Selection(
+            model,
+            replaced.as_ref().unwrap_or(selection.1),
+            selection.2,
+            request_kwargs,
+            selection.4,
+            selection.5,
+        );
+        let services = self.adapter.config.services.as_ref();
+        let parts = AffinityParts::lend(services, routed.3, routed.1);
+        let deployment = self
+            .adapter
+            .pick(&routed, parts.as_ref().map(|held| &held.lent))
+            .await?;
+        let edits = parts.map_or_else(|| Ok(RequestMap::new()), AffinityParts::edits)?;
+        Ok((deployment, edits))
+    }
+}
+
 // B10553's arming table by the requested group, for a selection no pre-routing hook arms
 pub(super) async fn arm_by_table(selection: &Selection<'_>) -> Result<(), RouterError> {
     if let Some(handle) = selection.5 {
@@ -70,21 +136,7 @@ pub(super) async fn arm_by_table(selection: &Selection<'_>) -> Result<(), Router
     Ok(())
 }
 
-// The pick over the request the selection lends, with the keys the encrypted content affinity check rewrote on it
-async fn pick_editing(
-    adapter: &RoutingAdapter,
-    selection: &Selection<'_>,
-) -> Result<(Deployment, RequestMap), RouterError> {
-    let services = adapter.config.services.as_ref();
-    let parts = AffinityParts::lend(services, selection.3, selection.1);
-    let deployment = adapter
-        .pick(selection, parts.as_ref().map(|held| &held.lent))
-        .await?;
-    let edits = parts.map_or_else(|| Ok(RequestMap::new()), AffinityParts::edits)?;
-    Ok((deployment, edits))
-}
-
-// Router.async_get_available_deployment: the pre-routing hook picks the model the selection resolves, and what it wrote on its copy of the request comes back as edits
+// Router.async_get_available_deployment: the five strategies with an async pick select through the router's one entry, and the sync facade's strategies route the call as it came
 pub(super) async fn select_editing(
     adapter: &RoutingAdapter,
     selection: &Selection<'_>,
@@ -92,27 +144,47 @@ pub(super) async fn select_editing(
     // the source reconciles the optional checks with the applied list first, so the lend reads the check a fresh update_settings set
     let router = adapter.source.current()?;
     let hooked = HOOKED_STRATEGIES.contains(&adapter.config.strategy);
-    let Some(hook) = adapter.config.services.pre_routing().filter(|_| hooked) else {
+    if !hooked || adapter.config.services.pre_routing().is_none() {
         arm_by_table(selection).await?;
-        let (deployment, edits) = pick_editing(adapter, selection).await?;
-        return Ok(Picked {
-            deployment,
-            edits,
-            removed: Vec::new(),
-        });
+    }
+    let ports = SelectionRoute {
+        adapter,
+        router: &router,
+        selection,
     };
+    if hooked {
+        return entry_pick(&ports).await;
+    }
+    let own = RouteMessages::Own;
+    let (deployment, edits) = ports.route(selection.0, own, selection.3).await?;
+    Ok(Picked {
+        deployment,
+        edits,
+        removed: Vec::new(),
+    })
+}
+
+// The router's selection entry over the selection's own copy of the request, which the hook, the stamp, the pins and the restore write in place
+async fn entry_pick(ports: &SelectionRoute<'_, '_>) -> Result<Picked, RouterError> {
+    let selection = ports.selection;
     let mut request = selection.3.clone();
     let messages = typed_messages(Some(selection.1));
-    let input = selection
-        .3
-        .get("input")
-        .filter(|value| **value != Json::Null);
-    let answer = run_hook(hook, selection, messages.as_deref(), input, &mut request).await?;
-    // a call that carries its prompt as input and no messages pins its ceiling as max_output_tokens
-    let responses_call = input.is_some() && messages.is_none();
-    let selected = settle(adapter, &router, answer, &mut request, responses_call)?;
-    let (deployment, filtered) =
-        pick_routed(adapter, selection, selected.as_ref(), &request).await?;
+    let pre_request = pre_routing_request(selection)?;
+    let call = HookCall {
+        model: selection.0,
+        request_kwargs: &mut request,
+        messages: messages.as_deref(),
+        input: selection
+            .3
+            .get("input")
+            .filter(|value| **value != Json::Null),
+        specific_deployment: selection.2.is_some(),
+        request: &pre_request,
+    };
+    let arm = SelectionArm(selection);
+    let services = ports.adapter.config.services.as_ref();
+    let selected = select(services, call, Some(&arm), ports).await;
+    let (deployment, filtered) = selected.map_err(|error| select_error(error, selection.0))?;
     let (mut edits, removed) = request_writes(selection.3, &request);
     edits.extend(filtered);
     Ok(Picked {
@@ -122,29 +194,7 @@ pub(super) async fn select_editing(
     })
 }
 
-// The selection the hook's model and messages make, picked over the request it wrote
-async fn pick_routed(
-    adapter: &RoutingAdapter,
-    selection: &Selection<'_>,
-    selected: Option<&Selected>,
-    request: &RequestMap,
-) -> Result<(Deployment, RequestMap), RouterError> {
-    let replaced = selected
-        .map(|chosen| message_json(chosen.messages.as_deref()))
-        .transpose()?;
-    let model = selected.map_or(selection.0, |chosen| chosen.model.as_str());
-    let routed = Selection(
-        model,
-        replaced.as_ref().unwrap_or(selection.1),
-        selection.2,
-        request,
-        selection.4,
-        selection.5,
-    );
-    pick_editing(adapter, &routed).await
-}
-
-// the keys the hook set or changed on its copy of the request, and the ones it popped
+// the keys the entry set or changed on its copy of the request, and the ones it popped
 fn request_writes(before: &RequestMap, after: &RequestMap) -> (RequestMap, Vec<String>) {
     let edits = after
         .iter()
@@ -159,16 +209,12 @@ fn request_writes(before: &RequestMap, after: &RequestMap) -> (RequestMap, Vec<S
     (edits, removed)
 }
 
-// Router.async_pre_routing_hook over the selection's own copy of the request, which LiteLLM's hook writes in place
-async fn run_hook(
-    hook: &dyn PreRoutingHook,
-    selection: &Selection<'_>,
-    messages: Option<&[Message]>,
-    input: Option<&Json>,
-    request: &mut RequestMap,
-) -> Result<Option<PreRoutingResponse>, RouterError> {
+// the caller's team and role, the request's tags and the native compaction flag the strategies read
+fn pre_routing_request<'request>(
+    selection: &Selection<'request>,
+) -> Result<Request<'request>, RouterError> {
     let caller = selection.4;
-    let pre_request = Request {
+    Ok(Request {
         authority: Authority {
             team_id: caller.and_then(team_id),
             proxy_admin: caller.is_some_and(auth_is_proxy_admin),
@@ -179,47 +225,21 @@ async fn run_hook(
             Some(Json::Bool(true))
         ),
         compaction: is_native_compaction_call(),
-    };
-    let call = HookCall {
-        model: selection.0,
-        request_kwargs: request,
-        messages,
-        input,
-        specific_deployment: selection.2.is_some(),
-        request: &pre_request,
-    };
-    hook.pre_route(call, Some(&SelectionArm(selection)))
-        .await
-        .map_err(|error| hook_error(error, selection.0))
+    })
 }
 
-// the tier pins read the router's model list, whose lookup is lent only between awaits
-fn settle(
-    adapter: &RoutingAdapter,
-    router: &ProxyRouter,
-    answer: Option<PreRoutingResponse>,
-    request: &mut RequestMap,
-    responses_call: bool,
-) -> Result<Option<Selected>, RouterError> {
-    let snapshot = router.catalog_snapshot();
-    let queries = router.catalog_queries(&snapshot);
-    let support = DynSupport(adapter.config.params.as_ref());
-    let target = TierTarget {
-        lookup: &queries.lookup,
-        support: &support,
-    };
-    apply(answer, request, &target, responses_call)
-        .map_err(|error| RouterError::from(error.to_string()))
-}
-
-// the hook raises what its port raised, and its catalog lookup fails as the selection's own lookup does
-fn hook_error(error: HookError, model: &str) -> RouterError {
+// the hook raises what its port raised, its catalog lookup fails as the selection's own lookup does, and the route's own error passes through
+fn select_error(error: SelectError<RouterError>, model: &str) -> RouterError {
     match error {
-        HookError::Raised { class } => RouterError::from(class),
-        HookError::Lookup(lookup) => selection_error(RoutingError::Catalog(lookup), Some(model)),
-        HookError::Quality(_) | HookError::Adaptive(_) | HookError::Decision(_) => {
-            RouterError::from(error.to_string())
+        SelectError::Hook(HookError::Raised { class }) => RouterError::from(class),
+        SelectError::Hook(HookError::Lookup(lookup)) => {
+            selection_error(RoutingError::Catalog(lookup), Some(model))
         }
+        SelectError::Hook(
+            HookError::Quality(_) | HookError::Adaptive(_) | HookError::Decision(_),
+        )
+        | SelectError::Pins(_) => RouterError::from(error.to_string()),
+        SelectError::Route(routed) => routed,
     }
 }
 

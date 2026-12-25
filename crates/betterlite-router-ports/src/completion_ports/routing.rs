@@ -31,8 +31,9 @@ use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::strategy_dispatch::types::StrategyOverride;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_completion::picked::Picked;
 use betterlite_sdk::router_completion::ports::Routing;
-use betterlite_sdk::router_completion::types::{Deployment, Picked, RouterError, Selection};
+use betterlite_sdk::router_completion::types::{Deployment, RouterError, Selection};
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 
