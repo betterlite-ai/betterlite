@@ -10,6 +10,7 @@ mod tests;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_logging::logging_pre_post::env::{DebugSettings, GlobalFlags};
+use betterlite_logging::logging_pre_post::hooks::ApiCallLogger;
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::CorrelationContext;
@@ -50,6 +51,8 @@ pub struct RealtimeLoggingParts {
     pub registry: Arc<CallbackRegistry>,
     pub redactor: Arc<Redactor>,
     pub pre_call: PreCallSettings,
+    // the input_callback loggers each frame's pre_call runs, the registered Python callbacks among them
+    pub input_callbacks: Vec<Arc<dyn ApiCallLogger>>,
     pub state: LoggingState,
     pub correlation: CorrelationContext,
 }
@@ -59,6 +62,7 @@ struct Inner {
     registry: Arc<CallbackRegistry>,
     redactor: Arc<Redactor>,
     pre_call: PreCallSettings,
+    input_callbacks: Vec<Arc<dyn ApiCallLogger>>,
     slot: Mutex<Slot>,
 }
 
@@ -77,6 +81,7 @@ impl RealtimeLoggingObject {
                 registry: parts.registry,
                 redactor: parts.redactor,
                 pre_call: parts.pre_call,
+                input_callbacks: parts.input_callbacks,
                 slot: Mutex::new(Slot::new(parts.state, parts.correlation)),
             }),
         }
@@ -119,6 +124,7 @@ impl RealtimeLogging for RealtimeLoggingObject {
             input,
             self.inner.pre_call,
             &self.inner.redactor,
+            &self.inner.input_callbacks,
         );
         drop(held);
     }
