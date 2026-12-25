@@ -24,11 +24,11 @@ use betterlite_router_ports::proxy_router::pre_call_inputs::{
 };
 use betterlite_router_ports::router_source::RouterSource;
 use betterlite_tokenizer::count::Counter;
-use betterlite_tokenizer::count::runtime::runtime_counter;
 
 use super::RouterPortError;
 use super::settings::chains_json;
 use super::tool_calls::CallerToolCalls;
+use crate::app::inference::router_calls::slot::chat_calls;
 use crate::routing::fallback_attempts::{FallbackAccess, FallbackBudget};
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
 use crate::routing::retry_policy;
@@ -66,11 +66,9 @@ impl Inputs {
     pub(super) fn load(state: &Arc<ServerState>) -> Result<Self, RouterPortError> {
         let router_handle = Arc::clone(&state.shared.router);
         let router_source: Arc<dyn RouterSource> = router_handle;
-        let client = Arc::new(state.shared.client.clone());
-        let counter = Arc::new(
-            runtime_counter(&state.config, &client, &state.shared.bundled_catalog)
-                .map_err(|source| RouterPortError::Counter(Box::new(source)))?,
-        );
+        // the chat routes' one tokenizer, so the router, its cost step and the v3 limiter count alike
+        let calls = chat_calls(state).map_err(|source| RouterPortError::Calls(Box::new(source)))?;
+        let counter = Arc::clone(&calls.counter);
         let services = Arc::new(started_services(state)?);
         let scheduler = services.scheduler();
         let route_services: Arc<dyn RouteServices> = Arc::<RouterServices>::clone(&services);

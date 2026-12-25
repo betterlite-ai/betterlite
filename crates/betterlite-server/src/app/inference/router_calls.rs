@@ -1,12 +1,15 @@
+mod attempt_executor;
 mod batch_calls;
 pub mod batch_create;
 pub mod batch_retrieve;
+pub mod classifier;
 pub mod decisions;
 pub mod embedder;
 pub mod error;
 pub(crate) mod executors;
 mod ports;
 pub mod route_embedder;
+pub(crate) mod slot;
 pub(crate) mod stream_facts;
 mod tests;
 
@@ -40,6 +43,7 @@ use crate::state::ServerState;
 type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
 
 // The router's calls every route reaches: chat and completion, the generic call types with their fallbacks, the single calls beside chat, and the batch calls.
+#[derive(Clone)]
 pub struct RouterCalls {
     pub batch: Arc<RouterBatchCalls>,
     pub completion: Arc<RouterCompletion>,
@@ -53,7 +57,17 @@ pub struct RouterCalls {
     pub single: Arc<RouterSingleCalls>,
 }
 
+// built once per process, so every route shares one router with its counters and scheduler
 pub fn router_calls(state: &Arc<ServerState>) -> Result<RouterCalls, RouterCallsError> {
+    let slot = &state.shared.router_calls;
+    if let Some(kept) = slot.get() {
+        return Ok(kept.clone());
+    }
+    let built = build(state)?;
+    Ok(slot.get_or_init(|| built).clone())
+}
+
+fn build(state: &Arc<ServerState>) -> Result<RouterCalls, RouterCallsError> {
     let genai =
         GoogleSdkCall::new(state, &state.shared.environment).map_err(RouterCallsError::Genai)?;
     let sdk_call = Arc::new(genai);
@@ -73,12 +87,13 @@ fn assemble(
     let AssembledCompletion {
         completion,
         summary,
+        attempts,
     } = assembled;
     let ports = call_ports(state, &completion)?;
     // built once: RouterCalls hands the client out, and its two executors lead the call type list
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
-    let mut listed = decisions_executors(&decisions);
-    listed.extend(executors);
+    let listed =
+        attempt_executor::attempt_executors(decisions_executors(&decisions), executors, &attempts);
     let batch = batch_calls(state, ports.generic.clone(), listed.clone())?;
     let generic = Arc::new(
         RouterGeneric::new(ports.generic, listed.clone()).map_err(RouterCallsError::Executors)?,

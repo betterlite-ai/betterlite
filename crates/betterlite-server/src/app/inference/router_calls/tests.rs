@@ -29,12 +29,15 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router_ports::call_ports::MessagesDispatcher as _;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::ANTHROPIC_MESSAGES;
 use betterlite_sdk::router_generic::ports::MessagesStreamSource as _;
 use betterlite_sdk::router_passthrough::ALLM_PASSTHROUGH_ROUTE;
+use betterlite_sdk::router_single_calls::AsyncCall;
 use betterlite_semantic::{EmbedError, Embedder as _};
 use futures_util::future::BoxFuture;
 use rand::SeedableRng as _;
@@ -42,16 +45,21 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 use serde_json::Number;
 
+use super::attempt_executor::attempt_executors;
 use super::embedder::{RouterEmbedder, router_embedder};
 use super::error::RouterCallsError;
 use super::ports::deployments_config;
+use super::slot::chat_calls;
 use super::stream_facts::StreamFacts;
 use super::{CallExecutors, RouterCalls, assemble, completion_parts, router_calls};
+use crate::app::inference::attempt_logging::tests::{Heard, recording};
+use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
 use crate::messages_call::{CallFailure, Context, MessagesCallError};
+use crate::proxy_logging::failure_ports::tests::{SeenFailures, record_failures};
 use crate::proxy_logging::ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall};
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::proxy_logging::testing::RecordingProxyHooks;
@@ -239,6 +247,19 @@ impl ProxyHooks for ScriptedHooks {
     }
 }
 
+// The assembled calls with the stand-in as the one aembedding executor, wrapped like every listed executor.
+fn embedding_calls(state: &Arc<ServerState>, executor: &Arc<FakeEmbeddings>) -> RouterCalls {
+    let shared_executor = Arc::clone(executor);
+    let registered: Arc<dyn GenericCallExecutor> = shared_executor;
+    assemble(
+        state,
+        completion_parts(state).unwrap(),
+        vec![(String::from("aembedding"), registered)],
+        Arc::new(GoogleSdkCall::new(state, &state.shared.environment).unwrap()),
+    )
+    .unwrap()
+}
+
 struct EmbedRun {
     answer: Result<Vec<Vec<f64>>, EmbedError>,
     hooks: Arc<ScriptedHooks>,
@@ -259,15 +280,7 @@ async fn embed_with(script: Script, failure: Option<ErrorClass>) -> EmbedRun {
         failure,
         seen: Mutex::new(Vec::new()),
     });
-    let shared_executor = Arc::clone(&executor);
-    let registered: Arc<dyn GenericCallExecutor> = shared_executor;
-    let calls = assemble(
-        &state,
-        completion_parts(&state).unwrap(),
-        vec![(String::from("aembedding"), registered)],
-        Arc::new(GoogleSdkCall::new(&state, &state.shared.environment).unwrap()),
-    )
-    .unwrap();
+    let calls = embedding_calls(&state, &executor);
     let embedder = RouterEmbedder {
         logging: Arc::clone(&state.shared.proxy_logging),
         calls,
@@ -332,6 +345,18 @@ async fn router_calls_builds_from_the_startup_router() {
     assert!(Arc::ptr_eq(&calls.completion.settings, &shared.settings));
 }
 
+#[tokio::test]
+async fn slot_two_router_calls_share_one_router_and_one_chat_calls() {
+    let state = installed(EMBED_CONFIG);
+    let first = router_calls(&state).unwrap();
+    let second = router_calls(&state).unwrap();
+    assert!(Arc::ptr_eq(&first.completion, &second.completion));
+    assert!(Arc::ptr_eq(&first.generic, &second.generic));
+    assert!(Arc::ptr_eq(&first.single, &second.single));
+    let calls = chat_calls(&state).unwrap();
+    assert!(Arc::ptr_eq(&calls, &chat_calls(&state).unwrap()));
+}
+
 #[rstest]
 #[case::container("acreate_container")]
 #[case::container_files("alist_container_files")]
@@ -346,6 +371,8 @@ async fn container_and_video_call_types_are_unknown(#[case] call_type: &str) {
         .generic_call(GenericRequest {
             call_type: String::from(call_type),
             args: RequestMap::new(),
+            logging: None,
+            caller: None,
         })
         .await;
     let Err(GenericError::UnknownCallType(name)) = answer else {
@@ -391,6 +418,8 @@ async fn passthrough_call_falls_back_on_a_500() {
         .generic_call(GenericRequest {
             call_type: String::from(ALLM_PASSTHROUGH_ROUTE),
             args: json_request(PASSTHROUGH_ARGS),
+            logging: None,
+            caller: None,
         })
         .await
         .unwrap();
@@ -518,6 +547,131 @@ async fn embedder_sends_what_the_hook_handed_back() {
     );
     assert_eq!(metadata.get("user_api_key"), None);
     assert_eq!(args.get("ignored"), None);
+}
+
+// The assembled list over a stand-in aembedding executor, with a failure logger in the server's registry.
+struct EmbeddingRig {
+    calls: RouterCalls,
+    executor: Arc<FakeEmbeddings>,
+    failures: Arc<SeenFailures>,
+}
+
+fn embedding_rig(state: &Arc<ServerState>, failure: Option<ErrorClass>) -> EmbeddingRig {
+    let failures = record_failures(state);
+    let executor = Arc::new(FakeEmbeddings {
+        failure,
+        seen: Mutex::new(Vec::new()),
+    });
+    let calls = embedding_calls(state, &executor);
+    EmbeddingRig {
+        calls,
+        executor,
+        failures,
+    }
+}
+
+impl EmbeddingRig {
+    // one embedding call through the list on the scope the test hands it; true when it answered
+    async fn attempt(&self, scope: &AttemptScope) -> bool {
+        let input = AsyncCall::Embedding(Json::List(vec![Json::Text(String::from("hi"))]));
+        self.calls
+            .single
+            .async_call("embed", input, RequestMap::new(), scope)
+            .await
+            .is_ok()
+    }
+}
+
+#[rstest]
+#[case::answered(None, 0)]
+#[case::failed(Some(plain_error("upstream broke")), 1)]
+#[tokio::test]
+async fn attempt_executor_logging_stamps_the_pick_and_logs_a_failure_once(
+    #[case] failure: Option<ErrorClass>,
+    #[case] logged: usize,
+) {
+    let answers = failure.is_none();
+    let server = installed(EMBED_CONFIG);
+    let rig = embedding_rig(&server, failure);
+    let handle = logging(0.0);
+    let scope = AttemptScope {
+        logging: Some(handle.clone()),
+        caller: None,
+    };
+    assert_eq!(rig.attempt(&scope).await, answers);
+    let seen = rig.executor.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(rig.failures.call_ids().len(), logged);
+    let state = handle.state.lock().unwrap();
+    assert_eq!(seen[0].get("model"), Some(&Json::Text(state.model.clone())));
+    let written = &state.litellm_params;
+    assert_eq!(written.get("model_info"), seen[0].get("model_info"));
+    assert_eq!(written.get("metadata"), seen[0].get("metadata"));
+    let info = object(written.get("model_info"));
+    assert_eq!(info.get("id"), Some(&Json::Text(String::from("embed-one"))));
+}
+
+// one embedding attempt on the request's logging object, as the router's walk hands it to each executor
+fn handed(handle: &LoggingHandle) -> GenericRequest {
+    GenericRequest {
+        call_type: String::from("aembedding"),
+        args: json_request(
+            r#"{"model":"openai/text-embedding-3-small","model_info":{"id":"embed-one"}}"#,
+        ),
+        logging: Some(handle.clone()),
+        caller: None,
+    }
+}
+
+#[tokio::test]
+async fn attempt_executor_logging_a_retry_on_the_same_handle_logs_nothing_more() {
+    let server = installed(EMBED_CONFIG);
+    let (attempts, deployments) = recording(&server);
+    let executor = Arc::new(FakeEmbeddings {
+        failure: Some(plain_error("upstream broke")),
+        seen: Mutex::new(Vec::new()),
+    });
+    let inner: Arc<dyn GenericCallExecutor> = Arc::<FakeEmbeddings>::clone(&executor);
+    let listed = attempt_executors(
+        Vec::new(),
+        vec![(String::from("aembedding"), inner)],
+        &attempts,
+    );
+    let handle = logging(0.0);
+    let wrapped = &listed[0].1;
+    wrapped
+        .call(handed(&handle))
+        .await
+        .err()
+        .expect("the first attempt fails");
+    wrapped
+        .call(handed(&handle))
+        .await
+        .err()
+        .expect("the retry fails");
+    assert_eq!(executor.seen.lock().unwrap().len(), 2);
+    let logged = vec![Heard {
+        id: Some(Json::Text(String::from("embed-one"))),
+        headers: None,
+    }];
+    assert_eq!(deployments.heard(), logged);
+}
+
+#[tokio::test]
+async fn attempt_executor_logging_without_a_handle_touches_no_state() {
+    let handle = logging(0.0);
+    let (model, params) = {
+        let before = handle.state.lock().unwrap();
+        (before.model.clone(), before.litellm_params.clone())
+    };
+    let server = installed(EMBED_CONFIG);
+    let rig = embedding_rig(&server, None);
+    assert!(rig.attempt(&AttemptScope::default()).await);
+    assert_eq!(rig.executor.seen.lock().unwrap().len(), 1);
+    assert!(rig.failures.call_ids().is_empty());
+    let after = handle.state.lock().unwrap();
+    assert_eq!(after.model, model);
+    assert_eq!(after.litellm_params, params);
 }
 
 fn proxy_error(code: &str, message: &str) -> ProxyHookError {

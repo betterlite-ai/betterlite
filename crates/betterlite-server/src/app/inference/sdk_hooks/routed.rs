@@ -23,6 +23,8 @@ pub async fn pre_called(
     Ok(GenericRequest {
         call_type: request.call_type,
         args,
+        logging: request.logging,
+        caller: request.caller,
     })
 }
 

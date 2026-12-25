@@ -14,7 +14,7 @@ use betterlite_openai::api::rerank_contracts::records::{RerankDocument, RerankRe
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_completion::types::AsyncAnswer;
+use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope};
 use betterlite_sdk::router_single_calls::{AsyncCall, RouterSingleCalls};
 use serde_json::Number;
 
@@ -118,7 +118,7 @@ async fn routed(
     }
     let answer = calls
         .single
-        .async_call(&model, AsyncCall::Rerank, request)
+        .async_call(&model, AsyncCall::Rerank, request, &AttemptScope::default())
         .await
         .map_err(|error| router_failure(&error))?;
     rerank_answer(answer)
