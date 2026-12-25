@@ -18,6 +18,7 @@ use crate::routing::simple_shuffle::pick_deployment;
 const OPENAI_REPLY: &str =
     r#"{"created":7,"data":[{"b64_json":"aGVsbG8="}],"usage":{"total_tokens":3}}"#;
 const BEDROCK_REPLY: &str = r#"{"images": ["c3RhYg=="]}"#;
+const RECRAFT_REPLY: &str = r#"{"data":[{"url":"https://images.example/7.png"}]}"#;
 
 async fn edited(
     calls: &ImageCalls,
@@ -169,23 +170,77 @@ async fn edit_route_bedrock_edit_reaches_the_invoke_path() {
 
 // a tag the route has no provider for answers B999's missing-config error before any send
 #[tokio::test]
-async fn edit_route_recraft_edit_answers_the_missing_config_error() {
+async fn edit_route_gemini_edit_answers_the_missing_config_error() {
     let config = loaded(
-        "recraft/recraftv3",
+        "gemini/gemini-2.5-flash-image",
         Some("http://127.0.0.1:9"),
-        Some("sk-recraft"),
+        Some("sk-gemini"),
     );
     let (route, _reader) = recorded(&config, &[]);
     let Err(failure) = edited(&route, &one_image()).await else {
-        panic!("recraft edits are not wired");
+        panic!("gemini edits are not on this route");
     };
     assert!(
         failure
             .message
-            .contains("image edit is not supported for recraft"),
+            .contains("image edit is not supported for gemini"),
         "{}",
         failure.message
     );
+}
+
+// with no key or base of its own the Recraft edit reads RECRAFT_API_KEY, then RECRAFT_API_BASE, and posts the first upload with the default strength to imageToImage
+#[tokio::test]
+async fn edit_route_recraft_edit_reads_its_key_and_base_and_posts_the_form() {
+    let serving = answering(RECRAFT_REPLY);
+    let base = format!("http://{}/", serving.address);
+    let answers = [
+        ("RECRAFT_API_KEY", "sk-recraft"),
+        ("RECRAFT_API_BASE", base.as_str()),
+    ];
+    let (route, reader) = recorded(&loaded("recraft/recraftv3", None, None), &answers);
+    let mut options = one_image();
+    options.insert(
+        String::from("style"),
+        Json::Text(String::from("digital_illustration")),
+    );
+    let answer = edited(&route, &options).await.expect("the edit");
+    assert_eq!(
+        answer.reply.data[0].url.as_deref(),
+        Some("https://images.example/7.png")
+    );
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /v1/images/imageToImage HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("authorization: bearer sk-recraft"), "{head}");
+    assert!(head.contains("multipart/form-data"), "{head}");
+    assert!(sent.body.contains(&field("model", "recraftv3")));
+    assert!(sent.body.contains(&field("strength", "0.2")));
+    assert!(sent.body.contains(&field("prompt", "repaint the door")));
+    assert!(sent.body.contains(&field("n", "1")));
+    assert!(sent.body.contains(&field("style", "digital_illustration")));
+    assert!(
+        sent.body.contains("name=\"image\"; filename=\"image.png\""),
+        "{}",
+        sent.body
+    );
+    assert!(!sent.body.contains("sk-recraft"));
+    assert_eq!(reads(&reader), ["RECRAFT_API_KEY", "RECRAFT_API_BASE"]);
+}
+
+// without RECRAFT_API_KEY the config's ValueError answers before the base is read or anything is sent
+#[tokio::test]
+async fn edit_route_recraft_edit_without_a_key_raises_before_the_base_read() {
+    let (route, reader) = recorded(&loaded("recraft/recraftv3", None, None), &[]);
+    let Err(failure) = edited(&route, &one_image()).await else {
+        panic!("no key is set");
+    };
+    assert!(
+        failure.message.contains("RECRAFT_API_KEY is not set"),
+        "{}",
+        failure.message
+    );
+    assert_eq!(reads(&reader), ["RECRAFT_API_KEY"]);
 }
 
 // a hosted vLLM edit posts OpenAI's form under the base's /v1 with the deployment's key, and reads no secret
