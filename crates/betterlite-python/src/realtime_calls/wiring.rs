@@ -10,6 +10,9 @@ use betterlite_bedrock::signing::target::RegionInputs;
 use betterlite_config::api::realtime_connect::{
     RealtimeConnectionSettings, load_settings as load_connection_settings,
 };
+use betterlite_config::api::realtime_http_calls::{
+    RealtimeHttpCallSettings, load_settings as load_http_settings,
+};
 use betterlite_config::api::realtime_session_state::LoggedEventTypes;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::ptu_pricing::load_ptu_cost_flag;
@@ -35,6 +38,7 @@ use betterlite_logging::payload::deps::{PayloadSettings, PayloadSources};
 use betterlite_logging::payload::emit::{EmitSettings, PRINT_PAYLOAD_ENV, StdoutEmitter};
 use betterlite_logging::payload::lifecycle::{LoggingLifecycle, LoggingLifecycleConfig};
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::catalog::{CatalogInputs, LoggerCatalog};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_provider::api::realtime_provider_configs::{
     ProviderRealtimeConfigs, ProviderRealtimeSettings,
@@ -46,14 +50,21 @@ use betterlite_vertex::credential_sources::sdk::{
     GoogleAuth, HttpPolicy, SystemClock as VertexClock,
 };
 use betterlite_vertex::genai::session::provider::LookupParts;
+use pyo3::Python;
+use pyo3_async_runtimes::tokio::get_runtime;
+use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::cost::RealtimeSuccessCost;
 use super::error::SessionError;
+use super::session::SessionTransport;
 use crate::cost::settings::SettingsWire;
+use crate::python_callbacks::registered::RegisteredCallbacks;
+use crate::python_callbacks::registry::{SessionCallbacks, build_registry};
 
 // Every section one session reads, from the single document its settings wire builds
 pub(crate) struct SessionSections {
+    pub(crate) http: RealtimeHttpCallSettings,
     pub(crate) connection: RealtimeConnectionSettings,
     pub(crate) max_message_size_bytes: usize,
     pub(crate) logged_event_types: LoggedEventTypes,
@@ -64,6 +75,7 @@ pub(crate) struct SessionSections {
     pub(crate) base64_limit: i64,
     pub(crate) defer_setup: bool,
     pub(crate) cost: CostSections,
+    pub(crate) config: Arc<Config>,
 }
 
 // What the session's SuccessCost and payload print read: the Mantle globals, the PTU flag and the print switch
@@ -78,6 +90,8 @@ impl SessionSections {
         document: &str,
         environment: &BTreeMap<String, String>,
     ) -> Result<Self, SessionError> {
+        let http = load_http_settings(document, environment.clone())
+            .map_err(SessionError::HttpSettings)?;
         let connection = load_connection_settings(document, environment.clone())
             .map_err(SessionError::Connection)?;
         let config = ConfigLoader {
@@ -86,6 +100,7 @@ impl SessionSections {
         .load(document)
         .map_err(SessionError::Config)?;
         Ok(Self {
+            http,
             connection,
             max_message_size_bytes: config.sections.openai_realtime.max_message_size_bytes,
             logged_event_types: (*config
@@ -103,6 +118,7 @@ impl SessionSections {
             base64_limit: config.sections.prompt_affinity.maximum_base64_length,
             defer_setup: config.litellm_settings.gemini_live_defer_setup,
             cost: cost_sections(&config, environment),
+            config: Arc::new(config),
         })
     }
 }
@@ -155,7 +171,7 @@ pub(crate) fn tokens(
     })
 }
 
-// The lifecycle B10215 lists over the session's empty registry: the package registers no Python callbacks
+// The lifecycle B10215 lists over the registry the call's Python callbacks built
 fn lifecycle(
     redactor: Arc<Redactor>,
     registry: Arc<CallbackRegistry>,
@@ -194,7 +210,7 @@ fn lifecycle(
     })))
 }
 
-// the redactor, the empty callback registry and the lifecycle one session records through
+// the redactor, the callback registry and the lifecycle one session records through
 pub(crate) struct SessionLogging {
     pub(crate) redactor: Arc<Redactor>,
     pub(crate) callbacks: Arc<CallbackRegistry>,
@@ -206,10 +222,10 @@ pub(crate) struct SessionLogging {
 pub(crate) fn logging_pieces(
     sections: &SessionSections,
     cost: SettingsWire,
+    callbacks: Arc<CallbackRegistry>,
 ) -> Result<SessionLogging, SessionError> {
     let redactor =
         Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(SessionError::Redact)?);
-    let callbacks = Arc::new(CallbackRegistry::new(16));
     let port = RealtimeSuccessCost::build(sections, cost).map_err(SessionError::Cost)?;
     Ok(SessionLogging {
         lifecycle: lifecycle(
@@ -221,6 +237,41 @@ pub(crate) fn logging_pieces(
         redactor,
         callbacks,
     })
+}
+
+// The flush loops and sends the catalog's integrations start, which the session ends once its call's logs have run
+pub(crate) struct LoggerTasks {
+    pub(crate) shutdown: CancellationToken,
+    pub(crate) tracker: TaskTracker,
+}
+
+// A session built without Python lists keeps the empty registry; a name resolves through the catalog the proxy builds over the same inputs
+#[cfg_attr(test, mutants::skip)]
+pub(crate) fn callbacks(
+    registered: Option<&RegisteredCallbacks>,
+    sections: &SessionSections,
+    environment: &BTreeMap<String, String>,
+    transport: &SessionTransport,
+) -> Result<SessionCallbacks, SessionError> {
+    let Some(python) = registered else {
+        return Ok(SessionCallbacks {
+            registry: CallbackRegistry::new(16),
+            input: Vec::new(),
+        });
+    };
+    let callback_settings = &sections.config.sections.callback_settings;
+    // a catalog arm spawns its flush loop as a name resolves, and the session is built on the Python thread
+    let _entered = get_runtime().enter();
+    let catalog = LoggerCatalog::new(CatalogInputs {
+        config: Arc::clone(&sections.config),
+        http: transport.client.clone(),
+        env: Arc::new(environment.clone()),
+        callback_settings: callback_settings.callback_settings.clone(),
+        tracker: transport.loggers.tracker.clone(),
+        shutdown: transport.loggers.shutdown.clone(),
+        aws: Arc::<AwsCredentialChain>::clone(&transport.chain),
+    });
+    Python::attach(|py| build_registry(py, python, &catalog)).map_err(SessionError::Callbacks)
 }
 
 // B10213 resolves Bedrock credentials through this trait, and the chain's missing provider is a session without credentials

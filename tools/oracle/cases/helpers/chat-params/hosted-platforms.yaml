@@ -1,0 +1,19 @@
+kind: helper
+name: chat-params-hosted-platforms
+call:
+  b10542:
+    calls:
+      - {model: openai/gpt-oss-120b, custom_llm_provider: groq, base_model: null}
+      - {model: llama-guard-3-8b, custom_llm_provider: groq, base_model: null}
+      - {model: accounts/fireworks/models/gpt-oss-120b, custom_llm_provider: fireworks_ai, base_model: null}
+      - {model: accounts/fireworks/models/llama-v3p1-8b-instruct, custom_llm_provider: fireworks_ai, base_model: null}
+      - {model: accounts/fireworks/models/not-in-the-cost-map, custom_llm_provider: fireworks_ai, base_model: null}
+      - {model: openai/gpt-oss-120b, custom_llm_provider: together_ai, base_model: null}
+      - {model: meta-llama/Llama-3.3-70B-Instruct-Turbo, custom_llm_provider: together_ai, base_model: null}
+      - {model: "@cf/meta/llama-2-7b-chat-int8", custom_llm_provider: cloudflare, base_model: null}
+      - {model: sonar-reasoning, custom_llm_provider: perplexity, base_model: null}
+      - {model: sonar-medium-chat, custom_llm_provider: perplexity, base_model: null}
+      - {model: nvidia/nemotron-4-340b-reward, custom_llm_provider: nvidia_nim, base_model: null}
+      - {model: meta/llama3-70b-instruct, custom_llm_provider: nvidia_nim, base_model: null}
+env: {}
+compare: {ignore: []}
