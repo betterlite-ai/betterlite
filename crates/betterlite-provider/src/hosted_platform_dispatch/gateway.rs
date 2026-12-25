@@ -145,12 +145,8 @@ impl Adapter for HostedPlatform {
         request: &'call OperationRequest,
         deployment: &'call mut Deployment,
     ) -> Result<(), OperationError> {
-        let purpose = match request.kind() {
-            RequestKind::Chat(_) | RequestKind::Stream(_) => Purpose::Chat,
-            RequestKind::Embedding(_) => Purpose::Embedding,
-            RequestKind::Other => return Ok(()),
-        };
-        let Some(runtime) = deployment.regional.clone() else {
+        let (Some(purpose), Some(runtime)) = (Purpose::of(request), deployment.regional.clone())
+        else {
             return Ok(());
         };
         let passed = Passed::from(&*deployment);

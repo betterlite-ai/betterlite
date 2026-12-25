@@ -1,12 +1,13 @@
 use betterlite_context::chat_config_selection::tags::ChatConfigTag;
 use betterlite_models::decisions::Json as LogJson;
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
 
 use crate::hosted_platform_dispatch::handler::HandlerError;
+use crate::provider::credentials::{Passed, Purpose};
 use crate::regional_host_dispatch::error::DispatchError;
+use crate::regional_host_dispatch::gateway::Regional;
 
-use super::support::{ChatFixture, ChatRecorder, chat_dispatch, headers, secret};
+use super::support::{ChatFixture, ChatRecorder, chat_dispatch, headers, resolved, secret};
 
 struct Sources {
     request_key: Option<&'static str>,
@@ -17,7 +18,7 @@ struct Sources {
     env_base: Option<&'static str>,
 }
 
-// the MiniMax chain: the environment key comes before the global key, and the public base is the last fallback
+// the MiniMax chain the credential step runs: the environment key comes before the global key, and the public base is the last fallback
 #[rstest]
 #[case::request_sources(
     Sources {
@@ -79,52 +80,72 @@ struct Sources {
     None,
     "https://api.minimax.io/v1"
 )]
-fn minimax_chain(
+#[tokio::test]
+async fn minimax_chain(
     #[case] sources: Sources,
     #[case] expected_key: Option<&str>,
     #[case] expected_base: &str,
 ) {
     let mut fixture = ChatFixture::baseline();
-    fixture.provider = String::from("minimax");
     fixture.api_key = sources.request_key.map(secret);
-    fixture.settings.environment.minimax_api_key = sources.env_key.map(secret);
     fixture.settings.api_key = sources.global_key.map(secret);
-    fixture.api_base = sources.request_base.map(str::to_owned);
     fixture.settings.api_base = sources.global_base.map(str::to_owned);
-    fixture.settings.environment.minimax_api_base = sources.env_base.map(str::to_owned);
-    let handler = ChatRecorder::succeeding();
-    let (outcome, _state) = chat_dispatch(ChatConfigTag::MinimaxChat, &fixture, &handler);
-    outcome.expect("the minimax arm answers");
-    let call = handler.first();
-    assert_eq!(
-        call.api_key
-            .as_ref()
-            .map(|key| key.expose_secret().to_owned()),
-        expected_key.map(str::to_owned)
-    );
-    assert_eq!(call.api_base.as_deref(), Some(expected_base));
+    let passed = Passed {
+        api_key: fixture.api_key.as_ref(),
+        api_base: sources.request_base,
+    };
+    let variables = [
+        ("MINIMAX_API_KEY", sources.env_key),
+        ("MINIMAX_API_BASE", sources.env_base),
+    ];
+    let (key, base) = resolved(
+        Regional::Minimax,
+        Purpose::Chat,
+        passed,
+        &fixture.settings,
+        &variables,
+    )
+    .await;
+    assert_eq!(key, expected_key.map(str::to_owned));
+    assert_eq!(base.as_deref(), Some(expected_base));
 }
 
 // an empty string is falsy in LiteLLM's `api_key or litellm.api_key` chain, so each step skips it
-#[test]
-fn minimax_skips_an_empty_request_key_and_base() {
+#[tokio::test]
+async fn minimax_skips_an_empty_request_key_and_base() {
     let mut fixture = ChatFixture::baseline();
-    fixture.provider = String::from("minimax");
     fixture.api_key = Some(secret(""));
     fixture.settings.api_key = Some(secret("sk-global"));
-    fixture.api_base = Some(String::new());
+    fixture.settings.api_base = Some(String::from("http://global.example/v1"));
+    let passed = Passed {
+        api_key: fixture.api_key.as_ref(),
+        api_base: Some(""),
+    };
+    let (key, base) = resolved(
+        Regional::Minimax,
+        Purpose::Chat,
+        passed,
+        &fixture.settings,
+        &[],
+    )
+    .await;
+    assert_eq!(key.as_deref(), Some("sk-global"));
+    assert_eq!(base.as_deref(), Some("http://global.example/v1"));
+}
+
+// the credential step resolved the chains, so the arm reads no section value and keeps only the public base
+#[test]
+fn minimax_takes_the_key_and_base_as_they_came() {
+    let mut fixture = ChatFixture::baseline();
+    fixture.provider = String::from("minimax");
+    fixture.settings.api_key = Some(secret("sk-global"));
     fixture.settings.api_base = Some(String::from("http://global.example/v1"));
     let handler = ChatRecorder::succeeding();
     let (outcome, _state) = chat_dispatch(ChatConfigTag::MinimaxChat, &fixture, &handler);
     outcome.expect("the minimax arm answers");
     let call = handler.first();
-    assert_eq!(
-        call.api_key
-            .as_ref()
-            .map(|key| key.expose_secret().to_owned()),
-        Some(String::from("sk-global"))
-    );
-    assert_eq!(call.api_base.as_deref(), Some("http://global.example/v1"));
+    assert!(call.api_key.is_none());
+    assert_eq!(call.api_base.as_deref(), Some("https://api.minimax.io/v1"));
 }
 
 #[test]
