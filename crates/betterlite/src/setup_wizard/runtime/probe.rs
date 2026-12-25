@@ -20,7 +20,9 @@ use betterlite_openai::chat::{
 };
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
-use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, beta_config};
+use betterlite_provider::anthropic_dispatch::gateway::runtime::{
+    AnthropicRuntime, LiveSources, beta_config,
+};
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_sdk::completion_call::bridge_facts::ModelBridgeFacts;
@@ -29,8 +31,11 @@ use betterlite_sdk::completion_call::probe::CompletionProbe;
 use betterlite_sdk::completion_call::target::CompletionTarget;
 use betterlite_sdk::completion_request::args::CompletionSettings;
 use betterlite_sdk::completion_request::ports::CompletionPorts;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::runtime::Runtime;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::calls::Calls;
 use super::ports::{Clock, Ports};
@@ -107,13 +112,21 @@ fn calls(
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &environment).ok()?;
     let client = ProxiedClient::outbound(&Arc::new(policy)).ok()?;
     let anthropic = if provider == ProviderId::Anthropic {
+        // the wizard has no secret manager, so every name reads the map it already holds
+        let secrets = LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(environment.clone())),
+        };
         Some(Arc::new(
             AnthropicRuntime::new(
                 config,
                 &client,
                 Arc::clone(catalog),
                 Arc::new(beta_config(config, &client)),
-                Arc::new(config.sections.user_url_policy.clone()),
+                LiveSources {
+                    secrets,
+                    urls: Arc::new(config.sections.user_url_policy.clone()),
+                },
             )
             .ok()?,
         ))

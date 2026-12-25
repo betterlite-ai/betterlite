@@ -13,9 +13,9 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use secrecy::ExposeSecret;
 
 use super::{
-    AnthropicBases, AnthropicRuntime, beta_config, environment, legacy_defaults, option_defaults,
-    request_flags, settings,
+    AnthropicBases, environment, legacy_defaults, option_defaults, request_flags, settings,
 };
+use crate::anthropic_dispatch::tests::gateway::support::{environment_secrets, live_runtime};
 
 fn config(lookup: &[(&str, &str)], yaml: &str) -> Config {
     let environment: BTreeMap<String, String> = lookup
@@ -138,18 +138,13 @@ fn the_runtime_debug_view_names_only_the_type() {
     let policy =
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("the proxy policy");
     let client = ProxiedClient::outbound(&Arc::new(policy)).expect("the client");
-    let runtime = AnthropicRuntime::new(
-        &config,
-        &client,
-        Arc::new(ModelCatalog::default()),
-        Arc::new(beta_config(&config, &client)),
-        Arc::new(config.sections.user_url_policy.clone()),
-    )
-    .expect("the runtime");
+    let catalog = Arc::new(ModelCatalog::default());
+    let secrets = environment_secrets(BTreeMap::new());
+    let runtime = live_runtime(&config, &client, catalog, secrets);
     assert_eq!(format!("{runtime:?}"), "AnthropicRuntime { .. }");
 }
 
-// _complete_anthropic reads litellm.anthropic_key, then litellm.api_key, then ANTHROPIC_API_KEY
+// _complete_anthropic reads litellm.anthropic_key, then litellm.api_key; ANTHROPIC_API_KEY is read per call
 #[test]
 fn the_bases_carry_the_litellm_anthropic_key() {
     let config = config(
@@ -172,13 +167,5 @@ fn the_bases_carry_the_litellm_anthropic_key() {
             .as_ref()
             .map(ExposeSecret::expose_secret),
         Some("sk-global")
-    );
-    assert_eq!(
-        bases
-            .environment
-            .api_key
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        Some("sk-variable")
     );
 }

@@ -41,7 +41,7 @@ use crate::server::chat_setup::provider_call::{
 
 use self::chunks::{ChatChunks, Origin, first_answer, frames_answer};
 use self::pump::{FrameSource, Pump, next_frame};
-use self::usage_options::strip_stream_usage;
+use self::usage_options::text_stream_usage;
 
 use super::CompletionCalls;
 use super::bridge::{MISMATCHED, converted};
@@ -93,12 +93,8 @@ pub(crate) async fn provider_stream(
         .prepare_with_secrets(&operation, &mut inputs, &executor.catalog)
         .await
         .map_err(chat_error)?;
-    // atext_completion asks for stream usage only under always_include_stream_usage, and only then keeps the options
-    let keeps_usage = runtimes
-        .self_hosted
-        .is_some_and(|runtime| runtime.always_include_stream_usage == Some(true));
-    if matches!(usage, StreamUsage::Text) && request.stream_options.is_none() && !keeps_usage {
-        strip_stream_usage(&mut prepared)?;
+    if matches!(usage, StreamUsage::Text) {
+        text_stream_usage(&mut prepared, request, runtimes)?;
     }
     #[rustfmt::skip] // one line for the deployment's client keeps this dispatch within clippy's line limit
     let client = executor.client.deployments.get(&deployment.model_id).unwrap_or(&executor.client);
@@ -214,7 +210,7 @@ pub(super) async fn streamed(
 ) -> Result<TextStreamAnswer, TextCompletionFailure> {
     let started = Instant::now();
     #[rustfmt::skip]
-    let route=StreamRoute{usage:StreamUsage::Text,runtimes:Runtimes{anthropic:calls.state.anthropic_runtime.runtime.as_ref().ok(),regional:None,self_hosted:calls.state.self_hosted_runtime.runtime.as_ref().ok(),subscription:Some(&calls.state.subscription_runtime),azure:&calls.state.azure_runtime.composition,logging:call.logging,legacy:Some(&calls.state.shared.legacy_providers)}};
+    let route=StreamRoute{usage:StreamUsage::Text,runtimes:Runtimes{anthropic:calls.state.anthropic_runtime.runtime.as_ref().ok(),regional:None,self_hosted:calls.state.self_hosted_runtime.runtime.as_ref().ok(),subscription:Some(&calls.state.subscription_runtime),azure:&calls.state.azure_runtime.composition,logging:call.logging,legacy:Some(&calls.state.shared.legacy_providers),system_messages_first:calls.state.config.sections.openai_chat_content.openai_system_messages_first}};
     #[rustfmt::skip]
     let (result, headers) = provider_stream(&calls.state.executor, &call.deployment, chat, control, route)
     .await

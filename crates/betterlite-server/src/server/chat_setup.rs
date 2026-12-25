@@ -153,7 +153,8 @@ fn chat_deployments(
         prefix_provider(&mut chat, custom_llm_provider);
         let provider = Provider::from_deployment(&chat, azure);
         if let Ok(Provider::Anthropic(adapter)) = &provider {
-            apply_anthropic_defaults(&mut chat, deployment, &bases, adapter.surface)?;
+            let credentials = &config.sections.anthropic_credentials;
+            apply_anthropic_defaults(&mut chat, deployment, &bases, credentials, adapter.surface)?;
         }
         if matches!(provider, Ok(Provider::AiohttpOpenAi(_))) {
             apply_aiohttp_defaults(&mut chat, deployment, defaults)?;
