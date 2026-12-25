@@ -12,6 +12,7 @@ config: |
 env: {VANTAGE_API_KEY: sk-registered, VANTAGE_INTEGRATION_TOKEN: registered-token, VANTAGE_BASE_URL: "{{upstream}}"}
 upstream:
   - {status: 200, headers: {content-type: application/json}, body: {accepted: true}}
+  - {status: 200, headers: {content-type: application/json}, body: {accepted: true}}
 database:
   seed:
     users:
@@ -46,5 +47,5 @@ steps:
       method: POST
       path: /vantage/export
       headers: {authorization: Bearer oracle-master, content-type: application/json}
-      body: {}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail/error, why: betterlite writes its own message}]}
+      body: {start_time_utc: "2025-01-02T00:00:00Z", end_time_utc: "2025-01-03T00:00:00Z"}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
