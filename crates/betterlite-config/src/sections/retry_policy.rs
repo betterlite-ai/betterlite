@@ -60,7 +60,7 @@ struct RawLiteLlm {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawPolicy {
+pub struct RawPolicy {
     #[serde(rename = "BadRequestErrorRetries")]
     bad_request: Option<RawNumber>,
     #[serde(rename = "AuthenticationErrorRetries")]
@@ -195,7 +195,7 @@ where
 }
 
 impl RawPolicy {
-    fn resolve<L>(self, path: &str, lookup: &L) -> Result<RetryPolicySettings, ConfigError>
+    pub fn resolve<L>(self, path: &str, lookup: &L) -> Result<RetryPolicySettings, ConfigError>
     where
         L: EnvironmentLookup,
     {
@@ -274,7 +274,7 @@ where
     Ok(fallback.unwrap_or(DEFAULT_NUM_RETRIES))
 }
 
-fn group_policies<L>(
+pub fn group_policies<L>(
     raw: Option<BTreeMap<String, RawPolicy>>,
     lookup: &L,
 ) -> Result<BTreeMap<String, RetryPolicySettings>, ConfigError>

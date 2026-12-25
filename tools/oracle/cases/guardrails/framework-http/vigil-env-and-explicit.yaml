@@ -1,0 +1,101 @@
+# vigil-env has no credentials in config, so it reads VIGIL_GUARD_URL and VIGIL_GUARD_API_KEY; vigil-explicit sets both, so its base path and key win over the env values
+name: guardrails-framework-http-vigil-env-and-explicit
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  guardrails:
+    - guardrail_name: vigil-env
+      litellm_params:
+        guardrail: vigil_guard
+        mode: pre_call
+    - guardrail_name: vigil-explicit
+      litellm_params:
+        guardrail: vigil_guard
+        mode: pre_call
+        api_base: "{{upstream}}/explicit"
+        api_key: oracle-vigil-explicit-key
+env:
+  VIGIL_GUARD_URL: "{{upstream}}"
+  VIGIL_GUARD_API_KEY: oracle-vigil-env-key
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      decision: SANITIZED
+      sanitizedText: "Call me at [PHONE]."
+      outputText: "Call me at 555-0100."
+      categories: [pii]
+      decisionReason: phone number masked
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-vigil-env
+      object: chat.completion
+      created: 1700000000
+      model: gpt-oracle-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: I will call you later., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 9, completion_tokens: 5, total_tokens: 14}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {decision: ALLOWED, categories: []}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-vigil-explicit
+      object: chat.completion
+      created: 1700000001
+      model: gpt-oracle-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: The weather is mild., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 7, completion_tokens: 5, total_tokens: 12}
+steps:
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+        x-litellm-call-id: oracle-call-vigil-env
+        x-litellm-trace-id: oracle-trace-vigil-env
+      body:
+        model: chat
+        guardrails: [vigil-env]
+        messages:
+          - {role: user, content: "Call me at 555-0100."}
+    compare:
+      headers: [content-type, x-litellm-applied-guardrails]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - request:
+      method: POST
+      path: /chat/completions
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+        x-litellm-call-id: oracle-call-vigil-explicit
+        x-litellm-trace-id: oracle-trace-vigil-explicit
+      body:
+        model: chat
+        guardrails: [vigil-explicit]
+        messages:
+          - {role: user, content: How is the weather?}
+    compare:
+      headers: [content-type, x-litellm-applied-guardrails]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []

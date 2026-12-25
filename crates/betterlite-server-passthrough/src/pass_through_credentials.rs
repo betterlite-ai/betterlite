@@ -5,16 +5,11 @@ use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::{CatalogTables, ResolutionRequest, resolve};
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
-use secrecy::{ExposeSecret as _, SecretString};
-use tokio::runtime::Handle;
-use tokio::sync::Mutex as AsyncMutex;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use secrecy::SecretString;
 
-use self::error::PassThroughSecretError;
 use self::vertex::resolved_vertex_deployments;
-
-pub mod error;
 
 // get_llm_provider(model, custom_llm_provider): the provider a deployment's model resolves to, none when unknown.
 pub type ProviderResolver = Arc<dyn Fn(&str, Option<&str>) -> Option<String> + Send + Sync>;
@@ -64,43 +59,11 @@ pub struct VertexPassThroughCredentials {
     pub vertex_credentials: Option<Json>,
 }
 
-// the live environment map the overlay writes and the lookup whose manager cell the reloads replace
-#[derive(Clone)]
-pub struct PassThroughSecrets {
-    pub environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
-    pub lookup: Arc<SecretLookup>,
-}
-
-impl PassThroughSecrets {
-    // get_secret_str off the async runtime, with an empty answer counting as unset
-    pub async fn secret_str(
-        &self,
-        name: &str,
-    ) -> Result<Option<SecretString>, PassThroughSecretError> {
-        self.raw_secret_str(name)
-            .await
-            .map(|secret| secret.filter(|text| !text.expose_secret().is_empty()))
-    }
-
-    // get_secret_str keeping an empty text, for callers whose Python truthiness reads it as present
-    pub(crate) async fn raw_secret_str(
-        &self,
-        name: &str,
-    ) -> Result<Option<SecretString>, PassThroughSecretError> {
-        let environment = self.environment.lock().await.clone();
-        let lookup = Arc::clone(&self.lookup);
-        let secret_name = name.to_owned();
-        let read = Handle::current()
-            .spawn_blocking(move || lookup.get_secret_str(&environment, &secret_name, None));
-        Ok(read.await??)
-    }
-}
-
 pub struct PassthroughEndpointRouter {
     pub deployments: Vec<PassThroughDeployment>,
     pub resolve_provider: ProviderResolver,
     pub credentials: CredentialSnapshot,
-    pub secrets: PassThroughSecrets,
+    pub secrets: LiveSecrets,
     pub vertex_by_deployment_key: BTreeMap<String, VertexPassThroughCredentials>,
     pub default_vertex_config: Option<VertexPassThroughCredentials>,
 }
@@ -110,7 +73,7 @@ impl PassthroughEndpointRouter {
         &self,
         custom_llm_provider: &str,
         region_name: Option<&str>,
-    ) -> Result<Option<SecretString>, PassThroughSecretError> {
+    ) -> Result<Option<SecretString>, SecretLookupError> {
         if let Some(api_key) = deployment_api_key(
             &self.deployments,
             &self.resolve_provider,

@@ -1,8 +1,10 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
@@ -140,8 +142,9 @@ async fn defaults_stream_methods_flags_and_hooks_keep_the_trait_values() {
     let items = Adapter::default().build_stream_error_items(&failure, None);
     assert_eq!(chunks, None);
     assert_eq!(items, None);
+    let tool_calls = DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap();
     assert_eq!(
-        Adapter::default().get_structured_messages(&BTreeMap::new()),
+        Adapter::default().get_structured_messages(&BTreeMap::new(), &tool_calls),
         None
     );
     assert!(
