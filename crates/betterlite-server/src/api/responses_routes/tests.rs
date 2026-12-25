@@ -43,7 +43,7 @@ use tower::ServiceExt as _;
 
 use crate::auth_context::testing::master_caller;
 use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::spend::estimates::counter::TokenizerCounter;
 use crate::state::ServerState;
