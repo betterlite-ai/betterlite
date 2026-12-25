@@ -43,8 +43,8 @@ pub fn call_log_snapshot(logging_obj: &StreamLoggingObject) -> Option<LoggingSta
             custom_llm_provider, model_call_details, response_timing_metrics, dynamic_callbacks,
             callback_dynamic_params, trusted_callback_vars, standard_built_in_tools_params,
             applied_guardrails, truncated_messages_for_logging, cost_breakdown,
-            streamed_anthropic_message_id, shadow_eval_request_snapshot, correlation,
-            request_slot;
+            streamed_anthropic_message_id, shadow_eval_request_snapshot, classifier_input,
+            correlation, request_slot;
             stream, start_time, litellm_request_debug, cost, message_copy_duration_ms,
             callback_duration_ms, completion_start_time, request_logging, billed_token_rates,
             deferred, callback_policy
