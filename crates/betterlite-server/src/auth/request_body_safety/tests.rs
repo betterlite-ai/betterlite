@@ -137,7 +137,7 @@ fn a_merged_object_gets_the_stage_scan_unless_client_credentials_are_allowed() {
         refused.message
     );
     let opted_in = state_for(&config("  allow_client_side_credentials: true\n"));
-    assert!(scan_object(&opted_in.request_body_safety, &body).is_ok());
+    scan_object(&opted_in.request_body_safety, &body).unwrap();
 }
 
 #[test]
