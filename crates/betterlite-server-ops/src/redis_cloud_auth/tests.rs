@@ -6,7 +6,7 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use aws_credential_types::credential_fn::provide_credentials_fn;
@@ -37,7 +37,6 @@ use betterlite_azure::oidc_exchange::transport::{Clock as OidcClock, Transport a
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::azure_client_secret::Settings as ClientSecretSettings;
 use betterlite_config::sections::azure_oidc_exchange::Settings as OidcSettings;
-use betterlite_config::sections::redis_credentials::Settings;
 use betterlite_config::sections::redis_credentials::aws::{
     AwsCredentialsResolver, ElastiCacheIamProvider, ElastiCacheSigningError,
 };
@@ -49,11 +48,15 @@ use betterlite_config::sections::redis_credentials::gcp::GcpTokenFetcher;
 use betterlite_config::sections::vertex_credential_sources::vertex_settings::AdcEnvironment;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_redis::redis_live_client::credentials::RedisCredentialError;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_vertex::credential_sources::files::StdFiles as VertexStdFiles;
 use betterlite_vertex::credential_sources::sdk::{GoogleAuth, HttpPolicy};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinSet;
 
 use super::aws::SdkAwsCredentials;
