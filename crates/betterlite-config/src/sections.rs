@@ -209,8 +209,6 @@ pub mod gdc_settings;
 pub mod gemini_cache_create;
 pub mod gemini_cache_prefix;
 pub mod generic_guardrail_api;
-pub mod gigachat_auth;
-pub mod gigachat_route;
 pub mod grayswan;
 pub mod guardrail_identity;
 pub mod guardrail_judge;
@@ -633,7 +631,7 @@ sections! {
     error_body_call_id, executed_batch_runner, fallback_budget, fallback_plans,
     file_upload_options, file_upload_routing, file_upload_validation, fine_tuning_provider_config, focus_export_schedule,
     foundry_credentials, foundry_image_edits, foundry_vector_stores, full_model_metadata,
-    gcs_response_cache, gdc_settings, gemini_cache_create, gemini_cache_prefix, generic_guardrail_api, gigachat_auth, gigachat_route, grayswan,
+    gcs_response_cache, gdc_settings, gemini_cache_create, gemini_cache_prefix, generic_guardrail_api, grayswan,
     guardrail_identity, guardrail_judge, guardrail_message_skip, guardrail_modes, guardrail_params, guardrail_scan_cache, guardrail_translation,
     headroom_compression, headroom_hiddenlayer_support, health_check_settings, health_probe_policy, health_readiness,
     health_services, hiddenlayer_evaluation, hook_callback_args, host_identity_settings, hosted_chat_settings, huggingface_hub,
