@@ -177,7 +177,7 @@ impl DcrClientStore for DbClientStore {
         let Some(stores) = self.db.get() else {
             return Ok(None);
         };
-        db_find_dcr_client_blob(&stores.writer, server_id)
+        db_find_dcr_client_blob(stores.read_target(), server_id)
             .await
             .map_err(|source| StoreReadError::Read { source })
     }
