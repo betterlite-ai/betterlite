@@ -1,0 +1,65 @@
+# The Add Prompt form's upload: the .prompt file goes to the converter as one multipart file field, and the registration wraps the answer under the name the user typed.
+# The converter's file-derived id and template text feed litellm_params; the body has no environment, and the info view's template keeps the file id, not the typed name.
+name: ui-prompts-file-convert-then-register
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-prompts-file-convert-then-register}
+upstream: []
+database: {}
+steps:
+  # the form's fetch sends only the auth header and lets the browser set the multipart boundary
+  - request:
+      method: POST
+      path: /utils/dotprompt_json_converter
+      headers: {authorization: Bearer oracle-master}
+      body_kind: multipart
+      body: {parts: [{name: file, filename: welcome_mail.prompt, content_type: application/octet-stream, text: "---\nmodel: gpt-4o-mini\ntemperature: 0.3\ninput:\n  schema:\n    name: string\n---\nSystem: You welcome new customers.\nUser: Write a welcome note for {{name}}.\n"}]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+    captures:
+      - {name: file_id, source: {body: {pointer: /prompt_id}}}
+      - {name: file_content, source: {body: {pointer: /json_data/content}}}
+  # convertUploadedFile registers it as "onboarding" with prompt_type db only
+  - request:
+      method: POST
+      path: /prompts
+      headers: &page {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        prompt_id: onboarding
+        litellm_params:
+          prompt_integration: dotprompt
+          prompt_id: "{{capture:file_id:raw}}"
+          prompt_data:
+            content: "{{capture:file_content:raw}}"
+            metadata: {model: gpt-4o-mini, temperature: 0.3, input: {schema: {name: string}}}
+        prompt_info: {prompt_type: db}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: &clock each database stamps the row with its own clock}
+        - {pointer: /updated_at, why: *clock}
+  # the table refetch lists the typed name in the default development environment
+  - request: {method: GET, path: /prompts/list, headers: *page, body: null}
+    compare: &one_row
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /prompts/0/created_at, why: *clock}
+        - {pointer: /prompts/0/updated_at, why: *clock}
+  # the info view reads raw_prompt_template from the registered prompt_data, keyed by the file id
+  - request: {method: GET, path: /prompts/onboarding/info, headers: *page, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /prompt_spec/created_at, why: *clock}
+        - {pointer: /prompt_spec/updated_at, why: *clock}
+  - request: {method: GET, path: /prompts/onboarding/versions?environment=development, headers: *page, body: null}
+    compare: *one_row

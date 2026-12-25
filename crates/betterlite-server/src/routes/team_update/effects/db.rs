@@ -1,12 +1,10 @@
 use crate::routing::router_weights;
 use crate::state::ServerState;
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
-use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
+use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::resource_repository::model::ModelRepository;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::team_repository::decoder::decode_team_record;
@@ -35,16 +33,16 @@ use betterlite_server_management::team_update::error::TeamUpdateError;
 // The team read every later effect works from.
 #[cfg_attr(test, mutants::skip)]
 pub(super) async fn find_team(
-    store: Option<&Arc<PostgresStore>>,
+    stores: Option<&RoutedStores>,
     team_id: &str,
 ) -> Result<Option<LiteLLMTeamTable>, TeamUpdateError> {
-    let Some(database) = store else {
+    let Some(database) = stores else {
         return Ok(None);
     };
     let repository = TeamRepository {
         database: TeamDatabase {
-            db: database.as_ref(),
-            writer_db: database.as_ref(),
+            db: database.read_target(),
+            writer_db: database.writer.as_ref(),
         },
         use_writer: true,
     };
@@ -92,21 +90,20 @@ pub(super) async fn destination_org_admin(
 // validate_router_settings_weights: the stored deployment rows the weights name, read through the server's model table.
 #[cfg_attr(test, mutants::skip)]
 pub(super) async fn validate_router_weights(
-    store: Option<&Arc<PostgresStore>>,
+    stores: Option<&RoutedStores>,
     team_id: &str,
     router_settings: &BTreeMap<String, JsonData>,
     server: &ServerState,
 ) -> Result<(), TeamUpdateError> {
-    let Some(database) = store else {
+    let Some(database) = stores else {
         return Err(TeamUpdateError::plain("the database is not connected"));
     };
     let text = serde_json::to_string(router_settings)
         .map_err(|error| TeamUpdateError::plain(&error.to_string()))?;
     let settings: Json =
         serde_json::from_str(&text).map_err(|error| TeamUpdateError::plain(&error.to_string()))?;
-    let availability = Availability::default();
     let models = ModelRepository::new(
-        Some(prisma(database.as_ref(), &availability)),
+        Some(database.client()),
         redis_config_change_publisher::<TableError>(None),
         None,
         db_cipher(&server.config.general_settings.cipher),
@@ -166,17 +163,5 @@ fn db_cipher(settings: &CipherSettings) -> DbCipher {
         settings: settings.clone(),
         nonces: OsNonces,
         diagnostics: TracingDiagnostics,
-    }
-}
-
-#[cfg_attr(test, mutants::skip)]
-const fn prisma<'store>(
-    store: &'store PostgresStore,
-    availability: &'store Availability,
-) -> PrismaClient<'store> {
-    PrismaClient {
-        writer: store,
-        reader: store,
-        availability,
     }
 }

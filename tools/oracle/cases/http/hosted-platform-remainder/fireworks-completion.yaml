@@ -1,0 +1,22 @@
+name: fireworks-completion
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: fireworks-text
+      litellm_params:
+        model: fireworks_ai/accounts/fireworks/models/llama-v3p1-8b-instruct
+        api_base: "{{upstream}}"
+        api_key: oracle-fireworks-key
+  router_settings: {num_retries: 0}
+env: {}
+request:
+  method: POST
+  path: /engines/fireworks-text/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master}
+  body: {model: wrong, prompt: Say hello., guided_json: {type: object, properties: {answer: {type: string}}, required: [answer]}}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: cmpl-fireworks, object: text_completion, created: 1700000000, model: accounts/fireworks/models/llama-v3p1-8b-instruct, choices: [{text: '{"answer": "Hello!"}', index: 0, logprobs: null, finish_reason: stop}], usage: {prompt_tokens: 4, completion_tokens: 6, total_tokens: 10}}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
