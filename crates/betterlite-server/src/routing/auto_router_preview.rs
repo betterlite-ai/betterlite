@@ -81,7 +81,7 @@ pub(crate) async fn route(
         .get()
         .ok_or(PreviewRouteError::NoStrategies)?;
     let registered = &live.registration.ports;
-    let strategy = strategy(state, call.test, registered).await?;
+    let strategy = Box::pin(strategy(state, call.test, registered)).await?;
     let router = state
         .shared
         .router
@@ -107,7 +107,7 @@ pub(crate) async fn route(
         cache_cost: None,
         savings_baseline: None,
     };
-    classify(&strategy, &ports, call).await
+    Box::pin(classify(&strategy, &ports, call)).await
 }
 
 // ComplexityRouter.__init__ over the live strategy ports, registered nowhere; a body carries no plugins
@@ -116,7 +116,7 @@ async fn strategy(
     test: &RoutingTest,
     ports: &Ports<RouterRouteEmbedder>,
 ) -> Result<ComplexityStrategy, PreviewRouteError> {
-    let config = loaded(state, test).await?;
+    let config = Box::pin(loaded(state, test)).await?;
     let cache_aware = config.sections.cache_cost_routing.deployments.first();
     if cache_aware
         .and_then(Option::as_ref)
@@ -184,19 +184,8 @@ async fn classify(
     ports: &ComplexityPorts<'_>,
     call: PreviewCall<'_>,
 ) -> Result<Option<PreRoutingResponse>, PreviewRouteError> {
-    let metadata = match call.request_kwargs.get("metadata") {
-        Some(Json::Object(fields)) => fields.clone(),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
-        | None => IndexMap::new(),
-    };
     let observations = Observations {
-        caller: CallerContext {
-            metadata,
-            litellm_metadata: IndexMap::new(),
-            turn_off_message_logging: None,
-            litellm_session_id: None,
-            litellm_trace_id: None,
-        },
+        caller: caller(call.request_kwargs),
         compaction: None,
         translations: None,
         encrypted_task: None,
@@ -226,6 +215,22 @@ async fn classify(
         observations: &observations,
         random: &mut random,
     };
-    let decision = decide(strategy, ports, routed).await?;
+    let decision = Box::pin(decide(strategy, ports, routed)).await?;
     Ok(decision.map(|found| found.response))
+}
+
+// the request's metadata rides on the classifier and embedding calls, so they bill the calling key
+fn caller(request_kwargs: &JsonObject) -> CallerContext {
+    let metadata = match request_kwargs.get("metadata") {
+        Some(Json::Object(fields)) => fields.clone(),
+        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
+        | None => IndexMap::new(),
+    };
+    CallerContext {
+        metadata,
+        litellm_metadata: IndexMap::new(),
+        turn_off_message_logging: None,
+        litellm_session_id: None,
+        litellm_trace_id: None,
+    }
 }
