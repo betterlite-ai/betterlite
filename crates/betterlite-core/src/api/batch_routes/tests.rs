@@ -66,7 +66,8 @@ fn cancellation_effect_order() {
 #[test]
 fn encoded_cancel_credentials() {
     let mut data = JsonObject::new();
-    let credentials:JsonObject=serde_json::from_str(r#"{"api_base":"https://mock.test","api_key":"sk-model","custom_llm_provider":"openai","max_retries":0,"model":"m"}"#).unwrap();
+    let fields = r#"{"api_base":"https://mock.test","api_key":"sk-model","custom_llm_provider":"openai","max_retries":0,"model":"m"}"#;
+    let credentials: JsonObject = serde_json::from_str(fields).unwrap();
     model_data(&mut data, &credentials, "batch_a");
     assert!(!data.contains_key("file_id"));
     assert!(!data.contains_key("custom_llm_provider"));
