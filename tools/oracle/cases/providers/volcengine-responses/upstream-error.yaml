@@ -1,11 +1,12 @@
 name: volcengine-responses-upstream-error
+# its own deployment id keeps the provider failure out of the boot the other create and lifecycle cases share
 config: |
   general_settings: {master_key: oracle-master}
   model_list:
     - model_name: volcengine-responses
       litellm_params:
         model: volcengine/deepseek-v3-2-251201
-      model_info: {id: volcengine-responses-deployment}
+      model_info: {id: volcengine-responses-forbidden-deployment}
   router_settings: {num_retries: 0}
 env:
   VOLCENGINE_API_BASE: "{{upstream}}/volcengine-base"
