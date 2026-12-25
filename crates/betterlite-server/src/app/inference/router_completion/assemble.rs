@@ -67,6 +67,8 @@ fn base_adapters(
         source: Arc::new(CheckedSource {
             handle: Arc::clone(&state.shared.router),
             services: Arc::clone(&inputs.router_services),
+            state: Arc::downgrade(state),
+            runtime: Handle::current(),
         }),
         config: Arc::new(inputs.routing_config(state, runtime)?),
     });
@@ -186,7 +188,7 @@ pub(super) fn parts(
 }
 
 // resolve_mantle_region's globals: the proxy's Mantle settings over the environment's AWS regions
-fn attempt_mantle(state: &ServerState) -> MantleGlobals {
+pub(crate) fn attempt_mantle(state: &ServerState) -> MantleGlobals {
     let sections = &state.config.sections;
     let endpoints = &sections.bedrock_aws_endpoints;
     let regions = RegionInputs {
