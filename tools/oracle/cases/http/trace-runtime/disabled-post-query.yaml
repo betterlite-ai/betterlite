@@ -1,0 +1,17 @@
+name: disabled-post-query
+config: |
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /v1/traces/query
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body: {sql: select 1}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

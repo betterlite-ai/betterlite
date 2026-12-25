@@ -27,7 +27,7 @@ use crate::api::vector_file_routes::tests::support::context;
 use crate::api::vector_search_routes::{registry::Stores, routes};
 use crate::auth::route_match::admit;
 use crate::pre_call::route_type::RouteType;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::{empty_config, state_for};
 use crate::server::shared_state::shared;
 use crate::state::ServerState;

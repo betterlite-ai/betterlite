@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -15,6 +16,9 @@ use betterlite_guardrails::openai_moderation::{
     Inputs as ModerationInputs, ModerationModel, ModerationParams, OpenAiModerationGuardrail,
     RequestData as ModerationRequestData,
 };
+use betterlite_guardrails::unified_dispatch::flags::{
+    STREAMING_END_OF_STREAM_ONLY, STREAMING_SAMPLING_RATE,
+};
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::{base_builder, policy_builder};
 use indexmap::IndexMap;
@@ -28,6 +32,19 @@ struct ModerationHook(OpenAiModerationGuardrail);
 
 impl ApplyVendor for ModerationHook {
     const CLASS: &'static str = "OpenAIModerationGuardrail";
+
+    fn streaming_attributes(&self) -> BTreeMap<String, GuardrailValue> {
+        BTreeMap::from([
+            (
+                STREAMING_END_OF_STREAM_ONLY.to_owned(),
+                GuardrailValue::Boolean(self.0.streaming_end_of_stream_only),
+            ),
+            (
+                STREAMING_SAMPLING_RATE.to_owned(),
+                GuardrailValue::UnsignedInteger(u64::from(self.0.streaming_sampling_rate)),
+            ),
+        ])
+    }
 
     fn apply<'call>(
         &'call self,

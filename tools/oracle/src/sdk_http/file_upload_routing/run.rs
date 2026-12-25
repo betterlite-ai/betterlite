@@ -29,7 +29,7 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::files::records::{CreatePurpose, FileUpload};
 use chrono::Utc;
-use serde_json::json;
+use serde::Serialize;
 use uuid::Uuid;
 
 use super::answer::answer;
@@ -97,10 +97,24 @@ pub(super) async fn send(
         .deployments
         .as_deref()
         .map(|rows| MockRouter { rows, api_base });
-    let steps = run_steps(call, router.as_ref(), &write, files, env).await?;
+    let steps = Box::pin(run_steps(call, router.as_ref(), &write, files, env)).await?;
     Ok(SdkResult::FileUploadRouting {
         value: Box::new(Outcome { steps }),
     })
+}
+
+// the config document load hands the loader: no models, the case's files_settings and the batch balancing flag
+#[derive(Serialize)]
+struct Document {
+    model_list: [(); 0],
+    files_settings: Option<Vec<FileSettingArg>>,
+    litellm_settings: LitellmSettings,
+}
+
+#[derive(Serialize)]
+struct LitellmSettings {
+    #[serde(rename = "enable_loadbalancing_on_batch_endpoints")]
+    batch_balancing: Option<bool>,
 }
 
 // JSON is YAML, so the case's settings reach the loader as config.yaml would carry them
@@ -123,15 +137,18 @@ fn load(
         });
         resolved.collect()
     });
-    let config = json!({
-        "model_list": [],
-        "files_settings": records,
-        "litellm_settings": {"enable_loadbalancing_on_batch_endpoints": call.loadbalancing},
-    });
+    let document = serde_json::to_string(&Document {
+        model_list: [],
+        files_settings: records,
+        litellm_settings: LitellmSettings {
+            batch_balancing: call.loadbalancing,
+        },
+    })
+    .map_err(SdkHttpError::Serialize)?;
     ConfigLoader {
         lookup: env.clone(),
     }
-    .load(&config.to_string())
+    .load(&document)
     .map_err(|error| SdkHttpError::ConfigLoad(Box::new(error)))
 }
 

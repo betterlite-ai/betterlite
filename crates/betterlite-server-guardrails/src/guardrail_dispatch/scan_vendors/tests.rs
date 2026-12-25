@@ -22,6 +22,9 @@ use betterlite_guardrails::guardrail_registry::classes::scan_vendor_error::ScanV
 use betterlite_guardrails::hook_registry::kind::HookKind;
 use betterlite_guardrails::hook_registry::wire;
 use betterlite_guardrails::ovalix::environment::OvalixConfigError;
+use betterlite_guardrails::unified_dispatch::flags::{
+    STREAMING_BUFFER_UNTIL_MODERATED, STREAMING_END_OF_STREAM_ONLY, STREAMING_SAMPLING_RATE,
+};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
@@ -476,4 +479,79 @@ async fn scan_azure_apply_and_post_call_forward_no_text_inputs() {
 
     assert_eq!(returned, inputs);
     assert_eq!(post_call, None);
+}
+
+#[rstest::rstest]
+#[case::unset("", false, 5_u64)]
+#[case::configured(
+    r#""streaming_end_of_stream_only":true,"streaming_sampling_rate":2,"#,
+    true,
+    2_u64
+)]
+#[tokio::test]
+async fn streaming_attributes_answer_the_held_openai_moderation_settings(
+    #[case] extra: &str,
+    #[case] end_of_stream_only: bool,
+    #[case] sampling_rate: u64,
+) {
+    let params = format!(
+        r#"{{"guardrail":"{}","mode":"pre_call",{extra}"api_key":"test-key","api_base":"http://127.0.0.1:1"}}"#,
+        wire::OPENAI_MODERATION
+    );
+    let (held, store) = runtime(ports());
+    install(&held, "moderation-stream", &params).await;
+    let classes = GuardrailClasses::new(held, store);
+    let live = classes.live("moderation-stream").await.unwrap();
+    let LiveGuardrail::Vendor(hook) = live.as_ref() else {
+        panic!("OpenAI moderation did not build as a vendor hook");
+    };
+    assert_eq!(
+        hook.streaming_attributes(),
+        BTreeMap::from([
+            (
+                STREAMING_END_OF_STREAM_ONLY.to_owned(),
+                GuardrailValue::Boolean(end_of_stream_only),
+            ),
+            (
+                STREAMING_SAMPLING_RATE.to_owned(),
+                GuardrailValue::UnsignedInteger(sampling_rate),
+            ),
+        ])
+    );
+}
+
+#[tokio::test]
+async fn streaming_attributes_answer_rubrik_fixed_flags_whatever_the_config_says() {
+    let params = format!(
+        r#"{{"guardrail":"{}","mode":"pre_call","streaming_end_of_stream_only":false,"streaming_buffer_until_moderated":false,"api_key":"rubrik-key","api_base":"http://127.0.0.1:1"}}"#,
+        wire::RUBRIK
+    );
+    let (held, store) = runtime(ports());
+    install(&held, "rubrik-stream", &params).await;
+    let classes = GuardrailClasses::new(held, store);
+    let live = classes.live("rubrik-stream").await.unwrap();
+    let LiveGuardrail::Vendor(hook) = live.as_ref() else {
+        panic!("Rubrik did not build as a vendor hook");
+    };
+    assert_eq!(
+        hook.streaming_attributes(),
+        BTreeMap::from([
+            (
+                STREAMING_END_OF_STREAM_ONLY.to_owned(),
+                GuardrailValue::Boolean(true),
+            ),
+            (
+                STREAMING_BUFFER_UNTIL_MODERATED.to_owned(),
+                GuardrailValue::Boolean(true),
+            ),
+        ])
+    );
+}
+
+#[test]
+fn streaming_attributes_are_empty_for_a_plain_apply_vendor() {
+    assert_eq!(
+        super::VendorApply(EchoApply).streaming_attributes(),
+        BTreeMap::new()
+    );
 }

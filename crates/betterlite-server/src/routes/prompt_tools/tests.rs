@@ -30,7 +30,7 @@ mod corpus;
 use super::decode::{self, DecodeError, decode_preview_body, decode_prompt_upload};
 use super::{CONVERT, PREVIEW, ToolError};
 use crate::auth::route_match::admit;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::virtual_key_auth::ports::{CustomAuth, CustomRequest};
 
