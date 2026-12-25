@@ -24,8 +24,8 @@ deviations:
   - what: allowed_fails is read and type-checked but no deployment is taken out of rotation on failures, and cooldown_time only appears in the no-deployment error text.
     why: B016's cooldown counters are not built; the settings keep LiteLLM's names and defaults so the text loads.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1119-L1124
-  - what: The router's other service ports are minimal bridge implementations for tasks not yet built; compaction, priority scheduling, metrics, prompt management, per-request fallback controls, refusal checks, cache-control injection, MCP expansion and the responses/chat bridges answer as their empty case.
-    why: B323, B336, B346, B397, B398, B399, B4126, B982's MCP and bridge legs own those behaviors; the router settings and the anthropic host they would read are wired here.
+  - what: The messages bridge leaves cache-control injection, MCP expansion and the responses/chat bridges in their empty case.
+    why: B4126 owns cache-control injection, and B982 owns the MCP expansion and responses/chat bridge legs; this router has no Python callables or configured MCP gateway.
     link: ''
   - what: router_settings.timeout, max_retries and the caching_groups metadata bucket are applied as LiteLLM's defaults, but a null default_litellm_params.metadata is read as an absent map and replaced by an object.
     why: docs/compatibility.md says a null value takes the default; LiteLLM's kwargs.setdefault(...).update(...) would raise on the null.

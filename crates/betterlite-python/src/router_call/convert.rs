@@ -5,21 +5,21 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::{class_name, class_status, plain_error};
+use betterlite_sdk::router_call_contract::GenericRequest;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
-use betterlite_sdk::router_completion::types::RouterError;
+use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError};
 use serde::Serialize;
 
 mod tests;
 
-// The one text every native method takes: the call's arguments, and for a batch the lists it names.
 pub(crate) const REQUEST: &str = "request";
+const BATCH_STREAM: &str = "a batch item cannot answer with a stream";
 const OBJECT: &str = "a JSON object";
 const STRING: &str = "a string";
 const BOOLEAN: &str = "a boolean";
 const INTEGER: &str = "an integer";
 const NUMBER: &str = "a number";
 const LIST: &str = "a list";
-// LiteLLM's exception classes for a value its declared type cannot read
 pub(crate) const VALUE_ERROR: &str = "ValueError";
 
 // A native text or answer that did not convert: never a panic across the boundary.
@@ -46,12 +46,13 @@ pub(crate) enum ConvertError {
     Settings(String),
 }
 
-pub(crate) fn parse_json(text: &str) -> Result<Json, ConvertError> {
-    serde_json::from_str(text).map_err(|source| ConvertError::Json { source })
+pub(crate) fn encode(body: &Json) -> Result<String, ConvertError> {
+    serde_json::to_string(body).map_err(|source| ConvertError::Encode { source })
 }
 
 pub(crate) fn request_map(text: &str) -> Result<RequestMap, ConvertError> {
-    let parsed = parse_json(text)?;
+    let parsed: Json =
+        serde_json::from_str(text).map_err(|source| ConvertError::Json { source })?;
     let Json::Object(fields) = parsed else {
         return Err(ConvertError::Field {
             field: REQUEST,
@@ -61,14 +62,37 @@ pub(crate) fn request_map(text: &str) -> Result<RequestMap, ConvertError> {
     Ok(fields)
 }
 
-pub(crate) fn encode<T>(value: &T) -> Result<String, ConvertError>
-where
-    T: Serialize + ?Sized,
-{
-    serde_json::to_string(value).map_err(|source| ConvertError::Encode { source })
+pub(crate) fn generic_request(text: &str) -> Result<GenericRequest, ConvertError> {
+    let fields = request_map(text)?;
+    let Some(call_type) = text_field(&fields, "call_type")? else {
+        return Err(ConvertError::Field {
+            field: "call_type",
+            expected: STRING,
+        });
+    };
+    let args = object_field(&fields, "args")?.unwrap_or_default();
+    Ok(GenericRequest { call_type, args })
 }
 
-// docs/compatibility.md: absent or null takes the default, a wrong type is an error naming the field.
+pub(crate) fn batch_answer(
+    answers: &[Result<AsyncAnswer, RouterError>],
+) -> Result<String, ConvertError> {
+    let mut items = Vec::with_capacity(answers.len());
+    for answer in answers {
+        match answer {
+            Ok(AsyncAnswer::Response(body)) => items.push(body.as_ref().clone()),
+            Ok(AsyncAnswer::Stream(_stream)) => {
+                let payload = NativeErrorPayload::plain(VALUE_ERROR, String::from(BATCH_STREAM));
+                items.push(payload.error_item()?);
+            }
+            Err(error) => {
+                items.push(NativeErrorPayload::from_router_error(error).error_item()?);
+            }
+        }
+    }
+    encode(&Json::List(items))
+}
+
 pub(crate) fn text_field(
     map: &JsonObject,
     field: &'static str,
@@ -107,10 +131,13 @@ pub(crate) fn integer_field(
 ) -> Result<Option<i64>, ConvertError> {
     match map.get(field) {
         None | Some(Json::Null) => Ok(None),
-        Some(Json::Number(number)) => number.as_i64().map(Some).ok_or(ConvertError::Field {
-            field,
-            expected: INTEGER,
-        }),
+        Some(Json::Number(number)) => match number.as_i64() {
+            Some(value) => Ok(Some(value)),
+            None => Err(ConvertError::Field {
+                field,
+                expected: INTEGER,
+            }),
+        },
         Some(Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => {
             Err(ConvertError::Field {
                 field,
@@ -126,10 +153,13 @@ pub(crate) fn number_field(
 ) -> Result<Option<f64>, ConvertError> {
     match map.get(field) {
         None | Some(Json::Null) => Ok(None),
-        Some(Json::Number(number)) => number.as_f64().map(Some).ok_or(ConvertError::Field {
-            field,
-            expected: NUMBER,
-        }),
+        Some(Json::Number(number)) => match number.as_f64() {
+            Some(value) => Ok(Some(value)),
+            None => Err(ConvertError::Field {
+                field,
+                expected: NUMBER,
+            }),
+        },
         Some(Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => {
             Err(ConvertError::Field {
                 field,
@@ -171,7 +201,6 @@ pub(crate) fn object_field(
     }
 }
 
-// The JSON text a NativeError carries: LiteLLM's exception name and the fields its class keeps.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct NativeErrorPayload {
     #[serde(rename = "type")]
@@ -218,9 +247,9 @@ impl NativeErrorPayload {
             ),
             GenericError::Failed(failure) => {
                 let class = match &failure.cause {
-                    FailureCause::Class(class) | FailureCause::Messages { class, .. } => {
-                        class.clone()
-                    }
+                    FailureCause::Class(class)
+                    | FailureCause::Messages { class, .. }
+                    | FailureCause::Hop { class, .. } => class.clone(),
                     FailureCause::Passthrough(error) => plain_error(&error.to_string()),
                     FailureCause::Argument { key, expected } => {
                         plain_error(&format!("the {key} argument is not {expected}"))
@@ -252,8 +281,9 @@ impl NativeErrorPayload {
 
     // A failed batch item is the payload object with "error" set, not an exception for the whole call.
     pub(crate) fn error_item(&self) -> Result<Json, ConvertError> {
-        let text = encode(self)?;
-        let parsed = parse_json(&text)?;
+        let text = serde_json::to_string(self).map_err(|source| ConvertError::Encode { source })?;
+        let parsed: Json =
+            serde_json::from_str(&text).map_err(|source| ConvertError::Json { source })?;
         let Json::Object(mut fields) = parsed else {
             return Err(ConvertError::Field {
                 field: "the error item",

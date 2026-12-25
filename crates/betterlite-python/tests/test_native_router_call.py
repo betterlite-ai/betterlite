@@ -320,6 +320,21 @@ def test_blocking_completion_frees_the_gil(monkeypatch: pytest.MonkeyPatch) -> N
     assert progress.count > COUNTER_FLOOR
 
 
+def test_priority_request_runs_through_router_scheduler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with RouterServer() as chat, MessagesServer() as messages:
+        prepare_env(monkeypatch, chat, messages)
+        router = router_for(chat, messages)
+        request: dict[str, JsonValue] = {
+            "model": "gpt-group",
+            "messages": [{"role": "user", "content": "queued"}],
+            "priority": 0,
+        }
+        answer = chat_text(asyncio.run(router.acompletion(json.dumps(request))))
+    assert answer_content(ANSWER.validate_json(answer)) == "queued"
+
+
 async def both_calls(router: _native.NativeRouter) -> tuple[str, str]:
     chat = asyncio.ensure_future(router.acompletion(completion_request()))
     messages = asyncio.ensure_future(router.anthropic_messages(messages_request()))
@@ -377,6 +392,22 @@ def test_stream_gives_chunks_hidden_params_and_one_close(
     assert contents_of(chunks) == list(STREAM_PARTS)
     assert hidden["api_base"] == url
     assert isinstance(hidden["model_id"], str)
+
+
+def test_blocking_stream_gives_chunks_and_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with RouterServer() as chat, MessagesServer() as messages:
+        prepare_env(monkeypatch, chat, messages)
+        router = router_for(chat, messages)
+        stream = chat_stream(router.completion(completion_request(stream=True)))
+        chunks: list[str] = []
+        while (chunk := stream.next_chunk()) is not None:
+            chunks.append(chunk)
+        stream.close()
+        stream.close()
+        assert stream.next_chunk() is None
+    assert contents_of(chunks) == list(STREAM_PARTS)
 
 
 async def drain_messages(stream: _native.NativeRouterMessagesStream) -> bytes:
@@ -462,3 +493,15 @@ def test_request_malformed_text_raises_a_native_error(monkeypatch: pytest.Monkey
     with pytest.raises(_native.NativeError) as raised:
         router.completion("{")
     assert error_payload(raised)["type"] == "ValueError"
+
+
+def test_generic_call_unknown_type_raises_a_native_error() -> None:
+    with pytest.raises(_native.NativeError) as raised:
+        asyncio.run(
+            _native.NativeRouter("{}").generic_call(
+                json.dumps({"call_type": "unregistered", "args": {}})
+            )
+        )
+    payload = error_payload(raised)
+    assert payload["type"] == "ValueError"
+    assert "unregistered" in payload["message"]
