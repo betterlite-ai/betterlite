@@ -1,0 +1,33 @@
+name: passthrough-relays-nvidia-mixed-group-400
+# A model group whose deployments are not all nvidia_nim is no NIM group, so the relay answers the same 400.
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: oracle-mixed
+      litellm_params:
+        model: nvidia_nim/nvidia/nemoretriever-ocr-v1
+        api_base: "{{upstream}}"
+        api_key: oracle-nim-deployment-key
+    - model_name: oracle-mixed
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-openai-deployment-key
+env: {}
+request:
+  method: POST
+  path: /nvidia_nim/oracle-mixed/v1/infer
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    input:
+      - type: image_url
+        url: data:image/png;base64,iVBORw0KGgo=
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
