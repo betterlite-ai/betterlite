@@ -57,4 +57,9 @@ compare:
   headers: [content-type, cache-control, x-accel-buffering]
   headers_present: [content-type, cache-control, x-accel-buffering]
   upstream_headers: [authorization]
-  ignore: []
+  ignore:
+    - pointer: /upstream/1/body/messages/2/provider_specific_fields
+      why: >-
+        B3103 sends the assistant tool-call message with role, content and
+        tool_calls only, where LiteLLM's OpenAI response model_dump adds
+        provider_specific_fields carrying refusal null (docs/deviations/B3103.yaml).
