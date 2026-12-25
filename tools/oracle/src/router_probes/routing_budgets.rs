@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -113,7 +114,7 @@ pub(crate) fn run(
         .collect();
     let providers = Providers::default();
     let policy = Filter {
-        windows: &configured(input),
+        windows: Arc::new(configured(input)),
         cache: input,
         providers: &providers,
         observer: None,

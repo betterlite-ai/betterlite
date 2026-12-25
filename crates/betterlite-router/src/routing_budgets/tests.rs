@@ -139,7 +139,7 @@ async fn routing_budgets_behaviors(
         record: &|name, used, cap| recorded.lock().unwrap().push((name.to_owned(), used, cap)),
     };
     let policy = Filter {
-        windows: &windows(Some(limit)),
+        windows: Arc::new(windows(Some(limit))),
         cache: &read,
         providers: &ById,
         observer: Some(observer),
@@ -201,7 +201,7 @@ impl SpendRedis for Pending {
 #[tokio::test]
 async fn routing_budgets_boundaries() {
     let mut policy = Filter {
-        windows: &windows(None),
+        windows: Arc::new(windows(None)),
         cache: &Pending,
         providers: &ById,
         observer: None,
@@ -227,8 +227,7 @@ async fn routing_budgets_boundaries() {
         error.to_string(),
         "No deployments available - crossed budget"
     );
-    let off = BudgetWindows::default();
-    policy.windows = &off;
+    policy.windows = Arc::default();
     assert_eq!(
         policy.filter(candidates(), &[]).await.unwrap(),
         candidates()
@@ -259,7 +258,7 @@ async fn budget_precedes_affinity() {
     )])));
     let database = TimeZoneDatabase::none();
     let mut policy = Filter {
-        windows: &BudgetWindows::default(),
+        windows: Arc::default(),
         cache: &read,
         providers: &ById,
         observer: None,
@@ -269,8 +268,7 @@ async fn budget_precedes_affinity() {
         .await
         .unwrap();
     assert_eq!(ids(&pinned.deployments), ["a"]);
-    let limits = windows(Some(Decimal::ONE));
-    policy.windows = &limits;
+    policy.windows = Arc::new(windows(Some(Decimal::ONE)));
     let result = policy
         .apply(candidates(), &route, DateTime::UNIX_EPOCH, &database)
         .await

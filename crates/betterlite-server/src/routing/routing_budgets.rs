@@ -3,6 +3,7 @@ mod shared;
 mod tests;
 mod view;
 
+use arc_swap::ArcSwap;
 use betterlite_config::provider_budget_view::ProviderBudgetConfig;
 use betterlite_context::local_ttl_cache::LocalTtlCache;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -59,7 +60,7 @@ pub fn filter<'call>(
 ) -> Option<Filter<'call>> {
     let installed = state.routing_budgets.get()?.as_ref()?;
     Some(Filter {
-        windows: &installed.runtime.windows,
+        windows: installed.runtime.windows.load_full(),
         cache: installed.runtime.increments.cache.as_ref(),
         providers: &installed.providers,
         observer,
@@ -72,8 +73,9 @@ pub fn provider_reads(state: &ServerState) -> Option<Arc<dyn ProviderBudgetReads
     let installed = state.routing_budgets.get()?.as_ref()?;
     let runtime = &installed.runtime;
     let cache = &runtime.increments.cache;
+    let windows = runtime.windows.load_full();
     // the duration text is the window's own label, so the view reads the key the logger writes
-    let provider_budget_config = runtime.windows.provider.as_ref().map(|providers| {
+    let provider_budget_config = windows.provider.as_ref().map(|providers| {
         providers
             .iter()
             .map(|(provider, budget)| {
@@ -110,7 +112,8 @@ pub(crate) async fn install(
         .routing_budgets
         .get_or_init(|| async {
             let runtime = build(state, parser, clock).await?;
-            for (provider, budget) in runtime.windows.provider.iter().flatten() {
+            let windows = runtime.windows.load_full();
+            for (provider, budget) in windows.provider.iter().flatten() {
                 init_provider_budget_in_cache(
                     runtime.increments.cache.as_ref(),
                     provider,
@@ -252,7 +255,7 @@ async fn build(
             queue: Arc::default(),
             flush_lock: Arc::default(),
         },
-        windows,
+        windows: ArcSwap::from_pointee(windows),
         sync: Mutex::default(),
         flushes: TaskTracker::new(),
     }))

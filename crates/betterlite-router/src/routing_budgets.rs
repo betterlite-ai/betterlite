@@ -2,6 +2,7 @@ mod cache;
 mod tests;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::CallbackPhase;
@@ -40,7 +41,8 @@ pub trait ProviderLookup: Sync {
 }
 
 pub struct Filter<'call> {
-    pub windows: &'call BudgetWindows,
+    // the snapshot loaded for this selection, so a deployment sync mid-call changes nothing here
+    pub windows: Arc<BudgetWindows>,
     pub cache: &'call dyn SpendRedis,
     pub providers: &'call dyn ProviderLookup,
     pub observer: Option<Observation<'call>>,

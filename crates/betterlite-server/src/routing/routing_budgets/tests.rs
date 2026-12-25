@@ -179,7 +179,8 @@ async fn routing_budgets_provider(
     start_limits(&state, &tasks).await;
     let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
     let runtime = &installed.runtime;
-    let providers = runtime.windows.provider.as_ref().unwrap();
+    let windows = runtime.windows.load_full();
+    let providers = windows.provider.as_ref().unwrap();
     let budget = providers.get(provider).unwrap();
     assert_eq!(
         budget.period.as_ref().unwrap().seconds,

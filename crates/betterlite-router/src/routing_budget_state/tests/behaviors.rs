@@ -6,10 +6,12 @@ use std::time::Duration;
 use tokio::task::{JoinSet, yield_now};
 use tokio::time::{advance, sleep};
 
+use crate::budget_windows::budget::DeploymentLimits;
+use crate::budget_windows::service::BudgetWindows;
 use crate::routing_budget_state::event::{CallType, SuccessEvent};
 
 use super::support::{
-    DEPLOYMENT_KEY, PROVIDER_KEY, TAG_KEY, all_windows, cost, event, harness,
+    DEPLOYMENT_KEY, PROVIDER_KEY, TAG_KEY, all_windows, cost, deployment, event, harness,
     harness_without_store, provider_without_a_period,
 };
 
@@ -326,4 +328,67 @@ async fn cancel_stops_the_periodic_sync() {
     advance(Duration::from_secs(10)).await;
     sleep(Duration::from_millis(1)).await;
     assert_eq!(harness.spend(PROVIDER_KEY), None);
+}
+
+// a deployment added at runtime opens its window, and the next success spends into it
+#[tokio::test]
+async fn sync_deployment_opens_the_window_log_success_spends_into() {
+    let harness = harness(BudgetWindows::default());
+    let success = event(None, Some("dep-1"), &[], cost("0.5"));
+    harness.state.log_success(&success).await.unwrap();
+    assert_eq!(harness.spend(DEPLOYMENT_KEY), None);
+    harness.state.sync_deployment(&deployment());
+    harness.state.log_success(&success).await.unwrap();
+    assert_eq!(harness.spend(DEPLOYMENT_KEY), Some(cost("0.5")));
+    assert_eq!(
+        harness.queued(),
+        vec![(DEPLOYMENT_KEY.to_owned(), cost("0.5"))]
+    );
+}
+
+// a limit without a duration or a budget, or an unregister, drops the window, and an empty map goes back to None
+#[tokio::test]
+async fn sync_deployment_incomplete_limits_or_unregister_remove_the_window() {
+    let harness = harness(all_windows());
+    let without_duration = DeploymentLimits {
+        period: None,
+        ..deployment()
+    };
+    harness.state.sync_deployment(&without_duration);
+    assert!(harness.state.windows.load().deployment.is_none());
+    let success = event(None, Some("dep-1"), &[], cost("0.5"));
+    harness.state.log_success(&success).await.unwrap();
+    assert_eq!(harness.spend(DEPLOYMENT_KEY), None);
+    harness.state.sync_deployment(&deployment());
+    let synced = harness.state.windows.load_full();
+    assert!(synced.deployment.as_ref().unwrap().contains_key("dep-1"));
+    harness.state.unregister_deployment("dep-1");
+    assert!(harness.state.windows.load().deployment.is_none());
+    harness.state.sync_deployment(&deployment());
+    let without_budget = DeploymentLimits {
+        max_budget: None,
+        ..deployment()
+    };
+    harness.state.sync_deployment(&without_budget);
+    let current = harness.state.windows.load_full();
+    assert!(current.deployment.is_none());
+    assert_eq!(current.provider, all_windows().provider);
+    assert_eq!(current.tag, all_windows().tag);
+}
+
+// a reader that loaded the windows before a sync keeps them, and the next load sees the change
+#[tokio::test]
+async fn sync_deployment_keeps_the_snapshot_a_reader_loaded() {
+    let harness = harness(all_windows());
+    let before = harness.state.windows.load_full();
+    harness.state.unregister_deployment("dep-1");
+    let added = DeploymentLimits {
+        model_id: Some("dep-2".to_owned()),
+        ..deployment()
+    };
+    harness.state.sync_deployment(&added);
+    assert_eq!(*before, all_windows());
+    let after = harness.state.windows.load_full();
+    let ids: Vec<String> = after.deployment.as_ref().unwrap().keys().cloned().collect();
+    assert_eq!(ids, ["dep-2"]);
 }
