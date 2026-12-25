@@ -11,7 +11,7 @@ const CONFIGURED: &str = r#"{"environment":{"OPENAI_API_KEY":"sk-env","REALTIME_
 
 #[test]
 fn build_reads_the_sections_and_environment_of_one_session() {
-    let session = RealtimeSession::build(CONFIGURED).unwrap();
+    let session = RealtimeSession::build(CONFIGURED, None).unwrap();
     assert_eq!(session.max_message_size_bytes, 1024);
     assert_eq!(
         session.logged_event_types,
@@ -28,7 +28,7 @@ fn build_reads_the_sections_and_environment_of_one_session() {
 
 #[test]
 fn build_keeps_the_defaults_an_empty_environment_answers() {
-    let session = RealtimeSession::build(r#"{"environment":{}}"#).unwrap();
+    let session = RealtimeSession::build(r#"{"environment":{}}"#, None).unwrap();
     assert_eq!(
         session.max_message_size_bytes,
         DEFAULT_MAX_MESSAGE_SIZE_BYTES
