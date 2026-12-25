@@ -10,19 +10,17 @@ use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::guardrail_base::failure::GuardrailFailure;
-use crate::guardrail_initializers::lakera_v2::LakeraV2Args;
 use crate::guardrail_message_scope::scoped_indices::{ScanScope, ScopeFlags};
 use crate::lakera_v2::Data;
 use crate::lakera_v2::error::LakeraV2Error;
-use crate::lakera_v2::guardrail::construction;
-use crate::lakera_v2::guardrail::{LakeraV2Guardrail, update};
+use crate::lakera_v2::guardrail::update;
 use crate::lakera_v2::hooks::post_call::post_call;
 use crate::lakera_v2::hooks::pre_call::pre_call;
 
 use super::{
     ATTACK_ONLY, CollectingSink, EMAIL_SPAN, ESCAPED_TEMPLATE_TEXT, Hook, MIXED, PAYLOAD_TEXT,
-    PII_ONLY, args, base, body_of, build, chat_data, content_of, context, flagged, invocation,
-    message, run_hook, serve,
+    PII_ONLY, args, base, body_of, build, chat_data, constructed, content_of, context, flagged,
+    invocation, message, run_hook, serve,
 };
 
 const CHOICE_EMAIL_SPAN: &str =
@@ -441,8 +439,8 @@ fn update_reapplies_the_base_settings_and_the_skip_flags() {
     assert_eq!(guardrail.skip_flags.scan_only_tool_results, Some(true));
 }
 
-#[test]
-fn update_keeps_the_connection_fields() {
+#[tokio::test]
+async fn update_keeps_the_connection_fields() {
     let mut args = args();
     args.api_base = Some("http://live".to_owned());
     args.api_key = Some(SecretString::from("live-key"));
@@ -451,7 +449,7 @@ fn update_keeps_the_connection_fields() {
         "team".to_owned(),
         GuardrailValue::Text("a".to_owned()),
     )]));
-    let mut guardrail = built(args);
+    let mut guardrail = constructed(args, base(true)).await.expect("built");
     let params = update_params(
         r#", "api_base": "http://other", "api_key": "other", "project_id": "other", "metadata": {"team": "b"}"#,
     );
@@ -489,19 +487,14 @@ fn update_refuses_a_timeout_without_a_duration_and_keeps_the_live_one() {
     assert_eq!(guardrail.timeout, Duration::from_secs(600));
 }
 
-fn built(args: LakeraV2Args) -> LakeraV2Guardrail {
-    let env = BTreeMap::new();
-    construction::new(args, base(true), reqwest::Client::default(), &env).expect("built")
-}
-
-#[test]
-fn update_resets_omitted_params_to_the_model_defaults() {
+#[tokio::test]
+async fn update_resets_omitted_params_to_the_model_defaults() {
     let mut args = args();
     args.on_flagged = Some(LakeraOnFlagged::Monitor);
     args.payload = Some(false);
     args.breakdown = Some(false);
     args.dev_info = Some(false);
-    let mut guardrail = built(args);
+    let mut guardrail = constructed(args, base(true)).await.expect("built");
     update::update_params(&mut guardrail, &update_params("")).expect("a valid update");
     assert_eq!(guardrail.on_flagged, LakeraOnFlagged::Block);
     assert!(guardrail.flags.payload);
@@ -509,14 +502,14 @@ fn update_resets_omitted_params_to_the_model_defaults() {
     assert!(guardrail.flags.dev_info);
 }
 
-#[test]
-fn update_resolves_explicit_nulls_to_the_model_defaults() {
+#[tokio::test]
+async fn update_resolves_explicit_nulls_to_the_model_defaults() {
     let mut args = args();
     args.on_flagged = Some(LakeraOnFlagged::Monitor);
     args.payload = Some(false);
     args.breakdown = Some(false);
     args.dev_info = Some(false);
-    let mut guardrail = built(args);
+    let mut guardrail = constructed(args, base(true)).await.expect("built");
     let params = update_params(
         r#", "on_flagged": null, "payload": null, "breakdown": null, "dev_info": null"#,
     );
@@ -527,11 +520,11 @@ fn update_resolves_explicit_nulls_to_the_model_defaults() {
     assert!(guardrail.flags.dev_info);
 }
 
-#[test]
-fn update_to_advisory_mode_defaults_an_omitted_payload_to_true() {
+#[tokio::test]
+async fn update_to_advisory_mode_defaults_an_omitted_payload_to_true() {
     let mut args = args();
     args.payload = Some(false);
-    let mut guardrail = built(args);
+    let mut guardrail = constructed(args, base(true)).await.expect("built");
     let params = update_params(
         r#", "on_flagged": "inject_system_message", "advisory_system_message": "Why: {reason}""#,
     );
@@ -540,23 +533,32 @@ fn update_to_advisory_mode_defaults_an_omitted_payload_to_true() {
     assert!(guardrail.flags.payload);
 }
 
-#[test]
-fn timeout_is_resolved_from_the_configured_seconds() {
+#[tokio::test]
+async fn timeout_is_resolved_from_the_configured_seconds() {
     let mut args = args();
     args.timeout = Some(2.5_f64);
-    assert_eq!(built(args).timeout, Duration::from_millis(2500));
+    assert_eq!(
+        constructed(args, base(true)).await.expect("built").timeout,
+        Duration::from_millis(2500)
+    );
 }
 
-#[test]
-fn the_default_timeout_is_lite_llms_six_hundred_seconds() {
-    assert_eq!(built(args()).timeout, Duration::from_secs(600));
+#[tokio::test]
+async fn the_default_timeout_is_lite_llms_six_hundred_seconds() {
+    assert_eq!(
+        constructed(args(), base(true))
+            .await
+            .expect("built")
+            .timeout,
+        Duration::from_secs(600)
+    );
 }
 
-#[test]
-fn update_resets_an_omitted_timeout_to_the_default() {
+#[tokio::test]
+async fn update_resets_an_omitted_timeout_to_the_default() {
     let mut args = args();
     args.timeout = Some(2.5_f64);
-    let mut guardrail = built(args);
+    let mut guardrail = constructed(args, base(true)).await.expect("built");
     update::update_params(&mut guardrail, &update_params("")).expect("a valid update");
     assert_eq!(guardrail.timeout, Duration::from_secs(600));
 }

@@ -1,13 +1,13 @@
 id: B10353
 milestone: M8 platform
 title: Failed chat calls log their failure on the request's state and run the proxy failure hook, through one shared failure exit
-status: todo
+status: done
 depends_on: [B10344, B8803, B10178]
 file: tasks/B10353-chat-failure-logging.yaml
 covers: []
 parent: B8666
 split_from: B8666
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4584

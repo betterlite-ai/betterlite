@@ -12,7 +12,6 @@ use crate::guardrail_message_scope::scoped_indices::{ScanScope, ScopeFlags};
 use crate::lakera_v2::Data;
 use crate::lakera_v2::error::LakeraV2Error;
 use crate::lakera_v2::guardrail::build_advisory_message;
-use crate::lakera_v2::guardrail::construction;
 use crate::lakera_v2::hooks::pre_call::pre_call;
 use crate::lakera_v2::scope::{
     breakdown_has_pii_violation, has_combined_input, has_responses_instructions,
@@ -21,8 +20,8 @@ use crate::lakera_v2::scope::{
 
 use super::{
     ATTACK_ONLY, CollectingSink, EMAIL_SPAN, Hook, PAYLOAD_TEXT, PII_ONLY, args, base, build,
-    chat_data, content_of, context, flagged, invocation, lakera_message, message, response_with,
-    run_hook, serve, serve_after, ticking_clock, validate_advisory_config,
+    chat_data, configured, constructed, content_of, context, flagged, invocation, lakera_message,
+    message, response_with, run_hook, serve, serve_after, ticking_clock, validate_advisory_config,
 };
 
 fn text(value: &str) -> GuardrailValue {
@@ -102,18 +101,17 @@ fn the_default_advisory_message_carries_the_reason() {
 #[case::named_base_kept(Some("kept"), "from-args", Some("kept"))]
 #[case::args_name_otherwise(None, "from-args", Some("from-args"))]
 #[case::empty_name_stays_none(None, "", None)]
-fn a_named_base_keeps_its_own_name_and_takes_the_args_name_otherwise(
+#[tokio::test]
+async fn a_named_base_keeps_its_own_name_and_takes_the_args_name_otherwise(
     #[case] base_name: Option<&str>,
     #[case] args_name: &str,
     #[case] expected: Option<&str>,
 ) {
-    let env = BTreeMap::new();
     let mut args = args();
     args.name = args_name.to_owned();
     let mut named = base(true);
     named.settings.guardrail_name = base_name.map(str::to_owned);
-    let guardrail =
-        construction::new(args, named, reqwest::Client::default(), &env).expect("built");
+    let guardrail = constructed(args, named).await.expect("built");
     assert_eq!(guardrail.base.settings.guardrail_name.as_deref(), expected);
 }
 
@@ -402,9 +400,7 @@ async fn a_stalled_guard_call_ends_at_its_timeout(
     args.api_base = Some(server.base_url.clone());
     args.api_key = Some(SecretString::from("k"));
     args.timeout = timeout;
-    let env = BTreeMap::new();
-    let guardrail =
-        construction::new(args, base(true), reqwest::Client::default(), &env).expect("built");
+    let guardrail = configured(args);
     let mut data = chat_data();
     let sink = CollectingSink::default();
     let suppressed = BTreeSet::new();
