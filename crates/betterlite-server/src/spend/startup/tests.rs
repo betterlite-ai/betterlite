@@ -33,7 +33,9 @@ use betterlite_server_inference::shadow_eval_logger::logger::SHADOW_EVAL_CALLBAC
 use betterlite_server_inference::shadow_eval_logger::traits::{
     ShadowEvaluation, ShadowEvaluationCall, ShadowRouterAliases,
 };
-use betterlite_server_inference::shadow_evaluation::pipeline::FunnelRecorder;
+use betterlite_server_inference::shadow_evaluation::pipeline::{
+    FunnelRecorder, JobSpendReader as _,
+};
 use chrono::Utc;
 use rust_decimal::Decimal;
 use tokio::sync::watch;
@@ -41,8 +43,8 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::shadow::{
-    ShadowReadFuture, ShadowSpend, ShadowSpendCounter, ShadowWrite, ShadowWriteFuture,
-    StoreShadowTables,
+    ShadowRead, ShadowReadFuture, ShadowSpend, ShadowSpendCounter, ShadowSpendReader, ShadowWrite,
+    ShadowWriteFuture, StoreShadowTables,
 };
 use super::{ShadowEvalStartup, SpendSettings, SpendStartup, SpendTrackerParts, start};
 use crate::alerting::budget_alerts::CustomerSpend;
@@ -540,4 +542,28 @@ async fn the_spend_counter_adapter_forwards_the_key_and_cost() {
         .add_spend("spend:shadow_eval:job-1", Decimal::new(5, 2))
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn the_job_spend_reader_forwards_the_key_fallback_and_budget() {
+    let read: ShadowRead = Arc::new(
+        |key: String, fallback: Decimal, max_budget: Decimal| -> ShadowReadFuture {
+            Box::pin(async move {
+                assert_eq!(key, "spend:shadow_eval:job-1");
+                assert_eq!(fallback, Decimal::new(2, 1));
+                assert_eq!(max_budget, Decimal::new(5, 0));
+                Ok(Decimal::new(37, 2))
+            })
+        },
+    );
+    let reader = ShadowSpendReader { read };
+    let spend = reader
+        .read_spend(
+            "spend:shadow_eval:job-1",
+            Decimal::new(2, 1),
+            Decimal::new(5, 0),
+        )
+        .await
+        .unwrap();
+    assert_eq!(spend, Decimal::new(37, 2));
 }
