@@ -16,7 +16,7 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use tokio_util::task::TaskTracker;
 
-use super::RequestInputs;
+use super::{RequestInputs, ReservationParts};
 use crate::auth::budget_admission_handoff::tests::token;
 use crate::auth::central_auth_checks::facts::{RequestFacts, ReserveTargets, reserve};
 use crate::budget_services::tests::support::{counter, redis_cache, services};
@@ -237,12 +237,7 @@ async fn reservation_counters_read_the_central_checks_cache(
 }
 
 // the renewal one request's services carry; the timer itself is never awaited
-fn lease_ttl(state: &ServerState, central: &CentralPorts) -> Option<i64> {
-    let parts = state
-        .budget_admission_handoff
-        .reservation
-        .as_deref()
-        .expect("the slot holds reservation parts");
+fn lease_ttl(parts: &ReservationParts, state: &ServerState, central: &CentralPorts) -> Option<i64> {
     let reservation = parts.request(RequestInputs {
         counters: central.reservation_counters.as_ref(),
         counter: None,
@@ -260,11 +255,16 @@ fn lease_ttl(state: &ServerState, central: &CentralPorts) -> Option<i64> {
 async fn reservation_lease_follows_the_redis_tier_at_reservation_time() {
     let state = reserving_state(&config(MASTER_SETTINGS));
     let central = ports(&state);
-    assert_eq!(lease_ttl(&state, &central), None);
+    let parts = state
+        .budget_admission_handoff
+        .reservation
+        .as_deref()
+        .expect("the slot holds reservation parts");
+    assert_eq!(lease_ttl(parts, &state, &central), None);
     let fixture = RedisFixture::start().await.expect("the redis fixture");
     state
         .shared
         .spend_counter_cache
         .attach_redis_cache(Some(redis_cache(&fixture).await), None);
-    assert_eq!(lease_ttl(&state, &central), Some(60_i64));
+    assert_eq!(lease_ttl(parts, &state, &central), Some(60_i64));
 }
