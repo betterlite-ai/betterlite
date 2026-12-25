@@ -743,6 +743,37 @@ async fn route_cometapi_deployment_posts_the_sdk_body() {
     assert_field(&request, &["style"], r#""vivid""#);
 }
 
+// XInferenceImageGenerationConfig keeps n, size and response_format, then the OpenAI arm posts them with the deployment key
+#[tokio::test]
+async fn route_xinference_deployment_posts_the_mapped_body() {
+    let serving = answering(OPENAI_REPLY);
+    let base = format!("http://{}/v1", serving.address);
+    let route = calls(
+        &loaded("xinference/test-image", Some(&base), Some("sk-xinference")),
+        BTreeMap::new(),
+    );
+    let mut optional = sized("512x512");
+    optional.insert(
+        String::from("response_format"),
+        Json::Text(String::from("b64_json")),
+    );
+    let answer = generated(&route, &optional).await.expect("the generation");
+    assert_eq!(answer.body, body(OPENAI_REPLY));
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /v1/images/generations HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(
+        head.contains("authorization: bearer sk-xinference"),
+        "{head}"
+    );
+    let request = body(&sent.body);
+    assert_field(&request, &["model"], r#""test-image""#);
+    assert_field(&request, &["prompt"], r#""a lighthouse""#);
+    assert_field(&request, &["n"], "1");
+    assert_field(&request, &["size"], r#""512x512""#);
+    assert_field(&request, &["response_format"], r#""b64_json""#);
+}
+
 // XInferenceImageGenerationConfig lists n, response_format and size only, so a quality is refused before the send
 #[tokio::test]
 async fn route_xinference_deployment_refuses_an_option_its_config_lacks() {
