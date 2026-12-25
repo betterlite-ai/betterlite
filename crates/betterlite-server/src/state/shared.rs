@@ -64,11 +64,14 @@ use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_management::sso::settings::Generation;
 use betterlite_server_management::sso_settings_routes::state::SharedRuntimeEnvironment;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
+use betterlite_server_ops::config_overlay_port::ConfigOverlayPort;
+use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
 use betterlite_server_ops::reload_routes::ports::{CatalogReload, ReloadConfigStore};
+use betterlite_server_ops::server_registries::PassThroughState;
 use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
@@ -83,6 +86,7 @@ use crate::budget_services::BudgetServices;
 use crate::cache_settings_update::manager::CacheSettingsManager;
 use crate::credentials::registry::CredentialRegistry;
 use crate::health_readiness::shutdown_state::ShutdownState;
+use crate::pass_through_lifecycle::handler::PassThroughHandler;
 use crate::passthrough_runtime::PassThroughRuntime;
 use crate::pre_call::rewrites::CliOverrides;
 use crate::proxy_logging::state::ProxyLogging;
@@ -119,6 +123,14 @@ pub struct SharedModelSync {
     pub spend_lock: Arc<PodLockManager<RedisLockCache>>,
     // the server's logging wiring sets its service pipeline here, which the lock manager's events wait on
     pub lock_events: Arc<OnceLock<Arc<ServicePipeline>>>,
+}
+
+// the config sync values this crate can name; the overlay state and the object sync are binary crate types, so they stay in Started
+#[derive(Clone)]
+pub struct SharedConfigSync {
+    pub pass_through: Arc<PassThroughState>,
+    pub config_overlay: Arc<dyn ConfigOverlayPort>,
+    pub runtime_overrides: Arc<RuntimeOverrides>,
 }
 
 // B063's SSO settings generation and its keyed and public routers, built once before the routes mount; the settings routes publish a new generation and edit the environment
@@ -160,6 +172,7 @@ pub struct Shared {
     pub routed_db: Option<RoutedStores>,
     pub redis: SharedRedis,
     pub model_sync: SharedModelSync,
+    pub config_sync: SharedConfigSync,
     pub cli: SharedCli,
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     pub cache: Arc<DualCache<LocalMemoryOps>>,
@@ -202,6 +215,8 @@ pub struct Shared {
     // the trace receiver the routes read, None while no trace store runs
     pub trace_receiver: Option<Arc<dyn TraceRuntime>>,
     pub pass_through_logging: OnceLock<Arc<PassThroughRuntime>>,
+    // B3613's one handler over that runtime, which mount and mount_public both hand to their families
+    pub pass_through_handler: OnceLock<Arc<PassThroughHandler>>,
     pub mcp_area: OnceLock<Arc<McpState>>,
     pub router_completion: OnceLock<AssembledCompletion>,
     // the router's strategy registries, which server start fills and the deployment sync shares

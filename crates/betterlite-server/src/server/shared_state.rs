@@ -145,6 +145,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         routed_db: values.startup.routed_db,
         redis: values.startup.redis,
         model_sync: values.startup.model_sync,
+        config_sync: values.startup.config_sync,
         cli: values.startup.cli,
         auth_cache: values.startup.auth_cache,
         cache: derived.cache,
@@ -184,6 +185,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         // no lifespan step starts a trace receiver yet, so the trace routes answer 501
         trace_receiver: None,
         pass_through_logging: OnceLock::new(),
+        pass_through_handler: OnceLock::new(),
         mcp_area: OnceLock::new(),
         router_completion: OnceLock::new(),
         strategies: Arc::new(OnceLock::new()),

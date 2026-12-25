@@ -1,3 +1,4 @@
+use crate::cost_service::CostService;
 use crate::pass_through_logging::transcribe_logging::{TRANSCRIBE_PRICED_MODEL, TranscribeRates};
 use betterlite_logging::fields::usage::Usage;
 use betterlite_logging::fields::usage::parse::usage_from_mapping;
@@ -32,6 +33,28 @@ impl PriceLookup for SharedPrices {
         custom_llm_provider: Option<&str>,
     ) -> Option<PricedModel> {
         self.inner
+            .effective_priced_model(model, custom_llm_provider)
+    }
+}
+
+// The server's one cost service prices pass-through logs by its catalog lookup, as litellm.model_cost backs both
+impl<Formulas, Client> PriceLookup for CostService<Formulas, Client> {
+    fn effective_model_info(
+        &self,
+        model: &str,
+        custom_llm_provider: Option<&str>,
+    ) -> Option<PriceRecord> {
+        self.lookup.effective_model_info(model, custom_llm_provider)
+    }
+    fn raw_cost_map_entry(&self, key: &str) -> Option<PriceRecord> {
+        self.lookup.raw_cost_map_entry(key)
+    }
+    fn effective_priced_model(
+        &self,
+        model: &str,
+        custom_llm_provider: Option<&str>,
+    ) -> Option<PricedModel> {
+        self.lookup
             .effective_priced_model(model, custom_llm_provider)
     }
 }

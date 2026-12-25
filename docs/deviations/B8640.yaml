@@ -1,0 +1,9 @@
+task: B8640
+deviations:
+  - what: Every pass-through family is mounted at startup instead of on the first request to its prefix.
+    why: LiteLLM's lazy slot only delays the Python import; the routes and their order are the same once loaded.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L19949-L19970
+  - what: A configured pass-through endpoint whose target names a Python CustomLogger adapter is relayed as a URL. LiteLLM's create_pass_through_route imports the target with get_instance_fn and serves chat_completion_pass_through_endpoint over it.
+    why: The server has no adapter completion runtime yet, so configured_fallback and the family routes build only the URL branch, which is the branch LiteLLM takes for every target get_instance_fn cannot import; only an adapter target differs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1983-L2026
+kept_bugs: []

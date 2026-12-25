@@ -14,7 +14,7 @@ use crate::passthrough::route_registration::SharedPassThroughRoutes;
 use crate::passthrough_route_factory::ports::{Adapters, CompletionService, SseOpener};
 use crate::passthrough_route_factory::{
     EndpointCall, FactoryParts, PassThroughEndpoint, PassThroughRouteParams, RouteFactoryDeps,
-    create_pass_through_route,
+    UrlEndpoints, create_pass_through_route,
 };
 
 pub mod matching;
@@ -54,11 +54,18 @@ impl ConfiguredRouteBuilder for HandlerRouteBuilder {
     }
 }
 
+// the server has no adapter runtime to resolve a target into yet, so its configured endpoints take the URL branch
+impl ConfiguredRouteBuilder for UrlEndpoints {
+    fn build(&self, params: PassThroughRouteParams) -> PassThroughEndpoint {
+        self.endpoint(params)
+    }
+}
+
 // B8640's fallback state: the shared route handle B3616 and B8520 write, and the one handler
 #[derive(Clone)]
 pub struct ConfiguredDispatch {
-    builder: Arc<dyn ConfiguredRouteBuilder>,
-    routes: SharedPassThroughRoutes,
+    pub(crate) builder: Arc<dyn ConfiguredRouteBuilder>,
+    pub(crate) routes: SharedPassThroughRoutes,
 }
 
 impl ConfiguredDispatch {

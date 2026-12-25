@@ -5,6 +5,7 @@ pub mod lock;
 pub mod manager;
 pub mod ports;
 pub mod postgres;
+pub mod registration;
 
 mod tests;
 
