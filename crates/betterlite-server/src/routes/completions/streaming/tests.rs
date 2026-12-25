@@ -232,6 +232,21 @@ fn chat_setup(address: SocketAddr) -> ChatExecutor {
     chat_executor(&config, &environment, StdRng::seed_from_u64(3)).expect("executor")
 }
 
+// a stream route that reaches no runtime but the given Azure composition
+fn bare_route(usage: StreamUsage, azure: &Arc<Composition>) -> StreamRoute<'_> {
+    StreamRoute {
+        usage,
+        runtimes: Runtimes {
+            anthropic: None,
+            regional: None,
+            self_hosted: None,
+            subscription: None,
+            azure,
+            legacy: None,
+        },
+    }
+}
+
 // the provider's body for one stream request, read before it answers with an empty event stream
 async fn provider_body(usage: StreamUsage, request: &str) -> Json {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
@@ -247,17 +262,7 @@ async fn provider_body(usage: StreamUsage, request: &str) -> Json {
         &deployment,
         &parsed,
         ControlOptions::default(),
-        StreamRoute {
-            usage,
-            runtimes: Runtimes {
-                anthropic: None,
-                regional: None,
-                self_hosted: None,
-                subscription: None,
-                azure: &azure,
-                legacy: None,
-            },
-        },
+        bare_route(usage, &azure),
     )
     .await
     .expect("provider stream");
@@ -342,17 +347,7 @@ async fn chat_stream_answer_decodes_the_chat_events() {
         &deployment,
         &parsed,
         ControlOptions::default(),
-        StreamRoute {
-            usage: StreamUsage::Text,
-            runtimes: Runtimes {
-                anthropic: None,
-                regional: None,
-                self_hosted: None,
-                subscription: None,
-                azure: &Arc::new(Composition::default()),
-                legacy: None,
-            },
-        },
+        bare_route(StreamUsage::Text, &Arc::new(Composition::default())),
     )
     .await
     .expect("provider stream");

@@ -70,7 +70,8 @@ pub(crate) async fn provider_stream(
     let provider = match Provider::from_deployment(deployment, runtimes.azure) {
         Ok(provider) => provider,
         Err(missing) => {
-            return handler::stream(runtimes.legacy, missing, deployment, request).await;
+            let answered = handler::chat(runtimes.legacy, missing, deployment, request).await;
+            return answered.map(|(result, headers, _)| (result, headers));
         }
     };
     let mut inputs = runtimes.inputs(deployment);

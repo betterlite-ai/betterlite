@@ -11,8 +11,8 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest, EmbeddingResponse};
-use betterlite_provider::legacy_dispatch::custom::custom_chat_llm_router;
 use betterlite_provider::legacy_dispatch::custom::handler::HandlerArguments;
+use betterlite_provider::legacy_dispatch::custom::{CustomChatMethod, custom_chat_llm_router};
 use betterlite_provider::operation::{ChatCompletion, OperationError, OperationResult};
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::regional_host_dispatch::gateway::RegionalResult;
@@ -40,14 +40,7 @@ struct Selected<'legacy> {
     inputs: Deployment,
 }
 
-// what a chat handler returned, beside the call it answered
-struct Reply<'legacy> {
-    selected: Selected<'legacy>,
-    arguments: HandlerArguments,
-    returned: Py<PyAny>,
-}
-
-// _complete_custom_providers returns the handler's ModelResponse as the completion
+// the proxy always calls acompletion, and the handler's upstream time is the whole call
 pub(crate) async fn chat(
     legacy: Option<&Arc<LegacyProviders>>,
     missing: OperationError,
@@ -55,41 +48,60 @@ pub(crate) async fn chat(
     request: &ChatRequest,
 ) -> Result<(OperationResult, HeaderMap, Duration), CallError<ChatError>> {
     let started = Instant::now();
-    let reply = chat_reply(legacy, missing, deployment, request)
-        .await
-        .map_err(chat_error)?;
-    let host = &reply.selected.hook.host;
-    let response: ChatResponse =
-        dumped(host, &reply.returned, request.model.as_deref()).map_err(chat_error)?;
+    let selected = select_handler(legacy, missing, deployment).map_err(chat_error)?;
+    let result = chat_answer(&selected, request).await.map_err(chat_error)?;
+    Ok((result, HeaderMap::new(), started.elapsed()))
+}
+
+// custom_chat_llm_router picks astreaming or acompletion by the request's stream alone
+async fn chat_answer(
+    selected: &Selected<'_>,
+    request: &ChatRequest,
+) -> Result<OperationResult, OperationError> {
+    let arguments = HandlerArguments::chat(request, &selected.inputs)?;
+    let method = custom_chat_llm_router(true, Some(request.stream));
+    let returned = called(selected, method.name(), &arguments, Arm::Chat).await?;
+    match method {
+        CustomChatMethod::Astreaming | CustomChatMethod::Streaming => {
+            streamed(selected, returned, &arguments, request)
+        }
+        CustomChatMethod::Acompletion | CustomChatMethod::Completion => {
+            completed(selected, &returned, request)
+        }
+    }
+}
+
+// _complete_custom_providers returns the handler's ModelResponse as the completion
+fn completed(
+    selected: &Selected<'_>,
+    model_response: &Py<PyAny>,
+    request: &ChatRequest,
+) -> Result<OperationResult, OperationError> {
+    let response: ChatResponse = dumped(
+        &selected.hook.host,
+        model_response,
+        request.model.as_deref(),
+    )?;
     let completion = ChatCompletion::OpenAi(Box::new(response.for_client(None)));
-    Ok((
-        OperationResult::Chat(completion),
-        HeaderMap::new(),
-        started.elapsed(),
-    ))
+    Ok(OperationResult::Chat(completion))
 }
 
 // stream is True here, so CustomStreamWrapper reads the async iterator astreaming returned
-pub(crate) async fn stream(
-    legacy: Option<&Arc<LegacyProviders>>,
-    missing: OperationError,
-    deployment: &ChatDeployment,
+fn streamed(
+    selected: &Selected<'_>,
+    iterator: Py<PyAny>,
+    arguments: &HandlerArguments,
     request: &ChatRequest,
-) -> Result<(OperationResult, HeaderMap), CallError<ChatError>> {
-    let reply = chat_reply(legacy, missing, deployment, request)
-        .await
-        .map_err(chat_error)?;
-    let arguments = &reply.arguments;
-    let hook = reply.selected.hook;
-    let chunks = chunks::pulled(hook, reply.returned, arguments.timeout).map_err(chat_error)?;
+) -> Result<OperationResult, OperationError> {
+    let chunks = chunks::pulled(selected.hook, iterator, arguments.timeout)?;
     let source = WrapperSource {
-        provider: &reply.selected.provider,
+        provider: &selected.provider,
         kind: ProviderKind::Custom,
         request,
         model: &arguments.model,
     };
     let frames = RegionalResult::Stream(source.frames(chunks));
-    Ok((OperationResult::Regional(frames), HeaderMap::new()))
+    Ok(OperationResult::Regional(frames))
 }
 
 // main.py L7274-L7296: the proxy's embedding call always takes the aembedding method
@@ -109,24 +121,6 @@ pub(crate) async fn embed(
     let host = &selected.hook.host;
     let response = dumped(host, &returned, request.model.as_deref()).map_err(embedding_error)?;
     Ok((response, HeaderMap::new(), started.elapsed()))
-}
-
-// the proxy always calls acompletion, so the router picks by the request's stream alone
-async fn chat_reply<'legacy>(
-    legacy: Option<&'legacy Arc<LegacyProviders>>,
-    missing: OperationError,
-    deployment: &ChatDeployment,
-    request: &ChatRequest,
-) -> Result<Reply<'legacy>, OperationError> {
-    let selected = select_handler(legacy, missing, deployment)?;
-    let arguments = HandlerArguments::chat(request, &selected.inputs)?;
-    let method = custom_chat_llm_router(true, Some(request.stream));
-    let returned = called(&selected, method.name(), &arguments, Arm::Chat).await?;
-    Ok(Reply {
-        selected,
-        arguments,
-        returned,
-    })
 }
 
 // a caller with no Shared holds no handlers, so the adapter error stands

@@ -18,7 +18,7 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 use tempfile::TempDir;
 
-use super::{chat, embed, stream};
+use super::{chat, embed};
 use crate::server::chat_setup::chat_executor;
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::server::chat_setup::provider_call::CallError;
@@ -184,7 +184,7 @@ async fn a_handler_serves_chat_a_stream_and_an_embedding(#[case] instance: &str)
     let streamed =
         br#"{"model":"serving","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
     let stream_request = ChatRequest::parse(streamed).unwrap();
-    let (stream_result, _) = stream(providers, missing("my-llm"), deployment, &stream_request)
+    let (stream_result, _, _) = chat(providers, missing("my-llm"), deployment, &stream_request)
         .await
         .unwrap();
     let OperationResult::Regional(RegionalResult::Stream(frames)) = stream_result else {
