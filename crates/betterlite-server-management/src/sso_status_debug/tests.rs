@@ -5,7 +5,7 @@ mod backend;
 use super::diagnostic::CaptureDiagnostic;
 use super::error::SsoDebugError;
 use super::projection::Claims;
-use super::{DebugFlow, State, routes};
+use super::{DebugFlow, State, debug_routes, routes};
 use crate::generic_sso_callback::exchange::CallbackGuardError;
 use crate::generic_sso_callback::failure::GenericSsoError;
 use crate::google_sso::GoogleSsoError;
@@ -101,7 +101,8 @@ async fn get(state: State, path: &str, authenticated: bool) -> Response {
             .extensions_mut()
             .insert(master_key_context(Some(&key), &key).unwrap().unwrap());
     }
-    routes(state).oneshot(request).await.unwrap()
+    let both = routes(state.clone()).merge(debug_routes(state));
+    both.oneshot(request).await.unwrap()
 }
 
 async fn body(response: Response) -> String {
@@ -310,7 +311,7 @@ async fn callback_ignores_root_path() {
     request
         .extensions_mut()
         .insert(RequestRootPath("/root".to_owned()));
-    let response = routes(setup).oneshot(request).await.unwrap();
+    let response = debug_routes(setup).oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         *fake.calls.lock().unwrap(),
@@ -433,7 +434,10 @@ async fn root_path_url_contract(
     request
         .extensions_mut()
         .insert(RequestRootPath("/root".to_owned()));
-    let _response = routes(state(&env, &fake)).oneshot(request).await.unwrap();
+    let _response = debug_routes(state(&env, &fake))
+        .oneshot(request)
+        .await
+        .unwrap();
     assert!(
         fake.calls
             .lock()
