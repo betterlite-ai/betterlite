@@ -12,9 +12,11 @@ use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::message_content::Message;
+use error::AzureProviderError;
 use secrecy::SecretString;
 use serde::Deserialize;
 pub mod call;
+pub mod call_environment;
 pub mod compose;
 pub mod error;
 pub mod fixtures;
@@ -56,22 +58,11 @@ impl Adapter for Azure {
         deployment: &Deployment,
         _catalog: &CatalogCapabilities,
     ) -> Result<PreparedRequest, OperationError> {
-        // LiteLLM's router passes its own stream default to a routed chat, so the chat body always carries the key
-        match request.kind() {
-            RequestKind::Chat(chat) => prepared(
-                &self.composition.0,
-                call::Request::Chat(Box::new(chat_call(chat, deployment, Some(false))?)),
-            ),
-            RequestKind::Stream(chat) => prepared(
-                &self.composition.0,
-                call::Request::Chat(Box::new(chat_call(chat, deployment, Some(true))?)),
-            ),
-            RequestKind::Embedding(embedding) => prepared(
-                &self.composition.0,
-                call::Request::Embedding(Box::new(embedding_call(embedding, deployment)?)),
-            ),
-            RequestKind::Other => Err(reply::unsupported()),
+        // a call site that skipped the live read would send no key, so it fails instead
+        if self.composition.0.live_secrets.is_some() {
+            return Err(OperationError::from(AzureProviderError::UnreadEnvironment));
         }
+        prepared(&self.composition.0, call_request(request, deployment)?)
     }
     async fn execute(
         &self,
@@ -97,6 +88,28 @@ fn prepared(
     compose::prepare(composition, request)
         .map(compose::prepared_request)
         .map_err(OperationError::from)
+}
+// LiteLLM's router passes its own stream default to a routed chat, so the chat body always carries the key
+fn call_request(
+    request: &OperationRequest,
+    deployment: &Deployment,
+) -> Result<call::Request, OperationError> {
+    match request.kind() {
+        RequestKind::Chat(chat) => Ok(call::Request::Chat(Box::new(chat_call(
+            chat,
+            deployment,
+            Some(false),
+        )?))),
+        RequestKind::Stream(chat) => Ok(call::Request::Chat(Box::new(chat_call(
+            chat,
+            deployment,
+            Some(true),
+        )?))),
+        RequestKind::Embedding(embedding) => Ok(call::Request::Embedding(Box::new(
+            embedding_call(embedding, deployment)?,
+        ))),
+        RequestKind::Other => Err(reply::unsupported()),
+    }
 }
 fn chat_call(
     chat: &ChatOperation,

@@ -10,14 +10,16 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::cooldown_decisions::failure::{ErrorStatus, FailureClass, Seconds};
-use betterlite_router::cooldown_policy::direct::{SetCooldown, SetCooldownFuture};
+use betterlite_router::cooldown_policy::direct::{SendLookup, SetCooldown, SetCooldownFuture};
 use betterlite_router::cooldown_policy::error::CooldownPolicyError;
 use betterlite_router::cooldown_policy::service::CooldownCall;
 use betterlite_router::cooldown_state::health::{
     DeploymentHealthCache, HealthSnapshot, HealthSnapshotError,
 };
 use betterlite_router::cooldown_state::settings::Settings as RouterSettings;
-use betterlite_router::cooldown_state::shared::{HealthReadFuture, SharedHealth};
+use betterlite_router::cooldown_state::shared::{
+    HealthReadFuture, HealthWriteFuture, SharedHealth,
+};
 use betterlite_router::model_catalog_lookup::alias::AliasMap;
 use betterlite_router::model_catalog_lookup::error::LookupError;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
@@ -48,7 +50,7 @@ impl TestClock {
 #[derive(Default)]
 struct RecordingHealth {
     current: Mutex<Option<HealthSnapshot>>,
-    writes: Mutex<Vec<(HealthSnapshot, i64)>>,
+    writes: Mutex<Vec<(HealthSnapshot, f64)>>,
 }
 
 impl RecordingHealth {
@@ -59,7 +61,7 @@ impl RecordingHealth {
             .clone()
     }
 
-    fn writes(&self) -> Vec<(HealthSnapshot, i64)> {
+    fn writes(&self) -> Vec<(HealthSnapshot, f64)> {
         self.writes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -72,16 +74,18 @@ impl SharedHealth for RecordingHealth {
         Box::pin(async move { self.stored() })
     }
 
-    fn read_raw(&self) -> Option<HealthSnapshot> {
-        self.stored()
-    }
-
-    fn write(&self, snapshot: &HealthSnapshot, ttl_seconds: i64) {
-        self.writes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((snapshot.clone(), ttl_seconds));
-        *self.current.lock().unwrap_or_else(PoisonError::into_inner) = Some(snapshot.clone());
+    fn write<'store>(
+        &'store self,
+        snapshot: &'store HealthSnapshot,
+        ttl_seconds: f64,
+    ) -> HealthWriteFuture<'store> {
+        Box::pin(async move {
+            self.writes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((snapshot.clone(), ttl_seconds));
+            *self.current.lock().unwrap_or_else(PoisonError::into_inner) = Some(snapshot.clone());
+        })
     }
 }
 
@@ -244,10 +248,7 @@ impl Fixture {
         fixture
     }
 
-    fn router<'router>(
-        &'router self,
-        lookup: &'router CatalogLookup<'router>,
-    ) -> RouterState<'router> {
+    fn router<'router>(&'router self, lookup: SendLookup<'router>) -> RouterState<'router> {
         RouterState {
             settings: &self.settings,
             health_states: &self.states,
@@ -313,20 +314,18 @@ fn exceptions(entries: &[(&str, u16)]) -> BTreeMap<String, ProbeFailure> {
         .collect()
 }
 
-// the catalog lookup's dyn Fn provider is not Sync, so the setup stays inline in each test's async block
+// the catalog parts borrow locals, so the setup stays inline in each test's async block
 macro_rules! write_state {
     ($fixture:expr, $listing:expr, $healthy:expr, $unhealthy:expr, $live:expr) => {{
         let catalog = DeploymentCatalog::default();
         let aliases = AliasMap::new();
         let groups = RoutingGroupIndex::default();
-        let no_provider = |_model: &str| -> Option<String> { None };
-        let lookup = CatalogLookup {
+        let lookup = SendLookup {
             catalog: &catalog,
             model_group_alias: &aliases,
             routing_groups: &groups,
-            inferred_provider: &no_provider,
         };
-        let router = $fixture.router(&lookup);
+        let router = $fixture.router(lookup);
         write_health_state(Some(&router), $listing, $healthy, $unhealthy, $live).await;
     }};
 }
