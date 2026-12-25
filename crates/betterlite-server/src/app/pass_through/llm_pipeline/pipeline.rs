@@ -1,5 +1,6 @@
 pub mod call_args;
 pub mod direct;
+mod keepalive;
 mod reply;
 
 use std::sync::Arc;
@@ -26,6 +27,7 @@ use tokio::sync::Mutex;
 
 use self::call_args::{passthrough_args, route_input};
 use self::direct::{DirectCall, DirectParts};
+use self::keepalive::{kept_alive, ping_interval};
 use self::reply::{Shaped, shaped, unbuffered};
 use super::errors::{FailureContext, PassthroughFailure, PipelineError};
 use super::hooks::ReplyHooksAdapter;
@@ -42,6 +44,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const CALL_ID: &str = "litellm_call_id";
 
 // base_process_llm_request for route type allm_passthrough_route, built once per server by LlmPipelinePorts
+#[derive(Clone)]
 pub struct LlmPipeline {
     pub state: Arc<ServerState>,
     pub pre_call: Arc<dyn PreCall<UserAPIKeyAuth>>,
@@ -53,6 +56,7 @@ pub struct LlmPipeline {
 }
 
 // What _handle_llm_api_exception reads off the processor when a step fails: self.data as it stands, the call id and the logging object
+#[derive(Default)]
 struct Held {
     data: JsonMap,
     call_id: Option<String>,
@@ -70,19 +74,26 @@ where
         &self,
         call: BaseProcessCall<'_, UserAPIKeyAuth, Router>,
     ) -> Result<ProcessedReply, PassthroughFailure> {
-        let mut held = Held {
-            data: JsonMap::new(),
-            call_id: None,
-            logging: None,
-        };
-        match Box::pin(self.attempt(&call, &mut held)).await {
-            Ok(reply) => Ok(reply),
-            Err(kind) => Err(failure(kind, held).await),
+        match ping_interval(&self.state, call.record) {
+            Some(ping) => Box::pin(kept_alive(self, &call, ping)).await,
+            None => Box::pin(self.processed(&call)).await,
         }
     }
 }
 
 impl LlmPipeline {
+    // _process_llm_request: the steps, and on a failure what the call had reached
+    async fn processed<Router: Sync>(
+        &self,
+        call: &BaseProcessCall<'_, UserAPIKeyAuth, Router>,
+    ) -> Result<ProcessedReply, PassthroughFailure> {
+        let mut held = Held::default();
+        match Box::pin(self.attempt(call, &mut held)).await {
+            Ok(reply) => Ok(reply),
+            Err(kind) => Err(failure(kind, held).await),
+        }
+    }
+
     async fn attempt<Router: Sync>(
         &self,
         call: &BaseProcessCall<'_, UserAPIKeyAuth, Router>,
@@ -123,15 +134,14 @@ impl LlmPipeline {
             model: call.model,
             skip_guardrails: false,
         };
-        match self.pre_call.pre_call(input).await {
-            Ok(output) => Ok(output),
-            Err(refused) => {
-                let stamped = refused.data.get(CALL_ID).and_then(JsonValue::as_str);
-                held.call_id = stamped.map(str::to_owned);
-                held.data = refused.data;
-                Err(LlmApiFailure::from(refused.failure))
-            }
-        }
+        let refused = match self.pre_call.pre_call(input).await {
+            Ok(output) => return Ok(output),
+            Err(refused) => refused,
+        };
+        let stamped = refused.data.get(CALL_ID).and_then(JsonValue::as_str);
+        held.call_id = stamped.map(str::to_owned);
+        held.data = refused.data;
+        Err(LlmApiFailure::from(refused.failure))
     }
 
     // gather(during_call_hook, route_request) over self.data: the first failure ends both, and what the hook writes stays on the data

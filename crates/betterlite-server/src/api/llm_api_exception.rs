@@ -122,7 +122,14 @@ pub async fn handle_llm_api_exception(
         .and_then(JsonValue::as_str)
         .and_then(|url| url.parse::<Uri>().ok())
         .map(|uri| uri.path().to_owned());
-    let failure = replaced(caught, &mut call, path.as_deref(), proxy_logging).await;
+    let failure = replaced(
+        caught,
+        &mut call.data,
+        call.key,
+        path.as_deref(),
+        proxy_logging,
+    )
+    .await;
     let mut headers = failure_headers(&failure, &call);
     with_hook_headers(&mut headers, &call, proxy_logging).await;
     if let LlmApiFailure::Other(plain) = &failure
@@ -159,9 +166,10 @@ async fn with_hook_headers(
 }
 
 // post_call_failure_hook may hand back an HTTPException that replaces the caught exception
-async fn replaced(
+pub(crate) async fn replaced(
     failure: LlmApiFailure,
-    call: &mut FailureCall<'_>,
+    data: &mut JsonMap,
+    key: &UserAPIKeyAuth,
     path: Option<&str>,
     proxy_logging: &ProxyLogging,
 ) -> LlmApiFailure {
@@ -176,12 +184,12 @@ async fn replaced(
         }
     };
     let hook = HookCall {
-        request_data: &mut call.data,
+        request_data: data,
         error: &raised,
-        auth: call.key,
+        auth: key,
         key: FailureKey {
             request_route: path.map(str::to_owned),
-            team_id: team_id(call.key).map(str::to_owned),
+            team_id: team_id(key).map(str::to_owned),
             logged_key_metadata: JsonMap::new(),
         },
         error_type: None,

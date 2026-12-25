@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::body::to_bytes;
@@ -39,19 +40,20 @@ use crate::proxy_logging::testing::{RecordingProxyHooks, RecordingStatusWriter};
 use crate::state::ServerState;
 
 const ANSWER: &str = r#"{"id":"relayed","choices":[]}"#;
-const FRAMES: &str = "data: {\"id\":\"one\"}\n\ndata: [DONE]\n\n";
+pub(super) const FRAMES: &str = "data: {\"id\":\"one\"}\n\ndata: [DONE]\n\n";
 const LOGGING: &str = r#"{"model":"my-model","call_type":"allm_passthrough_route","start_time":"2026-01-01T00:00:00+00:00","litellm_call_id":"call-1","function_id":"","litellm_params":{"model_info":{"id":"logged-model"}}}"#;
 // nothing listens on the discard port, so a call that reaches it fails
 const DEAD_BASE: &str = "http://127.0.0.1:9/v1";
 
 // the route type, model and version one pre-call step was handed
-type Seen = (RouteType, Option<String>, Option<String>);
+pub(super) type Seen = (RouteType, Option<String>, Option<String>);
 
-// a pre-call step that points the call at the mock upstream and hands back a fresh logging object, or refuses
-struct FakePreCall {
-    api_base: Option<String>,
-    refusal: bool,
-    seen: Mutex<Vec<Seen>>,
+// a pre-call step that waits its delay, points the call at the mock upstream and hands back a fresh logging object, or refuses
+pub(super) struct FakePreCall {
+    pub(super) api_base: Option<String>,
+    pub(super) refusal: bool,
+    pub(super) delay: Duration,
+    pub(super) seen: Mutex<Vec<Seen>>,
 }
 
 #[async_trait]
@@ -60,6 +62,7 @@ impl PreCall<UserAPIKeyAuth> for FakePreCall {
         &self,
         input: PreCallInput<'_, UserAPIKeyAuth>,
     ) -> Result<PreCallOutput, PreCallError> {
+        tokio::time::sleep(self.delay).await;
         let seen = (
             input.route_type,
             input.model.map(str::to_owned),
@@ -90,15 +93,16 @@ impl PreCall<UserAPIKeyAuth> for FakePreCall {
     }
 }
 
-fn pre_call(api_base: Option<String>, refusal: bool) -> Arc<FakePreCall> {
+pub(super) fn pre_call(api_base: Option<String>, refusal: bool) -> Arc<FakePreCall> {
     Arc::new(FakePreCall {
         api_base,
         refusal,
+        delay: Duration::ZERO,
         seen: Mutex::new(Vec::new()),
     })
 }
 
-fn pipeline(state: &Arc<ServerState>, step: &Arc<FakePreCall>) -> LlmPipeline {
+pub(super) fn pipeline(state: &Arc<ServerState>, step: &Arc<FakePreCall>) -> LlmPipeline {
     let calls = router_calls(state).unwrap();
     LlmPipeline {
         state: Arc::clone(state),
@@ -132,7 +136,7 @@ fn record(fields: JsonValue) -> IndexMap<String, JsonValue> {
 }
 
 // a vLLM pass-through call the pre-call step has to point at the upstream
-fn direct_record(stream: bool) -> IndexMap<String, JsonValue> {
+pub(super) fn direct_record(stream: bool) -> IndexMap<String, JsonValue> {
     record(json!({
         "method": "POST",
         "endpoint": "chat/completions",
@@ -144,7 +148,7 @@ fn direct_record(stream: bool) -> IndexMap<String, JsonValue> {
     }))
 }
 
-async fn processed(
+pub(super) async fn processed(
     pipeline: &LlmPipeline,
     fields: &IndexMap<String, JsonValue>,
     model: Option<&str>,
