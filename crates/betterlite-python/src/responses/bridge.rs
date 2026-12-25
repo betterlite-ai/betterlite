@@ -90,6 +90,7 @@ where
 {
     BridgeError {
         message: error.to_string(),
+        class: None,
     }
 }
 
