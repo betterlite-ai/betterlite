@@ -14,7 +14,6 @@ use rust_decimal::Decimal;
 use serde_json::json;
 
 use super::{FailureExit, HookStep};
-use crate::failure_hook::ports::FailureLogging as _;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::management_effects::wrapper::default_management_auth;
 use crate::pass_through_logging::response_costing::{ResponseCostRequest, ResponseCostService};
