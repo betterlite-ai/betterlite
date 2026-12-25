@@ -13,7 +13,9 @@ use betterlite_server_ops::coord_redis_boot::attach::{
 use betterlite_server_ops::coord_redis_boot::init::{
     AdminPing, init_env_fallback, init_from_config,
 };
-use betterlite_server_ops::coord_redis_boot::settings::CoordinationRedisSettings;
+use betterlite_server_ops::coord_redis_boot::settings::{
+    CoordinationLitellmSettings, CoordinationRedisSettings,
+};
 use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
 use serde_json::Number;
 use thiserror::Error;
@@ -57,7 +59,9 @@ pub(super) async fn attach_usage_redis(
     };
     let initial =
         select_initial_cache(&settings, inputs.secrets, &wiring, &attach, inputs.previous).await?;
-    let selected = select_persisted_cache(inputs, &wiring, &attach, initial).await?;
+    let litellm_settings = &settings.litellm_settings;
+    let selected =
+        select_persisted_cache(inputs, litellm_settings, &wiring, &attach, initial).await?;
     if inputs.targets.is_none() && probe.attached.load(Ordering::SeqCst) {
         return Err(StepError::new("select_usage_redis", MissingCacheTargets));
     }
@@ -93,6 +97,7 @@ async fn select_initial_cache(
 }
 async fn select_persisted_cache(
     inputs: UsageRedisInputs<'_>,
+    litellm_settings: &CoordinationLitellmSettings,
     wiring: &RedisCacheWiring,
     attach: &UsageAttach<'_>,
     current: Option<Arc<RedisCache>>,
@@ -102,7 +107,7 @@ async fn select_persisted_cache(
     };
     let persisted = database_steps::select_usage_redis(
         Some(DatabaseHandle::client(handle)),
-        inputs.config,
+        litellm_settings,
         inputs.secrets,
         wiring,
         attach,

@@ -22,6 +22,7 @@ use betterlite_server_ops::coord_redis_boot::attach::{
     CLI_SSO_SESSION_TTL_SECONDS, ConfigCacheTarget, UsageAttach, UsageCacheTarget, UsageCaches,
 };
 use betterlite_server_ops::coord_redis_boot::error::CoordRedisError;
+use betterlite_server_ops::coord_redis_boot::settings::CoordinationLitellmSettings;
 use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
 use betterlite_server_ops::redis_cache_wiring::hooks::CallIdGenerator;
 use betterlite_test_ports::refused_port::RefusedPort;
@@ -31,6 +32,7 @@ use secrecy::ExposeSecret as _;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::{Instant, sleep};
 
+use super::super::settings::coordination_settings;
 use super::super::{
     DatabaseStepError, RedisWiringInputs, build_buffer_redis, build_redis_wiring,
     select_usage_redis,
@@ -308,6 +310,10 @@ fn port_environment(port: u16) -> BTreeMap<String, String> {
     ])
 }
 
+fn litellm_settings(config: &Config) -> CoordinationLitellmSettings {
+    coordination_settings(config).unwrap().litellm_settings
+}
+
 fn live_environment(env: &BTreeMap<String, String>) -> LiveSecrets {
     LiveSecrets {
         lookup: Arc::new(SecretLookup::environment_only()),
@@ -366,7 +372,7 @@ async fn select_saved(
         };
         select_usage_redis(
             Some(database.handle.client()),
-            config,
+            &litellm_settings(config),
             &secrets,
             wiring,
             &attach,
@@ -392,7 +398,7 @@ async fn build_pair(
     };
     let usage = select_usage_redis(
         Some(database.handle.client()),
-        config,
+        &litellm_settings(config),
         &secrets,
         wiring,
         &attach,
@@ -488,7 +494,7 @@ async fn select_usage_redis_without_database_returns_none() {
         caches: caches.usage(),
         default_redis_ttl: Some(75.5_f64),
     };
-    let selected = select_usage_redis(None, &config, &secrets, &wiring, &attach)
+    let selected = select_usage_redis(None, &litellm_settings(&config), &secrets, &wiring, &attach)
         .await
         .unwrap();
     assert!(selected.is_none());
@@ -509,7 +515,7 @@ async fn select_usage_redis_skips_absent_blocks() {
     };
     let selected = select_usage_redis(
         Some(database.handle.client()),
-        &config,
+        &litellm_settings(&config),
         &secrets,
         &wiring,
         &attach,
@@ -523,7 +529,7 @@ async fn select_usage_redis_skips_absent_blocks() {
     let null_database = config_database(r#"{"coordination_redis": null}"#).await;
     let null_selected = select_usage_redis(
         Some(null_database.handle.client()),
-        &config,
+        &litellm_settings(&config),
         &secrets,
         &wiring,
         &attach,
@@ -550,7 +556,7 @@ async fn select_usage_redis_ignores_a_saved_block_without_a_target() {
     let (logs, _guard) = capture_logs();
     let selected = select_usage_redis(
         Some(database.handle.client()),
-        &config,
+        &litellm_settings(&config),
         &secrets,
         &wiring,
         &attach,
@@ -580,7 +586,7 @@ async fn select_usage_redis_warns_on_an_unreadable_saved_row() {
     let (logs, _guard) = capture_logs();
     let selected = select_usage_redis(
         Some(database.handle.client()),
-        &config,
+        &litellm_settings(&config),
         &secrets,
         &wiring,
         &attach,
@@ -661,7 +667,7 @@ async fn select_usage_redis_resolves_secrets_through_the_injected_lookup() {
     };
     let selected = select_usage_redis(
         Some(database.handle.client()),
-        &config,
+        &litellm_settings(&config),
         &secrets,
         &wiring,
         &attach,
@@ -695,7 +701,7 @@ async fn select_usage_redis_reports_an_invalid_saved_secret() {
     };
     let error = select_usage_redis(
         Some(database.handle.client()),
-        &config,
+        &litellm_settings(&config),
         &secrets,
         &wiring,
         &attach,
@@ -712,32 +718,13 @@ async fn select_usage_redis_reports_an_invalid_saved_secret() {
     database.close().await;
 }
 
-#[tokio::test]
-async fn select_usage_redis_reports_invalid_document_settings() {
-    let refused = RefusedPort::bind().unwrap();
-    let database = config_database(&block_json(refused.address.port())).await;
-    let config = invalid_settings_config();
-    let wiring = wiring_for(&select_config(None));
-    let env = BTreeMap::new();
-    let secrets = live_environment(&env);
-    let caches = RecordingCaches::default();
-    let attach = UsageAttach {
-        caches: caches.usage(),
-        default_redis_ttl: Some(75.5_f64),
-    };
-    let error = select_usage_redis(
-        Some(database.handle.client()),
-        &config,
-        &secrets,
-        &wiring,
-        &attach,
-    )
-    .await
-    .err()
-    .expect("invalid settings stop startup");
+// the startup step parses the coordination settings before it reads the saved block, so a malformed document stops it there
+#[test]
+fn invalid_document_settings_fail_the_coordination_parse() {
+    let error = coordination_settings(&invalid_settings_config())
+        .err()
+        .expect("invalid settings stop startup");
     assert!(matches!(error, DatabaseStepError::Redis(_)));
-    assert!(caches.all_calls().is_empty());
-    database.close().await;
 }
 
 #[tokio::test]
@@ -924,14 +911,27 @@ async fn persisted_redis_reads_the_replica_when_the_writer_refuses_connections(#
         caches: caches.usage(),
         default_redis_ttl: None,
     };
-    let selected = select_usage_redis(Some(client), &config, &secrets, &wiring, &attach)
-        .await
-        .unwrap()
-        .unwrap();
+    let selected = select_usage_redis(
+        Some(client),
+        &litellm_settings(&config),
+        &secrets,
+        &wiring,
+        &attach,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(selected.transport.settings.port, Some(i64::from(port)));
     flags.writer_unavailable.store(down, Ordering::SeqCst);
     flags.reader_unavailable.store(down, Ordering::SeqCst);
-    let picked = select_usage_redis(Some(client), &config, &secrets, &wiring, &attach).await;
+    let picked = select_usage_redis(
+        Some(client),
+        &litellm_settings(&config),
+        &secrets,
+        &wiring,
+        &attach,
+    )
+    .await;
     let port_seen = picked.unwrap().map(|redis| redis.transport.settings.port);
     assert_eq!(port_seen, (!down).then_some(Some(i64::from(port))));
     opened.lifecycle.stop().await;

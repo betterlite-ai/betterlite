@@ -32,7 +32,9 @@ use betterlite_server_management::password_policy::migration::{
 use betterlite_server_ops::coord_redis_boot::attach::UsageAttach;
 use betterlite_server_ops::coord_redis_boot::error::CoordRedisError;
 use betterlite_server_ops::coord_redis_boot::init::{buffer_redis, init_from_db};
-use betterlite_server_ops::coord_redis_boot::settings::CoordinationRedisBlock;
+use betterlite_server_ops::coord_redis_boot::settings::{
+    CoordinationLitellmSettings, CoordinationRedisBlock,
+};
 use betterlite_server_ops::coordination_redis_settings::store::persisted_settings;
 use betterlite_server_ops::database_startup::native::Running;
 use betterlite_server_ops::database_startup::refresh::PoolCredentials;
@@ -223,7 +225,7 @@ async fn redis_block(database: Option<PrismaClient<'_>>) -> Option<CoordinationR
 }
 pub async fn select_usage_redis(
     database: Option<PrismaClient<'_>>,
-    config: &Config,
+    litellm_settings: &CoordinationLitellmSettings,
     secrets: &LiveSecrets,
     wiring: &RedisCacheWiring,
     attach: &UsageAttach<'_>,
@@ -231,8 +233,7 @@ pub async fn select_usage_redis(
     let Some(block) = redis_block(database).await else {
         return Ok(None);
     };
-    let section = settings::coordination_settings(config)?.litellm_settings;
-    init_from_db(Some(&block), &section, secrets, wiring, attach)
+    init_from_db(Some(&block), litellm_settings, secrets, wiring, attach)
         .await
         .map_err(|error| DatabaseStepError::Redis(Box::new(error)))
 }

@@ -55,7 +55,7 @@ async fn execute(input: &Input) -> HelperResult {
         Input::EnvRefs {
             params,
             environment,
-        } => resolved_env_refs(params, environment).await,
+        } => resolved_env_refs(params, &environment_secrets(environment)).await,
         Input::UsageFamily {
             params,
             environment,
@@ -64,20 +64,24 @@ async fn execute(input: &Input) -> HelperResult {
         Input::ConfigError {
             config,
             environment,
-        } => config_error_kind(config, environment).await,
+        } => config_error_kind(config, &environment_secrets(environment)).await,
+    }
+}
+
+// the oracle process has no secret manager, so every reference reads the case environment
+fn environment_secrets(environment: &BTreeMap<String, String>) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(environment.clone())),
     }
 }
 
 // litellm hands the builder the validated model with its None fields dropped.
-async fn resolved_env_refs(params: &Value, environment: &BTreeMap<String, String>) -> HelperResult {
-    let secrets = LiveSecrets {
-        lookup: Arc::new(SecretLookup::environment_only()),
-        environment: Arc::new(AsyncMutex::new(environment.clone())),
-    };
+async fn resolved_env_refs(params: &Value, secrets: &LiveSecrets) -> HelperResult {
     let block = CoordinationRedisBlock {
         value: params.clone(),
     };
-    let model = resolve_params(&block, &secrets, ReferenceRead::Secret)
+    let model = resolve_params(&block, secrets, ReferenceRead::Secret)
         .await
         .or_value_error()?;
     let mut serialized = serde_json::to_value(&model).or_value_error()?;
@@ -97,13 +101,9 @@ fn family_of(params: &Value, environment: &BTreeMap<String, String>) -> HelperRe
     Ok(Value::String(name.to_owned()))
 }
 
-async fn config_error_kind(config: &Value, environment: &BTreeMap<String, String>) -> HelperResult {
+async fn config_error_kind(config: &Value, secrets: &LiveSecrets) -> HelperResult {
     let read = CoordinationRedisSettings::from_config(config).or_value_error()?;
-    let secrets = LiveSecrets {
-        lookup: Arc::new(SecretLookup::environment_only()),
-        environment: Arc::new(AsyncMutex::new(environment.clone())),
-    };
-    let kind = match config_coordination_params(&read, &secrets).await {
+    let kind = match config_coordination_params(&read, secrets).await {
         Ok(_) => "none",
         Err(CoordRedisError::NotMapping) => "not_mapping",
         Err(CoordRedisError::MissingTarget) => "missing_target",
