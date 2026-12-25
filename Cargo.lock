@@ -5652,6 +5652,8 @@ version = "0.1.0"
 dependencies = [
  "async-stream",
  "async-trait",
+ "aws-smithy-eventstream",
+ "aws-smithy-types",
  "axum",
  "base64 0.23.1",
  "betterlite-anthropic",
