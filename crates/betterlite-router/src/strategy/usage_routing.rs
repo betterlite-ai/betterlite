@@ -24,12 +24,10 @@ where
         .input_token_count
         .map_or(0, |count| i64::try_from(count).unwrap_or(i64::MAX));
     let deployments = context.deployments;
-    let selected = match context.route.services.usage() {
-        Some(stored) => {
-            windows::select(stored, context.model_group, deployments, tokens, Utc::now())
-        }
-        None => select_counts(&WindowCounts::default(), deployments, tokens),
-    };
+    let selected = context.route.services.usage().map_or_else(
+        || select_counts(&WindowCounts::default(), deployments, tokens),
+        |stored| windows::select(stored, context.model_group, deployments, tokens, Utc::now()),
+    );
     match selected {
         Ok(Some(index)) => ready(Ok(index)),
         // an index past the pool is how the pipeline reaches its no-deployment error

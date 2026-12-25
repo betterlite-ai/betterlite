@@ -33,10 +33,10 @@ where
             .input_token_count
             .map_or(0, |tokens| i64::try_from(tokens).unwrap_or(0)),
     };
-    let ranked = match context.route.services.cost() {
-        Some(router) => router.select(&costs, &request),
-        None => CostRouter::new(ColdWindows, Arc::new(SystemTime::now)).select(&costs, &request),
-    };
+    let ranked = context.route.services.cost().map_or_else(
+        || CostRouter::new(ColdWindows, Arc::new(SystemTime::now)).select(&costs, &request),
+        |router| router.select(&costs, &request),
+    );
     // the pinned selector answers None when no deployment is left, and the pipeline turns an index past the pool into no deployment
     let selected = ranked.map(|choice| choice.unwrap_or(context.deployments.len()));
     ready(selected.map_err(|error| RoutingError::Metric {
