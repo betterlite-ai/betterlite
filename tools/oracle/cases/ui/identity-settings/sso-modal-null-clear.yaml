@@ -1,0 +1,95 @@
+# The Clear SSO Settings modal never calls a DELETE route: it PATCHes /update/sso_settings with its nineteen provider,
+# base, email and mapping keys all null, and it leaves generic_scope and ui_access_mode out. A generic provider with a
+# role mapping is saved first, then cleared. The PATCH answer echoes the null record, and the reload shows every value
+# null and unset again except generic_scope, whose default returns once the stored scope is gone.
+name: ui-identity-settings-sso-modal-null-clear
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+env: {ORACLE_CASE_GROUP: ui-identity-settings-sso-modal-null-clear}
+upstream: []
+database:
+  seed:
+    users: [{user_id: sso-admin, user_email: admin@example.com}]
+    keys: [{token: sk-sso-admin, user_id: sso-admin, role: proxy_admin}]
+steps:
+  # a generic provider with its scope typed and the role mapping switch on, the team mapping switch off
+  - request:
+      method: PATCH
+      path: /update/sso_settings
+      headers: &admin {authorization: Bearer sk-sso-admin, content-type: application/json}
+      body:
+        sso_provider: generic
+        generic_client_id: oracle-generic-client
+        generic_client_secret: generic-oracle-secret
+        generic_authorization_endpoint: "https://login.example.test/authorize"
+        generic_token_endpoint: "https://login.example.test/token"
+        generic_userinfo_endpoint: "https://login.example.test/userinfo"
+        generic_scope: openid email
+        user_email: admin@example.com
+        proxy_base_url: "https://proxy.example.test"
+        role_mappings:
+          provider: generic
+          group_claim: roles
+          default_role: internal_user_viewer
+          roles: {proxy_admin: [admins], proxy_admin_viewer: [auditors], internal_user: [], internal_user_viewer: []}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: &read {method: GET, path: /get/sso_settings, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/generic_client_id, reference: oracle-generic-client, rust: oracle-generic-client, why: the saved provider is read back before the clear, link: &get "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1130-L1183"}
+        - {pointer: /values/generic_scope, reference: openid email, rust: openid email, why: the typed scope is stored, link: *get}
+        - {pointer: /values/role_mappings/default_role, reference: internal_user_viewer, rust: internal_user_viewer, why: the mapping's default role is stored, link: *get}
+  # the modal's exact body: nineteen nulls, no generic_scope and no ui_access_mode
+  - request:
+      method: PATCH
+      path: /update/sso_settings
+      headers: *admin
+      body:
+        google_client_id: null
+        google_client_secret: null
+        microsoft_client_id: null
+        microsoft_client_secret: null
+        microsoft_tenant: null
+        generic_client_id: null
+        generic_client_secret: null
+        generic_authorization_endpoint: null
+        generic_token_endpoint: null
+        generic_userinfo_endpoint: null
+        saml_idp_metadata_url: null
+        saml_idp_metadata_xml: null
+        saml_sp_entity_id: null
+        saml_allow_unsolicited: null
+        proxy_base_url: null
+        user_email: null
+        sso_provider: null
+        role_mappings: null
+        team_mappings: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /status, reference: success, rust: success, why: the null record replaces the stored one, link: &update "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1185-L1322"}
+        - {pointer: /settings/generic_scope, reference: null, rust: null, why: the answer echoes the validated body, where the omitted scope is null, link: *update}
+        - {pointer: /settings/role_mappings, reference: null, rust: null, why: the role mapping is cleared, link: *update}
+        - {pointer: /settings/ui_access_mode, reference: null, rust: null, why: the omitted access mode is null in the replacement too, link: *update}
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/generic_client_id, reference: null, rust: null, why: the clear stored a null client id, link: *update}
+        - {pointer: /values/generic_client_secret, reference: null, rust: null, why: the clear stored a null secret, link: *update}
+        - {pointer: /values/user_email, reference: null, rust: null, why: the admin email is cleared with the rest, link: *update}
+        - {pointer: /values/proxy_base_url, reference: null, rust: null, why: the base URL is cleared with the rest, link: *update}
+        - {pointer: /values/role_mappings, reference: null, rust: null, why: no role mapping is stored, link: *update}
+        - {pointer: /values/generic_scope, reference: openid email profile, rust: openid email profile, why: the modal does not send the scope, and with none stored the default shows, link: &descriptors "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/config_resolvers/sso.py#L26-L46"}
+        - {pointer: /provenance/generic_client_id, reference: unset, rust: unset, why: the clear also dropped GENERIC_CLIENT_ID from the environment, link: *update}
+        - {pointer: /provenance/generic_scope, reference: default, rust: default, why: the scope falls back to its descriptor default, link: *descriptors}

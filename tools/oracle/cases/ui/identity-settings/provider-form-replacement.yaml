@@ -1,0 +1,135 @@
+# The SSO settings modal PATCHes /update/sso_settings with the fields it mounts for the chosen provider: sso_provider,
+# that provider's fields, user_email and proxy_base_url, plus role_mappings and team_mappings only for Okta and generic
+# when their switches are on. The handler validates the body as one whole SSOConfig and stores it as the new record, so
+# every field the next provider's form leaves out is cleared, and a SAML checkbox goes out as the string "true". Each
+# save is followed by the GET the page reloads with: client secrets come back masked, cleared fields come back null and
+# their provenance unset, and generic_scope falls back to its default once no stored value is left.
+name: ui-identity-settings-provider-form-replacement
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+env: {ORACLE_CASE_GROUP: ui-identity-settings-provider-form-replacement}
+upstream: []
+database:
+  seed:
+    users: [{user_id: sso-admin, user_email: admin@example.com}]
+    keys: [{token: sk-sso-admin, user_id: sso-admin, role: proxy_admin}]
+steps:
+  # nothing is stored and no SSO environment name is set, so only generic_scope has a value, its default
+  - request: &read {method: GET, path: /get/sso_settings, headers: &admin {authorization: Bearer sk-sso-admin, content-type: application/json}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/google_client_id, reference: null, rust: null, why: no SSO record is stored and GOOGLE_CLIENT_ID is unset, link: &get "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1130-L1183"}
+        - {pointer: /values/generic_scope, reference: openid email profile, rust: openid email profile, why: the generic_scope descriptor carries a default, link: &descriptors "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/config_resolvers/sso.py#L26-L46"}
+        - {pointer: /provenance/generic_scope, reference: default, rust: default, why: neither the record nor the environment sets it, link: &resolve "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/config_resolvers/_descriptors.py#L38-L50"}
+        - {pointer: /provenance/google_client_id, reference: unset, rust: unset, why: the field has no default, link: *resolve}
+  # Google: the form mounts only the two Google fields besides the shared admin email and base URL
+  - request:
+      method: PATCH
+      path: /update/sso_settings
+      headers: *admin
+      body: {sso_provider: google, google_client_id: oracle-google-client, google_client_secret: google-oracle-secret, user_email: admin@example.com, proxy_base_url: "https://proxy.example.test"}
+    compare: &saved
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /status, reference: success, rust: success, why: the whole record was stored, link: &update "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1185-L1322"}
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/google_client_id, reference: oracle-google-client, rust: oracle-google-client, why: the saved client id is read back, link: *get}
+        - {pointer: /values/google_client_secret, reference: "goog************cret", rust: "goog************cret", why: a client secret keeps its first and last four characters and masks the rest, link: &mask "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/sensitive_data_masker.py#L225-L247"}
+        - {pointer: /values/user_email, reference: admin@example.com, rust: admin@example.com, why: the admin email is stored on the record, link: *get}
+        - {pointer: /values/proxy_base_url, reference: "https://proxy.example.test", rust: "https://proxy.example.test", why: the base URL is stored on the record, link: *get}
+        - {pointer: /provenance/google_client_id, reference: db, rust: db, why: the stored record wins over the environment, link: *resolve}
+  # Microsoft: its form never sends the Google fields, so the replacement clears them
+  - request:
+      method: PATCH
+      path: /update/sso_settings
+      headers: *admin
+      body: {sso_provider: microsoft, microsoft_client_id: oracle-microsoft-client, microsoft_client_secret: microsoft-oracle-secret, microsoft_tenant: oracle-tenant, user_email: admin@example.com, proxy_base_url: "https://proxy.example.test"}
+    compare: *saved
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/google_client_id, reference: null, rust: null, why: the Microsoft save replaced the record and left the Google id out, link: *update}
+        - {pointer: /values/google_client_secret, reference: null, rust: null, why: the Microsoft save replaced the record and left the Google secret out, link: *update}
+        - {pointer: /provenance/google_client_id, reference: unset, rust: unset, why: the save also dropped GOOGLE_CLIENT_ID from the environment, link: *update}
+        - {pointer: /values/microsoft_client_id, reference: oracle-microsoft-client, rust: oracle-microsoft-client, why: the saved client id is read back, link: *get}
+        - {pointer: /values/microsoft_client_secret, reference: "micr***************cret", rust: "micr***************cret", why: the Microsoft secret is masked like the Google one, link: *mask}
+        - {pointer: /values/microsoft_tenant, reference: oracle-tenant, rust: oracle-tenant, why: the tenant is not a secret, link: *get}
+  # Okta with both switches on: the four team fields become role_mappings with provider generic, the JWT field team_mappings
+  - request:
+      method: PATCH
+      path: /update/sso_settings
+      headers: *admin
+      body:
+        sso_provider: okta
+        generic_client_id: oracle-okta-client
+        generic_client_secret: generic-oracle-secret
+        generic_authorization_endpoint: "https://oracle.okta.example/oauth2/v1/authorize"
+        generic_token_endpoint: "https://oracle.okta.example/oauth2/v1/token"
+        generic_userinfo_endpoint: "https://oracle.okta.example/oauth2/v1/userinfo"
+        generic_scope: openid email profile groups
+        user_email: admin@example.com
+        proxy_base_url: "https://proxy.example.test"
+        role_mappings:
+          provider: generic
+          group_claim: groups
+          default_role: internal_user
+          roles: {proxy_admin: [platform-admins], proxy_admin_viewer: [], internal_user: [engineers, analysts], internal_user_viewer: []}
+        team_mappings: {team_ids_jwt_field: team_ids}
+    compare: *saved
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/microsoft_client_id, reference: null, rust: null, why: the Okta save replaced the Microsoft record, link: *update}
+        - {pointer: /values/microsoft_tenant, reference: null, rust: null, why: the Okta save replaced the Microsoft record, link: *update}
+        - {pointer: /values/generic_client_secret, reference: "gene*************cret", rust: "gene*************cret", why: the generic secret is masked, link: *mask}
+        - {pointer: /values/generic_scope, reference: openid email profile groups, rust: openid email profile groups, why: the typed scope is stored and wins over the default, link: *resolve}
+        - {pointer: /provenance/generic_scope, reference: db, rust: db, why: the scope now comes from the record, link: *resolve}
+        - pointer: /values/role_mappings
+          reference: {provider: generic, group_claim: groups, default_role: internal_user, roles: {proxy_admin: [platform-admins], proxy_admin_viewer: [], internal_user: [engineers, analysts], internal_user_viewer: []}}
+          rust: {provider: generic, group_claim: groups, default_role: internal_user, roles: {proxy_admin: [platform-admins], proxy_admin_viewer: [], internal_user: [engineers, analysts], internal_user_viewer: []}}
+          why: the structured role mapping is stored as sent
+          link: &payload "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/Settings/AdminSettings/SSOSettings/utils.ts#L7-L71"
+        - {pointer: /values/team_mappings, reference: {team_ids_jwt_field: team_ids}, rust: {team_ids_jwt_field: team_ids}, why: the team mapping is stored as sent, link: *payload}
+  # SAML: the checkbox becomes the string "true", and no mapping switch is shown for this provider
+  - request:
+      method: PATCH
+      path: /update/sso_settings
+      headers: *admin
+      body: {sso_provider: saml, saml_idp_metadata_url: "https://idp.example.test/metadata", saml_sp_entity_id: "https://proxy.example.test/sso/saml/metadata", saml_allow_unsolicited: "true", user_email: admin@example.com, proxy_base_url: "https://proxy.example.test"}
+    compare: *saved
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/generic_client_id, reference: null, rust: null, why: the SAML save replaced the Okta record, link: *update}
+        - {pointer: /values/generic_client_secret, reference: null, rust: null, why: the SAML save replaced the Okta record, link: *update}
+        - {pointer: /values/role_mappings, reference: null, rust: null, why: the SAML form sends no role mapping, so the stored one is gone, link: *update}
+        - {pointer: /values/team_mappings, reference: null, rust: null, why: the SAML form sends no team mapping, so the stored one is gone, link: *update}
+        - {pointer: /values/generic_scope, reference: openid email profile, rust: openid email profile, why: with no stored scope the default shows again, link: *resolve}
+        - {pointer: /provenance/generic_scope, reference: default, rust: default, why: the stored scope was cleared, link: *resolve}
+        - {pointer: /values/saml_idp_metadata_url, reference: "https://idp.example.test/metadata", rust: "https://idp.example.test/metadata", why: the metadata URL is stored, link: *get}
+        - {pointer: /values/saml_allow_unsolicited, reference: "true", rust: "true", why: the checkbox is stored as the string the page sent, link: *payload}
