@@ -34,7 +34,6 @@ use crate::generic_guardrail_contracts::{
 use crate::guardrail_base::contract::GuardrailContract;
 use crate::guardrail_base::failure::GuardrailFailure;
 use crate::guardrail_base::inputs::GuardrailApiInputs;
-use crate::hook_initializers::secret_lookup::SecretLookup;
 
 mod config_section;
 
@@ -159,24 +158,14 @@ fn header_text(headers: &AxumHeaderMap, name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-struct NoSecrets;
-
-impl SecretLookup for NoSecrets {
-    fn get_secret_str(&self, _name: &str) -> Option<SecretString> {
-        None
-    }
-}
-
-struct EnvSecrets;
-
-impl SecretLookup for EnvSecrets {
-    fn get_secret_str(&self, name: &str) -> Option<SecretString> {
-        match name {
-            "ALICE_API_KEY" => Some(SecretString::from("env-alice-key")),
-            "ALICE_API_BASE" => Some(SecretString::from("https://env.alice.example/")),
-            _ => None,
-        }
-    }
+fn env_values() -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("ALICE_API_KEY".to_owned(), "env-alice-key".to_owned()),
+        (
+            "ALICE_API_BASE".to_owned(),
+            "https://env.alice.example/".to_owned(),
+        ),
+    ])
 }
 
 fn guardrail(base: &str, fallback: UnreachableFallback, timeout: Duration) -> AliceGuardrail {
@@ -186,7 +175,7 @@ fn guardrail(base: &str, fallback: UnreachableFallback, timeout: Duration) -> Al
             api_base: Some(base.to_owned()),
             unreachable_fallback: Some(fallback),
         },
-        &NoSecrets,
+        &BTreeMap::<String, String>::new(),
         reqwest::Client::default(),
         timeout,
     )
@@ -788,7 +777,7 @@ fn alice_guardrail_missing_api_key_raises_missing_secrets() {
             api_base: None,
             unreachable_fallback: None,
         },
-        &NoSecrets,
+        &BTreeMap::<String, String>::new(),
         reqwest::Client::default(),
         Duration::from_secs(2),
     )
@@ -805,7 +794,7 @@ fn alice_guardrail_an_empty_api_key_raises_missing_secrets() {
             api_base: None,
             unreachable_fallback: None,
         },
-        &NoSecrets,
+        &BTreeMap::<String, String>::new(),
         reqwest::Client::default(),
         Duration::from_secs(2),
     )
@@ -821,7 +810,7 @@ fn alice_guardrail_reads_the_key_and_base_from_the_environment() {
             api_base: None,
             unreachable_fallback: None,
         },
-        &EnvSecrets,
+        &env_values(),
         reqwest::Client::default(),
         Duration::from_secs(2),
     )
@@ -845,7 +834,7 @@ fn alice_guardrail_defaults_api_base_and_fallback() {
             api_base: None,
             unreachable_fallback: None,
         },
-        &NoSecrets,
+        &BTreeMap::<String, String>::new(),
         reqwest::Client::default(),
         Duration::from_secs(2),
     )
