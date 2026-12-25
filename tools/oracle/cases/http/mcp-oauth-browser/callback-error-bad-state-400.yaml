@@ -1,0 +1,18 @@
+# B7971 through B8702's mount: an IdP error whose state does not decrypt is the 400 HTML page, and with no state cookie sent there is no cookie to clear
+name: mcp-oauth-browser-callback-error-bad-state-400
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-browser-master
+env: {}
+request:
+  method: GET
+  path: /callback?error=access_denied&state=oracle-not-a-sealed-state
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

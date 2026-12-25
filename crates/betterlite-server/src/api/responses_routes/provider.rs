@@ -46,6 +46,7 @@ use crate::state::ServerState;
 
 mod configs;
 mod databricks;
+mod derived;
 mod volcengine;
 
 #[derive(Clone)]
