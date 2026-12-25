@@ -38,7 +38,6 @@ use betterlite_logging::otel_provider_assembly::opentelemetry_legacy_provider::G
 use betterlite_logging::otel_provider_assembly::proxy_registry::ProxyRegistry;
 use betterlite_logging::registry::catalog::CatalogError;
 use betterlite_logging::registry::catalog::otel::attributes;
-use betterlite_redact::error::RedactionError;
 use futures_util::FutureExt as _;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
 use thiserror::Error;
@@ -61,8 +60,6 @@ pub enum TelemetryError {
     Runtime(#[source] ProxyRuntimeError),
     #[error("the OTLP exporter clients could not be built: {0}")]
     Clients(#[source] CatalogError),
-    #[error("the stream output redactor could not be built: {0}")]
-    Redactor(#[source] RedactionError),
 }
 
 // B3858's legacy management hooks behind B865's transport port

@@ -1,31 +1,12 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
-use betterlite_logging::http_analytics_loggers::clock::WallClock;
 use betterlite_logging::otel::content_projections::{
     RelayedChunk, StreamOutputAssembler as _, stream_output,
 };
 use betterlite_logging::otel::model::utils::coercion::OtelModelValue;
 use betterlite_models::decisions::Json;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use chrono::{DateTime, Utc};
 
 use crate::app::callbacks::telemetry::stream_output::LangfuseStreamAssembler;
-
-struct FixedClock;
-
-impl WallClock for FixedClock {
-    fn now_utc(&self) -> DateTime<Utc> {
-        DateTime::from_timestamp(1_700_000_000, 0).unwrap()
-    }
-}
-
-fn assembler() -> LangfuseStreamAssembler {
-    LangfuseStreamAssembler {
-        redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
-        clock: Arc::new(FixedClock),
-    }
-}
 
 // arbitrary_precision numbers only reach the untagged OTel value through a JSON value
 fn value(text: &str) -> OtelModelValue {
@@ -94,7 +75,9 @@ fn first_message(assembled: &OtelModelValue) -> &BTreeMap<String, OtelModelValue
 
 #[test]
 fn raw_anthropic_frames_assemble_into_the_assistant_message() {
-    let assembled = assembler().assemble_sse(&anthropic_frames(true)).unwrap();
+    let assembled = LangfuseStreamAssembler
+        .assemble_sse(&anthropic_frames(true))
+        .unwrap();
     let message = first_message(&assembled);
     assert_eq!(
         message.get("content").and_then(OtelModelValue::as_str),
@@ -109,7 +92,7 @@ fn a_raw_stream_renders_its_assembled_message_as_the_root_output() {
         .into_iter()
         .map(RelayedChunk::Raw)
         .collect();
-    let rendered = stream_output(&chunks, &BTreeMap::new(), &assembler()).unwrap();
+    let rendered = stream_output(&chunks, &BTreeMap::new(), &LangfuseStreamAssembler).unwrap();
     let output = value(&rendered);
     let message = output.as_array().unwrap().first().unwrap();
     let fields = message.as_object().unwrap();
@@ -126,13 +109,17 @@ fn a_raw_stream_renders_its_assembled_message_as_the_root_output() {
 // assemble_anthropic_sse_stream gives None for a stream no message_start opened
 #[test]
 fn a_raw_stream_without_message_start_assembles_nothing() {
-    assert!(assembler().assemble_sse(&anthropic_frames(false)).is_none());
+    assert!(
+        LangfuseStreamAssembler
+            .assemble_sse(&anthropic_frames(false))
+            .is_none()
+    );
 }
 
 #[test]
 fn chat_chunks_assemble_with_the_request_messages() {
     let messages = [value(r#"{"role":"user","content":"hi"}"#)];
-    let assembled = assembler()
+    let assembled = LangfuseStreamAssembler
         .assemble_chat(&chat_chunks(), Some(&messages))
         .unwrap();
     let message = first_message(&assembled);
@@ -152,5 +139,5 @@ fn chat_chunks_assemble_with_the_request_messages() {
 
 #[test]
 fn no_chat_chunks_assemble_nothing() {
-    assert!(assembler().assemble_chat(&[], None).is_none());
+    assert!(LangfuseStreamAssembler.assemble_chat(&[], None).is_none());
 }
