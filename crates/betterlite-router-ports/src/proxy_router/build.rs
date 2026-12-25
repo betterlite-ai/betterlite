@@ -9,12 +9,15 @@ use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_registration::{JsonObject, ModelCostEntries, ModelRegistry};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::inferred::inferred_provider;
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router::deployment_model_info::cache::DiscoveryCache;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::routing_groups::error::RoutingGroupError;
 use betterlite_router::routing_groups::group::parse_routing_groups;
@@ -39,7 +42,7 @@ pub(super) fn log_initialized_models(entries: &[ModelEntry]) {
 }
 
 // _init_routing_groups over the typed config groups, through the same parse and with the warnings it logs.
-pub(super) fn routing_group_index(
+fn routing_group_index(
     parts: &RouterParts,
     known: &BTreeSet<String>,
 ) -> Result<RoutingGroupIndex, RoutingGroupError> {
@@ -102,7 +105,7 @@ fn raw_group(group: &RoutingGroupSettings) -> JsonMap {
 }
 
 // litellm.model_cost as the bundled map leaves it; the deployments' own entries arrive with B9710's registration.
-pub(super) fn seeded_registry(bytes: &[u8]) -> Result<ModelRegistry, ProxyRouterError> {
+fn seeded_registry(bytes: &[u8]) -> Result<ModelRegistry, ProxyRouterError> {
     let model_cost: JsonObject = serde_json::from_slice(bytes)?;
     Ok(ModelRegistry {
         model_cost,
@@ -114,7 +117,7 @@ pub(super) fn seeded_registry(bytes: &[u8]) -> Result<ModelRegistry, ProxyRouter
 }
 
 // B205 over the bundled cost map and the builder's environment, so litellm.get_model_info resolves a backend model the way a request would.
-pub(super) fn model_cost_lookup(
+fn model_cost_lookup(
     bytes: &[u8],
     parts: &RouterParts,
 ) -> Result<ModelCostLookup, ProxyRouterError> {
@@ -146,5 +149,49 @@ pub(super) fn hf_client() -> HfConfigClient<NoHfConfig> {
     HfConfigClient {
         client: NoHfConfig,
         base_url: HF_CONFIG_BASE_URL.to_owned(),
+    }
+}
+
+// The bundled asset tables every build seeds from: the raw catalog, its cost map, lookup and seeded registry.
+pub(super) struct BundledTables {
+    pub(super) bytes: Vec<u8>,
+    pub(super) cost_map: ModelCostMap,
+    pub(super) lookup: Arc<ModelCostLookup>,
+    pub(super) registry: ModelRegistry,
+}
+
+impl BundledTables {
+    pub(super) fn load(parts: &RouterParts) -> Result<Self, ProxyRouterError> {
+        let bytes = (BundledCatalog::default().asset)()?;
+        let cost_map = ModelCostMap::parse(&bytes)?;
+        // the lookup resolves against every config entry's name, before the update names any deployment
+        let lookup = Arc::new(model_cost_lookup(&bytes, parts)?);
+        let registry = seeded_registry(&bytes)?;
+        Ok(Self {
+            bytes,
+            cost_map,
+            lookup,
+            registry,
+        })
+    }
+}
+
+// The catalog's routing groups and discovery slots, computed from its named deployments.
+pub(super) struct CatalogIndexes {
+    pub(super) routing_groups: RoutingGroupIndex,
+    pub(super) discovery: DiscoveryCache,
+}
+
+impl CatalogIndexes {
+    pub(super) fn new(
+        parts: &RouterParts,
+        catalog: &DeploymentCatalog,
+    ) -> Result<Self, ProxyRouterError> {
+        // LiteLLM's known_model_names holds the deployments it created, not every config entry
+        let known: BTreeSet<String> = catalog.name_index.keys().cloned().collect();
+        Ok(Self {
+            routing_groups: routing_group_index(parts, &known)?,
+            discovery: DiscoveryCache::for_deployments(catalog.models.len()),
+        })
     }
 }

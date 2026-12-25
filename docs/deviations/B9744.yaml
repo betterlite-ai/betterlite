@@ -1,0 +1,25 @@
+task: B9744
+deviations:
+  - what: >-
+      The Lens worker setup dialog tells the operator to build betterlite-lens-worker:local with
+      docker compose -f packaging/lens/compose.build.yaml build lens-worker, and its docker run
+      command starts that local image instead of pulling ghcr.io/berriai/litellm-lens-worker by
+      digest. The command drops --platform linux/amd64, since a local build targets the host's own
+      platform. LITELLM_URL, LENS_WORKER_TOKEN, the shell quoting, --read-only, the noexec tmpfs,
+      --cap-drop ALL and no-new-privileges stay as they are.
+    why: >-
+      B8232 builds the worker from this repository and no betterlite release image has a registry
+      location yet, so the upstream image would run BerriAI's Python worker and a pinned platform
+      would refuse a local arm64 build.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/lens/_components/WorkerSetup.tsx#L23-L44
+  - what: >-
+      Lens keeps recorded-activity controls unavailable while the proxy answers
+      GET /lens/activity/available with traces and requests false, which B8682's storage=None does
+      even when CLICKHOUSE_URL is set. The welcome step says "No recorded activity is available on
+      this proxy." instead of asking the user to send a trace, and Connect worker and New
+      investigation stay disabled.
+    why: >-
+      B8682 binds no Lens trace store, so sending a trace cannot make activity appear, and the page
+      must not suggest a scan can run.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/lens/_components/LensWelcome.tsx#L137-L141
+kept_bugs: []

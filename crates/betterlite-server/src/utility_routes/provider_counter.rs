@@ -73,9 +73,11 @@ pub(super) fn provider_token_counter(
 ) -> ProviderChoice {
     let params = &deployment.litellm_params;
     let full = params.model.as_deref().unwrap_or_default();
-    let Ok(metadata) =
-        MetadataState::build(&state.config, Arc::clone(&state.executor.bundled_catalog))
-    else {
+    let Ok(metadata) = MetadataState::build(
+        &state.config,
+        Arc::clone(&state.executor.bundled_catalog),
+        state.shared.router.get().as_deref(),
+    ) else {
         return anthropic_fallback(state, full, None);
     };
     let custom = state
