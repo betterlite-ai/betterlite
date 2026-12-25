@@ -232,10 +232,11 @@ async fn update(
         max_recurse_depth: server.auth_model_patterns.max_recurse_depth,
     };
     let snapshot = router.catalog_snapshot();
+    let indexes = router.indexes_snapshot();
     let catalog = MemberCatalog {
         catalog: &snapshot,
-        model_group_alias: &router.aliases,
-        routing_groups: &router.routing_groups,
+        model_group_alias: &indexes.aliases,
+        routing_groups: &indexes.routing_groups,
         inferred_provider: router.inferred.as_ref(),
     };
     let members = Members {
