@@ -365,8 +365,7 @@ fn default_token_and_character_policies_report_their_provider() {
 }
 
 #[test]
-fn default_search_rerank_vector_lyria_and_route_policies_report_their_provider() {
-    let catalog = ModelCatalog::default();
+fn default_search_rerank_vector_and_lyria_policies_report_their_provider() {
     let search = SearchPriceRequest {
         provider: "p-search",
         model: "m",
@@ -402,6 +401,11 @@ fn default_search_rerank_vector_lyria_and_route_policies_report_their_provider()
         unavailable(Silent.lyria_cost("p-lyria", "m").unwrap_err()),
         "p-lyria"
     );
+}
+
+#[test]
+fn default_vertex_route_policy_reports_vertex_ai() {
+    let catalog = ModelCatalog::default();
     assert_eq!(
         unavailable(
             Silent

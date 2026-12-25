@@ -33,13 +33,16 @@ pub(super) fn cached(
 }
 
 // a cache miss resolves over the loaded map, keeping its lowercase keys in that map's caches
-pub(super) fn uncached<Client: ModelInfoClient>(
+pub(super) fn uncached<Client>(
     lookup: &CatalogLookup<Client>,
     loaded: &CatalogSnapshot,
     caches: &LookupCaches,
     model: &str,
     provider: Option<&str>,
-) -> Option<Box<RawValue>> {
+) -> Option<Box<RawValue>>
+where
+    Client: ModelInfoClient,
+{
     let resolution = lookup.resolution(loaded);
     if !bounded_repo_path(model) && inferred_hf(model, provider, &resolution) {
         return huggingface_model_info(model, None).ok();
