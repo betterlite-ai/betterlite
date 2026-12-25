@@ -66,7 +66,7 @@ pub(super) async fn finish(mut answer: Finish<'_>) -> Result<Request<Body>, Deni
         .await);
     }
     if let Some(context) = answer.resolved.context.take() {
-        return Box::pin(dispatched_request(DispatchedCall {
+        let call = DispatchedCall {
             state: answer.state,
             parts: answer.parts,
             bytes: answer.bytes,
@@ -74,8 +74,9 @@ pub(super) async fn finish(mut answer: Finish<'_>) -> Result<Request<Body>, Deni
             context,
             master: answer.master,
             failure_response: answer.failure_response,
-        }))
-        .await;
+        };
+        // LiteLLM authorizes every backend's caller inside the auth phase, so a dispatched denial stamps it too
+        return Box::pin(in_phase(&*answer.scope, dispatched_request(call))).await;
     }
     Box::pin(finish_stages(answer)).await
 }
