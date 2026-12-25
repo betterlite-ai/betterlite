@@ -1,6 +1,6 @@
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::tls::TlsPolicy;
-use betterlite_config::types::{Config, ModelDeployment, RoutingStrategy};
+use betterlite_config::types::{Config, ModelDeployment};
 use betterlite_core::mock::chat::response as mock_chat;
 use betterlite_core::mock::embedding::response as mock_embedding;
 use betterlite_http::proxy::ProxiedClient;
@@ -25,6 +25,7 @@ use betterlite_provider::bedrock_dispatch::runtime::{chat_deployment_id, user_ur
 use betterlite_provider::legacy_dispatch::Legacy;
 use betterlite_provider::provider::Provider;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_router::strategy_dispatch::accepted::accepted;
 use rand::rngs::StdRng;
 use secrecy::ExposeSecret as _;
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,6 +38,7 @@ use mock::mock_settings;
 use uuid::Uuid;
 
 use self::vertex_embedding::VertexEmbeddingSetupError;
+use crate::routing::strategy_dispatch::strategy_from_config;
 use crate::state::azure_runtime;
 
 // the error lives in server/error.rs to keep this file under the line limit; the re-export keeps the name here
@@ -48,7 +50,9 @@ pub fn chat_executor(
     environment: &BTreeMap<String, String>,
     random: StdRng,
 ) -> Result<ChatExecutor, ChatSetupError> {
-    reject_other_strategies(config)?;
+    accepted(strategy_from_config(
+        config.router_settings.routing_strategy,
+    ))?;
     let defaults = openai_defaults(config);
     // the bundled model cost map lets a deployment without a provider prefix resolve like LiteLLM's
     let catalog = BundledCatalog::default().get();
@@ -240,15 +244,6 @@ fn chat_fetcher(
         vertex_embedding::media_clock(),
     )
     .map_err(|source| VertexEmbeddingSetupError::Fetch { source })
-}
-
-fn reject_other_strategies(config: &Config) -> Result<(), ChatSetupError> {
-    match config.router_settings.routing_strategy {
-        Some(strategy) if strategy != RoutingStrategy::SimpleShuffle => {
-            Err(ChatSetupError::RoutingStrategy { strategy })
-        }
-        Some(_) | None => Ok(()),
-    }
 }
 
 fn outbound_client(

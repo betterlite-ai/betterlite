@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::file_stream_logging::FileContentStreamingResponse;
@@ -45,6 +47,11 @@ pub(crate) struct OpenCall {
     pub(crate) data: JsonObject,
     pub(crate) stream: bool,
     pub(crate) trusted: Option<TrustedCredentials>,
+}
+
+// The catalog a request reads once at its start; None is the flow's no-router state.
+pub(crate) trait CatalogSlot<Catalog>: Send + Sync {
+    fn current(&self) -> Option<Arc<Catalog>>;
 }
 
 #[async_trait]
