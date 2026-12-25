@@ -492,18 +492,30 @@ def test_bad_request_json(monkeypatch: pytest.MonkeyPatch) -> None:
     assert ERROR.validate_json(str(raised.value))["type"] == "ValueError"
 
 
-async def unknown_call_payload(router: _native.NativeRouter, request: str) -> ErrorPayload:
+async def generic_error_payload(router: _native.NativeRouter, request: str) -> ErrorPayload:
     try:
         await router.generic_call(request)
     except _native.NativeError as error:
         return ERROR.validate_json(str(error))
-    raise AssertionError("the unregistered call type was accepted")
+    raise AssertionError("the invalid generic call was accepted")
 
 
 def test_async_calls_unknown_type() -> None:
     request: dict[str, JsonValue] = {"call_type": "video_generation", "args": {}}
     payload = asyncio.run(
-        unknown_call_payload(_native.NativeRouter("{}"), json.dumps(request))
+        generic_error_payload(_native.NativeRouter("{}"), json.dumps(request))
     )
     assert payload["type"] == "ValueError"
     assert "video_generation" in payload["message"]
+
+
+def test_async_calls_bad_model() -> None:
+    request: dict[str, JsonValue] = {
+        "call_type": "anthropic_messages",
+        "args": {"model": False},
+    }
+    payload = asyncio.run(
+        generic_error_payload(_native.NativeRouter("{}"), json.dumps(request))
+    )
+    assert payload["type"] == "Exception"
+    assert payload["message"] == "the model argument is not a string"
