@@ -17,7 +17,7 @@ use super::support::{decision_map, initial_data, pre_call_envelope};
 use super::{ContentRequest, Refusal};
 use crate::api::vector_file_resolution::Caller;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::PreCallInput;
+use crate::pre_call::step_port::PreCallInput;
 
 // B1021's managed-id requirement runs before the pre-call step, so a rejected id never reaches the hook object
 pub(super) async fn prepare<Catalog, Grants>(

@@ -40,7 +40,7 @@ fn server(source: &str, lookup: BTreeMap<String, String>) -> Arc<ServerState> {
     state_for(&config)
 }
 
-fn install(state: &ServerState) {
+pub(super) fn install(state: &ServerState) {
     assert!(
         state
             .shared

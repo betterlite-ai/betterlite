@@ -2,11 +2,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_auth::auth_cache::AuthCache;
+use betterlite_auth::auth_pubsub::eviction::LocalEviction;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::sections::alert_settings::types::SlackAlertingArgs;
 use betterlite_config::sections::settings::SettingsStore;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
+use betterlite_mcp::credential_contracts::byok_cache::ByokCredentialCache;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::app::callbacks::alerting::jobs::SpendReportTarget;
@@ -56,6 +58,7 @@ pub struct JobShared<'inputs> {
 // What startup builds elsewhere and the jobs take as they are: B10291's bodies, the lock, the clock and the job ports
 pub struct JobParts {
     pub additional_caches: Vec<Arc<LocalMemoryOps>>,
+    pub byok_credentials: Arc<ByokCredentialCache>,
     pub logging: Arc<ProxyLogging>,
     pub slack_alerting: Option<SlackAlertingArgs>,
     pub tasks: TaskTracker,
@@ -91,13 +94,14 @@ pub async fn job_inputs(shared: &JobShared<'_>, parts: JobParts) -> BackgroundJo
     let live = shared.overlay.lock().await.live_config();
     let general_settings = live.lock().await.general_settings.clone();
     let slack_alerting = spend_report_alerting(shared, &parts);
+    let auth_invalidation = auth_pubsub(shared, parts.additional_caches, parts.byok_credentials);
     let steps = SyncSteps::new(
         Arc::clone(shared.deployment_sync),
         shared.database.clone(),
         shared.redis.map(Arc::clone),
     );
     BackgroundJobInputs {
-        auth_invalidation: Arc::new(auth_pubsub(shared, parts.additional_caches)),
+        auth_invalidation: Arc::new(auth_invalidation),
         cleanup_timezone: shared.jobs.timezone.clone(),
         clock: parts.clock,
         config_params: Arc::<CachedConfigParams>::clone(shared.config_params),
@@ -130,12 +134,15 @@ pub async fn job_inputs(shared: &JobShared<'_>, parts: JobParts) -> BackgroundJo
 fn auth_pubsub(
     shared: &JobShared<'_>,
     additional: Vec<Arc<LocalMemoryOps>>,
+    byok_credentials: Arc<ByokCredentialCache>,
 ) -> AuthPubSub<DualCache<LocalMemoryOps>> {
+    let eviction: Arc<dyn LocalEviction> = byok_credentials;
     AuthPubSub::new(
         Arc::clone(shared.deployment_sync),
         shared.redis.map(Arc::clone),
         Arc::clone(shared.auth_cache),
         additional,
+        vec![eviction],
     )
 }
 

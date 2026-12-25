@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use betterlite_router::cooldown_policy::event::CooldownObserver;
 
-mod tests;
+pub mod listener;
+
+pub(crate) mod tests;
 
 // the async success and global callback lists, read the way _get_prometheus_logger_from_callbacks reads them
 pub struct CooldownObservers {
