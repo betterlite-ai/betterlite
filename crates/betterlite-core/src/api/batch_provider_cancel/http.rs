@@ -13,7 +13,9 @@ use betterlite_openai::xai_batches::error::XaiBatchesError;
 use betterlite_openai::xai_batches::execution::{CallContext, XaiBatches};
 use serde::Serialize;
 
-use super::{BatchCancelDispatch, CancelTarget, OpenAiCancelCall, XaiCancelCall};
+use super::{
+    BatchCancelDispatch, BatchProviderCancelError, CancelTarget, OpenAiCancelCall, XaiCancelCall,
+};
 use crate::api::batch_provider_create::http::{BatchTransport, openai_batches};
 use crate::api::batch_provider_list::BatchListProvider;
 use crate::api::resource_sdk_settings::timeout::FineTuningTimeout;
@@ -63,6 +65,29 @@ pub enum DispatchFailure {
     Timeout(#[from] TimeoutError),
     #[error("provider `{provider}` has no batch listing or cancel call in this build")]
     Unsupported { provider: String },
+}
+
+impl DispatchFailure {
+    // the status LiteLLM's raised exception carries; a lost connection is an APIConnectionError with none
+    #[must_use]
+    pub const fn status(&self) -> Option<u16> {
+        match self {
+            Self::Status { status, .. } => Some(*status),
+            Self::Connection(_) => None,
+            Self::Timeout(_) | Self::Unsupported { .. } => Some(400),
+        }
+    }
+}
+
+impl BatchProviderCancelError<DispatchFailure> {
+    // cancel_batch's own raises carry their fixed status, a provider failure its own
+    #[must_use]
+    pub fn status(&self) -> Option<u16> {
+        if let Self::Dispatch(failure) = self {
+            return failure.status();
+        }
+        self.error_fields().map(|fields| fields.status)
+    }
 }
 
 // The five provider entry points cancel_batch dispatches to: the two executors this build has, and the rest named; the SDK and the proxy share it.

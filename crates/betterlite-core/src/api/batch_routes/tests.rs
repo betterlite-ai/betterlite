@@ -5,8 +5,10 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use rstest::rstest;
+use secrecy::ExposeSecret;
 
-use super::{BatchCancelPlan, BatchCancelProviders, plan, routed_cancel_data};
+use super::{BatchCancelPlan, BatchCancelProviders, cancel_input, plan, routed_cancel_data};
+use crate::api::batch_provider_cancel::{BatchProviderCancelInput, CancelCall};
 use crate::api::batch_read_routes::BatchReadIds;
 use crate::api::batch_read_routes::input::batch_id_from_file_id;
 use crate::api::file_routing_ids::error::FileRoutingIdsError;
@@ -116,6 +118,7 @@ fn unified_cancel_routes_to_the_router(#[case] decoded: &str, #[case] model_id: 
     assert_eq!(
         chosen,
         BatchCancelPlan::Router {
+            unified: decoded.to_owned(),
             model_id: model_id.map(str::to_owned),
         }
     );
@@ -170,4 +173,39 @@ fn encoded_cancel_credentials_move_the_file_id(
     assert!(!data.contains_key("file_id"));
     assert!(!data.contains_key("model"));
     assert_eq!(data.get("batch_id"), Some(&Json::Text(expected.to_owned())));
+}
+
+// acancel_batch(custom_llm_provider=provider, **data) reads its keywords and params by name, so the proxy's own keys stay behind
+#[test]
+fn cancel_input_takes_keywords_and_params_by_name() {
+    let mut data = JsonObject::new();
+    data.insert(
+        String::from("batch_id"),
+        Json::Text(String::from("batch_a")),
+    );
+    data.insert(String::from("model"), Json::Null);
+    data.insert(String::from("api_key"), Json::Text(String::from("sk-team")));
+    data.insert(String::from("metadata"), Json::Object(JsonObject::new()));
+    data.insert(
+        String::from("proxy_server_request"),
+        Json::Object(JsonObject::new()),
+    );
+    let BatchProviderCancelInput::Cancel(call) = cancel_input(&data, "openai").unwrap() else {
+        panic!("a cancel call");
+    };
+    assert_eq!(call.batch_id, "batch_a");
+    assert_eq!(call.provider.0, "openai");
+    assert_eq!(call.model, None);
+    assert_eq!(
+        call.call,
+        CancelCall::Async {
+            model_in_kwargs: None
+        }
+    );
+    let api_key = call
+        .params
+        .api_key
+        .as_ref()
+        .map(ExposeSecret::expose_secret);
+    assert_eq!(api_key, Some("sk-team"));
 }

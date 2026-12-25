@@ -57,7 +57,8 @@ pub fn read_input(
     serde_json::to_value(&input).and_then(serde_json::from_value)
 }
 
-fn picked(data: &JsonObject, names: &[&str]) -> JsonObject {
+// the named keys of the merged map, each as the kwargs hold it
+pub(crate) fn picked(data: &JsonObject, names: &[&str]) -> JsonObject {
     names
         .iter()
         .filter_map(|name| Some(((*name).to_owned(), data.get(*name)?.clone())))

@@ -1,0 +1,56 @@
+name: batch-cancellation-provider-precedence
+# the path provider (or the provider query on the routes without one) beats the custom-llm-provider header, the header beats the query, an empty header falls through, and with no provider and no OpenAI key anywhere the route answers 404
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    api_base: "{{upstream}}"
+    api_key: sk-batch-env
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: batch_a, object: batch, endpoint: /v1/chat/completions, input_file_id: file-in, completion_window: 24h, status: cancelling, created_at: 1700000000}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: batch_a, object: batch, endpoint: /v1/chat/completions, input_file_id: file-in, completion_window: 24h, status: cancelling, created_at: 1700000001}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: batch_a, object: batch, endpoint: /v1/chat/completions, input_file_id: file-in, completion_window: 24h, status: cancelling, created_at: 1700000002}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: batch_a, object: batch, endpoint: /v1/chat/completions, input_file_id: file-in, completion_window: 24h, status: cancelling, created_at: 1700000003}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: batch_a, object: batch, endpoint: /v1/chat/completions, input_file_id: file-in, completion_window: 24h, status: cancelling, created_at: 1700000004}
+steps:
+  - request:
+      method: POST
+      path: /openai/v1/batches/batch_a/cancel?custom_llm_provider=azure
+      body: null
+      headers: {authorization: Bearer oracle-master, custom-llm-provider: azure}
+    compare: {headers: [content-type, x-litellm-model-id, x-litellm-cache-key, x-litellm-model-api-base], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+  - request:
+      method: POST
+      path: /v1/batches/batch_a/cancel?provider=openai
+      body: null
+      headers: {authorization: Bearer oracle-master, custom-llm-provider: azure}
+    compare: {headers: [content-type, x-litellm-model-id, x-litellm-cache-key, x-litellm-model-api-base], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+  - request:
+      method: POST
+      path: /v1/batches/batch_a/cancel?custom_llm_provider=azure
+      body: null
+      headers: {authorization: Bearer oracle-master, custom-llm-provider: openai}
+    compare: {headers: [content-type, x-litellm-model-id, x-litellm-cache-key, x-litellm-model-api-base], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+  - request:
+      method: POST
+      path: /v1/batches/batch_a/cancel?custom_llm_provider=openai
+      body: {custom_llm_provider: azure}
+      headers: {authorization: Bearer oracle-master, content-type: application/json, custom-llm-provider: ""}
+    compare: {headers: [content-type, x-litellm-model-id, x-litellm-cache-key, x-litellm-model-api-base], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+  - request:
+      method: POST
+      path: /v1/batches/batch_a/cancel
+      body: null
+      headers: {authorization: Bearer oracle-master}
+    compare: {headers: [content-type, x-litellm-model-id, x-litellm-cache-key, x-litellm-model-api-base], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
