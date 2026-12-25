@@ -77,6 +77,7 @@ pub fn public_routes(services: &Services) -> Result<Router, ConfigError> {
             .merge(cli_login_flow::routes(exchange.cli))
             .merge(saml_routes(exchange.saml))
             .merge(exchange.callback)
+            .merge(sso_status_debug::debug_routes(exchange.status))
     })
 }
 
