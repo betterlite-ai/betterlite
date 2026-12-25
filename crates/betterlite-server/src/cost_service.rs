@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use async_trait::async_trait;
 use betterlite_config::cost_adjustments::{AdjustmentEntry, Settings as AdjustmentSettings};
 use betterlite_config::sections::full_model_metadata::TogetherLimits;
 use betterlite_core::cost::call_price::model_names::ends_before_breakdown;
@@ -35,6 +36,7 @@ use betterlite_provider::pricing::grounding::{
 };
 use betterlite_provider::pricing::image::ProviderImagePricing;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
+use betterlite_tokenizer::count::error::CountError;
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
@@ -96,6 +98,20 @@ pub struct CostService<Formulas, Client = ProxiedClient> {
 pub struct Call<'call, 'args> {
     pub args: &'call CompletionArgs<'args>,
     pub counter: &'call dyn BillingTokenCounter,
+}
+
+// completion_cost is never asked to count anything: the priced tokens are the ones the usage already declares.
+pub struct NeverCounts;
+
+#[async_trait]
+impl BillingTokenCounter for NeverCounts {
+    async fn count_messages(&self, _model: &str, _messages: &[Json]) -> Result<usize, CountError> {
+        Ok(0)
+    }
+
+    async fn count_text(&self, _model: &str, _text: &str) -> Result<usize, CountError> {
+        Ok(0)
+    }
 }
 
 // What one call borrows besides the service: the image and grounding formulas that read the call's moment and model, and the adjustments in force for it.

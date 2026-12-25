@@ -205,7 +205,10 @@ pub(super) fn offline() -> GuardrailClasses<DatabaseGuardrailRows> {
     .with_classes(Arc::<ClassStore>::clone(&store));
     let handler = InMemoryGuardrailHandler::new(
         factories,
-        Box::new(BTreeMap::<String, String>::new()),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
         HandlerSettings::default(),
     );
     let rows = DatabaseGuardrailRows::new(
