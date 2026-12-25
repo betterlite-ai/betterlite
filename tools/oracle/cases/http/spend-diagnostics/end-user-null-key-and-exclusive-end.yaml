@@ -1,0 +1,82 @@
+name: b8662-diagnostics-end-user-null-key-and-exclusive-end
+config: |
+  general_settings:
+    master_key: oracle-b8662-endusers
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: u1}
+      - {user_id: u2}
+    keys:
+      - {token: sk-b8662-endusers-u1, user_id: u1}
+      - {token: sk-b8662-endusers-u2, user_id: u2}
+    dashboard:
+      logs:
+        - {request_id: eu-1, call_type: acompletion, start_time: "2026-07-20 00:00:00", end_time: "2026-07-20 00:00:01", key_index: 0, user: u1, end_user: cust-a, spend: 0.5}
+        - {request_id: eu-2, call_type: acompletion, start_time: "2026-07-20 12:00:00", end_time: "2026-07-20 12:00:01", key_index: 0, user: u1, end_user: cust-a, spend: 0.25}
+        - {request_id: eu-3, call_type: acompletion, start_time: "2026-07-20 13:00:00", end_time: "2026-07-20 13:00:01", key_index: 1, user: u2, end_user: cust-b, spend: 2}
+        - {request_id: eu-4, call_type: acompletion, start_time: "2026-07-20 14:00:00", end_time: "2026-07-20 14:00:01", key_index: 1, user: u2, spend: 4}
+        - {request_id: eu-5, call_type: acompletion, start_time: "2026-07-21 00:00:00", end_time: "2026-07-21 00:00:01", key_index: 0, user: u1, end_user: cust-c, spend: 8}
+steps:
+  - request:
+      method: GET
+      path: /global/all_end_users
+      headers: {authorization: Bearer oracle-b8662-endusers}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /global/spend/end_users
+      headers: {authorization: Bearer oracle-b8662-endusers, content-type: application/json}
+      body: {startTime: "2026-07-20T00:00:00", endTime: "2026-07-21T00:00:00"}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /global/spend/end_users
+      headers: {authorization: Bearer oracle-b8662-endusers, content-type: application/json}
+      body: {startTime: "2026-07-20T00:00:00", endTime: "2026-07-21T00:00:00", api_key: c7488c7de8210bfcd02edf21e8d6d79f76425c57567098d7843179788c5a7e17}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /global/spend/end_users
+      headers: {authorization: Bearer oracle-b8662-endusers, content-type: application/json}
+      body: {startTime: "2026-07-20T00:00:00", endTime: "2026-07-21T00:00:00", api_key: sk-b8662-endusers-u1}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /global/spend/end_users
+      headers: {authorization: Bearer oracle-b8662-endusers, content-type: application/json}
+      body: {startTime: "2026-07-20T12:00:00", endTime: "2026-07-21T00:00:01", api_key: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /global/spend/end_users
+      headers: {authorization: Bearer oracle-b8662-endusers, content-type: application/json}
+      body: {}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

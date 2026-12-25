@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -75,7 +75,7 @@ impl Helper for Op {
             calls: AtomicUsize::new(0),
         });
         let cost_port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&cost);
-        let registry = CallbackRegistry::new(8);
+        let registry = RwLock::new(CallbackRegistry::new(8));
         let builder = NoPayload;
         let assembler = NoAssembler;
         let clock = FixedClock { now: start };

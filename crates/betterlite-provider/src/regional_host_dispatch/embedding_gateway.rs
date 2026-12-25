@@ -14,7 +14,7 @@ use betterlite_openai::volcengine_embedding::{
 };
 use betterlite_prompts::arguments::json::{Json, Object};
 use indexmap::IndexMap;
-use secrecy::{ExposeSecret, SecretString};
+use secrecy::ExposeSecret;
 
 use crate::hosted_platform_dispatch::call::EmbeddingCall;
 use crate::operation::{EmbeddingOperation, OperationError, OperationResult};
@@ -23,7 +23,7 @@ use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::regional_host_dispatch::context::EmbeddingContext;
 use crate::regional_host_dispatch::embedding::dispatch as embedding_dispatch;
-use crate::regional_host_dispatch::gigachat::GigachatTokenBearer;
+use crate::regional_host_dispatch::gigachat::{GigachatTokenBearer, live_call};
 
 use self::transport::{
     dashscope_error, gigachat_error, send, volcengine_params_error, volcengine_reply_error,
@@ -162,6 +162,13 @@ async fn gigachat(
     runtime: &RegionalRuntime,
     call: &EmbeddingCall,
 ) -> Result<Upstream, OperationError> {
+    let live = live_call(
+        &runtime.secrets,
+        &runtime.keys,
+        call.api_key.as_ref(),
+        call.api_base.as_deref(),
+    )
+    .await?;
     let bearer = GigachatTokenBearer {
         tokens: Arc::clone(&runtime.tokens),
     };
@@ -172,8 +179,8 @@ async fn gigachat(
             model: &call.model,
             input: &call.input,
             api_base: call.api_base.as_deref(),
-            env_base: runtime.gigachat_route.api_base.as_deref(),
-            credentials: credentials(call),
+            env_base: live.base.as_deref(),
+            credentials: live.key.as_ref(),
             caller_headers: &caller,
         },
     )
@@ -187,13 +194,6 @@ async fn gigachat(
         call.timeout,
     )
     .await
-}
-
-// the arm's key is the credential chain get_llm_provider and the environment resolved for this call
-fn credentials(call: &EmbeddingCall) -> Option<&SecretString> {
-    call.api_key
-        .as_ref()
-        .filter(|key| !key.expose_secret().is_empty())
 }
 
 fn drop_params(deployment: &Deployment) -> bool {

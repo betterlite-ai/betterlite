@@ -5,7 +5,7 @@ use super::super::vendor_hook::{HookFuture, VendorHook};
 use super::bedrock_convert::{chunk_item, hook_to_guardrail, item_chunk};
 use super::bedrock_runtime::ProductionHookRuntime;
 use super::bedrock_scan::apply_batch_guardrail;
-use super::bedrock_stream::{RouteView, request_route_of};
+use super::bedrock_stream::{RouteView, request_route_of, streaming_attributes};
 use crate::guardrails::callback_caps::traits::{
     HeaderHooks, HookOverrides, PostCallHooks, RequestHooks, StreamingHooks,
 };
@@ -142,6 +142,9 @@ impl VendorHook for BedrockVendor {
                 iterator: true,
             },
         }
+    }
+    fn streaming_attributes(&self) -> BTreeMap<String, GuardrailValue> {
+        streaming_attributes(&self.runtime.guardrail)
     }
     fn pre_call<'call>(
         &'call self,

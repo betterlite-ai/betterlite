@@ -25,7 +25,7 @@ pub enum InputFidelity {
     Low,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Quality {
     High,
@@ -33,14 +33,20 @@ pub enum Quality {
     Low,
     Standard,
     Auto,
+    // image_edit types quality as str, so any other text reaches the provider as the caller gave it
+    #[serde(untagged)]
+    Other(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResponseFormat {
     Url,
     #[serde(rename = "b64_json")]
     B64Json,
+    // image_edit types response_format as str, so any other text reaches the provider as given
+    #[serde(untagged)]
+    Other(String),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

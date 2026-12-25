@@ -14,6 +14,7 @@ use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
+use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::{DateTime, FixedOffset};
@@ -175,8 +176,13 @@ impl AlertHooks for Unused {
 }
 
 impl LoggingFactory for Unused {
-    fn create_logging(&self, _: &str, _: &str, _: &JsonMap) -> Arc<dyn FailureLogging> {
-        panic!("{UNUSED}")
+    fn create_logging(
+        &self,
+        _: &str,
+        _: &str,
+        _: &JsonMap,
+    ) -> Result<Arc<dyn FailureLogging>, LoggingStateError> {
+        Err(LoggingStateError::FieldType { field: UNUSED })
     }
 }
 

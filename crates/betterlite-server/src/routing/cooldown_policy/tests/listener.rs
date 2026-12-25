@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
@@ -155,7 +155,7 @@ async fn fail(state: &ServerState, params: &str, exception: ExceptionFacts) {
     failures.clock = fixed_now;
     let listeners: Vec<Arc<dyn DeploymentFailureListener>> = vec![Arc::new(failures)];
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
-    let registry = CallbackRegistry::new(10);
+    let registry = RwLock::new(CallbackRegistry::new(10));
     let callbacks = FailureCallbacks {
         registry: &registry,
         dynamic: None,

@@ -10,7 +10,7 @@ use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use crate::route_read_through::{ModelNotFoundCause, ModelReadThrough};
 
 pub mod batch;
-pub(crate) mod cached;
+pub mod cached;
 pub mod outcome;
 pub mod plan;
 pub mod standalone;
@@ -116,6 +116,10 @@ impl MessagesCallSteps {
             MessagesRoute::Router {
                 specific_deployment,
             } => {
+                // router.py L7157-L7173: the Router's agent methods only default the provider and call the SDK function
+                if input.skips_model_routing.0 {
+                    return self.dispatch.dispatch(data).await;
+                }
                 let routing = self.routing.as_deref().ok_or_else(routing_missing)?;
                 call_router(routing, data, input, specific_deployment).await
             }

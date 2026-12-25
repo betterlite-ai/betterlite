@@ -1,0 +1,31 @@
+# The Audit Logs tab reads GET /audit through uiAuditLogsCall, and the MIT proxy has no handler for that path even for an administrator.
+name: ui-logs-audit-unavailable
+config: |
+  general_settings: {master_key: sk-admin}
+env: {ORACLE_CASE_GROUP: ui-logs-audit-unavailable}
+upstream: []
+steps:
+  # the first page: page and page_size, then the fixed updated_at desc sort
+  - request:
+      method: GET
+      path: /audit?page=1&page_size=50&sort_by=updated_at&sort_order=desc
+      headers: {authorization: Bearer sk-admin, content-type: application/json}
+      body: null
+    compare: &unavailable
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /detail
+          reference: Not Found
+          rust: Not Found
+          why: No audit listing route exists in the pinned OSS proxy, so the page's query gets the router's 404
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L6445-L6486
+  # the search box and column filters add their values in the panel's params order before the sort
+  - request:
+      method: GET
+      path: /audit?page=1&page_size=50&search=ops&object_id=team-1&action=updated&table_name=LiteLLM_TeamTable&sort_by=updated_at&sort_order=desc
+      headers: {authorization: Bearer sk-admin, content-type: application/json}
+      body: null
+    compare: *unavailable

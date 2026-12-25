@@ -1,0 +1,12 @@
+task: B9741
+deviations:
+  - what: >-
+      The Audit Logs tab says "Audit log history is unavailable in this build" instead of
+      advertising an enterprise subscription, and it never sends GET /audit. Its backend path
+      stays a 404, which tools/oracle/cases/ui/logs/audit-unavailable.yaml records.
+    why: >-
+      No audit-list handler exists in the pinned OSS checkout, and README forbids paid-tier
+      features and enterprise implementation, so a query or an upsell would only show an error
+      or an offer that cannot work.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/view_logs/AuditLogsPanel.tsx#L99-L124
+kept_bugs: []
