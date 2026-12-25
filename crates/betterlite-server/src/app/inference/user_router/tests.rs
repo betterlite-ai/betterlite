@@ -17,6 +17,7 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope};
 use betterlite_sdk::router_generic::ANTHROPIC_MESSAGES;
 use betterlite_sdk::router_passthrough::ALLM_PASSTHROUGH_ROUTE;
+use betterlite_server_management::python_hooks::PythonHooks;
 use rstest::rstest;
 
 use super::{UserRouter, UserRouterSource};
@@ -24,10 +25,16 @@ use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::cooldown_selection::cool;
 use crate::app::inference::router_completion::tests::state_from;
+use crate::server::chat_setup::legacy_providers::LegacyProviders;
+use crate::server::shared_state::shared;
+use crate::state::ServerState;
 
 const ANSWER: &str = r#"{"id":"answer","model":"gpt-4o","object":"chat.completion","created":1,"choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}]}"#;
+const ALEPH_ANSWER: &str = r#"{"completions":[{"completion":"hello","finish_reason":"stop"}]}"#;
 const RATE_LIMITED: &str = r#"{"error":{"message":"slow down","type":"rate_limit_error"}}"#;
 const UNREACHABLE: &str = "127.0.0.1:1";
+// a config.yaml row without its own key, so startup flags it key false and the Aleph Alpha arm takes aleph_alpha_key
+const KEYLESS_PROXY_CONFIG: &str = "litellm_settings:\n  aleph_alpha_key: proxy-aleph-key\nmodel_list:\n  - model_name: proxy-model\n    model_info:\n      id: proxy-keyless\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://127.0.0.1:1/v1\n";
 
 // config.yaml sends OpenAI rows to the chat bridge, since the router's messages call has no Responses API leg
 fn proxy_config(address: &str) -> String {
@@ -37,13 +44,7 @@ fn proxy_config(address: &str) -> String {
 }
 
 // a proxy whose config.yaml router is installed, as startup leaves it
-fn source_at(address: &str) -> UserRouterSource {
-    let environment = BTreeMap::from([
-        (String::from("INITIAL_RETRY_DELAY"), String::from("0")),
-        (String::from("MAX_RETRY_DELAY"), String::from("0")),
-        (String::from("JITTER"), String::from("0")),
-    ]);
-    let state = state_from(&proxy_config(address), &environment);
+fn installed(state: Arc<ServerState>) -> UserRouterSource {
     let construction = RouterConstruction::default();
     let installed = state
         .shared
@@ -51,6 +52,29 @@ fn source_at(address: &str) -> UserRouterSource {
         .install_from_config(&state.config, false, construction);
     assert!(installed.unwrap());
     UserRouterSource { state }
+}
+
+fn source_at(address: &str) -> UserRouterSource {
+    let environment = BTreeMap::from([
+        (String::from("INITIAL_RETRY_DELAY"), String::from("0")),
+        (String::from("MAX_RETRY_DELAY"), String::from("0")),
+        (String::from("JITTER"), String::from("0")),
+    ]);
+    installed(state_from(&proxy_config(address), &environment))
+}
+
+// the keyless proxy with the legacy flags startup's LegacyProviders::load gives its config.yaml rows
+async fn legacy_source() -> UserRouterSource {
+    let environment = BTreeMap::new();
+    let proxy = state_from(KEYLESS_PROXY_CONFIG, &environment);
+    let executor = &proxy.executor;
+    let catalog = Arc::clone(&executor.bundled_catalog);
+    let mut memory = shared(catalog, executor.client.clone(), environment.clone()).unwrap();
+    let hooks = PythonHooks::new(None);
+    let loaded = LegacyProviders::load(&proxy.config, &executor.deployments, &environment, &hooks);
+    memory.legacy_providers = Arc::new(loaded.await.unwrap());
+    let state = ServerState::new(&proxy.config, Arc::clone(executor), Arc::new(memory));
+    installed(Arc::new(state))
 }
 
 fn source() -> UserRouterSource {
@@ -354,6 +378,34 @@ async fn refuse_a_config_yaml_id_to_reach_the_proxy_key(#[case] leg: CallLeg) {
     let head = sent_head(upstream);
     assert!(head.contains("authorization: bearer user-key"), "{head}");
     assert!(!head.contains("proxy-key"), "{head}");
+}
+
+// the proxy's legacy flags are keyed by model id, so a user row with config.yaml's id keeps its own key
+#[tokio::test]
+async fn refuse_an_aleph_alpha_row_with_a_config_yaml_id_the_proxy_aleph_key() {
+    let headers = [("content-type", "application/json")];
+    let upstream = serve(reply("200 OK", &headers, ALEPH_ANSWER), Duration::ZERO).unwrap();
+    let row = format!(
+        r#"{{"model_name":"user-model","model_info":{{"id":"proxy-keyless"}},"litellm_params":{{"model":"aleph_alpha/luminous-base-control","custom_llm_provider":"aleph_alpha","api_base":"http://{}/complete","api_key":"user-key"}}}}"#,
+        upstream.address
+    );
+    let users = legacy_source().await;
+    let configured = &users.state.shared.legacy_providers.configured;
+    assert!(
+        configured
+            .get("proxy-keyless")
+            .is_some_and(|flags| !flags.key)
+    );
+    let config = format!(r#"{{"model_list":[{row}]}}"#);
+    let built = users.build(user_config(&config)).await.unwrap();
+    Box::pin(call_leg(&built, CallLeg::Completion))
+        .await
+        .unwrap();
+    let taken = upstream.finish().unwrap();
+    assert_eq!(taken.line, "POST /complete HTTP/1.1");
+    let head = taken.head.to_lowercase();
+    assert!(head.contains("authorization: bearer user-key"), "{head}");
+    assert!(!head.contains("proxy-aleph-key"), "{head}");
 }
 
 // the generate content adapter keeps a found deployment's key when the call has none, so a keyless row must find only its own

@@ -32,6 +32,7 @@ use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
 use crate::routing::routing_value_store::wall_clock;
 use crate::server::chat_setup::chat_executor;
+use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::server::shared_state::CACHE_MAX_SIZE_PER_ITEM_KIB;
 use crate::state::ServerState;
 
@@ -88,8 +89,10 @@ fn assemble(state: &Arc<ServerState>, loaded: LoadedConfig) -> Result<UserRouter
     router
         .install_from_config(&loaded.config, cache_enabled, construction)
         .map_err(|source| UserRouterError::Router(Box::new(source)))?;
-    let chat_calls = ChatCalls::new(&loaded.config, Arc::new(loaded.executor), state)
+    let mut chat_calls = ChatCalls::new(&loaded.config, Arc::new(loaded.executor), state)
         .map_err(|source| UserRouterError::ChatCalls(Box::new(source)))?;
+    // the proxy's legacy flags are keyed by config.yaml's model ids, which a user row may carry as its own
+    chat_calls.legacy = Arc::new(LegacyProviders::default());
     // load refused every Redis argument, so its stores are local, and nothing calls its start
     let runtime = RoutingRuntime::new(&loaded.config, Arc::clone(&router))
         .map_err(|source| UserRouterError::Runtime(Box::new(source)))?;
