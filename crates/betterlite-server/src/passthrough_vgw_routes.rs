@@ -4,7 +4,6 @@ use axum::Router;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::sections::gigachat_route::Settings as GigachatRouteSettings;
 use betterlite_http::gigachat_tokens::tokens::GigachatTokens;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::watsonx_auth::WatsonxAuth;
@@ -45,7 +44,6 @@ pub struct VgwRouteDeps<P> {
     // the common passthrough processing the gigachat router path hands its record to
     pub processor: Arc<P>,
     pub tokens: Arc<dyn GigachatTokens>,
-    pub gigachat_route: GigachatRouteSettings,
     pub watsonx: Arc<WatsonxAuth<ProxiedClient>>,
 }
 
@@ -58,7 +56,6 @@ impl<P> Clone for VgwRouteDeps<P> {
             router: self.router.clone(),
             processor: Arc::clone(&self.processor),
             tokens: Arc::clone(&self.tokens),
-            gigachat_route: self.gigachat_route.clone(),
             watsonx: Arc::clone(&self.watsonx),
         }
     }
@@ -75,7 +72,7 @@ where
         .put(vllm::vllm_proxy_route::<P>)
         .delete(vllm::vllm_proxy_route::<P>)
         .patch(vllm::vllm_proxy_route::<P>);
-    let gigachat_route = get(gigachat::gigachat_proxy_route::<P>)
+    let giga_route = get(gigachat::gigachat_proxy_route::<P>)
         .post(gigachat::gigachat_proxy_route::<P>)
         .put(gigachat::gigachat_proxy_route::<P>)
         .delete(gigachat::gigachat_proxy_route::<P>)
@@ -88,8 +85,8 @@ where
     Router::new()
         .route(VLLM_PATH, vllm_route.clone())
         .route(VLLM_ROOT_PATH, vllm_route)
-        .route(GIGACHAT_PATH, gigachat_route.clone())
-        .route(GIGACHAT_ROOT_PATH, gigachat_route)
+        .route(GIGACHAT_PATH, giga_route.clone())
+        .route(GIGACHAT_ROOT_PATH, giga_route)
         .route(WATSONX_PATH, watsonx_route.clone())
         .route(WATSONX_ROOT_PATH, watsonx_route)
         .with_state(deps)

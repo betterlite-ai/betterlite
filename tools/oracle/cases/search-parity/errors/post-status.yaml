@@ -1,0 +1,19 @@
+name: post-status
+# A POST provider's 401, 429 with Retry-After and 503 keep their public status, type, param and code with retries off.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: failing-perplexity, litellm_params: {search_provider: perplexity, api_key: sk-perplexity-failing, api_base: "{{upstream}}"}}
+env: {}
+steps:
+  - request: {method: POST, path: /v1/search/failing-perplexity, headers: {authorization: Bearer search-parity, content-type: application/json}, body: {query: unauthorized}}
+    compare: {headers: [content-type, retry-after, llm_provider-retry-after], headers_present: [], upstream_headers: [authorization], ignore: [{pointer: /error/message, why: betterlite writes its own provider error prose}]}
+  - request: {method: POST, path: /v1/search/failing-perplexity, headers: {authorization: Bearer search-parity, content-type: application/json}, body: {query: rate limited}}
+    compare: {headers: [content-type, retry-after, llm_provider-retry-after], headers_present: [], upstream_headers: [authorization], ignore: [{pointer: /error/message, why: betterlite writes its own provider error prose}]}
+  - request: {method: POST, path: /v1/search/failing-perplexity, headers: {authorization: Bearer search-parity, content-type: application/json}, body: {query: unavailable}}
+    compare: {headers: [content-type, retry-after, llm_provider-retry-after], headers_present: [], upstream_headers: [authorization], ignore: [{pointer: /error/message, why: betterlite writes its own provider error prose}]}
+upstream:
+  - {status: 401, headers: {content-type: application/json}, body: {error: {message: Invalid API key., type: invalid_api_key, code: 401}}}
+  - {status: 429, headers: {content-type: application/json, retry-after: "7"}, body: {error: {message: Rate limit exceeded., type: rate_limit_exceeded, code: 429}}}
+  - {status: 503, headers: {content-type: application/json}, body: {error: {message: Service unavailable., type: service_unavailable, code: 503}}}

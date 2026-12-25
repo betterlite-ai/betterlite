@@ -6,7 +6,9 @@ use betterlite_models::model_registration::JsonObject;
 
 use super::completion::RouterSyncAttempt;
 use super::support::{fallbacks_disabled, text_field};
-use super::types::{PreparedHidden, RouterError, SyncAnswer, SyncAttempt, SyncChunkStream};
+use super::types::{
+    AttemptScope, PreparedHidden, RouterError, SyncAnswer, SyncAttempt, SyncChunkStream,
+};
 use super::{ORIGINAL_FUNCTION, RouterCompletion, SYNC_ATTEMPT};
 use crate::call_setup::RequestMap;
 
@@ -29,6 +31,7 @@ pub(crate) enum Phase {
 // Router._completion_streaming_iterator's SyncFallbackStreamWrapper: the source, repointed when a fallback takes over.
 pub(crate) struct SyncFallbackStream {
     pub(crate) router: RouterCompletion,
+    pub(crate) scope: AttemptScope,
     pub(crate) source: Box<dyn SyncChunkStream>,
     pub(crate) request: RequestMap,
     pub(crate) messages: Json,
@@ -39,6 +42,31 @@ pub(crate) struct SyncFallbackStream {
     pub(crate) history: Vec<Json>,
     pub(crate) fallback: Option<InstalledFallback>,
     pub(crate) phase: Phase,
+}
+
+// the wrapper over the primary source, holding the call's scope so a fallback attempt keeps the handle and the caller
+#[must_use]
+pub(crate) fn completion_stream_fallback(
+    router: &RouterCompletion,
+    source: Box<dyn SyncChunkStream>,
+    request: RequestMap,
+    messages: Json,
+    scope: AttemptScope,
+) -> SyncFallbackStream {
+    SyncFallbackStream {
+        model: source.model().to_owned(),
+        provider: source.provider().map(str::to_owned),
+        hidden: source.hidden_params(),
+        base_hidden: None,
+        history: Vec::new(),
+        fallback: None,
+        phase: Phase::Primary,
+        router: router.clone(),
+        scope,
+        source,
+        request,
+        messages,
+    }
 }
 
 impl SyncFallbackStream {
@@ -99,7 +127,10 @@ impl SyncFallbackStream {
         self.request
             .insert(String::from("messages"), self.messages.clone());
         parts.fallbacks.update(&model_group, &mut self.request)?;
-        let attempt: Arc<dyn SyncAttempt> = Arc::new(RouterSyncAttempt(self.router.clone()));
+        let attempt: Arc<dyn SyncAttempt> = Arc::new(RouterSyncAttempt {
+            router: self.router.clone(),
+            scope: self.scope.clone(),
+        });
         let run = self.router.fallback_run(self.request.clone());
         let answer = parts
             .bridge

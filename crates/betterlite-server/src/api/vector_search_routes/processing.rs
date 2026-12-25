@@ -110,7 +110,7 @@ fn arguments(
     })
 }
 
-async fn invoke(
+pub(super) async fn invoke(
     server: &ServerState,
     stores: &Stores,
     route: RouteType,

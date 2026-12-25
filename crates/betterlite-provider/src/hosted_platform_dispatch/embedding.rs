@@ -1,20 +1,15 @@
 use betterlite_models::identity::provider_id::ProviderId;
 
 use super::call::EmbeddingCall;
-use super::context::{DispatchSettings, first_secret};
 use super::error::DispatchError;
 use super::perplexity;
 
-// main.py's embedding arms: fireworks_ai resolves its key here, together_ai and nvidia_nim stay in B044's OpenAI branch, and perplexity is B5834's; the skip keeps the exhaustive no-op arm within clippy's 40-line limit
+// main.py's embedding arms: fireworks_ai drops its headers here, together_ai and nvidia_nim stay in B044's OpenAI branch, and perplexity is B5834's; the skip keeps the exhaustive no-op arm within clippy's 40-line limit
 #[rustfmt::skip]
 #[must_use]
-pub fn dispatch(
-    provider: ProviderId,
-    call: &EmbeddingCall,
-    settings: DispatchSettings<'_>,
-) -> Option<Result<EmbeddingCall, DispatchError>> {
+pub fn dispatch(provider: ProviderId, call: &EmbeddingCall) -> Option<Result<EmbeddingCall, DispatchError>> {
     match provider {
-        ProviderId::FireworksAi => Some(Ok(fireworks_ai(call, settings))),
+        ProviderId::FireworksAi => Some(Ok(fireworks_ai(call))),
         ProviderId::Perplexity => Some(Ok(perplexity::embedding(call))),
         ProviderId::Openai | ProviderId::Chatgpt | ProviderId::OpenaiLike | ProviderId::JinaAi | ProviderId::Xai | ProviderId::Zai | ProviderId::CustomOpenai | ProviderId::TextCompletionOpenai | ProviderId::Cohere | ProviderId::CohereChat | ProviderId::Clarifai | ProviderId::Anthropic
         | ProviderId::AnthropicText | ProviderId::Bytez | ProviderId::Replicate | ProviderId::Reducto | ProviderId::AwsTextract | ProviderId::Runwayml | ProviderId::AwsPolly | ProviderId::Transcribe | ProviderId::Huggingface | ProviderId::TogetherAi | ProviderId::Openrouter | ProviderId::Datarobot
@@ -33,14 +28,9 @@ pub fn dispatch(
     }
 }
 
-// main.py's fireworks_ai embedding arm: the passed key, litellm.api_key and FIREWORKS_AI_API_KEY, the base as it came, and a call with no headers
-fn fireworks_ai(call: &EmbeddingCall, settings: DispatchSettings<'_>) -> EmbeddingCall {
+// main.py's fireworks_ai embedding arm: the key and base as they came, since the credential step already ran the key chain through the live reader (credentials::resolve), and a call with no headers
+fn fireworks_ai(call: &EmbeddingCall) -> EmbeddingCall {
     let mut resolved = call.clone();
-    resolved.api_key = first_secret([
-        call.api_key.as_ref(),
-        settings.api_key,
-        settings.env_fireworks_ai_api_key,
-    ]);
     resolved.headers = None;
     resolved
 }
