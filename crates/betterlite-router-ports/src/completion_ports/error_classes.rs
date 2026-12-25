@@ -80,6 +80,7 @@ pub(crate) fn routing_error(error: RoutingError) -> RouterError {
         | RoutingError::Cancelled
         | RoutingError::PromptAffinity(_)
         | RoutingError::DeploymentAffinity(_)
+        | RoutingError::ResponsesAffinity(_)
         | RoutingError::Shuffle { .. }
         | RoutingError::Metric { .. }
         | RoutingError::LeastBusy(_)

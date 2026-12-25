@@ -89,7 +89,7 @@ async fn held_callback(id: &str, params: &str) -> LiveCallback {
             .unwrap()
     };
     let base = callback.base.clone();
-    let live = LiveGuardrail::build(&callback, &store.ports).unwrap();
+    let live = LiveGuardrail::build(&callback, &store.ports).await.unwrap();
     LiveCallback {
         live: Arc::new(live),
         base: Arc::new(base),

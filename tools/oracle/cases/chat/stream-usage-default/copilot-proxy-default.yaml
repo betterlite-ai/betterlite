@@ -1,0 +1,54 @@
+name: chat-stream-usage-default-copilot-proxy-default
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: g
+      litellm_params:
+        model: github_copilot/gpt-4o
+        timeout: 30
+  router_settings: {num_retries: 0}
+env:
+  GITHUB_COPILOT_TOKEN_DIR: "{{files}}/copilot"
+  EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER: "true"
+files:
+  copilot/access-token: |
+    copilot-access-token
+  copilot/api-key.json: |
+    {"token": "copilot-file-key", "expires_at": 4102444800, "endpoints": {"api": "{{upstream}}"}}
+upstream:
+  - status: 200
+    headers:
+      content-type: text/event-stream
+    events:
+      - '{"id":"chatcmpl-copilot-usage","object":"chat.completion.chunk","created":1700000006,"model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-copilot-usage","object":"chat.completion.chunk","created":1700000006,"model":"gpt-4o","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '[DONE]'
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-b10557-copilot-usage
+  body:
+    model: g
+    messages:
+      - role: user
+        content: hi
+    stream: true
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: []
+  upstream_headers: [authorization, content-type, accept, copilot-integration-id, editor-version, editor-plugin-version, openai-intent, x-github-api-version, x-vscode-user-agent-library-version]
+  ignore:
+    - pointer: /0/id
+      why: LiteLLM generates a stream id for each gateway process.
+    - pointer: /0/created
+      why: LiteLLM timestamps stream chunks.
+    - pointer: /1/id
+      why: LiteLLM repeats its generated stream id.
+    - pointer: /1/created
+      why: LiteLLM timestamps stream chunks.
+    - pointer: /2/created
+      why: each proxy timestamps the final chunk its stream wrapper synthesizes when the source ends.
