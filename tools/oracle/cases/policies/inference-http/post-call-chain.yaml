@@ -1,0 +1,90 @@
+# A two-step post_call pipeline: the first scanner rewrites the answer with on_pass next and pass_data false, the
+# second scanner still sees that rewrite and replaces it again, and the client gets the second text.
+name: policy-inference-http-post-call-chain
+config: |
+  model_list:
+    - model_name: chat-b9323-chain
+      litellm_params:
+        model: openai/chat-b9323-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info:
+        id: b9323-chain-deployment
+  general_settings:
+    master_key: oracle-master
+  router_settings:
+    num_retries: 0
+  guardrails:
+    - guardrail_name: chain-first
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
+        default_on: false
+        api_base: "{{upstream}}/chain-first"
+        api_key: chain-first-key
+    - guardrail_name: chain-second
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
+        default_on: false
+        api_base: "{{upstream}}/chain-second"
+        api_key: chain-second-key
+  policies:
+    rewrite-chain:
+      description: Two answer rewrites in a row
+      guardrails:
+        add: [chain-first, chain-second]
+      pipeline:
+        mode: post_call
+        steps:
+          - guardrail: chain-first
+            on_pass: next
+            pass_data: false
+          - guardrail: chain-second
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-b9323-chain
+      object: chat.completion
+      created: 1700000000
+      model: chat-b9323-upstream
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: The account number is 4471., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 7
+        completion_tokens: 7
+        total_tokens: 14
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: GUARDRAIL_INTERVENED, texts: ["The account number is [REDACTED]."]}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: GUARDRAIL_INTERVENED, texts: [The account number is hidden.]}
+steps:
+  - request:
+      method: POST
+      path: /engines/chat-b9323-chain/chat/completions
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+        x-litellm-call-id: oracle-b9323-chain
+        x-litellm-trace-id: oracle-b9323-chain-trace
+      body:
+        model: chat-b9323-chain
+        messages:
+          - {role: user, content: What is my account number?}
+        policies: [rewrite-chain]
+    compare:
+      headers: [content-type, x-litellm-applied-policies, x-litellm-policy-sources, x-litellm-applied-guardrails]
+      headers_present: []
+      upstream_headers: [authorization, content-type, x-api-key]
+      ignore: []

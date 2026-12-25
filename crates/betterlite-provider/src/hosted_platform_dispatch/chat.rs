@@ -3,14 +3,13 @@ use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_openai::cloudflare_chat;
 use betterlite_openai::fireworks_ai_chat_params::FireworksCapabilities;
 use betterlite_openai::fireworks_ai_chat_params::extra_body::map_extra_body_params;
-use betterlite_openai::groq_chat;
 use betterlite_openai::openai_base_config::Object as ChatObject;
 use betterlite_prompts::arguments::json::Object;
 
 use crate::agent_platform_dispatch::context::headers_or_global;
 
 use super::call::CompletionCall;
-use super::context::{DispatchContext, first_nonempty, first_secret};
+use super::context::{DispatchContext, first_secret};
 use super::error::DispatchError;
 use super::handler::{ChatCompletionHandler, HandlerError};
 use super::logging;
@@ -99,50 +98,24 @@ fn logged<R>(
     }
 }
 
-// _complete_groq: the passed base, litellm.api_base, GROQ_API_BASE and the public default; the passed key, litellm.api_key, litellm.groq_key and GROQ_API_KEY; the passed headers, then litellm.headers
+// _complete_groq: the base and key as they came, since the credential step already ran their chains through the live reader (credentials::resolve); the passed headers, then litellm.headers
 fn groq<R>(
     context: &DispatchContext<'_>,
     handler: &(dyn ChatCompletionHandler<Reply = R> + Sync),
 ) -> Result<R, DispatchError> {
     let mut call = CompletionCall::from_context(context);
-    call.api_base = Some(
-        first_nonempty([
-            context.api_base,
-            context.settings.api_base,
-            context.settings.env_groq_api_base,
-        ])
-        .unwrap_or_else(|| String::from(groq_chat::DEFAULT_API_BASE)),
-    );
-    call.api_key = first_secret([
-        context.api_key,
-        context.settings.api_key,
-        context.settings.groq_key,
-        context.settings.env_groq_api_key,
-    ]);
+    call.api_key = first_secret([context.api_key]);
     call.headers = headers_or_global(context.headers.cloned(), context.settings.headers);
     merge_config(&mut call.optional_params, context.groq_config);
     call.provider_config = None;
     handler.complete(&call).map_err(DispatchError::Handler)
 }
 
-// _complete_cloudflare: the passed key, litellm.cloudflare_api_key, litellm.api_key and CLOUDFLARE_API_KEY; the passed base, litellm.api_base and CLOUDFLARE_API_BASE, which the URL rule completes with the account id
+// _complete_cloudflare: the key and base as they came, since the credential step already ran their chains and read the account id (credentials::resolve); the URL rule answers a finished URL unchanged and raises a missing account id
 fn cloudflare(context: &DispatchContext<'_>) -> Result<CompletionCall, DispatchError> {
-    let base = first_nonempty([
-        context.api_base,
-        context.settings.api_base,
-        context.settings.env_cloudflare_api_base,
-    ]);
     Ok(CompletionCall {
-        api_key: first_secret([
-            context.api_key,
-            context.settings.cloudflare_api_key,
-            context.settings.api_key,
-            context.settings.env_cloudflare_api_key,
-        ]),
-        api_base: Some(cloudflare_chat::complete_url(
-            base.as_deref(),
-            context.settings.env_cloudflare_account_id,
-        )?),
+        api_key: first_secret([context.api_key]),
+        api_base: Some(cloudflare_chat::complete_url(context.api_base, None)?),
         custom_llm_provider: String::from(CLOUDFLARE_PROVIDER),
         provider_config: None,
         ..CompletionCall::from_context(context)

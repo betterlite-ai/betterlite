@@ -73,10 +73,9 @@ fn legacy_plan_matches_litellm(
     #[case] expected_callbacks: &[&str],
     #[case] expected_args: &str,
 ) {
-    let plan = plan_legacy_callbacks(
-        &legacy_items(guardrails),
-        &FakeStarter::with_started(started),
-    );
+    let plan = plan_legacy_callbacks(&legacy_items(guardrails), &|callback: &str| {
+        started.contains(&callback)
+    });
     assert_eq!(plan.callbacks, expected_callbacks);
     assert_eq!(
         serde_json::to_string(&plan.callback_args).unwrap(),
@@ -86,7 +85,7 @@ fn legacy_plan_matches_litellm(
 
 #[test]
 fn legacy_plan_of_no_items_is_empty() {
-    let plan = plan_legacy_callbacks(&[], &FakeStarter::with_started(&[]));
+    let plan = plan_legacy_callbacks(&[], &|_: &str| false);
     assert!(plan.callbacks.is_empty());
     assert!(plan.callback_args.is_empty());
 }

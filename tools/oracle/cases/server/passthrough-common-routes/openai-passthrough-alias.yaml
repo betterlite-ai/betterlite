@@ -1,0 +1,41 @@
+name: passthrough-common-routes-openai-passthrough-alias
+# /openai_passthrough/v1/responses reaches OpenAI's /v1/responses through the pass-through, not the native Responses API.
+config: |
+  general_settings:
+    master_key: oracle-master
+env:
+  OPENAI_API_BASE: "{{upstream}}"
+  OPENAI_API_KEY: oracle-openai-upstream-key
+request:
+  method: POST
+  path: /openai_passthrough/v1/responses
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    model: gpt-4o-mini
+    input: Say hello.
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: resp_oracle_alias
+      object: response
+      created_at: 1700000000
+      status: completed
+      model: gpt-4o-mini-2024-07-18
+      output:
+        - id: msg_oracle_alias
+          type: message
+          status: completed
+          role: assistant
+          content:
+            - type: output_text
+              text: Hello!
+              annotations: []
+      usage: {input_tokens: 3, output_tokens: 2, total_tokens: 5}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, api-key]
+  ignore: []

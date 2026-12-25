@@ -1,0 +1,94 @@
+# MemoryView for internal users. The route policy admits the memory family only through a key's allowed_routes,
+# so an internal user without that grant gets the admin-only refusal on the default list. A team key's create
+# stamps both its user_id and its team_id, so a teammate sees the row but cannot edit or delete it (403), while a
+# user outside the team sees neither the row nor the key: its edit collides with the unique key (409) and its
+# delete finds nothing (404). The owner's row is unchanged afterwards and the admin lists every row.
+name: ui-memory-workflows-memory-user-boundaries
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-memory-workflows-memory-user-boundaries}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: memory-admin}
+      - {user_id: memory-alice}
+      - {user_id: memory-bob}
+      - {user_id: memory-carol}
+      - {user_id: memory-dave}
+    teams: [{team_id: team-notes, team_alias: Notes Team}]
+    keys:
+      - {token: sk-memory-admin, user_id: memory-admin, role: proxy_admin}
+      - {token: sk-memory-alice, user_id: memory-alice, team_id: team-notes, role: internal_user, allowed_routes: [/v1/memory]}
+      - {token: sk-memory-bob, user_id: memory-bob, team_id: team-notes, role: internal_user, allowed_routes: [/v1/memory]}
+      - {token: sk-memory-carol, user_id: memory-carol, role: internal_user, allowed_routes: [/v1/memory]}
+      - {token: sk-memory-dave, user_id: memory-dave, role: internal_user}
+steps:
+  - request: {method: GET, path: &list "/v1/memory?page=1&page_size=50", headers: {authorization: Bearer sk-memory-dave, content-type: application/json}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite supplies its own wording}]
+  - request:
+      method: POST
+      path: /v1/memory
+      headers: &alice {authorization: Bearer sk-memory-alice, content-type: application/json}
+      body: {key: team notes/alice draft, value: Draft the launch notes., metadata: {status: draft}}
+    compare: &row
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /memory_id, why: &id each database generates the memory id}
+        - {pointer: /created_at, why: &clock each database stamps the row with its own clock}
+        - {pointer: /updated_at, why: *clock}
+  - request:
+      method: POST
+      path: /v1/memory
+      headers: &carol {authorization: Bearer sk-memory-carol, content-type: application/json}
+      body: {key: carol/todo list, value: Book the venue.}
+    compare: *row
+  - request: {method: GET, path: *list, headers: &bob {authorization: Bearer sk-memory-bob, content-type: application/json}, body: null}
+    compare: &one_row
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /memories/0/memory_id, why: *id}
+        - {pointer: /memories/0/created_at, why: *clock}
+        - {pointer: /memories/0/updated_at, why: *clock}
+  - request: {method: GET, path: *list, headers: *carol, body: null}
+    compare: *one_row
+  - request:
+      method: PUT
+      path: &alice_key /v1/memory/team%20notes/alice%20draft
+      headers: *bob
+      body: {value: Bob rewrote the draft., metadata: null}
+    compare: &exact {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: DELETE, path: *alice_key, headers: *bob, body: null}
+    compare: *exact
+  - request:
+      method: PUT
+      path: *alice_key
+      headers: *carol
+      body: {value: Carol took the key., metadata: null}
+    compare: *exact
+  - request: {method: DELETE, path: *alice_key, headers: *carol, body: null}
+    compare: *exact
+  - request: {method: GET, path: "/v1/memory?search=team+notes&page=1&page_size=50", headers: *carol, body: null}
+    compare: *exact
+  - request: {method: GET, path: *list, headers: *alice, body: null}
+    compare: *one_row
+  - request: {method: GET, path: *list, headers: {authorization: Bearer sk-memory-admin, content-type: application/json}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /memories/0/memory_id, why: *id}
+        - {pointer: /memories/0/created_at, why: *clock}
+        - {pointer: /memories/0/updated_at, why: *clock}
+        - {pointer: /memories/1/memory_id, why: *id}
+        - {pointer: /memories/1/created_at, why: *clock}
+        - {pointer: /memories/1/updated_at, why: *clock}

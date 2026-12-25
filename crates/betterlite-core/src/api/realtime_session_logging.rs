@@ -7,7 +7,7 @@ mod success;
 
 mod tests;
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use betterlite_logging::logging_pre_post::env::{DebugSettings, GlobalFlags};
 use betterlite_logging::logging_pre_post::hooks::ApiCallLogger;
@@ -48,7 +48,7 @@ impl Default for PreCallSettings {
 // What one session's logging object is built from once B1011's arealtime has written its LoggingState.
 pub struct RealtimeLoggingParts {
     pub lifecycle: Arc<LoggingLifecycle>,
-    pub registry: Arc<CallbackRegistry>,
+    pub registry: Arc<RwLock<CallbackRegistry>>,
     pub redactor: Arc<Redactor>,
     pub pre_call: PreCallSettings,
     // the input_callback loggers each frame's pre_call runs, the registered Python callbacks among them
@@ -59,7 +59,7 @@ pub struct RealtimeLoggingParts {
 
 struct Inner {
     lifecycle: Arc<LoggingLifecycle>,
-    registry: Arc<CallbackRegistry>,
+    registry: Arc<RwLock<CallbackRegistry>>,
     redactor: Arc<Redactor>,
     pre_call: PreCallSettings,
     input_callbacks: Vec<Arc<dyn ApiCallLogger>>,
