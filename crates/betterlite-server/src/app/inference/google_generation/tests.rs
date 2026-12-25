@@ -52,7 +52,6 @@ use crate::api::llm_api_exception::{LlmApiFailure, logged_model_id};
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::app::inference::json_tail::PipelineError;
 use crate::app::inference::router_calls::router_calls;
-use crate::app::inference::router_routing::RoutedCalls;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
@@ -329,7 +328,7 @@ fn generation(state: &Arc<ServerState>, pre_call: &Arc<FakePreCall>) -> GoogleGe
         state: Arc::clone(state),
         pre_call: Arc::<FakePreCall>::clone(pre_call),
         sdk_call: Arc::new(GoogleSdkCall::new(state, &BTreeMap::new()).unwrap()),
-        calls: RoutedCalls::from(&calls),
+        generic: Arc::clone(&calls.generic),
     }
 }
 

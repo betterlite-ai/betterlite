@@ -10,7 +10,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_sdk::router_completion::types::AttemptScope;
+use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_server_ops::decisions_routes::state::{
     DecisionDispatch, DecisionRoute, DispatchAnswer, DispatchInput,
 };
@@ -25,7 +25,7 @@ use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::decisions::ServerDecisions;
 use crate::app::inference::router_calls::decisions::executors::{DecisionCall, DecisionsExecutor};
 use crate::app::inference::router_routing::failure::{class_failure, generic_failure};
-use crate::app::inference::router_routing::{RoutedCalls, router_routing};
+use crate::app::inference::router_routing::router_routing;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
 use crate::proxy_logging::state::route_hooks::during_call_hook;
@@ -34,7 +34,7 @@ use crate::state::ServerState;
 // route_request for adecisions and asystemone, gathered with the during-call hook, over the router once one is installed
 pub(super) struct RouterDecisions {
     pub(super) state: Arc<ServerState>,
-    pub(super) calls: RoutedCalls,
+    pub(super) generic: Arc<RouterGeneric>,
     pub(super) decisions: Arc<ServerDecisions>,
 }
 
@@ -93,8 +93,7 @@ impl RouterDecisions {
             router_routing(
                 route_type,
                 Arc::clone(&shared.router),
-                self.calls.clone(),
-                AttemptScope::default(),
+                Arc::clone(&self.generic),
             )
         });
         let kind = match route {

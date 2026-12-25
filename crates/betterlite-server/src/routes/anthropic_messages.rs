@@ -15,7 +15,6 @@ use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use betterlite_sdk::router_completion::types::AttemptScope;
 use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
@@ -30,7 +29,7 @@ use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::route_pre_call::MessagesStep;
 use crate::app::inference::route_pre_call::messages_hooks::ProxyMessagesHooks;
 use crate::app::inference::router_calls::router_calls;
-use crate::app::inference::router_routing::{RoutedCalls, router_routing};
+use crate::app::inference::router_routing::router_routing;
 use crate::app::inference::shared_stream_ports::ProxyMessagesStreams;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use crate::messages_call::{MessagesCallError, MessagesCallParts};
@@ -116,8 +115,7 @@ fn messages_routing(state: &Arc<ServerState>) -> Option<Arc<dyn MessagesRouting>
         Ok(calls) => Some(router_routing(
             "anthropic_messages",
             Arc::clone(&state.shared.router),
-            RoutedCalls::from(&calls),
-            AttemptScope::default(),
+            calls.generic,
         )),
         Err(error) => {
             tracing::warn!(%error, "the router calls did not build, so /v1/messages has no router");

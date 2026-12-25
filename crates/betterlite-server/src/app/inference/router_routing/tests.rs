@@ -27,6 +27,7 @@ use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, Ge
 use betterlite_sdk::router_completion::types::{
     AttemptScope, NoDeploymentFacts, RouterError, RouterStream,
 };
+use betterlite_sdk::router_generic::RouterGeneric;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
@@ -36,7 +37,7 @@ use rstest::rstest;
 
 use super::completion::chunk_items;
 use super::failure::{class_failure, generic_failure, router_failure, stream_failure};
-use super::{RoutedCalls, routed, router_routing, stream_items, take_hidden_params};
+use super::{completion_routing, routed, router_routing, stream_items, take_hidden_params};
 use crate::app::inference::google_sdk_call::executors::SourceStream;
 use crate::app::inference::router_calls::router_calls;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
@@ -124,15 +125,20 @@ fn facts() -> Arc<ServerState> {
     state
 }
 
-fn calls(state: &Arc<ServerState>) -> RoutedCalls {
-    RoutedCalls::from(&router_calls(state).unwrap())
+fn generic(state: &Arc<ServerState>) -> Arc<RouterGeneric> {
+    router_calls(state).unwrap().generic
 }
 
 fn routing_for(route_type: &'static str, state: &Arc<ServerState>) -> Arc<dyn MessagesRouting> {
-    router_routing(
-        route_type,
+    router_routing(route_type, Arc::clone(&state.shared.router), generic(state))
+}
+
+// the chat route's routing, whose acompletion goes to the one RouterCompletion the router calls hold
+fn completion_for(state: &Arc<ServerState>) -> Arc<dyn MessagesRouting> {
+    let completion = router_calls(state).unwrap().completion;
+    completion_routing(
         Arc::clone(&state.shared.router),
-        calls(state),
+        completion,
         AttemptScope::default(),
     )
 }
@@ -424,8 +430,7 @@ async fn router_facts_answer_no_while_the_handle_is_empty(#[case] fact: Fact, #[
     let routing = router_routing(
         "agenerate_content",
         Arc::new(RouterHandle::default()),
-        calls(&state),
-        AttemptScope::default(),
+        generic(&state),
     );
     assert!(!ask(routing.as_ref(), fact, model));
     assert!(
@@ -657,7 +662,7 @@ fn chat_state(openai: &Serving) -> Arc<ServerState> {
 async fn acompletion_reaches_the_chat_deployment_through_the_router() {
     let openai = upstream("200 OK", &JSON_HEADERS, CHAT_ANSWER);
     let state = chat_state(&openai);
-    let routing = routing_for("acompletion", &state);
+    let routing = completion_for(&state);
     let outcome = routing
         .route_call(chat_request("chat", false), false)
         .await
@@ -677,7 +682,7 @@ async fn acompletion_reaches_the_chat_deployment_through_the_router() {
 async fn acompletion_specific_deployment_routes_a_deployment_name() {
     let openai = upstream("200 OK", &JSON_HEADERS, CHAT_ANSWER);
     let state = chat_state(&openai);
-    let routing = routing_for("acompletion", &state);
+    let routing = completion_for(&state);
     let outcome = routing
         .route_call(chat_request("openai/oracle-model", false), true)
         .await
@@ -696,7 +701,7 @@ async fn acompletion_specific_deployment_routes_a_deployment_name() {
 async fn acompletion_stream_answers_the_chunks_as_items() {
     let openai = upstream("200 OK", &SSE_HEADERS, CHAT_STREAM);
     let state = chat_state(&openai);
-    let routing = routing_for("acompletion", &state);
+    let routing = completion_for(&state);
     let outcome = routing
         .route_call(chat_request("chat", true), false)
         .await

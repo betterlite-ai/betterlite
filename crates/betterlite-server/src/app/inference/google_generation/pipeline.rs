@@ -6,7 +6,6 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_sdk::router_completion::types::AttemptScope;
 use futures_util::TryFutureExt as _;
 use futures_util::future::try_join;
 
@@ -133,8 +132,7 @@ impl GoogleGeneration {
             router_routing(
                 route_type,
                 Arc::clone(&shared.router),
-                self.calls.clone(),
-                AttemptScope::default(),
+                Arc::clone(&self.generic),
             )
         });
         let steps = MessagesCallSteps::new(
