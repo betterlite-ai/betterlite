@@ -110,16 +110,10 @@ async fn answered(
     pending.await
 }
 
-#[rstest]
-#[case::sync_post_takes_the_call_timeout(false, Duration::from_secs(30))]
-#[case::async_post_takes_the_session_timeout(true, Duration::from_secs(300))]
 #[tokio::test]
-async fn media_providers_topaz_posts_the_image_to_the_enhance_url(
-    #[case] async_call: bool,
-    #[case] deadline: Duration,
-) {
+async fn media_providers_topaz_posts_the_image_to_the_enhance_url() {
     let transport = Recording::answering(200, b"enhanced");
-    let response = answered(&transport, request(async_call, ImageParams::new()))
+    let response = answered(&transport, request(false, ImageParams::new()))
         .await
         .unwrap();
     assert_eq!(response.created, CREATED);
@@ -136,7 +130,7 @@ async fn media_providers_topaz_posts_the_image_to_the_enhance_url(
     assert_eq!(posted.headers.len(), 2);
     assert_eq!(posted.headers["x-api-key"], "topaz-key");
     assert_eq!(posted.headers["accept"], "image/jpeg");
-    assert_eq!(posted.deadline, deadline);
+    assert_eq!(posted.deadline, Duration::from_secs(30));
     let RequestBody::Multipart { boundary, parts } = &posted.body else {
         panic!("a multipart body, got {:?}", posted.body);
     };
@@ -150,41 +144,32 @@ async fn media_providers_topaz_posts_the_image_to_the_enhance_url(
     assert_eq!(image.data, b"jpeg bytes");
 }
 
-#[rstest]
-#[case::httpx_writes_data_before_files(false, ["output_format", "image"])]
-#[case::aiohttp_keeps_files_first(true, ["image", "output_format"])]
 #[tokio::test]
-async fn media_providers_topaz_orders_the_form_as_its_client_does(
-    #[case] async_call: bool,
-    #[case] names: [&str; 2],
-) {
+async fn media_providers_topaz_writes_the_data_fields_before_the_image() {
     let transport = Recording::answering(200, b"enhanced");
     let mut params = ImageParams::new();
     params.insert("output_format".to_owned(), Json::Text("jpeg".to_owned()));
-    answered(&transport, request(async_call, params))
-        .await
-        .unwrap();
+    answered(&transport, request(false, params)).await.unwrap();
     let sent = transport.take();
     let RequestBody::Multipart { parts, .. } = &sent[0].body else {
         panic!("a multipart body");
     };
     let posted: Vec<&str> = parts.iter().map(|part| part.name.as_str()).collect();
-    assert_eq!(posted, names);
+    assert_eq!(posted, ["output_format", "image"]);
     let field = parts.iter().find(|part| part.file_name.is_none()).unwrap();
     assert_eq!(field.data, b"jpeg");
 }
 
 #[rstest]
-#[case::httpx_keeps_the_status_and_body(false, 401, "bad key")]
-#[case::aiohttp_answers_the_reason_as_a_500(true, 500, "Unauthorized")]
+#[case::httpx_keeps_the_status_and_body(Recording::answering(401, b"bad key"), 401, "bad key".to_owned())]
+#[case::unreachable_host_is_a_500_with_the_client_text(Recording::closed(), 500, TransportError::Closed.to_string())]
 #[tokio::test]
-async fn media_providers_topaz_failed_status_raises_its_client_s_exception(
-    #[case] async_call: bool,
+async fn media_providers_topaz_failed_post_raises_the_client_s_status_and_text(
+    #[case] transport: Recording,
     #[case] status: u16,
-    #[case] message: &str,
+    #[case] message: String,
 ) {
-    let transport = Recording::answering(401, b"bad key");
-    let failure = answered(&transport, request(async_call, ImageParams::new()))
+    let failure = answered(&transport, request(false, ImageParams::new()))
         .await
         .unwrap_err();
     let ImageVariationError::Topaz(raised) = failure else {
@@ -195,16 +180,25 @@ async fn media_providers_topaz_failed_status_raises_its_client_s_exception(
 }
 
 #[tokio::test]
-async fn media_providers_topaz_unreachable_host_is_a_500_with_the_client_text() {
-    let transport = Recording::closed();
-    let failure = answered(&transport, request(false, ImageParams::new()))
-        .await
-        .unwrap_err();
+async fn media_providers_topaz_async_call_raises_the_missing_api_key_type_error() {
+    let transport = Recording::answering(200, b"enhanced");
+    let executor = TopazVariations {
+        transport: &transport,
+        identify,
+        clock,
+    };
+    let Err(failure) = executor.execute(request(true, ImageParams::new())) else {
+        panic!("an async Topaz call fails before it is sent");
+    };
     let ImageVariationError::Topaz(raised) = failure else {
         panic!("a Topaz failure, got {failure}");
     };
-    assert_eq!(raised.status_code, Some(500));
-    assert_eq!(raised.message, TransportError::Closed.to_string());
+    assert_eq!(raised.status_code, None);
+    assert_eq!(
+        raised.message,
+        "BaseLLMAIOHTTPHandler.async_image_variations() missing 1 required positional argument: 'api_key'"
+    );
+    assert!(transport.take().is_empty());
 }
 
 #[tokio::test]
