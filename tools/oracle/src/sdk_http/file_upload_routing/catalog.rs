@@ -128,7 +128,7 @@ impl ProviderModels for NoProviders {
 }
 
 // B8353 builds Router.acreate_file; until then no case has a router to balance over, so this has no value
-pub(super) enum NoBalancer {}
+pub(super) struct NoBalancer(Infallible);
 
 #[async_trait]
 impl RouterFileCreate<(), ()> for NoBalancer {
@@ -139,7 +139,7 @@ impl RouterFileCreate<(), ()> for NoBalancer {
         _model: &str,
         _request: &UploadInput<(), ()>,
     ) -> Result<FileObject, Infallible> {
-        match *self {}
+        match self.0 {}
     }
 }
 
