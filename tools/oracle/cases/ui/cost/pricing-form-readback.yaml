@@ -1,0 +1,70 @@
+# The Cost Tracking settings and pricing calculator with store_model_in_db: the three settings reads, a 25% OpenAI discount added and re-read, a 50% OpenAI margin added, then edited in the table to {percentage, fixed_amount}, the unpriced-model block switched on, and two calculator quotes for a deployment priced in its litellm_params (an unused request count goes as null, the second quote has a daily count). The discount is then edited to 0%, the page reloads both maps, and a third quote shows the margin alone. Every price and token count is a binary fraction, so the float and Decimal totals agree to the last digit.
+name: ui-cost-pricing-form-readback
+config: |
+  general_settings:
+    master_key: oracle-master
+    store_model_in_db: true
+  model_list:
+    - model_name: calc-gpt
+      litellm_params: {model: openai/gpt-4o-mini, api_key: oracle-key, input_cost_per_token: 0.125, output_cost_per_token: 0.5}
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  - request: {method: GET, path: &discount /config/cost_discount_config, headers: &admin {content-type: application/json, authorization: Bearer sk-ui-admin}, body: null}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: &margin /config/cost_margin_config, headers: *admin, body: null}
+    compare: *same
+  - request: {method: GET, path: &block /config/block_requests_for_models_without_pricing, headers: *admin, body: null}
+    compare: *same
+  # the add-provider form sends the whole map with the new 25% entry, then refetches it
+  - request: {method: PATCH, path: *discount, headers: *admin, body: {openai: 0.25}}
+    compare: *same
+  - request: {method: GET, path: *discount, headers: *admin, body: null}
+    compare: *same
+  # the add-margin form in percentage mode
+  - request: {method: PATCH, path: *margin, headers: *admin, body: {openai: 0.5}}
+    compare: *same
+  - request: {method: GET, path: *margin, headers: *admin, body: null}
+    compare: *same
+  # the margin table edit keeps the 50% and adds a fixed amount per request
+  - request: {method: PATCH, path: *margin, headers: *admin, body: {openai: {percentage: 0.5, fixed_amount: 0.25}}}
+    compare: *same
+  - request: {method: GET, path: *margin, headers: *admin, body: null}
+    compare: *same
+  - request: {method: PATCH, path: *block, headers: *admin, body: {enabled: true}}
+    compare: *same
+  - request: {method: GET, path: *block, headers: *admin, body: null}
+    compare: *same
+  # the calculator turns an empty or zero request count into null, never 0 and never an omitted key
+  - request:
+      method: POST
+      path: &estimate /cost/estimate
+      headers: *admin
+      body: {model: calc-gpt, input_tokens: 1000, output_tokens: 200, num_requests_per_day: null, num_requests_per_month: null}
+    compare: *same
+  - request:
+      method: POST
+      path: *estimate
+      headers: *admin
+      body: {model: calc-gpt, input_tokens: 1000, output_tokens: 200, num_requests_per_day: 4, num_requests_per_month: null}
+    compare: *same
+  # the discount table edit to 0% keeps the provider with a zero value
+  - request: {method: PATCH, path: *discount, headers: *admin, body: {openai: 0}}
+    compare: *same
+  # reload
+  - request: {method: GET, path: *discount, headers: *admin, body: null}
+    compare: *same
+  - request: {method: GET, path: *margin, headers: *admin, body: null}
+    compare: *same
+  - request: {method: GET, path: *block, headers: *admin, body: null}
+    compare: *same
+  - request:
+      method: POST
+      path: *estimate
+      headers: *admin
+      body: {model: calc-gpt, input_tokens: 1000, output_tokens: 200, num_requests_per_day: 4, num_requests_per_month: 120}
+    compare: *same
