@@ -84,7 +84,8 @@ impl Delivered for AgentJson {
     }
 }
 
-impl Delivered for BridgeEvents<'static, A2aProviderError> {
+// every stream lifetime, since the Send check of handle_streaming's future erases the 'static it returns
+impl Delivered for BridgeEvents<'_, A2aProviderError> {
     type Pydantic = ReplayedStream;
     const REPLY: Reply = Reply::Stream;
 

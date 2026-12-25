@@ -7,14 +7,14 @@ use crate::agent_permission_handler::tests::support::{World, group_row, set, str
 #[tokio::test]
 async fn agents_from_every_group_are_unioned() {
     let world = world(true);
-    let mut state = world.lock();
-    state
+    world
+        .lock()
         .groups
         .insert(String::from("u1"), group_row("u1", &["a", "b"]));
-    state
+    world
+        .lock()
         .groups
         .insert(String::from("u2"), group_row("u2", &["b", "c"]));
-    drop(state);
     let found = agent_ids(Some(&world), &strings(&["u1", "u2"]), false)
         .await
         .unwrap();

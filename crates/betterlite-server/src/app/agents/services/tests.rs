@@ -278,16 +278,11 @@ fn loading_reads(
 }
 
 pub(crate) fn caller_reads(state: &ServerState, groups: &Arc<Groups>) -> ServerCallerReads {
-    let users = user_lookup(
-        None,
-        &state.shared.auth_cache,
-        &state.end_user_identity.validation.settings,
-        &state.shared.http.tracker,
-    );
-    ServerCallerReads {
-        teams: team_lookup(groups),
-        users,
-    }
+    let shared = &state.shared;
+    let settings = &state.end_user_identity.validation.settings;
+    let users = user_lookup(None, &shared.auth_cache, settings, &shared.http.tracker);
+    let teams = team_lookup(groups);
+    ServerCallerReads { teams, users }
 }
 
 #[tokio::test]
