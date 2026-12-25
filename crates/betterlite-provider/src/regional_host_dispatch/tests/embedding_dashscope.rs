@@ -1,15 +1,16 @@
 use betterlite_models::identity::provider_id::ProviderId;
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
 
+use crate::provider::credentials::{Passed, Purpose};
 use crate::regional_host_dispatch::error::DispatchError;
+use crate::regional_host_dispatch::gateway::Regional;
 
 use super::embedding::call_for;
-use super::support::{EmbeddingFixture, headers, secret};
+use super::support::{EmbeddingFixture, headers, resolved, secret};
 
 const DASHSCOPE_MESSAGE: &str = "Missing API key for DashScope. Set DASHSCOPE_API_KEY environment variable or pass api_key parameter.";
 
-// DASHSCOPE_API_KEY reaches the arm through get_llm_provider, ahead of litellm.api_key
+// the credential step reads get_llm_provider's DASHSCOPE_API_KEY right after the passed key, ahead of litellm.api_key
 #[rstest]
 #[case::request_key(
     Some("sk-request"),
@@ -25,7 +26,8 @@ const DASHSCOPE_MESSAGE: &str = "Missing API key for DashScope. Set DASHSCOPE_AP
     Some("sk-dashscope"),
     Some("sk-dashscope")
 )]
-fn dashscope_key_chain(
+#[tokio::test]
+async fn dashscope_key_chain(
     #[case] request_key: Option<&str>,
     #[case] global_key: Option<&str>,
     #[case] dashscope_key: Option<&str>,
@@ -34,19 +36,28 @@ fn dashscope_key_chain(
     let mut fixture = EmbeddingFixture::baseline();
     fixture.api_key = request_key.map(secret);
     fixture.settings.api_key = global_key.map(secret);
-    fixture.settings.environment.dashscope_api_key = dashscope_key.map(secret);
-    let call = call_for(ProviderId::Dashscope, &fixture).expect("the arm answers");
-    assert_eq!(
-        call.api_key
-            .as_ref()
-            .map(|key| key.expose_secret().to_owned()),
-        expected.map(str::to_owned)
-    );
+    let passed = Passed {
+        api_key: fixture.api_key.as_ref(),
+        api_base: None,
+    };
+    let variables = [("DASHSCOPE_API_KEY", dashscope_key)];
+    let (key, base) = resolved(
+        Regional::Dashscope,
+        Purpose::Embedding,
+        passed,
+        &fixture.settings,
+        &variables,
+    )
+    .await;
+    assert_eq!(key, expected.map(str::to_owned));
+    assert!(base.is_none());
 }
 
 #[test]
 fn dashscope_without_a_key_names_only_dashscope() {
-    let fixture = EmbeddingFixture::baseline();
+    let mut fixture = EmbeddingFixture::baseline();
+    // the arm reads no section key, since the credential step already ran the chain
+    fixture.settings.api_key = Some(secret("sk-global"));
     let outcome = call_for(ProviderId::Dashscope, &fixture);
     assert!(matches!(
         outcome,
