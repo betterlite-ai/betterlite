@@ -119,7 +119,7 @@ fn assemble(
     basis: Basis, render: Render,
 ) -> StandardLoggingPayload {
     StandardLoggingPayload {
-        classifier_input: None, originating_request_masked: None,
+        classifier_input: render.classifier_input, originating_request_masked: render.originating_request_masked,
         id: basis.identifiers.id, trace_id: basis.identifiers.trace_id, session_id: basis.identifiers.session_id,
         litellm_call_id: Some(basis.identifiers.call_id), call_type: request.state.call_type.clone(),
         stream: basis.identifiers.stream, response_cost: render.costs.response_cost,

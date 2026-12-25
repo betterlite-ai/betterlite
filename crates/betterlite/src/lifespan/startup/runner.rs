@@ -8,6 +8,7 @@ use betterlite_server::messages_call::steps::GATED_MOCK_PARAM_NAMES;
 use betterlite_server::proxy_logging::state::install_semantic_filter;
 use betterlite_server::state::shared::SharedCli;
 use betterlite_server_ops::hooks::semantic_filter_proxy::startup::BlockSources;
+use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use rust_decimal::Decimal;
 
 use super::first::First;
@@ -17,6 +18,7 @@ use super::loading::{self, Loaded};
 use super::model_sync::{ModelSyncParts, deployment};
 use super::redis::{RedisSelection, Selecting, select_redis};
 use super::shared::{self, Shared};
+use super::spend::{SpendInstall, install_spend_runtime};
 use super::{
     Runner, Startup, boot, database, limiter, model_sync, non_llm, prometheus_directory, sync,
 };
@@ -41,6 +43,7 @@ pub(super) struct Assembled {
     pub(super) shared: Shared,
     pub(super) loaded: Loaded,
     pub(super) agents: Arc<AgentRegistry>,
+    pub(super) mcp: Arc<McpRegistry>,
     pub(super) config_sync: ConfigSync,
     pub(super) chat: ChatExecutor,
     pub(super) cli: SharedCli,
@@ -65,9 +68,15 @@ impl Booting<'_, '_> {
         };
         let (loaded, read) = loading::load(self.runner, first, &shared, startup).await?;
         let config = &self.runner.inputs.config;
-        let non_llm = non_llm::load(config, config_path.as_deref(), &resolved).await?;
-        let agents = &non_llm.agents;
-        database::open(self.runner, first, &shared, agents, &mut self.opened).await?;
+        let pending = non_llm::load(
+            config,
+            config_path.as_deref(),
+            &resolved,
+            &shared.python_hooks,
+            &first.tasks,
+        );
+        let non_llm = pending.await?;
+        database::open(self.runner, first, &shared, &non_llm, &mut self.opened).await?;
         let built = self.build_model_sync(&resolved, &loaded)?;
         let config_sync = sync::step(self, &shared, (&loaded, read), &non_llm, &built).await?;
         let assembled = Assembled {
@@ -75,6 +84,7 @@ impl Booting<'_, '_> {
             shared,
             loaded,
             agents: non_llm.agents,
+            mcp: non_llm.mcp,
             config_sync,
             chat: resolved.chat,
             cli,
@@ -101,12 +111,13 @@ impl Booting<'_, '_> {
         assembled: Assembled,
         built: ModelSyncParts,
     ) -> Result<Startup, LifespanError> {
-        let (redis, ending, model_sync) = self.serving(&assembled, built).await?;
+        let (redis, ending, model_sync) = self.serving(first, &assembled, built).await?;
         let Assembled {
             prometheus_directory,
             shared,
             loaded,
             agents,
+            mcp,
             config_sync,
             chat,
             cli,
@@ -121,6 +132,7 @@ impl Booting<'_, '_> {
             database,
             stop,
             agents,
+            mcp,
             config_sync,
             model_sync,
             cli,
@@ -148,6 +160,7 @@ impl Booting<'_, '_> {
     // proxy_startup_event's Redis selection, its transaction buffer check and then the mock testing warning
     async fn redis_selection(
         &self,
+        first: &First,
         assembled: &Assembled,
     ) -> Result<RedisSelection, LifespanError> {
         let config = &self.runner.inputs.config;
@@ -157,8 +170,20 @@ impl Booting<'_, '_> {
             database: self.opened.as_ref().map(|open| &open.handle),
             shared: &assembled.shared,
             cache: &assembled.loaded.cache,
+            first,
+            chat: &assembled.chat,
+            tracebacks: &assembled.loaded.values.tracebacks,
         };
-        let redis = select_redis(self.runner, selecting).await?;
+        let redis = select_redis(self.runner, &selecting).await?;
+        // DBSpendUpdateWriter takes the same Redis and lock manager, before runtime() registers the spend jobs
+        let install = SpendInstall {
+            runner: self.runner,
+            selecting: &selecting,
+            redis: &redis,
+        };
+        install_spend_runtime(&install)
+            .await
+            .map_err(|source| StepError::new("spend_runtime", source))?;
         transaction_buffer::check_transaction_buffer(&coordination, redis.buffer_presence())?;
         let mock = &config.sections.mock_testing_params;
         warnings::warn_mock_testing(mock, &GATED_MOCK_PARAM_NAMES);
@@ -167,6 +192,7 @@ impl Booting<'_, '_> {
 
     async fn serving(
         &self,
+        first: &First,
         assembled: &Assembled,
         built: ModelSyncParts,
     ) -> Result<(RedisSelection, Ending, ModelSync), LifespanError> {
@@ -174,7 +200,7 @@ impl Booting<'_, '_> {
         let startup = self.runner.inputs.startup.as_ref();
         let config = &self.runner.inputs.config;
         let database = self.opened.as_ref().map(|open| &open.handle);
-        let redis = self.redis_selection(assembled).await?;
+        let redis = self.redis_selection(first, assembled).await?;
         self.runner.semantic_filter().await?;
         let jwt_handler = startup
             .jwt_auth(&shared.auth_cache, config, Arc::clone(&assembled.agents))
