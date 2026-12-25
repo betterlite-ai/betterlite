@@ -22,7 +22,7 @@ use crate::state::ServerState;
 const LINK_KEY: &str = "user_object_permission_id:user-1";
 
 // a proxy built from an empty config, so no database and the in-memory auth cache
-fn detached() -> (Arc<ServerState>, ServerObjectPermissions) {
+pub(crate) fn detached() -> (Arc<ServerState>, ServerObjectPermissions) {
     let state = state_for(&empty_config());
     let reads = ServerObjectPermissions {
         state: Arc::downgrade(&state),

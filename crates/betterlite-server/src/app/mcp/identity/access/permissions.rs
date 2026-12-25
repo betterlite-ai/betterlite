@@ -1,4 +1,4 @@
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;

@@ -1,15 +1,20 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, RwLock as StdRwLock};
 
+use betterlite_config::sections::mcp_env_values::StdioPolicy;
+use betterlite_mcp::access::RegistryReads;
 use betterlite_mcp::ceilings::live::ExpansionReads as _;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
+use betterlite_mcp::registry::tool_owner::ToolOwners;
 use betterlite_mcp::server_grants::RegistryGrantReads as _;
 use betterlite_mcp::server_record::MCPServer;
+use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use tokio::sync::RwLock;
 
-use super::{LiveRegistry, RegistryView};
+use super::{AccessRegistry, LiveRegistry, RegistryView};
+use crate::app::mcp::identity::access::permissions::tests::detached;
 
 const CONFIG_SERVER: &str =
     r#"{"server_id":"config-1","name":"github","alias":"gh","transport":"http"}"#;
@@ -67,4 +72,42 @@ fn the_view_expands_as_the_live_registry_does() {
         names(&["config-1"])
     );
     assert_eq!(view.expand_tool_permissions(None), BTreeMap::new());
+}
+
+// the catalog's owner map names the server, and a name no owner or prefix knows is no server
+#[tokio::test]
+async fn the_access_registry_finds_a_tool_owner_and_no_toolsets_without_a_database() {
+    let (_state, permissions) = detached();
+    let servers = registry();
+    let owners = Arc::new(StdRwLock::new(ToolOwners {
+        mapping: BTreeMap::from([(String::from("search"), String::from("github"))]),
+    }));
+    let prefixes = PrefixPolicy::default();
+    let stdio = StdioPolicy {
+        enabled: false,
+        allowed_commands: BTreeSet::new(),
+    };
+    let access = AccessRegistry {
+        servers: &servers,
+        owners: &owners,
+        prefixes: &prefixes,
+        stdio: &stdio,
+        permissions: &permissions,
+    };
+    assert_eq!(
+        access.server_id_for_tool("search").unwrap().as_deref(),
+        Some("config-1")
+    );
+    assert_eq!(access.server_id_for_tool("nothing").unwrap(), None);
+    assert_eq!(
+        RegistryReads::expand_permission_list(&access, &names(&["gh"])).unwrap(),
+        names(&["config-1"])
+    );
+    assert_eq!(
+        access
+            .resolve_toolset_scope(&names(&["toolset-a"]), true)
+            .await
+            .unwrap(),
+        BTreeMap::new()
+    );
 }
