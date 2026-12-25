@@ -66,9 +66,9 @@ async fn completions_log_stream_logs_once_at_its_end_with_the_summed_usage() {
     assert_eq!(logged.len(), 1);
     assert_eq!(logged[0].call_id, "client-call");
     let response: JsonValue = serde_json::to_value(&logged[0].response).unwrap();
-    assert_eq!(response["usage"]["prompt_tokens"], 3);
-    assert_eq!(response["usage"]["completion_tokens"], 2);
-    assert_eq!(response["usage"]["total_tokens"], 5);
+    assert_eq!(response["usage"]["prompt_tokens"], 3_i64);
+    assert_eq!(response["usage"]["completion_tokens"], 2_i64);
+    assert_eq!(response["usage"]["total_tokens"], 5_i64);
 }
 
 #[tokio::test]

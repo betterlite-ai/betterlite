@@ -50,7 +50,7 @@ async fn embeddings_log_served_call_reaches_the_logger_once_with_the_call_id() {
     assert_eq!(logged.len(), 1);
     assert_eq!(logged[0].call_id, "client-call");
     let response: JsonValue = serde_json::to_value(&logged[0].response).unwrap();
-    assert_eq!(response["usage"]["total_tokens"], 1);
+    assert_eq!(response["usage"]["total_tokens"], 1_i64);
 }
 
 #[tokio::test]
