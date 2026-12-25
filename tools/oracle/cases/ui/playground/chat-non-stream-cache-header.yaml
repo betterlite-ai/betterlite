@@ -1,4 +1,4 @@
-# The playground's chat with streaming off sends stream false and reads x-litellm-cache-key, which a cache miss leaves out.
+# The playground's chat with streaming off sends stream false and marks the answer as cached when x-litellm-cache-key comes back: a miss leaves the header out, and the same body again is answered from the local cache with it.
 name: ui-playground-chat-non-stream-cache-header
 config: |
   model_list:
@@ -44,14 +44,15 @@ upstream:
         total_tokens: 12
         completion_tokens_details: {reasoning_tokens: 0}
 steps:
+  # a cache miss reaches the provider and answers without the cache key header
   - request:
       method: POST
       path: /chat/completions
-      headers:
+      headers: &playground
         content-type: application/json
         authorization: Bearer oracle-master
         x-litellm-tags: playground,demo
-      body:
+      body: &plain
         model: playground-model
         litellm_trace_id: playground-trace-plain
         messages:
@@ -64,6 +65,15 @@ steps:
       headers: [content-type, x-litellm-cache-key]
       headers_present: [x-litellm-call-id]
       upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /id, why: the page never reads the completion id}
+        - {pointer: /created, why: the page never reads the completion timestamp}
+  # the same body again never reaches the provider, and the hit carries the key the page reads
+  - request: {method: POST, path: /chat/completions, headers: *playground, body: *plain}
+    compare:
+      headers: [content-type, x-litellm-cache-key]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
       ignore:
         - {pointer: /id, why: the page never reads the completion id}
         - {pointer: /created, why: the page never reads the completion timestamp}

@@ -1,6 +1,6 @@
 #![allow(
     clippy::disallowed_types,
-    reason = "the spend producer, pass-through logging, MCP area, router completion and SSO slots start empty and their owners fill each once"
+    reason = "the spend producer, pass-through logging, MCP area, router completion, strategy registration and SSO slots start empty and their owners fill each once"
 )]
 
 pub mod general_settings;
@@ -68,6 +68,7 @@ use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
+use betterlite_server_ops::reload_routes::ports::{CatalogReload, ReloadConfigStore};
 use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
@@ -87,6 +88,7 @@ use crate::pre_call::rewrites::CliOverrides;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_router::handle::RouterHandle;
 use crate::router_views::RouterViews;
+use crate::routing::strategy_registration::LiveStrategies;
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::shared_ports::agents::SharedAgents;
 use crate::shared_ports::cache::{ResponseCacheReinit, ResponseCacheSlot};
@@ -110,6 +112,10 @@ pub struct SharedModelSync {
     pub model_read_through: Option<Arc<dyn ModelReadThrough>>,
     pub cost_map: Arc<CatalogService>,
     pub beta_headers: Arc<BetaConfigLoader>,
+    // the timer's own cost map source, so a manual reload is the one every cost read sees
+    pub catalog_reload: Arc<dyn CatalogReload>,
+    // the LiteLLM_Config rows the reload routes write; None without a database
+    pub reload_config: Option<Arc<dyn ReloadConfigStore>>,
     pub spend_lock: Arc<PodLockManager<RedisLockCache>>,
     // the server's logging wiring sets its service pipeline here, which the lock manager's events wait on
     pub lock_events: Arc<OnceLock<Arc<ServicePipeline>>>,
@@ -199,10 +205,15 @@ pub struct Shared {
     pub pass_through_logging: OnceLock<Arc<PassThroughRuntime>>,
     pub mcp_area: OnceLock<Arc<McpState>>,
     pub router_completion: OnceLock<AssembledCompletion>,
+    // the router's strategy registries, which server start fills and the deployment sync shares
+    pub strategies: StrategiesSlot,
     // the lifespan's live spend log row count, read on each /sso/get/ui_settings request
     pub spend_logs_row_count: Arc<dyn Fn() -> i64 + Send + Sync>,
     pub sso: OnceLock<SharedSso>,
 }
+
+// the strategy registration slot, empty until server start registers the loaded config
+pub type StrategiesSlot = Arc<OnceLock<Arc<LiveStrategies>>>;
 
 pub(crate) struct CacheEvents(pub(crate) &'static str);
 

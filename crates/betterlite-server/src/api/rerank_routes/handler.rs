@@ -2,6 +2,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::api::rerank_call::AsyncRerankArgs;
 use betterlite_core::routes::CallType;
@@ -77,14 +78,15 @@ async fn execute(
         Ok(data) => data,
         Err(error) => return Err(Box::new((RerankFailure::from_hook(&error), hook_input))),
     };
-    let args = rerank_args(&hooked).map_err(|failure| Box::new((failure, hooked.clone())))?;
+    let args = rerank_args(&hooked)
+        .map_err(|error| Box::new((RerankFailure::internal(&error), hooked.clone())))?;
     let outcome = match &state.router {
-        Some(router) => router.arerank(args).await,
-        None => direct_rerank(state, args, &hooked).await,
+        Some(router) => router.route(args, auth_is_proxy_admin(key)).await,
+        None => direct_rerank(state, args, &hooked)
+            .await
+            .map_err(RerankFailure::from_exception),
     };
-    let response = outcome.map_err(|exception| {
-        Box::new((RerankFailure::from_exception(exception), hooked.clone()))
-    })?;
+    let response = outcome.map_err(|failure| Box::new((failure, hooked.clone())))?;
     state
         .hooks
         .update_request_status(call_id, RequestStatus::Success)
@@ -150,10 +152,9 @@ struct WireArgs {
 }
 
 // getattr(litellm, "arerank")(**data): named arguments first, the rest preserved as kwargs
-fn rerank_args(data: &RequestData) -> Result<AsyncRerankArgs, RerankFailure> {
-    let encoded = serde_json::to_value(data).map_err(|error| RerankFailure::internal(&error))?;
-    let wire: WireArgs =
-        serde_json::from_value(encoded).map_err(|error| RerankFailure::internal(&error))?;
+pub(crate) fn rerank_args(data: &RequestData) -> Result<AsyncRerankArgs, serde_json::Error> {
+    let encoded = serde_json::to_value(data)?;
+    let wire: WireArgs = serde_json::from_value(encoded)?;
     Ok(AsyncRerankArgs {
         model: wire.model,
         query: wire.query,

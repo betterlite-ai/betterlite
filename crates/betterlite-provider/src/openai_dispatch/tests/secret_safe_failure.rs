@@ -18,6 +18,7 @@ fn call(api_base: &str) -> ChatCall {
         extra_headers: None,
         timeout: None,
         metadata: None,
+        openai_system_messages_first: false,
     }
 }
 

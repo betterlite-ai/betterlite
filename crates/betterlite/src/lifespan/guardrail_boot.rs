@@ -6,7 +6,6 @@
 mod rows;
 mod tests;
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use betterlite_config::sections::guardrail_params::Settings as GuardrailSettings;
@@ -37,7 +36,6 @@ use thiserror::Error;
 
 pub struct GuardrailBootInputs<'inputs> {
     pub config: &'inputs Config,
-    pub environment: &'inputs BTreeMap<String, String>,
     pub tool_policies: Arc<Mutex<ToolPolicyRegistry>>,
     pub class_ports: ClassPortInputs,
     pub jwt_signer: Arc<JwtSignerSlot>,
@@ -75,6 +73,7 @@ pub fn boot_guardrails(
         registered: Arc::default(),
         router_present: inputs.router_present,
     };
+    let secrets = inputs.class_ports.secrets.clone();
     let store = Arc::new(ClassStore::new(
         inputs.class_ports.with_stream_parts(stream_parts),
     ));
@@ -93,8 +92,7 @@ pub fn boot_guardrails(
             .guardrail_message_skip
             .skip_tool_message,
     };
-    let handler =
-        InMemoryGuardrailHandler::new(factories, Box::new(inputs.environment.clone()), settings);
+    let handler = InMemoryGuardrailHandler::new(factories, secrets, settings);
     let publish = rows::publish_change(inputs.usage);
     let rows = DatabaseGuardrailRows::new(
         inputs.store_slot,

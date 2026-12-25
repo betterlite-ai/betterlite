@@ -103,13 +103,7 @@ pub(super) async fn resolve(
         resolve_environment(&inputs.config, &inputs.environment, secrets.as_ref()).await?;
     let references = inputs.environment.clone();
     inputs.environment = environment.lock().await.clone();
-    let executor = seeded_executor(inputs).await?;
-    let aws = AwsCredentialChain::from_environment(
-        inputs.environment.clone(),
-        &executor.chat.client,
-        Arc::clone(&secrets),
-    )
-    .map_err(|error| StepError::new("aws_credentials", error))?;
+    let executor = seeded_executor(inputs, &secrets).await?;
     let live_secrets = LiveSecrets {
         lookup: Arc::clone(&secrets),
         environment: Arc::clone(&environment),
@@ -126,22 +120,26 @@ pub(super) async fn resolve(
         chat: executor.chat,
         legacy_providers: executor.legacy_providers,
         redis_factory: Arc::new(LiveClientFactory::new(redis_auth)),
-        aws,
+        aws: executor.aws,
         cost_map: executor.cost_map,
         fetch: executor.fetch,
     })
 }
 
-// the one executor over the seeded cost map store, and the custom_provider_map handlers over its deployments
+// the one executor over the seeded cost map store, the custom_provider_map handlers over its deployments and the AWS chain over its client
 struct SeededExecutor {
     chat: ChatExecutor,
     legacy_providers: Arc<LegacyProviders>,
+    aws: AwsCredentialChain,
     cost_map: Arc<CatalogService>,
     fetch: Arc<HttpFetch>,
 }
 
 // LiteLLM's import-time load: one service over a fresh store, seeded through the port before the executor resolves against it
-async fn seeded_executor(inputs: &LifespanInputs) -> Result<SeededExecutor, LifespanError> {
+async fn seeded_executor(
+    inputs: &LifespanInputs,
+    secrets: &Arc<SecretLookup>,
+) -> Result<SeededExecutor, LifespanError> {
     let cost_map = catalog_service(&inputs.config.sections.catalog_source, Arc::default());
     let trust = inputs.config.litellm_settings.proxy_trust;
     let fetch = HttpFetch::new(trust, &inputs.environment)
@@ -153,9 +151,16 @@ async fn seeded_executor(inputs: &LifespanInputs) -> Result<SeededExecutor, Life
     let chat = chat_executor_over(&inputs.config, &inputs.environment, random, model_cost)
         .map_err(ServeError::ChatSetup)?;
     let legacy_providers = load_legacy_providers(inputs, &chat).await?;
+    let aws = AwsCredentialChain::from_environment(
+        inputs.environment.clone(),
+        &chat.client,
+        Arc::clone(secrets),
+    )
+    .map_err(|error| StepError::new("aws_credentials", error))?;
     Ok(SeededExecutor {
         chat,
         legacy_providers,
+        aws,
         cost_map,
         fetch,
     })
