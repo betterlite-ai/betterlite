@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::future::{Future, ready};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_http::proxy::ProxiedClient;
@@ -49,18 +50,25 @@ impl SandboxConfig for NoSandboxConfig {
     type Error = InterceptionSandboxError;
 
     #[cfg_attr(test, mutants::skip)]
-    async fn create(&self) -> Result<Container, Self::Error> {
-        match *self {}
+    fn create(&self) -> impl Future<Output = Result<Container, Self::Error>> + Send {
+        ready(Ok(Container::Null))
     }
 
     #[cfg_attr(test, mutants::skip)]
-    async fn run(&self, _container: &Container, _code: &str) -> Result<Container, Self::Error> {
-        match *self {}
+    fn run(
+        &self,
+        _container: &Container,
+        _code: &str,
+    ) -> impl Future<Output = Result<Container, Self::Error>> + Send {
+        ready(Ok(Container::Null))
     }
 
     #[cfg_attr(test, mutants::skip)]
-    async fn delete(&self, _container: &Container) -> Result<(), Self::Error> {
-        match *self {}
+    fn delete(
+        &self,
+        _container: &Container,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        ready(Ok(()))
     }
 }
 
