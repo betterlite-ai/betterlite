@@ -1,0 +1,93 @@
+# Access policy for the logging, alerting, plugin and fallback writes. A proxy_admin_viewer may make the reads these
+# pages make (the general_settings list and the alerting descriptors), since every safe method passes the viewer
+# check, and each of its writes is refused: the spend-log save, an alerting field, a field clear and a callback
+# delete. An internal user is refused those reads and writes, and with no key every route answers 401. The admin's
+# reads at the end show that none of the refused writes stored anything.
+name: ui-logging-settings-non-admin-config-write
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+env: {ORACLE_CASE_GROUP: ui-logging-settings-non-admin-config-write}
+upstream: []
+database:
+  seed:
+    users: [{user_id: cfg-admin, user_email: admin@example.com}, {user_id: cfg-viewer}, {user_id: cfg-member}]
+    keys:
+      - {token: sk-cfg-admin, user_id: cfg-admin, role: proxy_admin}
+      - {token: sk-cfg-viewer, user_id: cfg-viewer, role: proxy_admin_viewer}
+      - {token: sk-cfg-member, user_id: cfg-member, role: internal_user}
+steps:
+  # the viewer's reads
+  - request: {method: GET, path: /config/list?config_type=general_settings, headers: &viewer {authorization: Bearer sk-cfg-viewer, content-type: application/json}, body: null}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /alerting/settings, headers: *viewer, body: null}
+    compare: *json
+  # the viewer's writes: the spend-log save, an alerting field, a field clear and a callback delete
+  - request:
+      method: POST
+      path: /config/update
+      headers: *viewer
+      body: &spend {general_settings: {store_prompts_in_spend_logs: true, maximum_spend_logs_retention_period: "7d"}}
+    compare: &refused
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own message}]
+  - request:
+      method: POST
+      path: /config/field/update
+      headers: *viewer
+      body: &alerting {field_name: alerting, field_value: [slack], config_type: general_settings}
+    compare: *refused
+  - request:
+      method: POST
+      path: /config/field/delete
+      headers: *viewer
+      body: &clear {config_type: general_settings, field_name: maximum_spend_logs_retention_period}
+    compare: *refused
+  - request:
+      method: POST
+      path: /config/callback/delete
+      headers: *viewer
+      body: &callback {callback_name: langfuse}
+    compare: *refused
+  # the internal user's reads and writes
+  - request: {method: GET, path: /config/list?config_type=general_settings, headers: &member {authorization: Bearer sk-cfg-member, content-type: application/json}, body: null}
+    compare: *refused
+  - request: {method: GET, path: /alerting/settings, headers: *member, body: null}
+    compare: *refused
+  - request: {method: GET, path: /config/field/info?field_name=plugins, headers: *member, body: null}
+    compare: *refused
+  - request: {method: POST, path: /config/update, headers: *member, body: *spend}
+    compare: *refused
+  - request:
+      method: POST
+      path: /config/field/update
+      headers: *member
+      body: {field_name: plugins, field_value: [{name: member-plugin, display_name: Member Plugin, url: "https://member-plugin.example.test"}], config_type: general_settings}
+    compare: *refused
+  - request: {method: POST, path: /config/field/delete, headers: *member, body: *clear}
+    compare: *refused
+  # no key at all
+  - request: {method: POST, path: /config/update, headers: &anonymous {content-type: application/json}, body: *spend}
+    compare: *refused
+  - request: {method: POST, path: /config/field/update, headers: *anonymous, body: *alerting}
+    compare: *refused
+  - request: {method: GET, path: /get/config/callbacks, headers: *anonymous, body: null}
+    compare: *refused
+  # the admin's reads: nothing was stored by the refused writes
+  - request: {method: GET, path: /config/list?config_type=general_settings, headers: &admin {authorization: Bearer sk-cfg-admin, content-type: application/json}, body: null}
+    compare: *json
+  - request: {method: GET, path: /alerting/settings, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /0/stored_in_db
+          reference: false
+          rust: false
+          why: the viewer's alerting write was refused, so no alerting list is stored
+          link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L16633-L16754"
+  - request: {method: GET, path: /config/field/info?field_name=plugins, headers: *admin, body: null}
+    compare: *json
