@@ -112,58 +112,50 @@ struct ClientServices {
     mcp_registry: Arc<McpRegistry>,
 }
 
-// StartupOutputs has 39 fields, one over clippy's limit with the wrapper, so the literal is built in this macro
-macro_rules! outputs_from_values {
-    ($values:expr) => {
-        Self {
+impl StartupOutputs {
+    // what start makes, built without a database, Redis or config, so a test builds a ServerState without the lifespan
+    #[expect(clippy::too_many_lines, reason = "one line per StartupOutputs field")]
+    pub fn in_memory() -> Result<Self, InMemoryError> {
+        memory_values().map(|values| Self {
             db: None,
             routed_db: None,
-            redis: $values.redis,
-            model_sync: $values.services.model_sync,
+            redis: values.redis,
+            model_sync: values.services.model_sync,
             cli: SharedCli::default(),
-            auth_cache: $values.auth_cache,
-            response_cache: $values.cache.slot,
-            cache_reinit: $values.cache.reinit,
-            cache_settings: $values.cache.settings,
-            cache_writes: $values.cache_writes,
-            secrets: Arc::clone(&$values.services.live_secrets.lookup),
+            auth_cache: values.auth_cache,
+            response_cache: values.cache.slot,
+            cache_reinit: values.cache.reinit,
+            cache_settings: values.cache.settings,
+            cache_writes: values.cache_writes,
+            legacy_providers: Arc::default(),
             plugins: Arc::default(),
-            jwt_signer: $values.services.jwt_signer,
-            guardrails: $values.services.guards,
-            policies: $values.services.policies,
-            proxy_logging: $values.services.proxy_logging,
+            jwt_signer: values.services.jwt_signer,
+            guardrails: values.services.guards,
+            policies: values.services.policies,
+            proxy_logging: values.services.proxy_logging,
             callbacks: Arc::new(RwLock::new(CallbackRegistry::new(MAX_CALLBACKS))),
-            router: $values.router,
+            router: values.router,
             credentials: Arc::default(),
-            periodic_reloads: $values.periodic_reloads,
+            periodic_reloads: values.periodic_reloads,
             model_reconcile_lock: ModelReconcileLock::default(),
             gateway_requests: Arc::default(),
             vantage_loggers: Arc::default(),
             spend_producer: Arc::default(),
             spend_runtime: Arc::default(),
             failure_alerts: Arc::default(),
-            spend_counter_cache: $values.spend_counter_cache,
+            spend_counter_cache: values.spend_counter_cache,
             proxy_config: Arc::new(ProxyConfigState::new(PathBuf::new(), false)),
             prompts: Arc::default(),
             agents: Arc::default(),
-            mcp_registry: $values.services.mcp_registry,
+            mcp_registry: values.services.mcp_registry,
             vector_stores: Arc::default(),
             python_hooks: Arc::new(PythonHooks::new(None)),
-            prometheus_registry: $values.prometheus_registry,
-            in_flight: $values.in_flight,
-            shutdown: $values.shutdown,
-            live_secrets: $values.services.live_secrets,
-            tool_calls: $values.services.tool_calls,
+            prometheus_registry: values.prometheus_registry,
+            in_flight: values.in_flight,
+            shutdown: values.shutdown,
+            live_secrets: values.services.live_secrets,
+            tool_calls: values.services.tool_calls,
             spend_logs_row_count: Arc::new(|| 0_i64),
-        }
-    };
-}
-
-impl StartupOutputs {
-    // what start makes, built without a database, Redis or config, so a test builds a ServerState without the lifespan
-    pub fn in_memory() -> Result<Self, InMemoryError> {
-        memory_values().map(|values| {
-            outputs_from_values! { values }
         })
     }
 }
@@ -205,12 +197,11 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
 fn client_services(auth_cache: &MemoryAuthCache) -> Result<ClientServices, InMemoryError> {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())?;
     let client = ProxiedClient::outbound(&Arc::new(policy))?;
-    let logging = Arc::new(memory_logging(auth_cache, client.clone())?);
+    let proxy_logging = Arc::new(memory_logging(auth_cache, client.clone())?);
     let secrets = Arc::new(SecretLookup::environment_only());
-    let signer = Arc::new(JwtSignerSlot::new());
-    let tool_calls = Arc::new(ToolCallStore::new(wall_clock())?);
-    let guards = offline::guardrails(client.clone(), &logging, &secrets, &signer, &tool_calls)
-        .map_err(|source| InMemoryError::Guardrails(Box::new(source)))?;
+    let jwt_signer = Arc::new(JwtSignerSlot::new());
+    let (tool_calls, guards) =
+        memory_guardrails(client.clone(), &proxy_logging, &secrets, &jwt_signer)?;
     Ok(ClientServices {
         model_sync: SharedModelSync::offline(&client)?,
         mcp_registry: memory_mcp(&client)?,
@@ -219,11 +210,23 @@ fn client_services(auth_cache: &MemoryAuthCache) -> Result<ClientServices, InMem
             lookup: secrets,
             environment: Arc::default(),
         },
-        jwt_signer: signer,
+        jwt_signer,
         guards,
-        proxy_logging: logging,
+        proxy_logging,
         tool_calls,
     })
+}
+
+fn memory_guardrails(
+    client: ProxiedClient,
+    logging: &ProxyLogging,
+    secrets: &Arc<SecretLookup>,
+    jwt_signer: &Arc<JwtSignerSlot>,
+) -> Result<(Arc<ToolCallStore>, SharedGuardrails), InMemoryError> {
+    let tool_calls = Arc::new(ToolCallStore::new(wall_clock())?);
+    let guards = offline::guardrails(client, logging, secrets, jwt_signer, &tool_calls)
+        .map_err(|source| InMemoryError::Guardrails(Box::new(source)))?;
+    Ok((tool_calls, guards))
 }
 
 // the response cache runtime start builds, here with no cache configured and no Redis to attach
