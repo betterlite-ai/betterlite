@@ -39,6 +39,7 @@ where
     let source = services.cache.map(|cache| CacheSource {
         cache: cache.cache,
         async_support: AsyncSupport::Unsupported,
+        replaced_read: None,
     });
     let retrieval = retrieve_from_cache(
         handler,

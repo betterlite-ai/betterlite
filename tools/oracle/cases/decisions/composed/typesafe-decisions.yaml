@@ -1,0 +1,74 @@
+kind: http_scenario
+name: decisions-composed-typesafe-decisions
+config: |-
+  model_list:
+    - model_name: jev
+      litellm_params:
+        model: typesafe/jev-latest
+        api_key: ts-oracle-key
+        api_base: "{{upstream}}"
+  general_settings:
+    master_key: oracle-master
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: v1-decisions-projects-numeric-keys-back-to-ordered-answers
+    request:
+      method: POST
+      path: /v1/decisions
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: decisions-ts-openai-v1}
+      body: &request
+        model: jev
+        input:
+          - role: user
+            content:
+              - {type: input_text, text: "The package arrived with a broken screen."}
+              - {type: input_text, text: "I want a refund."}
+          - role: user
+            type: message
+            content: [{type: input_text, text: "Order 1234 shipped on Monday."}]
+        questions:
+          - {type: predicate, name: is_damaged, instructions: "Does the customer report a damaged item?"}
+          - type: choice
+            instructions: "Should we refund?"
+            choices: [{value: true, description: "Refund now"}, {value: escalate}]
+          - type: score
+            name: severity
+            instructions: "How severe is the issue?"
+            levels: [{label: minor}, {label: major, description: "Product unusable"}, {label: critical}]
+          - {type: predicate, name: is_fraud, instructions: "Is this fraud?"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          model: jev-2026-07-preview
+          answers: &answers
+            "0": {type: noul, noul: 0.97}
+            "1": {type: choice, choice: "true", confidence: 0.71, probabilities: {"true": 0.71}}
+            "2":
+              type: score
+              score: 1.4
+              confidence: 0.58
+              legend: {"1": "major, as the provider words it"}
+              probabilities: {"1": 0.58, "2": 0.42}
+          usage: &usage {input_tokens: 367, output_tokens: 7, cached_tokens: 96, cache_write_tokens: 12}
+    compare: &success
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization, content-type]
+      ignore: []
+      body: whole
+  - name: bare-decisions-alias-falls-back-to-the-requested-model
+    request:
+      method: POST
+      path: /decisions
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: decisions-ts-openai-bare}
+      body: *request
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          answers: *answers
+          usage: *usage
+    compare: *success
