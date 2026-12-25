@@ -15,15 +15,14 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
 use secrecy::SecretString;
 use serde::Deserialize;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::super::vertex::{CredentialAdapter, KeyAuthAdapter, RelayAdapter};
-use crate::pass_through_credentials::{
-    PassThroughSecrets, PassthroughEndpointRouter, VertexPassThroughCredentials,
-};
+use crate::pass_through_credentials::{PassthroughEndpointRouter, VertexPassThroughCredentials};
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
 use crate::passthrough_route_helpers::routes::PassThroughRoutes;
 use crate::routes::tests::state_for;
@@ -37,9 +36,9 @@ fn credential_router() -> PassthroughEndpointRouter {
         deployments: Vec::new(),
         resolve_provider: Arc::new(|_model: &str, _provider: Option<&str>| None),
         credentials: CredentialSnapshot::default(),
-        secrets: PassThroughSecrets {
-            environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+        secrets: LiveSecrets {
             lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
         },
         vertex_by_deployment_key: BTreeMap::new(),
         default_vertex_config: None,

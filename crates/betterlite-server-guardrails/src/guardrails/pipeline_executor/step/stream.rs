@@ -29,6 +29,7 @@ where
         hook_input,
         user_api_key_dict: setup.user_api_key_dict,
         principal: setup.principal,
+        tool_calls: setup.tool_calls,
         logging_obj: logging.as_mut(),
     };
     run_streaming_step(&callback, translation, step, setup.record_applied).await?;

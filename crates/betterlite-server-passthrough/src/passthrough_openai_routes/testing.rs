@@ -8,6 +8,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use super::socket::{
     AllowlistError, ClientFrame, ClientSocket, ModelAllowlistPort, RouteSocket, SocketError,
 };
+use crate::passthrough::websocket::WebSocketState;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SocketEvent {
@@ -18,10 +19,11 @@ pub enum SocketEvent {
 }
 
 pub struct ScriptedSocket {
-    events: Mutex<Vec<SocketEvent>>,
-    headers: HeaderMap,
-    path: String,
-    query: String,
+    pub events: Mutex<Vec<SocketEvent>>,
+    pub headers: HeaderMap,
+    pub path: String,
+    pub query: String,
+    pub client_state: WebSocketState,
 }
 
 impl ScriptedSocket {
@@ -38,6 +40,7 @@ impl ScriptedSocket {
             headers,
             path: path.to_owned(),
             query: query.to_owned(),
+            client_state: WebSocketState::Connected,
         }
     }
 
@@ -93,6 +96,10 @@ impl ClientSocket for ScriptedSocket {
 
     fn headers(&self) -> HeaderMap {
         self.headers.clone()
+    }
+
+    fn client_state(&self) -> WebSocketState {
+        self.client_state
     }
 }
 
