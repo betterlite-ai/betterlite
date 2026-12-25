@@ -24,7 +24,7 @@ const LITELLM_CALL_ID_HEADER: &str = "x-litellm-call-id";
 const INTERNAL_SERVER_ERROR: &str = "internal_server_error";
 const STATUS_SERVER_ERROR: u16 = 500;
 const STRINGIFIED_NONE: &str = "None";
-const CREDENTIAL_FIELDS: [&str; 6] = [
+pub(crate) const CREDENTIAL_FIELDS: [&str; 6] = [
     "api_key",
     "client_secret",
     "vertex_credentials",

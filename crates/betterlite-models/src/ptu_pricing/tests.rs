@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod bounds;
 mod config_errors;
 mod corpus;
 mod declares;
