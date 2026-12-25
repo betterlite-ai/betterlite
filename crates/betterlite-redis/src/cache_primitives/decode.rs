@@ -14,10 +14,11 @@ pub const INCREMENT_WITH_FLOOR_LUA: &str = "local count = redis.call('INCRBY', K
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(untagged)]
 pub enum CachedValue {
+    // before Object: under arbitrary_precision serde_json hands a float to an untagged enum as a one-key map
+    Number(serde_json::Number),
     Object(BTreeMap<String, Self>),
     Null,
     Boolean(bool),
-    Number(serde_json::Number),
     Text(String),
     Array(Vec<Self>),
 }

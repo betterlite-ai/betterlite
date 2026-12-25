@@ -1,0 +1,89 @@
+# No guardrail is registered, so a pipeline step names a missing callback and errors. Without on_error the step
+# follows on_fail block and the provider is never called; with on_error next the pipeline runs out and allows.
+name: policy-inference-http-pipeline-error-actions
+config: |
+  model_list:
+    - model_name: chat-b9323-errors
+      litellm_params:
+        model: openai/chat-b9323-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info:
+        id: b9323-errors-deployment
+  general_settings:
+    master_key: oracle-master
+  router_settings:
+    num_retries: 0
+  policies:
+    default-error:
+      description: A missing guard blocks through on_fail
+      guardrails:
+        add: [missing-guard]
+      pipeline:
+        mode: pre_call
+        steps:
+          - guardrail: missing-guard
+    next-error:
+      description: A missing guard moves on
+      guardrails:
+        add: [missing-guard]
+      pipeline:
+        mode: pre_call
+        steps:
+          - guardrail: missing-guard
+            on_error: next
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-b9323-errors
+      object: chat.completion
+      created: 1700000000
+      model: chat-b9323-upstream
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: The pipeline moved on., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 6
+        completion_tokens: 4
+        total_tokens: 10
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+steps:
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+        x-litellm-call-id: oracle-b9323-error-default
+        x-litellm-trace-id: oracle-b9323-error-default-trace
+      body:
+        model: chat-b9323-errors
+        messages:
+          - {role: user, content: Run the default error action.}
+        policies: [default-error]
+    compare: &chat
+      headers: [content-type, x-litellm-applied-policies, x-litellm-policy-sources, x-litellm-applied-guardrails]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - request:
+      method: POST
+      path: /openai/deployments/chat-b9323-errors/chat/completions
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+        x-litellm-call-id: oracle-b9323-error-next
+        x-litellm-trace-id: oracle-b9323-error-next-trace
+      body:
+        model: chat-b9323-errors
+        messages:
+          - {role: user, content: Run the next error action.}
+        policies: [next-error]
+    compare: *chat

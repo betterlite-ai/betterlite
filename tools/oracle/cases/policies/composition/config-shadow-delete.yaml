@@ -1,0 +1,171 @@
+# A production row created over a config policy of the same name replaces it at once for inspection, listing and
+# chat; deleting that row by id warns and brings the config definition back without another sync.
+name: policy-composition-config-shadow-delete
+config: |
+  model_list:
+    - model_name: chat-b079
+      litellm_params:
+        model: openai/chat-b079-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info:
+        id: b079-shadow-deployment
+  general_settings:
+    master_key: oracle-b079-shadow
+  guardrails:
+    - guardrail_name: config-guard
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: false
+        api_base: "{{upstream}}/config-guard"
+        api_key: config-guard-key
+    - guardrail_name: db-guard
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: false
+        api_base: "{{upstream}}/db-guard"
+        api_key: db-guard-key
+  policies:
+    shadowed:
+      description: Config definition
+      guardrails:
+        add: [config-guard]
+    untouched:
+      description: Config policy nobody overrides
+      guardrails:
+        add: [config-guard]
+env: {}
+database:
+  seed:
+    dashboard: {logs: []}
+    dashboard_governance: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: NONE}
+  - status: 200
+    headers: {content-type: application/json}
+    body: &completion
+      id: chatcmpl-b079-shadow
+      object: chat.completion
+      created: 1700000000
+      model: chat-b079-upstream
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: Checked., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 6
+        completion_tokens: 2
+        total_tokens: 8
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: NONE}
+  - status: 200
+    headers: {content-type: application/json}
+    body: *completion
+steps:
+  - request:
+      method: GET
+      path: /policy/info/shadowed
+      headers: &admin {authorization: Bearer oracle-b079-shadow}
+      body: null
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /policies
+      headers: {authorization: Bearer oracle-b079-shadow, content-type: application/json}
+      body: {policy_name: shadowed, description: Database definition, guardrails_add: [db-guard]}
+    captures:
+      - {name: shadow-id, source: {body: {pointer: /policy_id}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /policy_id, why: each database generates its own policy id}
+        - {pointer: /created_at, why: each database stamps its own creation time}
+        - {pointer: /updated_at, why: each database stamps its own update time}
+        - {pointer: /production_at, why: each gateway stamps its own promotion time}
+  - request:
+      method: GET
+      path: /policy/info/shadowed
+      headers: *admin
+      body: null
+    compare: *plain
+  - request:
+      method: GET
+      path: /policies/list
+      headers: *admin
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /policies/0/policy_id, why: each database generates its own policy id}
+        - {pointer: /policies/0/created_at, why: each database stamps its own creation time}
+        - {pointer: /policies/0/updated_at, why: each database stamps its own update time}
+        - {pointer: /policies/0/production_at, why: each gateway stamps its own promotion time}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        authorization: Bearer oracle-b079-shadow
+        content-type: application/json
+        x-litellm-call-id: oracle-b079-shadow-db
+        x-litellm-trace-id: oracle-b079-shadow-db-trace
+      body:
+        model: chat-b079
+        messages:
+          - {role: user, content: Check the shadowed policy.}
+        policies: [shadowed]
+    compare: &chat
+      headers: [content-type, x-litellm-applied-policies, x-litellm-policy-sources, x-litellm-applied-guardrails]
+      headers_present: []
+      upstream_headers: [authorization, content-type, x-api-key]
+      ignore: []
+  - request:
+      method: DELETE
+      path: /policies/{{capture:shadow-id:query}}
+      headers: *admin
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /message, why: the message embeds the policy id each database generated}
+  - request:
+      method: GET
+      path: /policy/info/shadowed
+      headers: *admin
+      body: null
+    compare: *plain
+  - request:
+      method: GET
+      path: /policies/list
+      headers: *admin
+      body: null
+    compare: *plain
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        authorization: Bearer oracle-b079-shadow
+        content-type: application/json
+        x-litellm-call-id: oracle-b079-shadow-config
+        x-litellm-trace-id: oracle-b079-shadow-config-trace
+      body:
+        model: chat-b079
+        messages:
+          - {role: user, content: Check the shadowed policy.}
+        policies: [shadowed]
+    compare: *chat
