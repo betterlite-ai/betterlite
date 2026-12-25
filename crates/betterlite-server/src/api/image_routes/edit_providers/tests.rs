@@ -187,3 +187,88 @@ async fn edit_route_recraft_edit_answers_the_missing_config_error() {
         failure.message
     );
 }
+
+// a hosted vLLM edit posts OpenAI's form under the base's /v1 with the deployment's key, and reads no secret
+#[tokio::test]
+async fn edit_route_hosted_vllm_edit_posts_the_openai_form_under_v1() {
+    let serving = answering(OPENAI_REPLY);
+    let base = format!("http://{}", serving.address);
+    let config = loaded("hosted_vllm/qwen-image-edit", Some(&base), Some("vllm-key"));
+    let (route, reader) = recorded(&config, &[]);
+    let answer = edited(&route, &one_image()).await.expect("the edit");
+    assert_eq!(answer.body, body(OPENAI_REPLY));
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /v1/images/edits HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("authorization: bearer vllm-key"), "{head}");
+    assert!(head.contains("multipart/form-data"), "{head}");
+    assert!(sent.body.contains(&field("model", "qwen-image-edit")));
+    assert!(sent.body.contains(&field("prompt", "repaint the door")));
+    assert!(sent.body.contains(&field("n", "1")));
+    assert!(
+        sent.body
+            .contains("name=\"image[]\"; filename=\"image.png\"")
+    );
+    assert!(reads(&reader).is_empty());
+}
+
+// without a base of its own the edit reads HOSTED_VLLM_API_BASE, appends no second /v1, and sends the placeholder key the deployment resolved to
+#[tokio::test]
+async fn edit_route_hosted_vllm_edit_reads_its_base_from_the_secret() {
+    let serving = answering(OPENAI_REPLY);
+    let base = format!("http://{}/v1/", serving.address);
+    let answers = [("HOSTED_VLLM_API_BASE", base.as_str())];
+    let config = loaded("hosted_vllm/qwen-image-edit", None, None);
+    let (route, reader) = recorded(&config, &answers);
+    edited(&route, &one_image()).await.expect("the edit");
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /v1/images/edits HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(
+        head.contains("authorization: bearer fake-api-key"),
+        "{head}"
+    );
+    assert_eq!(reads(&reader), ["HOSTED_VLLM_API_BASE"]);
+}
+
+// with no base anywhere the config's ValueError answers before anything is sent
+#[tokio::test]
+async fn edit_route_hosted_vllm_edit_without_a_base_raises() {
+    let config = loaded("hosted_vllm/qwen-image-edit", None, Some("vllm-key"));
+    let (route, reader) = recorded(&config, &[]);
+    let Err(failure) = edited(&route, &one_image()).await else {
+        panic!("no base is set");
+    };
+    assert!(
+        failure
+            .message
+            .contains("api_base not set for Hosted VLLM images edits API"),
+        "{}",
+        failure.message
+    );
+    assert_eq!(reads(&reader), ["HOSTED_VLLM_API_BASE"]);
+}
+
+// quality is one of the names vLLM-Omni refuses, so the edit raises UnsupportedParamsError before any read or send
+#[tokio::test]
+async fn edit_route_hosted_vllm_edit_refuses_quality() {
+    let config = loaded(
+        "hosted_vllm/qwen-image-edit",
+        Some("http://127.0.0.1:9"),
+        Some("vllm-key"),
+    );
+    let (route, reader) = recorded(&config, &[]);
+    let mut options = one_image();
+    options.insert(String::from("quality"), Json::Text(String::from("high")));
+    let Err(failure) = edited(&route, &options).await else {
+        panic!("vLLM-Omni refuses quality");
+    };
+    assert!(
+        failure
+            .message
+            .contains("not supported for model qwen-image-edit: quality"),
+        "{}",
+        failure.message
+    );
+    assert!(reads(&reader).is_empty());
+}

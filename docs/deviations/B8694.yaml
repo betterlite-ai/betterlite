@@ -1,0 +1,19 @@
+task: B8694
+deviations:
+  - what: The passthrough pipeline's pre-call runs through B8801's shared step instead of a method on one shared request processing class.
+    why: No task builds ProxyBaseLLMRequestProcessing as a whole; the pre-call steps and their order are LiteLLM's and live in B8801, shared by every route.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1913-L2242
+  - what: The request data, call id, model id and version travel inside PassthroughFailure instead of being read from the processor object when _handle_llm_api_exception runs.
+    why: B7324's ExceptionMapper takes only the error and the key; handle_llm_api_exception reads the same values, so what a client sees is the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3621-L3774
+  - what: >-
+      A client that disconnects stops the route call and the during-call hook whether or not general_settings
+      cancel_on_disconnect is set, and no 499 "Client disconnected the request" failure reaches the log or the failure
+      hook. LiteLLM lets the call run on without the setting; with it, it watches request.receive() for
+      http.disconnect, cancels the gathered call and raises an HTTPException with status 499.
+    why: >-
+      The server drops the request future when the client's connection closes, and a handler cannot watch for the
+      disconnect while it awaits (see B8605). Keeping the call alive past that point would need a detached task, which
+      the repository forbids.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1635-L1670
+kept_bugs: []

@@ -1,0 +1,135 @@
+# WorkerSetup's handoff: the AnalysisKey picker lists keys, AnalysisAccessFields generates a limited key, and its
+# token_id (never the secret) registers the worker. A repeated alias is refused, billing moves to the seeded key,
+# and the generated key is deleted once /lens shows no live worker on it. The admin viewer and the internal user
+# keep their own Lens role refusals.
+name: ui-lens-roi-lens-analysis-key-and-worker
+config: |
+  model_list: [{model_name: ui-review, litellm_params: {model: openai/gpt-4o}}]
+  general_settings: {master_key: sk-test}
+env: {ORACLE_CASE_GROUP: ui-lens-roi-lens-analysis-key-and-worker}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: lens-owner}, {user_id: lens-viewer}, {user_id: lens-internal}]
+    keys:
+      - {token: sk-lens-existing, user_id: lens-owner, key_alias: Lens billing}
+      - {token: sk-lens-viewer, user_id: lens-viewer, role: proxy_admin_viewer}
+      - {token: sk-lens-internal, user_id: lens-internal, role: internal_user}
+steps:
+  # the picker's first page for the typed alias, with every flag AnalysisKey sends
+  - request:
+      method: GET
+      path: "/key/list?page=1&size=25&return_full_object=true&key_alias=Lens&substring_matching=true&include_team_keys=true&include_created_by_keys=true&status=active"
+      headers: &session {authorization: Bearer sk-test, content-type: application/json}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /keys/0/created_at, why: &clock independent database clocks}
+        - {pointer: /keys/0/updated_at, why: *clock}
+  # createAnalysisKey's body; the worker is registered with the returned token_id
+  - request:
+      method: POST
+      path: /key/generate
+      headers: *session
+      body: &analysis {key_alias: Lens analysis, models: [ui-review], max_budget: 10, budget_duration: 1mo, metadata: {purpose: lens}}
+    captures:
+      - {name: first-hash, source: {body: {pointer: /token_id}}, secret: true}
+    compare: &generated
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: &minted derived from the secret minted by each proxy}
+        - {pointer: /key_name, why: *minted}
+        - {pointer: /token, why: *minted}
+        - {pointer: /token_id, why: *minted}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /updated_at, why: *clock}
+      expected_difference:
+        - pointer: /router_settings
+          reference: {routing_strategy_args: null, routing_strategy: null, routing_groups: null,
+            retry_policy: null, model_group_retry_policy: null, model_group_affinity_config: null,
+            allowed_fails: null, cooldown_time: null, num_retries: null, timeout: null, max_retries: null,
+            retry_after: null, fallbacks: null, context_window_fallbacks: null, model_group_alias: {},
+            enable_tag_filtering: null, weights: null, tag_routing_prefix: null, optional_pre_call_checks: null}
+          rust: {}
+          why: B770 preserves the supplied object while LiteLLM expands UpdateRouterConfig defaults
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L147
+  # AnalysisKeyDetails reads the stored limit by the hash
+  - request: {method: GET, path: "/key/info?key={{capture:first-hash:query}}", headers: *session, body: null}
+    compare: &info
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: *minted}
+        - {pointer: /info/key_name, why: *minted}
+        - {pointer: /info/created_at, why: *clock}
+        - {pointer: /info/updated_at, why: *clock}
+        - {pointer: /info/budget_reset_at, why: *clock}
+  # the dialog names the worker explicitly; the one-time token is captured apart from the worker id
+  - request:
+      method: POST
+      path: /lens/workers/register
+      headers: *session
+      body: {name: Lens worker, analysis_key_id: "{{capture:first-hash:raw}}"}
+    captures:
+      - {name: worker-id, source: {body: {pointer: /worker/id}}}
+      - {name: worker-token, source: {body: {pointer: /token}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /worker/id, why: &uuid each proxy generates its own uuid4}
+        - {pointer: /worker/analysis_key_id, why: *minted}
+        - {pointer: /token, why: each proxy draws its own random worker token}
+  # the admin viewer sends the same well-typed body and meets Lens's write check
+  - request:
+      method: POST
+      path: /lens/workers/register
+      headers: {authorization: Bearer sk-lens-viewer, content-type: application/json}
+      body: {name: Lens worker, analysis_key_id: "{{capture:first-hash:raw}}"}
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /lens, headers: {authorization: Bearer sk-lens-internal, content-type: application/json}, body: null}
+    compare: *plain
+  # generating again from the same form repeats the alias while the first key exists, which both proxies refuse
+  - request: {method: POST, path: /key/generate, headers: *session, body: *analysis}
+    compare: *plain
+  # Settings on the worker moves billing to the seeded key by its hash, sha256 of sk-lens-existing
+  - request:
+      method: PUT
+      path: "/lens/workers/{{capture:worker-id:query}}/billing-key"
+      headers: *session
+      body: {analysis_key_id: 4e831fbe295154e1d973a78c8c4f166de1d96a4c17506ad009b4211aca988c71}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: *uuid}
+  # the public worker row carries the billing hash and never the worker token
+  - request: {method: GET, path: /lens, headers: *session, body: null}
+    compare: &listed
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /workers/0/id, why: *uuid}
+  # Revoke access sends DELETE with no body
+  - request: {method: DELETE, path: "/lens/workers/{{capture:worker-id:query}}", headers: *session, body: null}
+    compare: *plain
+  # the revoked row no longer references the generated key, so its cleanup may run
+  - request: {method: GET, path: /lens, headers: *session, body: null}
+    compare: *listed
+  - request: {method: POST, path: /key/delete, headers: *session, body: {keys: ["{{capture:first-hash:raw}}"]}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /deleted_keys/0, why: *minted}

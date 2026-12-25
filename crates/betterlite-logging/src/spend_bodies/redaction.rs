@@ -56,9 +56,12 @@ fn flag_value(value: &Json) -> Option<bool> {
     }
 }
 pub fn redact_request_body(body: &mut Json) {
-    let Json::Object(fields) = body else {
-        return;
-    };
+    if let Json::Object(fields) = body {
+        redact_request_fields(fields);
+    }
+}
+// perform_redaction's request half, also run in place over the model_call_details
+pub fn redact_request_fields(fields: &mut Fields) {
     if let Some(Json::Object(params)) = fields.get_mut("litellm_params")
         && let Some(Json::Object(request)) = params.get_mut("proxy_server_request")
     {
@@ -120,7 +123,7 @@ pub fn redact_response(mut response: Json) -> Json {
     }
     text_object()
 }
-fn text_object() -> Json {
+pub(crate) fn text_object() -> Json {
     let text = Json::Text(REDACTED_BY_LITELLM.to_owned());
     let mut fields = IndexMap::new();
     fields.insert("text".to_owned(), text);
