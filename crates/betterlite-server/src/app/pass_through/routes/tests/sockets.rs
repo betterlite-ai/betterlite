@@ -64,23 +64,24 @@ fn reporting_route(runs: Sender<()>) -> SocketRoute {
     )
 }
 
-// a socket route that hands AxumSocketServe the key the key layer resolved, or SocketAuth::Route where no layer ran
+// hands AxumSocketServe the key the key layer resolved, or SocketAuth::Route where no layer ran
+async fn serve_socket(
+    Extension(runs): Extension<Sender<()>>,
+    resolved: Option<Extension<UserAPIKeyAuth>>,
+    request: Request,
+) -> Response {
+    let auth = match resolved {
+        Some(Extension(key)) => SocketAuth::Key(Box::new(key)),
+        None => SocketAuth::Route,
+    };
+    AxumSocketServe
+        .serve(request, auth, reporting_route(runs))
+        .await
+}
+
+// the socket route, with the sender its runs report on
 fn socket_route(runs: &Sender<()>) -> MethodRouter {
-    let route_runs = Sender::clone(runs);
-    get(
-        move |resolved: Option<Extension<UserAPIKeyAuth>>, request: Request| {
-            let handler_runs = Sender::clone(&route_runs);
-            async move {
-                let auth = match resolved {
-                    Some(Extension(key)) => SocketAuth::Key(Box::new(key)),
-                    None => SocketAuth::Route,
-                };
-                AxumSocketServe
-                    .serve(request, auth, reporting_route(handler_runs))
-                    .await
-            }
-        },
-    )
+    get(serve_socket).layer(Extension(Sender::clone(runs)))
 }
 
 // a Key route behind the proxy's key layer, as B3628's /openai socket route is mounted
