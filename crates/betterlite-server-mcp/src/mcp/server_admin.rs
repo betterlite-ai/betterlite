@@ -35,7 +35,7 @@ use betterlite_server_management::management_effects::wrapper::{
 use self::error::Issue;
 
 pub(crate) mod error;
-pub(crate) mod ports;
+pub mod ports;
 pub(crate) mod shared;
 
 mod create;
@@ -70,15 +70,15 @@ const DISCOVERY_NOT_ELIGIBLE: &str = "per_server_oauth_discovery is only support
 // The ports and values the five routes read; B8627 builds this once in the composition root
 #[derive(Clone)]
 pub struct ServerAdmin {
-    pub(crate) database: Option<Arc<PostgresStore>>,
-    pub(crate) store: Arc<dyn ports::McpServerStore>,
-    pub(crate) registry: SharedRegistry,
-    pub(crate) mutator: Arc<dyn ports::McpRegistryAdmin>,
-    pub(crate) rules: PayloadRules,
-    pub(crate) sso: SsoIdentityBridgeSettings,
-    pub(crate) tokens: Arc<dyn ports::McpTokenMaintenance>,
-    pub(crate) config: Arc<dyn ports::ConfigStore>,
-    pub(crate) public_servers: Arc<dyn ports::PublicServerSetting>,
+    pub database: Option<Arc<PostgresStore>>,
+    pub store: Arc<dyn ports::McpServerStore>,
+    pub registry: SharedRegistry,
+    pub mutator: Arc<dyn ports::McpRegistryAdmin>,
+    pub rules: PayloadRules,
+    pub sso: SsoIdentityBridgeSettings,
+    pub tokens: Arc<dyn ports::McpTokenMaintenance>,
+    pub config: Arc<dyn ports::ConfigStore>,
+    pub public_servers: Arc<dyn ports::PublicServerSetting>,
 }
 
 // B865's wrapper around one handler: these routes send no alert and no span, and evict no cached key
