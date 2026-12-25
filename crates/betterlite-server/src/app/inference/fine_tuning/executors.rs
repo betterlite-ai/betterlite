@@ -167,9 +167,7 @@ impl TuningExecutor {
             .map_err(ServiceFailure::Read)?;
         match outcome {
             FineTuningReadOutcome::Page(page) => Ok(page.0),
-            FineTuningReadOutcome::Job(job) => {
-                transcode(job.as_ref()).map_err(ServiceFailure::Encode)
-            }
+            FineTuningReadOutcome::Job(job) => transcode(&job).map_err(ServiceFailure::Encode),
         }
     }
 }

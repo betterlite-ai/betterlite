@@ -27,11 +27,14 @@ pub struct VertexTuning {
 
 impl VertexTuning {
     // VertexFineTuningAPI.create_fine_tuning_job: the vertex_ai_beta token, the location's tuningJobs URL and the converted job.
-    pub(super) async fn create<T: TuningTransport>(
+    pub(super) async fn create<Transport>(
         &self,
-        transport: &T,
+        transport: &Transport,
         call: &VertexCreateCall,
-    ) -> Result<FineTuneJob, FineTuningDispatchError> {
+    ) -> Result<FineTuneJob, FineTuningDispatchError>
+    where
+        Transport: TuningTransport,
+    {
         let original = OriginalHyperparameters {
             adapter_size: adapter_size(&call.original_hyperparameters),
         };
