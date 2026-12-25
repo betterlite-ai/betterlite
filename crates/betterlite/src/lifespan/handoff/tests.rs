@@ -179,7 +179,10 @@ async fn handoff_outputs_share_the_process_runtime() {
     ));
     assert!(Arc::ptr_eq(&outputs.in_flight, &started.in_flight));
     assert!(Arc::ptr_eq(&outputs.shutdown, &started.shutdown));
-    assert!(Arc::ptr_eq(&outputs.environment, &started.environment));
+    assert!(Arc::ptr_eq(
+        &outputs.live_secrets.environment,
+        &started.environment
+    ));
     let held = address_of(&*outputs.model_reconcile_lock);
     assert_eq!(held, address_of(&*started.model_reconcile_lock));
     drop(outputs);
