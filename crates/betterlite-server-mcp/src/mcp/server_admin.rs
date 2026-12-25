@@ -53,7 +53,7 @@ const REMOVE_SERVER: &str = "remove_mcp_server";
 const CREATE_PATH: &str = "/v1/mcp/server";
 const IMPORT_PATH: &str = "/v1/mcp/server/import";
 const SERVER_PATH: &str = "/v1/mcp/server/{server_id}";
-const MAKE_PUBLIC_PATH: &str = "/v1/mcp/make_public";
+pub const MAKE_PUBLIC_PATH: &str = "/v1/mcp/make_public";
 
 const DATABASE_MESSAGE: &str = "Database not connected. Connect a database to your proxy";
 const DATABASE_WITH_DOCS_MESSAGE: &str = "Database not connected. Connect a database to your proxy - https://docs.litellm.ai/docs/simple_proxy#managing-auth---virtual-keys";
