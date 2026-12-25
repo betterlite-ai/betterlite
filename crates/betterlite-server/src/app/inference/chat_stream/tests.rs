@@ -36,8 +36,8 @@ use tower::ServiceExt as _;
 
 use super::end_of_stream::StreamEnd;
 use super::logging::ChatRequestLogging;
-use super::snapshot::ChunkLog;
-use super::{ProxySlotRelease, chunk_log, guardrail_headers, hidden_params, stream_caller};
+use super::snapshot::{ChunkLog, chunk_log};
+use super::{ProxySlotRelease, guardrail_headers, hidden_params, stream_caller};
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::stream_generator::stream_generator;
 use crate::data_generator_select::{AsyncDataGenerator as _, GeneratorInput};
