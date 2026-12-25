@@ -35,6 +35,7 @@ use super::{ImageCalls, error};
 pub(super) mod answer;
 pub(super) mod azure;
 mod bedrock;
+mod bfl;
 mod generic;
 mod mapper;
 mod openai;

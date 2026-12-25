@@ -9,6 +9,7 @@ use betterlite_core::model_catalog_fetch::{HttpFetch, TokioSleep};
 use betterlite_models::reload::CatalogService;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_server::spend::runtime::SpendRuntimeSlot;
 use betterlite_server_ops::coord_redis_boot::settings::{
     CoordinationGeneralSettings, CoordinationRedisSettings,
 };
@@ -77,6 +78,9 @@ impl StartupSteps for ProductionStartup {
     }
     fn timezones(&self) -> TimeZoneDatabase {
         self.zone_database()
+    }
+    fn spend_runtime(&self) -> SpendRuntimeSlot {
+        Arc::clone(&self.spend_runtime)
     }
     fn configure_runtime(&self, tasks: TaskTracker, health_cancel: CancellationToken) {
         let mut runtime = self.runtime.lock().unwrap_or_else(PoisonError::into_inner);

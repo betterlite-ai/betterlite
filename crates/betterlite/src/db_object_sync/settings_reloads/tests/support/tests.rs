@@ -3,6 +3,7 @@
 use crate::db_object_sync::settings_reloads::secret_manager::SelectingSecretManager;
 use crate::db_object_sync::settings_reloads::semantic_filter::SemanticFilterSlotReload;
 use crate::db_object_sync::settings_reloads::websearch::WebsearchCallbacks;
+use betterlite_config::collector::TracebackPolicy;
 use betterlite_config::sections::Section as _;
 use betterlite_config::sections::key_management_settings::Raw as RawKeySettings;
 use betterlite_config::tls::VerifySetting;
@@ -12,6 +13,7 @@ use std::future::pending;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::watch;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -210,6 +212,7 @@ pub(crate) struct Harness {
     pub(crate) websearch: Arc<WebsearchCallbacks>,
     pub(crate) semantic_filter: Arc<SemanticFilterSlotReload>,
     pub(crate) environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
+    pub(crate) tracebacks: watch::Sender<TracebackPolicy>,
     pub(crate) lookup: SecretLookup,
     router: Option<Arc<dyn SemanticFilterRuntime>>,
 }
@@ -252,6 +255,7 @@ impl Harness {
             semantic_filter: Arc::new(SemanticFilterSlotReload::new(logging.as_ref())),
             logging,
             environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+            tracebacks: watch::Sender::new(TracebackPolicy::default()),
             lookup: SecretLookup::environment_only(),
             router,
         }
@@ -310,6 +314,7 @@ impl Harness {
             websearch: Arc::clone(&self.websearch),
             semantic_filter: Arc::clone(&self.semantic_filter),
             semantic_filter_router: self.router.clone(),
+            tracebacks: self.tracebacks.clone(),
         })
     }
 }

@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use betterlite_config::sections::azure_url_policy::AzureCredentials;
 use betterlite_config::types::ModelDeployment;
@@ -19,8 +19,6 @@ use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::updates::{self, CallUpdate};
 use betterlite_models::decisions::Json;
-use betterlite_models::resolution::ResolutionContext;
-use betterlite_models::source::CatalogSnapshot;
 use betterlite_openai::api::image_contracts::records::{ImageFile, ImageParams, ImageResponse};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::image_edits::family::SUPPORTED_OPENAI_PARAMS;
@@ -32,6 +30,8 @@ use serde::de::DeserializeOwned;
 
 use self::azure::AzureEdits;
 use self::bedrock::BedrockEdits;
+use self::edit_catalog::EditCatalog;
+use self::hosted_vllm::HostedVllmEdits;
 use self::openai::OpenAiEdits;
 use self::stability::StabilityEdits;
 use super::operations::answer::generated;
@@ -40,7 +40,9 @@ use super::{ImageCalls, error};
 
 mod azure;
 mod bedrock;
+mod edit_catalog;
 mod handler;
+mod hosted_vllm;
 mod openai;
 mod stability;
 mod tests;
@@ -51,13 +53,7 @@ struct RouteEditProviders<'call> {
     azure: AzureEdits<'call>,
     stability: StabilityEdits<'call>,
     bedrock: BedrockEdits<'call>,
-}
-
-// the call's one load of the live cost map, and the resolution context built over its catalog
-#[derive(Clone, Copy)]
-struct EditCatalog<'call> {
-    snapshot: &'call Arc<CatalogSnapshot>,
-    resolution: &'call ResolutionContext<'call>,
+    hosted_vllm: HostedVllmEdits<'call>,
 }
 
 impl<'call> RouteEditProviders<'call> {
@@ -81,6 +77,7 @@ impl<'call> RouteEditProviders<'call> {
             },
             stability: StabilityEdits { calls, catalog },
             bedrock: BedrockEdits { calls, catalog },
+            hosted_vllm: HostedVllmEdits { calls, kept },
         }
     }
 }
@@ -92,9 +89,9 @@ impl ImageEditProviderSource for RouteEditProviders<'_> {
             ImageEditConfigTag::Azure => Some(&self.azure),
             ImageEditConfigTag::Stability(_model) => Some(&self.stability),
             ImageEditConfigTag::Bedrock(_model) => Some(&self.bedrock),
-            // B046 adds the hosted vLLM, Recraft, Black Forest Labs and fal.ai edits; the studio and Vertex ports serve theirs
-            ImageEditConfigTag::HostedVllm(_)
-            | ImageEditConfigTag::Recraft
+            ImageEditConfigTag::HostedVllm(_model) => Some(&self.hosted_vllm),
+            // B046 adds the Recraft, Black Forest Labs and fal.ai edits; the studio and Vertex ports serve theirs
+            ImageEditConfigTag::Recraft
             | ImageEditConfigTag::BlackForestLabs
             | ImageEditConfigTag::FalAi(_)
             | ImageEditConfigTag::AzureAi(_)
