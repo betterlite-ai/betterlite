@@ -61,13 +61,13 @@ pub(super) async fn cached_dispatch(
 }
 
 // wrapper_async around one call: the lookup first, then the call only on a miss
-async fn answered<O, E, F>(attempt: Option<Box<CacheAttempt>>, call: F) -> Result<O, E>
+async fn answered<O, E, F>(lookup: Option<Box<CacheAttempt>>, call: F) -> Result<O, E>
 where
     O: CachedOutcome + Send,
     E: Send,
     F: Future<Output = Result<O, E>> + Send,
 {
-    let Some(mut attempt) = attempt else {
+    let Some(mut attempt) = lookup else {
         return call.await;
     };
     if let Found::Hit { answer, cache_key } = attempt.found().await {
