@@ -4,6 +4,7 @@ use std::time::Duration;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::params::LitellmParams;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use reqwest::Client;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -24,7 +25,6 @@ use crate::guardrail_base::contract::GuardrailContract;
 use crate::guardrail_base::failure::GuardrailFailure;
 use crate::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
 use crate::guardrail_base::settings::GuardrailSettings;
-use crate::hook_initializers::secret_lookup::SecretLookup;
 
 pub const SUPPORTED_EVENT_HOOKS: [GuardrailEventHooks; 2] = [
     GuardrailEventHooks::PreCall,
@@ -65,18 +65,19 @@ pub enum PreCallReturn {
 }
 
 impl AzurePromptShieldGuardrail {
-    pub fn new(
+    pub async fn new(
         params: PromptShieldParams,
-        lookup: &dyn SecretLookup,
+        secrets: &LiveSecrets,
     ) -> Result<Self, PromptShieldError> {
-        let cost_tier = resolve_cost_tier(params.cost_tier.as_ref(), lookup)?;
+        let cost_tier = resolve_cost_tier(params.cost_tier.as_ref(), secrets).await?;
         let price_per_1000_text_records = resolve_price(
             params.price_per_1000_text_records.as_ref(),
             cost_tier,
-            lookup,
-        )?;
-        let api_key = resolved_reference(params.api_key.expose_secret(), lookup)?;
-        let api_base = resolved_reference(&params.api_base, lookup)?;
+            secrets,
+        )
+        .await?;
+        let api_key = resolved_reference(params.api_key.expose_secret(), secrets).await?;
+        let api_base = resolved_reference(&params.api_base, secrets).await?;
         let mut settings = params.settings;
         if settings.supported_event_hooks.is_none() {
             settings.supported_event_hooks = Some(SUPPORTED_EVENT_HOOKS.to_vec());
@@ -107,12 +108,12 @@ impl AzurePromptShieldGuardrail {
     }
 
     // LiteLLM's update_in_memory_litellm_params: everything is resolved and validated before any field moves.
-    pub fn update_litellm_params(
+    pub async fn update_litellm_params(
         &mut self,
         params: &LitellmParams,
-        lookup: &dyn SecretLookup,
+        secrets: &LiveSecrets,
     ) -> Result<(), PromptShieldError> {
-        let updated = updated_params(params, lookup)?;
+        let updated = updated_params(params, secrets).await?;
         self.base.update_params(params);
         if let Some(api_key) = updated.api_key {
             self.transport.api_key = SecretString::from(api_key);
@@ -227,31 +228,24 @@ struct UpdatedParams {
     price: Option<Decimal>,
 }
 
-fn updated_params(
+async fn updated_params(
     params: &LitellmParams,
-    lookup: &dyn SecretLookup,
+    secrets: &LiveSecrets,
 ) -> Result<UpdatedParams, PromptShieldError> {
     let extra = &params.base.extra.0;
-    let cost_tier = resolve_cost_tier(extra.get(COST_TIER_KEY), lookup)?;
-    let price = resolve_price(extra.get(PRICE_KEY), cost_tier, lookup)?;
-    let api_key = params
-        .base
-        .fields
-        .api_key
-        .as_ref()
-        .map(|key| resolved_reference(key.expose_secret(), lookup))
-        .transpose()?;
-    let api_base = params
-        .base
-        .fields
-        .api_base
-        .as_deref()
-        .map(|base| resolved_reference(base, lookup))
-        .transpose()?;
+    let fields = &params.base.fields;
+    let cost_tier = resolve_cost_tier(extra.get(COST_TIER_KEY), secrets).await?;
+    let price = resolve_price(extra.get(PRICE_KEY), cost_tier, secrets).await?;
+    let api_key = match &fields.api_key {
+        Some(key) => Some(resolved_reference(key.expose_secret(), secrets).await?),
+        None => None,
+    };
+    let api_base = match fields.api_base.as_deref() {
+        Some(base) => Some(resolved_reference(base, secrets).await?),
+        None => None,
+    };
     let api_version = updated_api_version(extra.get(API_VERSION_KEY))?;
-    let timeout = params
-        .base
-        .fields
+    let timeout = fields
         .timeout
         .map(seconds_timeout)
         .transpose()?

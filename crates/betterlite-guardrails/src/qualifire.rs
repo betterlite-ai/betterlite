@@ -13,6 +13,7 @@ use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::params::LitellmParams;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use reqwest::Client;
 
 use crate::generic_guardrail_contracts::GuardrailInputType;
@@ -20,7 +21,6 @@ use crate::guardrail_base::GuardrailBase;
 use crate::guardrail_base::inputs::GuardrailApiInputs;
 use crate::guardrail_base::settings::{GuardrailSettings, GuardrailSwitches};
 use crate::guardrail_selection::gate::GuardrailSelection as _;
-use crate::hook_initializers::secret_lookup::SecretLookup;
 use error::QualifireError;
 use init::QualifireArgs;
 use request::CheckRequest;
@@ -46,15 +46,15 @@ pub struct QualifireGuardrail {
     reason = "the request plan and send helpers stay beside the payload types they fill in request.rs"
 )]
 impl QualifireGuardrail {
-    pub fn new(
+    pub async fn new(
         args: &QualifireArgs,
-        secrets: &dyn SecretLookup,
+        secrets: &LiveSecrets,
         environment: &dyn EnvironmentLookup,
         client: Client,
     ) -> Result<Self, QualifireError> {
         Ok(Self {
             base: GuardrailBase::new(guardrail_settings(args), true)?,
-            settings: settings::resolve(args, secrets, environment)?,
+            settings: settings::resolve(args, secrets, environment).await?,
             client,
         })
     }

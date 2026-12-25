@@ -9,7 +9,7 @@ pub mod memory;
 pub mod model_sync_offline;
 mod tests;
 
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::auth_cache::AuthCache;
@@ -24,8 +24,6 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_policy::attachment::AttachmentRegistry;
-use betterlite_policy::registry::PolicyRegistry;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -36,6 +34,7 @@ use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
+use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use tokio::sync::RwLock as AsyncRwLock;
@@ -82,8 +81,6 @@ pub struct StartupOutputs {
     pub proxy_logging: Arc<ProxyLogging>,
     pub callbacks: Arc<RwLock<CallbackRegistry>>,
     pub guardrails: SharedGuardrails,
-    pub policy_registry: Arc<Mutex<PolicyRegistry>>,
-    pub attachment_registry: Arc<Mutex<AttachmentRegistry>>,
     pub policies: Arc<PolicyRuntime>,
     pub router: Arc<RouterHandle>,
     pub credentials: Arc<CredentialRegistry>,
@@ -97,6 +94,7 @@ pub struct StartupOutputs {
     pub proxy_config: Arc<ProxyConfigState>,
     pub prompts: Arc<AsyncRwLock<InMemoryPromptRegistry>>,
     pub agents: Arc<AgentRegistry>,
+    pub mcp_registry: Arc<McpRegistry>,
     pub vector_stores: Arc<VectorStores>,
     pub python_hooks: Arc<PythonHooks>,
     pub prometheus_registry: Arc<CollectorRegistry>,

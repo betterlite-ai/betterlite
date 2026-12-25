@@ -5,16 +5,15 @@ use std::time::Duration;
 use betterlite_config::sections::guardrail_params::decode::decode_litellm_params;
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
-use betterlite_config::sections::vigil_runtime::Settings as EnvironmentDefaults;
 
 use crate::generic_guardrail_contracts::UnreachableFallback;
 use crate::third_party_init_b::vigil_guard::{VigilGuardArgs, initialize_vigil_guard};
 use crate::vigil_guard::DEFAULT_TIMEOUT;
 use crate::vigil_guard::handler_protocol::RequestTimeout;
-use crate::vigil_runtime::SUPPORTED_EVENT_HOOKS;
+use crate::vigil_runtime::{SUPPORTED_EVENT_HOOKS, VigilDefaults};
 
 use super::cases::{BuildCase, BuildExpectation, BuiltSettings};
-use super::fixtures::{args, env_defaults, loaded_defaults};
+use super::fixtures::{args, env_defaults};
 
 const THREE_HOOKS: [GuardrailEventHooks; 3] = [
     GuardrailEventHooks::PreCall,
@@ -82,25 +81,15 @@ fn millis(total: u64, connect: u64) -> RequestTimeout {
     }
 }
 
-fn loaded_env_defaults() -> EnvironmentDefaults {
-    loaded_defaults(
-        "general_settings: {}\n",
-        &[
-            ("VIGIL_GUARD_URL", "https://env.vigil/"),
-            ("VIGIL_GUARD_API_KEY", "sk-env"),
-        ],
-    )
-}
-
 fn standard() -> BuildCase {
     BuildCase::new(
         explicit_args("fail_closed", None),
-        EnvironmentDefaults::default(),
+        VigilDefaults::default(),
         built(standard_settings()),
     )
 }
 
-fn env_case(args: VigilGuardArgs, defaults: EnvironmentDefaults) -> BuildCase {
+fn env_case(args: VigilGuardArgs, defaults: VigilDefaults) -> BuildCase {
     BuildCase {
         args,
         defaults,
@@ -118,7 +107,7 @@ fn fallback_case(value: &str) -> BuildCase {
 
 pub(crate) fn environment_defaults_fill_missing_arguments() -> BuildCase {
     let arguments = args(None, None, "fail_closed", None);
-    env_case(arguments, loaded_env_defaults())
+    env_case(arguments, env_defaults("https://env.vigil/", "sk-env"))
 }
 
 pub(crate) fn explicit_arguments_override_environment_defaults() -> BuildCase {
@@ -128,7 +117,7 @@ pub(crate) fn explicit_arguments_override_environment_defaults() -> BuildCase {
     );
     BuildCase {
         args: arguments,
-        defaults: loaded_env_defaults(),
+        defaults: env_defaults("https://env.vigil/", "sk-env"),
         expected: built(BuiltSettings {
             api_base: "https://explicit.vigil",
             api_key: "sk-explicit",
