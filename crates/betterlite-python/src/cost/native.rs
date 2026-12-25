@@ -1,7 +1,9 @@
 use std::time::SystemTime;
 
+use betterlite_core::cost::completion::args::CompletionArgs;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::get_runtime;
+use rust_decimal::Decimal;
 
 use crate::cost::billing::{CallRequest, CompletionRequest};
 use crate::cost::breakdown::Capture;
@@ -9,7 +11,7 @@ use crate::cost::convert::{
     Amount, CostAnswer, RatesView, UsageAnswer, UsageRecord, UsageRequest, encode, parse,
 };
 use crate::cost::engine::{Engine, usage_object as usage_from_request};
-use crate::cost::error::{charge_error, native_error, payload, priced_error};
+use crate::cost::error::{EngineError, charge_error, native_error, payload, priced_error};
 use crate::cost::settings::{Settings, SettingsWire};
 
 mod tests;
@@ -66,16 +68,26 @@ impl NativeCost {
     }
 }
 
+// completion_cost over the request's own arguments on the shared runtime, with the breakdown it left.
+pub(super) fn charged(
+    engine: &Engine,
+    request: &CompletionRequest,
+) -> Result<(Decimal, Capture), EngineError> {
+    let response = request.response_view();
+    let args = CompletionArgs {
+        billing: request.billing(response.as_ref()),
+        charge: request.charge(),
+    };
+    let mut clock = SystemTime::now;
+    let mut capture = Capture::default();
+    let cost = get_runtime().block_on(engine.charge(&args, &mut clock, Some(&mut capture)))?;
+    Ok((cost, capture))
+}
+
 // One charge on the shared runtime with the GIL released, then the answer with its breakdown.
 fn priced_response(py: Python<'_>, engine: &Engine, request: &str) -> PyResult<String> {
     let wire: CompletionRequest = parse(request)?;
-    let answered = py.detach(|| {
-        let mut clock = SystemTime::now;
-        let mut capture = Capture::default();
-        get_runtime()
-            .block_on(engine.charge(&wire, &mut clock, Some(&mut capture)))
-            .map(|cost| (cost, capture))
-    });
+    let answered = py.detach(|| charged(engine, &wire));
     let (cost, capture) = answered.map_err(|error| charge_error(py, &error, &wire))?;
     let answer = CostAnswer {
         cost: Amount(cost),

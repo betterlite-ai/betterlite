@@ -2,10 +2,7 @@
 use std::str::from_utf8;
 mod urls;
 use super::{admin, state::LoginState};
-use crate::routes::{
-    router,
-    tests::{empty_config, state_for},
-};
+use crate::routes::tests::{empty_config, router, state_for};
 use crate::state::audit_sink::Slot as AuditSinkSlot;
 use crate::state::auth_key_lookup::tests::shared_config;
 use axum::{

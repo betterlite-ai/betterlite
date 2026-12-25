@@ -1,0 +1,159 @@
+name: b8662-diagnostics-deployment-and-total-429-charts
+config: |
+  general_settings:
+    master_key: oracle-b8662-exceptions
+env: {}
+native_feature_eligibility: true
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: u-int}
+      - {user_id: u-view}
+    keys:
+      - {token: sk-b8662-exceptions-int, user_id: u-int, role: internal_user}
+      - {token: sk-b8662-exceptions-view, user_id: u-view, role: proxy_admin_viewer}
+    dashboard:
+      logs: []
+      error_logs:
+        - {request_id: east-1, start_time: "2026-07-20 00:00:00", end_time: "2026-07-20 00:00:01", api_base: "https://east.example/v1", model_group: group-a, status_code: "429"}
+        - {request_id: east-2, start_time: "2026-07-20 13:00:00", end_time: "2026-07-20 13:00:01", api_base: "https://east.example/v1", model_group: group-a, status_code: "429"}
+        - {request_id: east-3, start_time: "2026-07-21 23:59:59.999", end_time: "2026-07-22 00:00:00", api_base: "https://east.example/v1", model_group: group-a, status_code: "429"}
+        - {request_id: east-4, start_time: "2026-07-21 10:00:00", end_time: "2026-07-21 10:00:01", api_base: "https://east.example/v1", model_group: group-a, status_code: "429"}
+        - {request_id: west-1, start_time: "2026-07-20 05:00:00", end_time: "2026-07-20 05:00:01", api_base: "https://west.example/v1", model_group: group-a, status_code: "429"}
+        - {request_id: west-5, start_time: "2026-07-20 09:00:00", end_time: "2026-07-20 09:00:01", api_base: "https://west.example/v1", model_group: group-a, status_code: "429"}
+        - {request_id: west-2, start_time: "2026-07-21 02:00:00", end_time: "2026-07-21 02:00:01", api_base: "https://west.example/v1", model_group: group-a, status_code: "429"}
+        - {request_id: west-3, start_time: "2026-07-21 03:00:00", end_time: "2026-07-21 03:00:01", api_base: "https://west.example/v1", model_group: group-a, status_code: "429"}
+        - {request_id: west-4, start_time: "2026-07-21 04:00:00", end_time: "2026-07-21 04:00:01", api_base: "https://west.example/v1", model_group: group-a, status_code: "429"}
+        - {request_id: blank-base, start_time: "2026-07-21 08:00:00", end_time: "2026-07-21 08:00:01", model_group: group-a, status_code: "429"}
+        - {request_id: east-500, start_time: "2026-07-20 06:00:00", end_time: "2026-07-20 06:00:01", api_base: "https://east.example/v1", model_group: group-a, status_code: "500"}
+        - {request_id: east-no-status, start_time: "2026-07-20 07:00:00", end_time: "2026-07-20 07:00:01", api_base: "https://east.example/v1", model_group: group-a}
+        - {request_id: other-group, start_time: "2026-07-20 08:00:00", end_time: "2026-07-20 08:00:01", api_base: "https://east.example/v1", model_group: group-b, status_code: "429"}
+        - {request_id: before-range, start_time: "2026-07-19 23:59:59.999", end_time: "2026-07-20 00:00:00", api_base: "https://east.example/v1", model_group: group-a, status_code: "429"}
+        - {request_id: after-range, start_time: "2026-07-22 00:00:00", end_time: "2026-07-22 00:00:01", api_base: "https://east.example/v1", model_group: group-a, status_code: "429"}
+        - {request_id: month-1, start_time: "2026-07-31 10:00:00", end_time: "2026-07-31 10:00:01", api_base: "https://east.example/v1", model_group: group-c, status_code: "429"}
+        - {request_id: month-2, start_time: "2026-08-01 10:00:00", end_time: "2026-08-01 10:00:01", api_base: "https://east.example/v1", model_group: group-c, status_code: "429"}
+        - {request_id: month-3, start_time: "2026-08-01 11:00:00", end_time: "2026-08-01 11:00:01", api_base: "https://west.example/v1", model_group: group-c, status_code: "429"}
+        - {request_id: top-01-1, start_time: "2026-06-01 01:00:00", end_time: "2026-06-01 01:00:01", api_base: "https://base-01.example/v1", model_group: group-top, status_code: "429"}
+        - {request_id: top-01-2, start_time: "2026-06-01 02:00:00", end_time: "2026-06-01 02:00:01", api_base: "https://base-01.example/v1", model_group: group-top, status_code: "429"}
+        - {request_id: top-02-1, start_time: "2026-06-02 01:00:00", end_time: "2026-06-02 01:00:01", api_base: "https://base-02.example/v1", model_group: group-top, status_code: "429"}
+        - {request_id: top-02-2, start_time: "2026-06-02 02:00:00", end_time: "2026-06-02 02:00:01", api_base: "https://base-02.example/v1", model_group: group-top, status_code: "429"}
+        - {request_id: top-03-1, start_time: "2026-06-03 01:00:00", end_time: "2026-06-03 01:00:01", api_base: "https://base-03.example/v1", model_group: group-top, status_code: "429"}
+        - {request_id: top-03-2, start_time: "2026-06-03 02:00:00", end_time: "2026-06-03 02:00:01", api_base: "https://base-03.example/v1", model_group: group-top, status_code: "429"}
+        - {request_id: top-04-1, start_time: "2026-06-04 01:00:00", end_time: "2026-06-04 01:00:01", api_base: "https://base-04.example/v1", model_group: group-top, status_code: "429"}
+        - {request_id: top-04-2, start_time: "2026-06-04 02:00:00", end_time: "2026-06-04 02:00:01", api_base: "https://base-04.example/v1", model_group: group-top, status_code: "429"}
+        - {request_id: top-05-1, start_time: "2026-06-05 01:00:00", end_time: "2026-06-05 01:00:01", api_base: "https://base-05.example/v1", model_group: group-top, status_code: "429"}
+        - {request_id: top-06-1, start_time: "2026-06-06 01:00:00", end_time: "2026-06-06 01:00:01", api_base: "https://base-06.example/v1", model_group: group-top, status_code: "429"}
+        - {request_id: top-06-2, start_time: "2026-06-06 02:00:00", end_time: "2026-06-06 02:00:01", api_base: "https://base-06.example/v1", model_group: group-top, status_code: "429"}
+        - {request_id: top-07-1, start_time: "2026-06-07 01:00:00", end_time: "2026-06-07 01:00:01", api_base: "https://base-07.example/v1", model_group: group-top, status_code: "429"}
+        - {request_id: top-07-2, start_time: "2026-06-07 02:00:00", end_time: "2026-06-07 02:00:01", api_base: "https://base-07.example/v1", model_group: group-top, status_code: "429"}
+        - {request_id: top-08-1, start_time: "2026-06-08 01:00:00", end_time: "2026-06-08 01:00:01", api_base: "https://base-08.example/v1", model_group: group-top, status_code: "429"}
+        - {request_id: top-08-2, start_time: "2026-06-08 02:00:00", end_time: "2026-06-08 02:00:01", api_base: "https://base-08.example/v1", model_group: group-top, status_code: "429"}
+        - {request_id: top-09-1, start_time: "2026-06-09 01:00:00", end_time: "2026-06-09 01:00:01", api_base: "https://base-09.example/v1", model_group: group-top, status_code: "429"}
+        - {request_id: top-09-2, start_time: "2026-06-09 02:00:00", end_time: "2026-06-09 02:00:01", api_base: "https://base-09.example/v1", model_group: group-top, status_code: "429"}
+        - {request_id: top-10-1, start_time: "2026-06-10 01:00:00", end_time: "2026-06-10 01:00:01", api_base: "https://base-10.example/v1", model_group: group-top, status_code: "429"}
+        - {request_id: top-10-2, start_time: "2026-06-10 02:00:00", end_time: "2026-06-10 02:00:01", api_base: "https://base-10.example/v1", model_group: group-top, status_code: "429"}
+        - {request_id: top-11-1, start_time: "2026-06-11 01:00:00", end_time: "2026-06-11 01:00:01", api_base: "https://base-11.example/v1", model_group: group-top, status_code: "429"}
+        - {request_id: top-11-2, start_time: "2026-06-11 02:00:00", end_time: "2026-06-11 02:00:01", api_base: "https://base-11.example/v1", model_group: group-top, status_code: "429"}
+        - {request_id: top-11-3, start_time: "2026-06-11 03:00:00", end_time: "2026-06-11 03:00:01", api_base: "https://base-11.example/v1", model_group: group-top, status_code: "429"}
+steps:
+  - request:
+      method: GET
+      path: /global/activity/exceptions/deployment?model_group=group-a&start_date=2026-07-20&end_date=2026-07-21
+      headers: {authorization: Bearer oracle-b8662-exceptions}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity/exceptions?model_group=group-a&start_date=2026-07-20&end_date=2026-07-21
+      headers: {authorization: Bearer oracle-b8662-exceptions}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity/exceptions/deployment?model_group=group-a&start_date=2026-07-21&end_date=2026-07-21
+      headers: {authorization: Bearer oracle-b8662-exceptions}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity/exceptions/deployment?model_group=group-c&start_date=2026-07-31&end_date=2026-08-01
+      headers: {authorization: Bearer oracle-b8662-exceptions}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity/exceptions?model_group=group-c&start_date=2026-07-31&end_date=2026-08-01
+      headers: {authorization: Bearer oracle-b8662-exceptions}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity/exceptions/deployment?model_group=group-top&start_date=2026-06-01&end_date=2026-06-30
+      headers: {authorization: Bearer oracle-b8662-exceptions}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity/exceptions/deployment?model_group=group-z&start_date=2026-07-20&end_date=2026-07-21
+      headers: {authorization: Bearer oracle-b8662-exceptions}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity/exceptions?model_group=group-z&start_date=2026-07-20&end_date=2026-07-21
+      headers: {authorization: Bearer oracle-b8662-exceptions}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity/exceptions/deployment?model_group=group-a&start_date=2026-07-20&end_date=2026-07-21
+      headers: {authorization: Bearer sk-b8662-exceptions-view}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity/exceptions?model_group=group-a&start_date=2026-07-20&end_date=2026-07-21
+      headers: {authorization: Bearer sk-b8662-exceptions-int}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
