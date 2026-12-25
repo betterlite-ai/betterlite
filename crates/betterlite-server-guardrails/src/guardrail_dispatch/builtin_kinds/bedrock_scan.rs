@@ -121,11 +121,18 @@ pub(super) async fn scan_call(
         response: wire_response.as_ref(),
         logging_event_type: Some(call.event),
     };
+    send_scan(runtime, call.request_data, scan).await
+}
+async fn send_scan(
+    runtime: &ProductionHookRuntime,
+    request_data: &mut Object,
+    scan: ChecksScan<'_>,
+) -> Result<GuardrailValue, HookFailure> {
     let environment = runtime
-        .aws_environment(call.request_data)
+        .aws_environment(request_data)
         .await
         .map_err(|error| failed(&error.to_string()))?;
-    let mut invocation = runtime.invocation(call.request_data, None, &environment);
+    let mut invocation = runtime.invocation(request_data, None, &environment);
     let scanned = Box::pin(make_bedrock_api_request(
         &mut invocation,
         scan,
