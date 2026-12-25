@@ -14,5 +14,5 @@ deviations:
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L9610-L9621
 kept_bugs:
   - what: A CometAPI embedding with no API key anywhere sends Authorization with the literal value Bearer None instead of omitting the header.
-    why: The wire request stays byte-identical to LiteLLM's for a keyless deployment, and a setup that can authenticate never reaches this value; B1437's shared configuration also reads COMETAPI_KEY, as LiteLLM's validate_environment does.
+    why: The wire request stays byte-identical to LiteLLM's for a keyless deployment, and a setup that can authenticate never reaches this value; the credential stage reads COMETAPI_KEY per call through the secret reader, so validate_environment's second read of that name has nothing left to find.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/cometapi/embed/transformation.py#L59-L66

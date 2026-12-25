@@ -30,9 +30,9 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
-    sync::{Arc, PoisonError},
+    sync::{Arc, PoisonError, RwLock},
 };
-use tokio::{runtime::Builder, sync::RwLock};
+use tokio::runtime::Builder;
 use tower::ServiceExt as _;
 
 #[derive(Deserialize)]
