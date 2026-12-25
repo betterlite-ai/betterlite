@@ -195,7 +195,7 @@ fn precall_result(
         Err(error) => Err(Box::new(unverifiable(400_u16, &error.to_string()))),
     }
 }
-fn log_diagnostics(diagnostics: &[BatchDiagnostic]) {
+pub(crate) fn log_diagnostics(diagnostics: &[BatchDiagnostic]) {
     for diagnostic in diagnostics {
         match diagnostic.level {
             BatchDiagnosticLevel::Debug => tracing::debug!("{}", diagnostic.message),

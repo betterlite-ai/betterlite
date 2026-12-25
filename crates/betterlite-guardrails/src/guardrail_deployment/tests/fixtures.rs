@@ -11,6 +11,7 @@ use tracing_subscriber::fmt;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::routes::CallType;
 
 use crate::generic_guardrail_contracts::GuardrailInputType;
@@ -295,6 +296,7 @@ pub(super) fn logging_guardrail() -> GuardrailToApply<LoggingGuardrail> {
             r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
         )
         .unwrap(),
+        tool_calls: Arc::new(DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap()),
         skip_flags: GuardrailSkipFlags::default(),
         global_flags: GlobalSkipFlags::default(),
     }

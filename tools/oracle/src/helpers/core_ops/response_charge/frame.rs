@@ -11,7 +11,6 @@ use betterlite_core::cost::completion::args::{
 use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupSettings};
 use betterlite_core::cost::image_dispatch::options::SizePattern;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
-use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_metadata_resolution::names::NameNormalizers;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
@@ -52,7 +51,6 @@ pub(super) fn build_stage(input: &Input) -> Result<Stage, Box<HelperError>> {
             known_model_names: BTreeSet::new(),
             custom_providers: BTreeSet::new(),
             environment: BTreeMap::new(),
-            registry: JSONProviderRegistry::default(),
             policies: ProviderPolicies::default(),
             globals: GlobalCredentials::default(),
             normalizers: NameNormalizers {

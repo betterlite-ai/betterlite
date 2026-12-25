@@ -38,7 +38,7 @@ use super::kwargs::call_kwargs;
 use super::replay::{AnswerShape, CachedAnswer, GatewayReplay};
 use super::stored_chat;
 
-fn deployment() -> ChatDeployment {
+pub(crate) fn deployment() -> ChatDeployment {
     let yaml = "model_list:\n  - model_name: cached-group\n    litellm_params:\n      model: openai/up\n      api_base: http://upstream.test\n";
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
@@ -106,7 +106,7 @@ fn kwargs_keep_the_router_order_for_the_key() {
     );
 }
 
-fn chat_dict(content: &str) -> CacheValue {
+pub(crate) fn chat_dict(content: &str) -> CacheValue {
     let message = BTreeMap::from([
         ("role".to_owned(), CacheValue::Text("assistant".to_owned())),
         ("content".to_owned(), CacheValue::Text(content.to_owned())),
@@ -321,11 +321,10 @@ fn embed_partial_hit_fills_the_gaps_in_input_order() {
     assert_eq!(merged.usage.prompt_tokens, 3);
 }
 
-fn memory_cache() -> Arc<Cache> {
-    let operations = LocalMemoryOps::new(1024, Arc::new(|| 0.0_f64)).unwrap();
+pub(crate) fn cache_over(backend: Backend, cache_type: LiteLlmCacheType) -> Arc<Cache> {
     Arc::new(Cache {
-        backend: Backend::Memory(Box::new(MemoryCache { operations })),
-        cache_type: LiteLlmCacheType::Local,
+        backend,
+        cache_type,
         namespace: None,
         redis_flush_size: None,
         ttl: None,
@@ -333,6 +332,12 @@ fn memory_cache() -> Arc<Cache> {
         supported_call_types: vec![CachingSupportedCallType::Acompletion],
         semantic_cache_scope: SemanticCacheScope::Key,
     })
+}
+
+pub(crate) fn memory_cache() -> Arc<Cache> {
+    let operations = LocalMemoryOps::new(1024, Arc::new(|| 0.0_f64)).unwrap();
+    let backend = Backend::Memory(Box::new(MemoryCache { operations }));
+    cache_over(backend, LiteLlmCacheType::Local)
 }
 
 fn keyed(key: &str) -> EnvelopeRequest {
