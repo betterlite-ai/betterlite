@@ -53,6 +53,7 @@ fn deployment(model: &str, api_base: &str, api_key: Option<&str>) -> Deployment 
         additional_drop_params: Vec::new(),
         global_drop_params: false,
         provider_affinity_header: None,
+        legacy: None,
         anthropic: None,
         regional: None,
         self_hosted: None,
@@ -704,7 +705,6 @@ fn a_non_url_custom_base_is_refused() {
         }
     ));
 }
-
 #[test]
 fn decode_custom_output_reads_the_first_text_output() {
     let body = br#"{"data":[{"prompt":"The capital of France is P","output":["The capital of France is PARIS.","second"]}],"message":"ok"}"#;
