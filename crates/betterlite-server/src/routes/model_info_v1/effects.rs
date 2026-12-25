@@ -8,7 +8,10 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::cooldown_state::filter::fully_unhealthy_model_names;
+use betterlite_router::cooldown_state::health::DeploymentHealthCache;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::model_info_scope::compose::{ScopeCaller, read_caller_rows};
 use betterlite_server_management::model_info_scope::error::ScopeDetail as ManagementScopeDetail;
 use betterlite_server_management::model_info_scope::error::ScopeError as ManagementScopeError;
@@ -36,15 +39,25 @@ use crate::team_access::caller::TeamCaller;
 
 const CREDENTIAL_NAME_KEY: &str = "litellm_credential_name";
 
-// The proxy keeps no background health state yet, so the listing fails open as LiteLLM's does without it.
-struct NoHealth;
+// async_get_fully_unhealthy_model_names: the routing Runtime's health cache over the listed router's deployments
+struct RouterHealthCache<'world> {
+    cache: &'world DeploymentHealthCache,
+    router: &'world ProxyRouter,
+    allowed_fails_policy: bool,
+}
 
 #[async_trait]
-impl RouterHealth for NoHealth {
+impl RouterHealth for RouterHealthCache<'_> {
     type Error = ModelInfoError;
 
     async fn fully_unhealthy_model_names(&self) -> Result<BTreeSet<String>, ModelInfoError> {
-        Ok(BTreeSet::new())
+        let unhealthy = self.cache.unhealthy().await;
+        let snapshot = self.router.catalog_snapshot();
+        Ok(fully_unhealthy_model_names(
+            &snapshot.models,
+            &unhealthy,
+            self.allowed_fails_policy,
+        ))
     }
 }
 
@@ -191,13 +204,21 @@ impl Effects for World {
             })
     }
 
-    // the fail-open reader answers the empty set for every input, so replacing the call with one changes no test
-    #[cfg_attr(test, mutants::skip)]
+    // without a routing Runtime or a router there is no health state, so the listing fails open as LiteLLM's does
     async fn hidden_unhealthy(
         &self,
         healthy_only: bool,
     ) -> Result<BTreeSet<String>, ModelInfoError> {
-        hidden_unhealthy_model_names(Some(healthy_only), self.health, Some(&NoHealth)).await
+        let reader = self
+            .health_states
+            .as_deref()
+            .zip(self.router.as_deref())
+            .map(|(cache, router)| RouterHealthCache {
+                cache,
+                router,
+                allowed_fails_policy: self.allowed_fails_policy,
+            });
+        hidden_unhealthy_model_names(Some(healthy_only), self.health, reader.as_ref()).await
     }
 
     async fn hidden_by_callbacks(

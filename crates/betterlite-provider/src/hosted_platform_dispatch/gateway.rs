@@ -17,7 +17,7 @@ mod chat;
 mod chat_call;
 mod chat_headers;
 mod embedding;
-mod params;
+pub(crate) mod params;
 mod reply;
 mod stream;
 mod tests;

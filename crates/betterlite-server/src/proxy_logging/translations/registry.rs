@@ -1,10 +1,8 @@
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_guardrails::unified_dispatch::registry::TranslationRegistry;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::collected_assembly::silent::silent_hooks;
 use uuid::Uuid;
@@ -17,13 +15,12 @@ use crate::guardrails::bedrock_passthrough::text_paths::SkipFlags;
 use crate::guardrails::unified_guardrail::entries::{RegistryConfig, build_registry};
 use crate::guardrails::unified_guardrail::translation::UnifiedTranslation;
 use crate::proxy_logging::state::ProxyLogging;
-use crate::routing::routing_value_store::wall_clock;
 use crate::state::ServerState;
 
 pub type ProductionRegistry =
     TranslationRegistry<UnifiedTranslation<ClockStamps, CollectedAssembler, RegistryPostCall>>;
 
-// Built once at startup: a second registry would split the Responses cache between the hooks and the readers
+// Built once at startup; the Responses translation reads each caller's tool-call view from the guardrail it is handed
 pub fn translation_registry(
     state: &ServerState,
 ) -> Result<Arc<ProductionRegistry>, TranslationsError> {
@@ -33,12 +30,6 @@ pub fn translation_registry(
         hooks: Arc::new(silent_hooks()?),
         now: SystemTime::now,
     };
-    let diagnostics = Diagnostics {
-        redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?),
-        emit: Arc::new(|_event| {}),
-    };
-    let settings = &state.config.sections.local_ttl_cache;
-    let cache = DualLocalCache::new(None, None, settings, wall_clock(), diagnostics);
     let config = RegistryConfig {
         stamps: ClockStamps {
             now: SystemTime::now,
@@ -46,7 +37,6 @@ pub fn translation_registry(
         },
         assembler,
         limits: ApiLimits::default(),
-        cache: Arc::new(cache),
         hook: RegistryPostCall(Arc::downgrade(&state.shared.proxy_logging)),
         bedrock_skip: SkipFlags::default(),
         guardrail_name: None,

@@ -8,8 +8,8 @@ use chrono::{DateTime, FixedOffset};
 
 use super::types::{
     AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, FallbackRun, PreparedHidden,
-    PromptCalls, RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer,
-    SyncAttempt,
+    PromptCalls, RouterChains, RouterError, RouterService, RouterStream, Selection, StreamTakeover,
+    SyncAnswer, SyncAttempt,
 };
 use crate::call_setup::RequestMap;
 
@@ -49,6 +49,10 @@ pub trait FallbackRuns: Send + Sync {
         run: Box<FallbackRun>,
         attempt: Arc<dyn SyncAttempt>,
     ) -> Result<SyncAnswer, RouterError>;
+    // a walk with no live router behind it has no runtime chains, so the settings chains stand
+    fn router_chains(&self) -> RouterChains {
+        RouterChains::default()
+    }
 }
 
 // B311's _acompletion_streaming_iterator, which owns the deployment slot until the stream ends.

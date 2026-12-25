@@ -1,0 +1,29 @@
+# A non-admin key deletes one agent by name with a litellm_params_template api_key, and Gemini's empty body becomes the delete result.
+name: agents-collection-routes-delete-by-name
+config: |
+  general_settings:
+    master_key: oracle-master
+  # route_request answers ProxyModelNotFoundError on an agent route when no model_list builds a router
+  model_list:
+    - model_name: studio-flash
+      litellm_params:
+        model: gemini/gemini-2.0-flash
+        api_key: oracle-key
+env:
+  GEMINI_API_BASE: "{{upstream}}"
+  GEMINI_API_KEY: env-gemini-key
+database:
+  seed:
+    users: [{user_id: agents-member}]
+    keys:
+      - {token: sk-agents-member, user_id: agents-member, role: internal_user}
+request:
+  method: DELETE
+  path: /v1beta/agents/oracle-agent?litellm_params_template=%7B%22api_key%22%3A%22template-gemini-key%22%7D
+  headers: {authorization: Bearer sk-agents-member, x-litellm-call-id: oracle-call-agents-delete}
+  body: null
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {}
+compare: {headers: [content-type, x-litellm-call-id], headers_present: [], upstream_headers: [x-goog-api-key, content-type], ignore: []}
