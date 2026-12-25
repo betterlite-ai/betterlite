@@ -3,21 +3,79 @@ mod tests;
 use std::sync::Arc;
 
 use axum::Router;
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::DualCache;
+use betterlite_config::sections::auth_headers::Settings as AuthHeaderSettings;
+use betterlite_db::table_ops::{ConfigParamInvalidator, InvalidateFuture};
+use betterlite_server_ops::config_param_cache::ConfigParamCache;
+use betterlite_server_ops::config_param_cache::store::ConfigParamCacheInvalidator;
+use betterlite_server_ops::config_update::store::{ConfigUpdateStore, PostgresConfigUpdateStore};
+use betterlite_server_ops::config_update::{self, ConfigUpdateState};
+use betterlite_server_ops::plugin_routes;
+use betterlite_server_ops::plugin_routes::headers::KeyHeaderName;
+use betterlite_server_ops::plugin_routes::proxy::PluginState;
 
 use crate::admin_settings_views::{
     self, ALERTING_SETTINGS_PATH, AdminSettingsState, MODEL_SETTINGS_PATH,
 };
+use crate::config_fields;
 use crate::config_fields::ports::ConfigFieldRows;
-use crate::config_fields::rows::TableConfigFieldRows;
+use crate::config_fields::rows::{RedisParamChangePublisher, TableConfigFieldRows};
 use crate::proxy_logging::state::ProxyLogging;
 use crate::state::ServerState;
+use crate::state::shared::Shared;
 
-pub(crate) const PATHS: [&str; 2] = [MODEL_SETTINGS_PATH, ALERTING_SETTINGS_PATH];
+// LiteLLM's route tables carry none of these, so the route gate admits them here; the plugin proxy's empty path has its own pattern
+pub(crate) const PATHS: [&str; 10] = [
+    MODEL_SETTINGS_PATH,
+    ALERTING_SETTINGS_PATH,
+    "/config/update",
+    "/config/field/update",
+    "/config/field/info",
+    "/config/list",
+    "/config/field/delete",
+    "/api/plugins",
+    "/plugin-proxy/{plugin_name}/",
+    "/plugin-proxy/{plugin_name}/{path:path}",
+];
 
-pub(crate) fn mount_config(router: Router, state: &Arc<ServerState>) -> Router {
-    let shared = &state.shared;
-    // the config file as loaded, the LiteLLM_Config rows behind prisma_client and the live Slack alerting arguments
-    let views = AdminSettingsState {
+// invalidate_config_param over the lifespan's litellm_config_cache and its Redis publish, owned so the update store can keep it
+struct ConfigCacheInvalidator {
+    cache: Arc<DualCache<LocalMemoryOps>>,
+    ttl_seconds: f64,
+    publisher: RedisParamChangePublisher,
+}
+
+impl ConfigParamInvalidator for ConfigCacheInvalidator {
+    fn invalidate_param<'call>(&'call self, param_name: &'call str) -> InvalidateFuture<'call> {
+        Box::pin(async move {
+            let cache = ConfigParamCache {
+                cache: self.cache.as_ref(),
+                ttl_seconds: self.ttl_seconds,
+            };
+            let invalidator = ConfigParamCacheInvalidator {
+                cache: &cache,
+                publisher: &self.publisher,
+            };
+            invalidator.invalidate_param(param_name).await;
+        })
+    }
+}
+
+// the header the auth stage takes the key from, so the plugin proxy strips that same header before it forwards
+struct AuthKeyHeader {
+    settings: Arc<AuthHeaderSettings>,
+}
+
+impl KeyHeaderName for AuthKeyHeader {
+    fn litellm_key_header_name(&self) -> Option<String> {
+        self.settings.custom_key_header_name.clone()
+    }
+}
+
+// the config file as loaded, the LiteLLM_Config rows behind prisma_client and the live Slack alerting arguments
+fn views(shared: &Shared) -> AdminSettingsState {
+    AdminSettingsState {
         config: Arc::clone(&shared.proxy_config),
         database: shared
             .routed_db
@@ -26,6 +84,55 @@ pub(crate) fn mount_config(router: Router, state: &Arc<ServerState>) -> Router {
                 Arc::new(TableConfigFieldRows { stores })
             }),
         alerting: Arc::<ProxyLogging>::clone(&shared.proxy_logging),
+    }
+}
+
+// update_config writes through prisma_client, records through the one audit pipeline and ends with add_deployment
+fn update_state(shared: &Shared) -> ConfigUpdateState {
+    let sync = &shared.config_sync;
+    let database = shared
+        .routed_db
+        .as_ref()
+        .map(|stores| -> Arc<dyn ConfigUpdateStore> {
+            Arc::new(PostgresConfigUpdateStore {
+                store: Arc::clone(&stores.writer),
+                cipher: Arc::clone(&sync.cipher),
+                invalidator: Arc::new(ConfigCacheInvalidator {
+                    cache: Arc::clone(&sync.config_cache),
+                    ttl_seconds: sync.config_ttl_seconds,
+                    publisher: RedisParamChangePublisher {
+                        cache: shared.redis.usage.clone(),
+                    },
+                }),
+            })
+        });
+    ConfigUpdateState {
+        config: Arc::clone(&shared.proxy_config),
+        database,
+        audit: Arc::clone(&shared.audit.sink),
+        deployments: Arc::clone(&shared.model_sync.deployment_sync),
+        spawner: Arc::clone(&shared.audit.spawner),
+    }
+}
+
+pub(crate) fn mount_config(router: Router, state: &Arc<ServerState>) -> Router {
+    let shared = &state.shared;
+    // the field routes hold the registry /api/plugins lists, so a saved general_settings.plugins shows on the next list
+    let fields = shared.general_settings.state.clone();
+    let key_header = AuthKeyHeader {
+        settings: Arc::clone(&state.auth_headers.settings),
     };
-    router.merge(admin_settings_views::routes(views))
+    let plugins = PluginState::production(
+        Arc::clone(&shared.plugins),
+        &shared.environment,
+        Some(Arc::new(key_header)),
+    );
+    router
+        .merge(admin_settings_views::routes(views(shared)))
+        .merge(config_update::routes(update_state(shared)))
+        .merge(config_fields::routes(
+            fields,
+            Arc::clone(&shared.config_sync.config_overlay),
+        ))
+        .merge(plugin_routes::router::router(plugins))
 }
