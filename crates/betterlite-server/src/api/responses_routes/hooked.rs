@@ -100,7 +100,8 @@ async fn deployment_hooked(
         })?;
     let fields = transcode(&hooked).map_err(unreadable)?;
     let call = projected(&fields)?;
-    Ok((placed(call, deployment), hooked, Some(fields)))
+    let hooked_data = transcode(&hooked).map_err(unreadable)?;
+    Ok((placed(call, deployment), hooked, Some(hooked_data)))
 }
 
 // a served call hands the answer its success log with a stream miss's cache write, the hooks over the request data, and a cache hit's key
