@@ -50,6 +50,19 @@ pub(crate) struct ResolverSettings {
     pub(crate) defaults: Arc<CreationDefaults>,
 }
 
+impl ResolverSettings {
+    // the one read of these four settings; every user and team lookup builder starts from it
+    #[must_use]
+    pub(crate) fn new(config: &Config, shared: &Shared) -> Self {
+        Self {
+            registry: config.sections.end_user_registry.clone(),
+            cache: config.sections.auth_cache,
+            deadline_seconds: config.sections.database_failures.deadline_seconds,
+            defaults: Arc::new(CreationDefaults::new(config, shared)),
+        }
+    }
+}
+
 enum Installed {
     Unbuilt,
     Failed,
@@ -74,21 +87,18 @@ pub struct Slot {
 impl Slot {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
-        let registry = &config.sections.end_user_registry;
+        let database = auth_resource_grants::Slot::new(config, shared).database;
+        let validation = Validation {
+            installed: Mutex::new(Installed::Unbuilt),
+            settings: ResolverSettings::new(config, shared),
+        };
+        let registry = &validation.settings.registry;
         Self {
-            database: auth_resource_grants::Slot::new(config, shared).database,
+            database,
             validate_end_user_id_in_db: registry.validate_end_user_id_in_db,
             max_end_user_budget_id: registry.max_end_user_budget_id.clone(),
             request_headers: config.sections.request_headers.clone(),
-            validation: Validation {
-                installed: Mutex::new(Installed::Unbuilt),
-                settings: ResolverSettings {
-                    registry: registry.clone(),
-                    cache: config.sections.auth_cache,
-                    deadline_seconds: config.sections.database_failures.deadline_seconds,
-                    defaults: Arc::new(CreationDefaults::new(config, shared)),
-                },
-            },
+            validation,
         }
     }
 

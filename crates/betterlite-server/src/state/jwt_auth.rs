@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex as SyncMutex, PoisonError};
 
 use self::admin::AdminReaders;
+use crate::app::agents::auth_ports::jwt_agents::RegistryJwtAgents;
 use crate::state::auth_key_lookup::Slot as KeySlot;
 use crate::state::jwt_provisioning::build::build;
 use crate::state::jwt_team_authorization::backend::TeamBackend;
@@ -183,7 +184,9 @@ fn backend(
         claims,
         authentication: Arc::clone(authenticator),
         agents: installed.agents.clone(),
-        agent_lookup: None,
+        agent_lookup: Some(Arc::new(RegistryJwtAgents {
+            registry: Arc::clone(&state.shared.agents.registry),
+        })),
         team: Arc::<TeamBackend>::clone(&team),
         attach: Some(team),
         users: Some(Arc::new(AdminReaders(built.users))),

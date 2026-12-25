@@ -24,7 +24,7 @@ const DEFAULT_IN_MEMORY_TTL: i32 = 5;
 const CADENCE_MAX_SIZE: usize = 100;
 
 // get_team_object's prisma_client and user_api_key_cache; the cache writes through B734's invalidation over the shared spend counters
-pub(super) fn team_lookup(
+pub(crate) fn team_lookup(
     config: &Config,
     shared: &Shared,
     settings: &ResolverSettings,
