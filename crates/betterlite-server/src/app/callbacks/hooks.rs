@@ -12,6 +12,7 @@ use betterlite_logging::registry::error::RegistryError;
 
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::state::ServerState;
+use batch_redis::BatchRedisHook;
 use names::HookName;
 
 // the args map named after the hook in its path, None when that path has none
@@ -74,11 +75,12 @@ fn path_hooks(
 pub fn hook_for(
     name: HookName,
     _args: HookArgs<'_>,
-    _state: &ServerState,
+    state: &ServerState,
 ) -> Result<Option<Arc<dyn ProxyCallback>>, RegistryError> {
     match name {
         // a CustomPromptManagement with no proxy hook: B8747's prompt factory serves it
         HookName::AnthropicCacheControlHook => Ok(None),
+        HookName::BatchRedisRequests => Ok(Some(BatchRedisHook::build(state))),
         HookName::DynamicRateLimiter
         | HookName::DynamicRateLimiterV3
         | HookName::VectorStorePreCallHook
