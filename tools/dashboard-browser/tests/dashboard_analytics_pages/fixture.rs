@@ -168,6 +168,7 @@ fn completion(
         custom_llm_provider: Some("openai".to_owned()),
         user: Some(user.to_owned()),
         team_id: None,
+        organization_id: None,
         end_user: None,
         session_id: None,
         status: Some("success".to_owned()),

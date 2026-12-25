@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { dashboard, proxyPath, uiPath } from "../shared/environment";
+import { DISCOVERY, dashboard, proxyPath, uiPath } from "../shared/environment";
 import { expectClean, watchPage } from "../shared/watch";
 import {
   ROLE_ADMIN_VIEWER,
@@ -37,6 +37,9 @@ const invitationOf = (email: string): Invitation => {
   if (invitation === undefined) throw new Error(`no invitation was prepared for ${email}`);
   return invitation;
 };
+
+// The dashboard sends no key to discovery, the login form and the UI settings read, as LiteLLM's networking.tsx does.
+const KEYLESS: readonly string[] = [DISCOVERY, proxyPath("/v2/login"), proxyPath("/get/ui_settings")];
 
 interface Sent {
   readonly path: string;
@@ -77,7 +80,7 @@ test("the admin opens CloudZero and a log link under the discovered base and hea
 
   expect(sent.filter((entry) => !entry.path.startsWith(`${dashboard.rootPath}/`))).toEqual([]);
   expect(sent.filter((entry) => entry.authorization !== undefined)).toEqual([]);
-  expect(sent.filter((entry) => entry.path === proxyPath(LOGS)).map((entry) => entry.header)).not.toContain(undefined);
+  expect(sent.filter((entry) => !KEYLESS.includes(entry.path)).map((entry) => entry.header)).not.toContain(undefined);
   expectClean(watch);
 
   await openPageNamed(page, "Internal Users");

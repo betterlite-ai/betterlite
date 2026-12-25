@@ -27,3 +27,7 @@ export const dashboard = {
 export const proxyPath = (route: string): string => `${dashboard.rootPath}${route}`;
 
 export const uiPath = (segment: string): string => proxyPath(`/ui/${segment}`);
+
+// SERVER_ROOT_PATH rewrites the discovery path in the exported scripts, so under a root it names the root.
+export const DISCOVERY =
+  dashboard.rootPath === "" ? "/litellm/.well-known/litellm-ui-config" : proxyPath("/.well-known/litellm-ui-config");
