@@ -13,6 +13,7 @@ use super::parallel_limiter::error::ParallelLimiterError;
 use super::shared_state::SharedStateError;
 use crate::alerting::bindings::AlertBindingError;
 use crate::app::callbacks::hooks::HookError;
+use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::proxy_logging::hooks_service::HooksServiceError;
 use crate::proxy_logging::translations::error::TranslationsError;
 use crate::state::sdk_callbacks::error::SdkCallbackError;
@@ -80,4 +81,13 @@ pub enum ServerError {
         #[from]
         source: SdkCallbackError,
     },
+    // boxed: RouterCallsError holds a ConfigError inline, and every startup Result carries this enum
+    #[error("the router's calls could not be built: {0}")]
+    RouterCalls(#[source] Box<RouterCallsError>),
+}
+
+impl From<RouterCallsError> for ServerError {
+    fn from(source: RouterCallsError) -> Self {
+        Self::RouterCalls(Box::new(source))
+    }
 }
