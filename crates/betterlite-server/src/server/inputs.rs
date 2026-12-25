@@ -27,7 +27,6 @@ use betterlite_logging::registry::CallbackRegistry;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
@@ -76,7 +75,6 @@ pub struct StartupOutputs {
     pub cache_reinit: Arc<ResponseCacheReinit>,
     pub cache_settings: Arc<CacheSettingsManager>,
     pub cache_writes: Arc<CacheWriteTracker>,
-    pub secrets: Arc<SecretLookup>,
     // start's secret lookup and the environment map the overlay writes, which Shared copies once
     pub live_secrets: LiveSecrets,
     pub plugins: Arc<PluginRegistry>,

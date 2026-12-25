@@ -111,7 +111,6 @@ async fn handoff_outputs_share_the_request_services() {
     let handoff = start_handoff(PLAIN).await;
     let started = handoff.started();
     let outputs = started.outputs();
-    assert!(Arc::ptr_eq(&outputs.secrets, &started.secrets));
     assert!(Arc::ptr_eq(&outputs.plugins, &started.plugins));
     assert!(Arc::ptr_eq(&outputs.jwt_signer, &started.jwt_signer));
     assert!(Arc::ptr_eq(&outputs.proxy_logging, &started.proxy_logging));
@@ -131,7 +130,6 @@ async fn handoff_live_secrets_share_the_lookup() {
     let started = handoff.started();
     let outputs = started.outputs();
     let live = &outputs.live_secrets;
-    assert!(Arc::ptr_eq(&live.lookup, &outputs.secrets));
     assert!(Arc::ptr_eq(&live.lookup, &started.secrets));
     assert!(Arc::ptr_eq(&live.environment, &started.environment));
     let router_secrets = started

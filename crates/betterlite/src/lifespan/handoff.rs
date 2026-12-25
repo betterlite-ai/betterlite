@@ -65,7 +65,6 @@ impl Started {
             cache_reinit: Arc::clone(&self.cache.reinit),
             cache_settings: Arc::clone(&self.cache.settings),
             cache_writes: Arc::clone(&self.cache_writes),
-            secrets: Arc::clone(&self.secrets),
             live_secrets: LiveSecrets::from(self),
             plugins: Arc::clone(&self.plugins),
             jwt_signer: Arc::clone(&self.jwt_signer),
