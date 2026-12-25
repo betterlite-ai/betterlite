@@ -49,13 +49,21 @@ pub enum RouterPortError {
     Chains(#[source] Box<serde_json::Error>),
 }
 
-// the completion and the router services its selection reads, whose checks log only once the slot keeps the completion
+// The completion and the summary router inside its compaction adapter, which RouterCalls binds to its RouterGeneric
+#[derive(Clone)]
+pub struct AssembledCompletion {
+    pub completion: RouterCompletion,
+    pub summary: Arc<RouterSummary>,
+}
+
+// the assembled parts and the router services its selection reads, whose checks log only once the slot keeps the completion
 struct Assembled {
     completion: RouterCompletion,
+    summary: Arc<RouterSummary>,
     services: Arc<RouterServices>,
 }
 
-pub fn router_completion(state: &Arc<ServerState>) -> Result<RouterCompletion, RouterPortError> {
+pub fn router_completion(state: &Arc<ServerState>) -> Result<AssembledCompletion, RouterPortError> {
     let slot = &state.shared.router_completion;
     if let Some(kept) = slot.get() {
         return Ok(kept.clone());
@@ -64,7 +72,10 @@ pub fn router_completion(state: &Arc<ServerState>) -> Result<RouterCompletion, R
     // add_optional_pre_call_checks puts the checks into litellm.callbacks once; a build that loses the race registers nothing
     let kept = slot.get_or_init(|| {
         register_check_loggers(state, &built.services);
-        built.completion
+        AssembledCompletion {
+            completion: built.completion,
+            summary: built.summary,
+        }
     });
     Ok(kept.clone())
 }
@@ -106,6 +117,7 @@ fn assemble_with_targets(
     summary.bind(&completion);
     Ok(Assembled {
         completion,
+        summary,
         services,
     })
 }

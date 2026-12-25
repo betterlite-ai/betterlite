@@ -75,7 +75,7 @@ async fn check_loggers_list_nothing_without_the_checks() {
 async fn check_loggers_pin_the_deployment_that_served_a_long_prompt() {
     let state = checked_state("prompt_caching");
     assert!(install_router(&state, false));
-    let completion = router_completion(&state).unwrap();
+    let completion = router_completion(&state).unwrap().completion;
     assert_eq!(listed(&state, MODEL_RATE_LIMITS), 0);
     let request = long_request();
     let messages = request.get("messages").cloned().unwrap();

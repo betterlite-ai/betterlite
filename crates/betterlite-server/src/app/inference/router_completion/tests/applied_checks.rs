@@ -28,7 +28,7 @@ pub(crate) fn apply_checks(state: &Arc<ServerState>, checks: &[&str]) {
 async fn applied_checks_turn_the_rate_limit_check_on_and_off_for_the_selection() {
     let state = state_from(RATE_LIMITED, &environment());
     assert!(install_router(&state, false));
-    let completion = router_completion(&state).unwrap();
+    let completion = router_completion(&state).unwrap().completion;
     let request = chat_request();
     let messages = request.get("messages").cloned().unwrap();
     let selection = Selection("chat", &messages, None, &request, None, None);
@@ -59,7 +59,7 @@ async fn applied_checks_turn_the_rate_limit_check_on_and_off_for_the_selection()
 async fn applied_checks_keep_the_last_list_through_a_null() {
     let state = state_from(RATE_LIMITED, &environment());
     assert!(install_router(&state, false));
-    let completion = router_completion(&state).unwrap();
+    let completion = router_completion(&state).unwrap().completion;
     let request = chat_request();
     let messages = request.get("messages").cloned().unwrap();
     let selection = Selection("chat", &messages, None, &request, None, None);
