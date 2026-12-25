@@ -1,0 +1,11 @@
+[
+  "src/app/(dashboard)/lens/page.test.tsx",
+  "src/app/(dashboard)/lens/_components/AnalysisKey.integration.test.tsx",
+  "src/app/(dashboard)/lens/_components/DurationInput.integration.test.tsx",
+  "src/app/(dashboard)/lens/_components/lensData.test.ts",
+  "src/app/(dashboard)/lens/_components/LensSetup.integration.test.tsx",
+  "src/app/(dashboard)/lens/_components/LensView.integration.test.tsx",
+  "src/app/(dashboard)/lens/_components/WorkerSetup.integration.test.tsx",
+  "src/app/(dashboard)/roi-calculator/_components/roiCalculatorData.test.ts",
+  "src/app/(dashboard)/roi-calculator/_components/ROICalculatorView.integration.test.tsx"
+]

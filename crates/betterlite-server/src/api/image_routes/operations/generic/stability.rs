@@ -19,7 +19,7 @@ use betterlite_provider::api::image_contracts::shared::{ImageEnvironment, ImageU
 use secrecy::ExposeSecret as _;
 
 use super::super::super::success::now_seconds;
-use super::super::seam::{RouteImageOperations, looked_up, text_param};
+use super::super::seam::{RouteImageOperations, configured_secret, text_param};
 
 const API_KEY_SECRET: &str = "STABILITY_API_KEY";
 const API_BASE_SECRET: &str = "STABILITY_API_BASE";
@@ -111,7 +111,6 @@ pub(super) async fn resolved_config(
     operations: &RouteImageOperations<'_>,
     request: &GenericRequest<'_>,
 ) -> Result<StabilityGeneration, Box<RawException>> {
-    let secrets = &operations.calls.generation.secrets;
     // the settings start from an empty environment, so every value below comes from the call or a secret read
     let mut config = StabilityImageGenerationConfig {
         settings: StabilityGenerationSettings::from_environment(&BTreeMap::<String, String>::new()),
@@ -119,34 +118,36 @@ pub(super) async fn resolved_config(
     let own_key = request
         .api_key
         .filter(|key| !key.expose_secret().is_empty());
-    if own_key.is_none() {
-        config.settings.api_key = looked_up(
-            secrets.secret_str(API_KEY_SECRET).await,
-            request.model,
-            request.provider,
-        )?;
-    }
+    config.settings.api_key = configured_secret(
+        operations,
+        own_key.is_none(),
+        &[API_KEY_SECRET],
+        request.model,
+        request.provider,
+    )
+    .await?;
     let auth = config
         .validate_environment(ImageHeaders::new(), own_key)
         .map_err(|missing| {
-            let message = missing.to_string();
             Box::new(value_failure(
-                &message,
+                &missing.to_string(),
                 request.model,
                 Some(request.provider),
             ))
         })?;
-    if text_param(request.litellm_params, "api_base").is_none_or(str::is_empty) {
-        let base = looked_up(
-            secrets.secret_str(API_BASE_SECRET).await,
-            request.model,
-            request.provider,
-        )?;
-        if let Some(found) = base {
-            found
-                .expose_secret()
-                .clone_into(&mut config.settings.api_base);
-        }
+    let base_unset = text_param(request.litellm_params, "api_base").is_none_or(str::is_empty);
+    let base = configured_secret(
+        operations,
+        base_unset,
+        &[API_BASE_SECRET],
+        request.model,
+        request.provider,
+    )
+    .await?;
+    if let Some(found) = base {
+        found
+            .expose_secret()
+            .clone_into(&mut config.settings.api_base);
     }
     Ok(StabilityGeneration { config, auth })
 }

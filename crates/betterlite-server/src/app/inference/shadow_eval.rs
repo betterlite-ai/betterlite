@@ -25,7 +25,7 @@ pub struct ShadowRouters {
 }
 
 pub fn shadow_routers(state: &Arc<ServerState>) -> Result<ShadowRouters, RouterPortError> {
-    let completion = router_completion(state)?;
+    let completion = router_completion(state)?.completion;
     let handle = Arc::clone(&state.shared.router);
     Ok(ShadowRouters {
         source: handle,

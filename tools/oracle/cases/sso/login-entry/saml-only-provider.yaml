@@ -1,0 +1,15 @@
+# With no OAuth client ID the configured SAML provider takes the login and carries return_to as RelayState.
+name: sso-login-entry-saml-only-provider
+config: |
+  general_settings:
+    master_key: sk-b8770-saml-only
+env:
+  PROXY_BASE_URL: https://proxy.example
+  SAML_IDP_METADATA_XML: '<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" xmlns:ds="http://www.w3.org/2000/09/xmldsig#" entityID="urn:betterlite:oracle:idp"><md:IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol"><md:KeyDescriptor use="signing"><ds:KeyInfo><ds:X509Data><ds:X509Certificate>CERT</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor><md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="http://idp.invalid/sso"/></md:IDPSSODescriptor></md:EntityDescriptor>'
+upstream: []
+steps:
+  - request: {method: GET, path: /sso/key/generate?return_to=saml-relay-target, headers: {}, body: null}
+    captures:
+      - {name: request, source: {location_query: {name: SAMLRequest}}}
+      - {name: relay, source: {location_query: {name: RelayState}}}
+    compare: {headers: [], headers_present: [location, set-cookie], upstream_headers: [], ignore: []}
