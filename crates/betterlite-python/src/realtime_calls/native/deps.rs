@@ -30,6 +30,7 @@ pub(crate) fn logging_ports(
         registry: Arc::clone(&session.callbacks),
         redactor: Arc::clone(&session.redactor),
         pre_call: PreCallSettings::default(),
+        input_callbacks: session.input_callbacks.clone(),
         state,
         correlation,
     });

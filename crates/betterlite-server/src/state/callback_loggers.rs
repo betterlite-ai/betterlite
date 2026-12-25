@@ -16,6 +16,7 @@ use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::generic_api_logger::compat_callbacks::{
     CompatibleCallbacks, is_callback_compatible,
 };
+use betterlite_logging::registry::catalog::connected::ConnectedArms as _;
 use betterlite_logging::registry::catalog::{CatalogInputs, LoggerCatalog};
 use betterlite_logging::registry::error::RegistryError;
 use tokio::runtime::Handle;
@@ -106,15 +107,18 @@ impl Slot {
             None
         });
         let shutdown = CancellationToken::new();
-        let catalog = Arc::new(LoggerCatalog::new(CatalogInputs {
-            config: Arc::new(config.clone()),
-            http: shared.http.clone(),
-            env: Arc::new(shared.environment.clone()),
-            callback_settings: config.sections.callback_settings.callback_settings.clone(),
-            tracker: shared.http.tracker.clone(),
-            shutdown: shutdown.clone(),
-            aws: Arc::new(shared.aws_credentials.clone()),
-        }));
+        let catalog = Arc::new(
+            LoggerCatalog::new(CatalogInputs {
+                config: Arc::new(config.clone()),
+                http: shared.http.clone(),
+                env: Arc::new(shared.environment.clone()),
+                callback_settings: config.sections.callback_settings.callback_settings.clone(),
+                tracker: shared.http.tracker.clone(),
+                shutdown: shutdown.clone(),
+                aws: Arc::new(shared.aws_credentials.clone()),
+            })
+            .with_zerobus(shared.live_secrets.clone()),
+        );
         Self {
             management,
             otel_v2_enabled,
