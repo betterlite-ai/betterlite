@@ -14,7 +14,7 @@ fn server_error(message: &str) -> Json {
 #[rstest]
 #[case::redacted("REDACTED failed", "REDACTED failed")]
 #[case::empty("", "Internal server error")]
-#[case::multibyte_cut(&"é".repeat(64), &"é".repeat(61))]
+#[case::multibyte_cut(&"\u{e9}".repeat(64), &"\u{e9}".repeat(61))]
 #[tokio::test]
 async fn the_failure_is_sent_as_server_error_then_closed_1011(
     #[case] redacted: &str,

@@ -6,7 +6,7 @@ use crate::api::realtime_websocket_route::{Rejection, reject_session};
 // e.message[:120] counts characters, so a multibyte denial keeps 120 of them, and a short one stays whole
 #[rstest]
 #[case::ascii("x".repeat(130), "x".repeat(120))]
-#[case::multibyte("é".repeat(130), "é".repeat(120))]
+#[case::multibyte("\u{e9}".repeat(130), "\u{e9}".repeat(120))]
 #[case::at_the_limit("x".repeat(120), "x".repeat(120))]
 #[case::short(String::from("denied"), String::from("denied"))]
 #[tokio::test]
