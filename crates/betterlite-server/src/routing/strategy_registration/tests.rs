@@ -24,6 +24,8 @@ use tracing::subscriber::with_default;
 use super::pending_classifier::pending_classifier;
 use super::register_configured;
 
+mod live_strategies;
+
 struct Embedder;
 
 impl RouteEmbedder for Embedder {

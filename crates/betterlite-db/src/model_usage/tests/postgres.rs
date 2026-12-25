@@ -66,15 +66,15 @@ fn usage_row(
     }
 }
 
-struct ModelUsageCase {
+pub(crate) struct ModelUsageCase {
     fixture: PostgresFixture,
-    store: PostgresStore,
+    pub(crate) store: PostgresStore,
     client: Client,
     tasks: JoinSet<Result<(), tokio_postgres::Error>>,
 }
 
 impl ModelUsageCase {
-    async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let url = Environment::parse_from(["model-usage"])
             .url
             .map(SecretString::from);
@@ -100,7 +100,7 @@ impl ModelUsageCase {
         }
     }
 
-    async fn close(self) {
+    pub(crate) async fn close(self) {
         let Self {
             fixture,
             store,
@@ -118,7 +118,7 @@ impl ModelUsageCase {
             .expect("the database is dropped");
     }
 
-    async fn execute(&self, sql: &str) {
+    pub(crate) async fn execute(&self, sql: &str) {
         self.client
             .batch_execute(sql)
             .await
