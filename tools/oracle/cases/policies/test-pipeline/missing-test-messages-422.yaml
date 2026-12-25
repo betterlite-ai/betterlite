@@ -1,0 +1,15 @@
+name: policies-test-pipeline-missing-test-messages-422
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: policies-no-database}
+upstream: []
+request:
+  method: POST
+  path: /policies/test-pipeline
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body: {pipeline: {mode: pre_call, steps: [{guardrail: not-configured}]}}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: [{pointer: "", why: "the 422 detail carries pydantic's own error text, so only the status compares"}]

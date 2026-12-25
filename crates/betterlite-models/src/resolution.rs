@@ -68,6 +68,34 @@ pub enum ResolutionError {
     },
 }
 
+// The message and model of the BadRequestError get_llm_provider raises when resolution fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderLookupFailure {
+    pub message: String,
+    pub model: String,
+}
+
+impl ResolutionError {
+    // get_llm_provider re-raises its own BadRequestError as is and wraps every other error with the original model (L552-L562).
+    #[must_use]
+    pub fn get_llm_provider_failure(&self, model: &str) -> ProviderLookupFailure {
+        match self {
+            Self::MissingProvider { model: missing } => ProviderLookupFailure {
+                message: format!(
+                    "LLM Provider NOT provided. Pass in the LLM provider you are trying to call. You passed model={missing}\n Pass model as E.g. For 'Huggingface' inference endpoints pass in `completion(model='huggingface/starcoder',..)` Learn more: https://docs.litellm.ai/docs/providers"
+                ),
+                model: missing.clone(),
+            },
+            Self::EndpointWithoutProvider { .. }
+            | Self::DefaultsA { .. }
+            | Self::DefaultsB { .. } => ProviderLookupFailure {
+                message: format!("GetLLMProvider Exception - {self}\n\noriginal model: {model}"),
+                model: model.to_owned(),
+            },
+        }
+    }
+}
+
 pub struct ResolutionRequest<'context> {
     pub model: &'context str,
     pub custom_llm_provider: Option<&'context str>,
