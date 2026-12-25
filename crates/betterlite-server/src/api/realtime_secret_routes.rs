@@ -4,7 +4,7 @@ mod client_secret;
 mod dispatch;
 mod errors;
 mod flow;
-mod grants;
+pub(crate) mod grants;
 pub mod hooks;
 mod response;
 mod state;

@@ -7,6 +7,7 @@ use crate::aws_endpoints::region::{LlmRegion, llm_region_name};
 use crate::aws_endpoints::runtime::{BedrockEndpointType, RuntimeEndpointInput, runtime_endpoint};
 use crate::aws_settings::sources::Credentials;
 use crate::credentials::AwsCredentialResolver;
+use crate::credentials::chain::AwsCredentialChain;
 use crate::credentials::error::CredentialError;
 use crate::signing::target::RegionInputs;
 use betterlite_http::aws_sources::SourceError;
@@ -69,10 +70,30 @@ impl RealtimeCredentials for AwsCredentialResolver<'_> {
         settings: &AwsSettings,
         region: &str,
     ) -> Result<Option<Credentials>, CredentialError> {
-        match self.resolve_credentials(settings, Some(region)).await {
-            Ok(credentials) => Ok(Some(credentials)),
-            Err(CredentialError::Source(SourceError::MissingProvider)) => Ok(None),
-            Err(error) => Err(error),
-        }
+        found(self.resolve_credentials(settings, Some(region)).await)
+    }
+}
+
+// the SDK session and the proxy's realtime route hold the whole chain, which answers through the same mapping
+impl RealtimeCredentials for AwsCredentialChain {
+    #[cfg_attr(test, mutants::skip)]
+    async fn resolve(
+        &self,
+        settings: &AwsSettings,
+        region: &str,
+    ) -> Result<Option<Credentials>, CredentialError> {
+        found(self.resolve_with_region(settings, Some(region)).await)
+    }
+}
+
+// the chain's missing provider is a session without credentials, and every other failure stays an error
+#[cfg_attr(test, mutants::skip)]
+fn found(
+    resolved: Result<Credentials, CredentialError>,
+) -> Result<Option<Credentials>, CredentialError> {
+    match resolved {
+        Ok(credentials) => Ok(Some(credentials)),
+        Err(CredentialError::Source(SourceError::MissingProvider)) => Ok(None),
+        Err(error) => Err(error),
     }
 }

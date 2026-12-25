@@ -1,4 +1,5 @@
 mod branches;
+pub mod declared;
 pub mod dispatch;
 mod tests;
 pub mod token;

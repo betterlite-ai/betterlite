@@ -111,9 +111,9 @@ impl Enrich {
     }
 }
 
-// B014's route_request: the router's weighted pick over the model group.
-pub(super) struct Routing {
-    pub(super) executor: Arc<ChatExecutor>,
+// B014's route_request: the router's weighted pick over the model group; the realtime websocket route picks through it too.
+pub(in crate::routes) struct Routing {
+    pub(in crate::routes) executor: Arc<ChatExecutor>,
 }
 
 #[async_trait]
