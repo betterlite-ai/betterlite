@@ -8,6 +8,7 @@ use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::compaction_executor::CompactionExecutor;
 use betterlite_router::compaction_history::contracts::{ModelLimits, Surface};
 use betterlite_router::compaction_state::initialize_compaction_state;
 use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
@@ -176,9 +177,14 @@ impl<'router> CompactionPort for RouterPort<'router> {
 
 const CHAT_SURFACE: &str = "chat";
 
-impl Compaction for CompactionAdapter {
+impl CompactionAdapter {
     // LiteLLM's initialize_compaction_state: a call whose surface has no compaction keeps no state
-    fn begin(&self, surface: &str) -> Arc<dyn CallCompaction> {
+    #[must_use]
+    pub fn begin_with(
+        &self,
+        surface: &str,
+        executor: Option<Arc<dyn CompactionExecutor>>,
+    ) -> Arc<dyn CallCompaction> {
         let known = if surface == CHAT_SURFACE {
             Some(Surface::Chat)
         } else {
@@ -189,6 +195,14 @@ impl Compaction for CompactionAdapter {
             surface: known,
             state: known.map(|found| initialize_compaction_state(None, found)),
             view: OnceCell::new(),
+            executor,
         })
+    }
+}
+
+impl Compaction for CompactionAdapter {
+    // a router call outside a client request's scope has no loopback executor, so its summary goes back through the router
+    fn begin(&self, surface: &str) -> Arc<dyn CallCompaction> {
+        self.begin_with(surface, None)
     }
 }

@@ -9,6 +9,8 @@ use betterlite_config::sections::redis_failure_policy::Settings as RedisFailureS
 use betterlite_redis::redis_client_reuse::store::RedisClientStore;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::redis_failure_policy::Settings as FailureSettings;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
 
 use super::{InMemoryError, MemoryAuthCache};
@@ -44,6 +46,10 @@ pub(super) fn cache_runtime(
     };
     let env = CacheRuntimeEnv {
         environment: BTreeMap::new(),
+        secrets: LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
         wiring: Arc::new(wiring),
         router: Arc::clone(router),
         enable_redis_auth_cache: false,

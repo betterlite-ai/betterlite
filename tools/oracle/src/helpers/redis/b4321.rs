@@ -103,7 +103,8 @@ impl From<Failure> for Box<HelperError> {
                 RedisSettingsError::Environment { .. }
                 | RedisSettingsError::MissingTarget
                 | RedisSettingsError::AwsIamRequiresTls
-                | RedisSettingsError::AwsIamMissingSettings { .. } => "ValueError",
+                | RedisSettingsError::AwsIamMissingSettings { .. }
+                | RedisSettingsError::SecretRead { .. } => "ValueError",
                 RedisSettingsError::InvalidClusterNodesJson { .. }
                 | RedisSettingsError::InvalidSentinelNodesJson { .. } => "JSONDecodeError",
                 RedisSettingsError::InvalidUrl { .. }

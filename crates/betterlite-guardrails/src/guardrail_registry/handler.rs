@@ -4,10 +4,10 @@ mod tests;
 
 use std::sync::Arc;
 
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::guardrail_params::records::{
     Guardrail, GuardrailDefinitionLocation,
 };
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
 
 use self::builder::{BuiltGuardrail, GuardrailBuilder};
@@ -44,13 +44,13 @@ impl InMemoryGuardrailHandler {
     #[must_use]
     pub fn new(
         factories: GuardrailFactories,
-        env: Box<dyn EnvironmentLookup + Send + Sync>,
+        secrets: LiveSecrets,
         settings: HandlerSettings,
     ) -> Self {
         Self {
             builder: Arc::new(GuardrailBuilder {
                 factories,
-                env,
+                secrets,
                 settings,
             }),
             guardrails: IndexMap::new(),

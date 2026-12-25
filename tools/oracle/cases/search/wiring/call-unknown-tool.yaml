@@ -1,0 +1,26 @@
+# A search tool name in the path that no search_tools entry declares fails before any provider call.
+name: search-wiring-call-unknown-tool
+config: |
+  general_settings:
+    master_key: oracle-master
+  search_tools:
+    - search_tool_name: web-search
+      litellm_params:
+        search_provider: perplexity
+        api_key: oracle-search-key
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /v1/search/not-configured
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+  body:
+    query: latest rust release
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own message for the unknown tool}

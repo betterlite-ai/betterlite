@@ -1,0 +1,104 @@
+# The agent builder saves an agent as a stored model whose litellm_params.model is litellm_agent/<underlying model group>, reads it back, makes a key named after it, patches it with the stored model_info and deletes it.
+name: ui-playground-agent-builder-lifecycle
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: playground-model
+      litellm_params:
+        model: openai/playground-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+# The agent row stays inactive for this pod's environment, as in model-create-success: betterlite's /model/new reload has no serving router yet, so the chat through the agent and the picker's page listing wait for it and for B117's prompt runtime.
+env:
+  STORE_MODEL_IN_DB: "true"
+  LITELLM_ENVIRONMENT: production
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  # Save agent: the page's defaults, a system prompt and no MCP tools
+  - request:
+      method: POST
+      path: /model/new
+      headers: &session {content-type: application/json, authorization: Bearer sk-ui-admin}
+      body:
+        model_name: support-agent
+        litellm_params:
+          model: litellm_agent/playground-model
+          litellm_system_prompt: You are a helpful assistant.
+          temperature: 0.7
+          max_tokens: 4096
+          tools: []
+        model_info: {supported_environments: [staging]}
+    captures: [{name: agent, source: {body: {pointer: /model_id}}}]
+    compare: &row
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /model_id, why: "both gateways mint a fresh deployment id, so the uuid differs"}
+        - {pointer: /litellm_params, why: "both seal every string parameter with their own salt key, so the ciphertext differs"}
+        - {pointer: /model_info/id, why: model_info carries the same freshly minted deployment id}
+        - {pointer: /created_at, why: each database stamps the row itself}
+        - {pointer: /updated_at, why: each database stamps the write itself}
+  # the stored agent reads back with its litellm_agent/ model, system prompt and sampling options
+  - request: {method: GET, path: &readback "/v2/model/info?modelId={{capture:agent:query}}", headers: *session, body: null}
+    compare: &read
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /data/0/model_info/id, why: the deployment id each gateway minted on create}]
+  # Create key for this agent: the session user's id, the agent's name as the only model and the "Agent: " alias
+  - request:
+      method: POST
+      path: /key/generate
+      headers: *session
+      body: {user_id: ui-admin, models: [support-agent], key_alias: "Agent: support-agent"}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+  # Update agent: the same params shape with a new prompt and options, plus the model_info the picker read
+  - request:
+      method: PATCH
+      path: /model/{{capture:agent:query}}/update
+      headers: *session
+      body:
+        model_name: support-agent
+        litellm_params:
+          model: litellm_agent/playground-model
+          litellm_system_prompt: You answer billing questions.
+          temperature: 0.2
+          max_tokens: 1024
+          tools: []
+        model_info:
+          id: "{{capture:agent:raw}}"
+          db_model: true
+          supported_environments: [staging]
+    compare: *row
+  - request: {method: GET, path: *readback, headers: *session, body: null}
+    compare: *read
+  # Delete agent: the stored row goes by its id, and the picker's read finds nothing
+  - request:
+      method: POST
+      path: /model/delete
+      headers: *session
+      body: {id: "{{capture:agent:raw}}"}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /message, why: the message names the deployment id each gateway minted on create}]
+  - request: {method: GET, path: *readback, headers: *session, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

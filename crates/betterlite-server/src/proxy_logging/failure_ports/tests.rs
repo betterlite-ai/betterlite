@@ -39,15 +39,23 @@ use crate::state::ServerState;
 const MODELS: &str = "model_list:\n  - {model_name: g, litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:9/v1'}, model_info: {id: dep-1}}\n";
 const CHAT_ROUTE: &str = "/v1/chat/completions";
 
-// the call id of every failure event the registry handed this logger
+// the call id and total tokens of every failure event the registry handed this logger
 #[derive(Default)]
-struct SeenFailures {
+pub(crate) struct SeenFailures {
     call_ids: Mutex<Vec<Option<String>>>,
+    total_tokens: Mutex<Vec<i64>>,
 }
 
 impl SeenFailures {
-    fn call_ids(&self) -> Vec<Option<String>> {
+    pub(crate) fn call_ids(&self) -> Vec<Option<String>> {
         self.call_ids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn total_tokens(&self) -> Vec<i64> {
+        self.total_tokens
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -65,12 +73,16 @@ impl CallbackLogger for SeenFailures {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(event.payload.litellm_call_id.clone());
+        self.total_tokens
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(event.payload.total_tokens);
         Ok(())
     }
 }
 
 // a failure logger in the server's one registry, where B10376's startup puts the configured ones
-fn record_failures(state: &ServerState) -> Arc<SeenFailures> {
+pub(crate) fn record_failures(state: &ServerState) -> Arc<SeenFailures> {
     let seen = Arc::new(SeenFailures::default());
     let sink: Arc<dyn CallbackLogger> = Arc::<SeenFailures>::clone(&seen);
     let registered = state
