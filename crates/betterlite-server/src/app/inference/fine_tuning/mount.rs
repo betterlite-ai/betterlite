@@ -36,7 +36,6 @@ fn ports(state: &Arc<ServerState>) -> Ports {
         }),
         hooks: Arc::new(RouteHooks {
             logging: Arc::clone(&state.shared.proxy_logging),
-            notices: Arc::clone(&state.proxy_diagnostics.notices),
             tasks: state.shared.http.tracker.clone(),
         }),
         resolved: executor(state),

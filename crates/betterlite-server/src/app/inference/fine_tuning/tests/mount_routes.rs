@@ -25,10 +25,13 @@ use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
 use crate::proxy_logging::ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall};
 use crate::proxy_logging::state::callbacks::install_hooks_service;
+use crate::routes::key_auth::tests::models::{install_key, virtual_key_token};
 use crate::routes::tests::{router, state_for};
 use crate::state::ServerState;
 
 const MASTER: &str = "Bearer sk-test";
+// a key the installed resolver answers as a plain virtual key, not the master key
+const VIRTUAL: &str = "Bearer sk-virtual";
 const JOBS: &str = "/v1/fine_tuning/jobs";
 const CREATE: &str =
     r#"{"model":"gpt-4o-mini","training_file":"file-train","custom_llm_provider":"openai"}"#;
@@ -57,11 +60,11 @@ fn gateway(state: &Arc<ServerState>) -> Router {
     router(Arc::clone(state), Router::new(), Router::new())
 }
 
-async fn send(app: &Router, method: Method, path: &str, body: Option<&str>) -> Response {
+async fn send(app: &Router, key: &str, method: Method, path: &str, body: Option<&str>) -> Response {
     let builder = Request::builder()
         .method(method)
         .uri(path)
-        .header(AUTHORIZATION, MASTER);
+        .header(AUTHORIZATION, key);
     let request = match body {
         Some(text) => builder
             .header(CONTENT_TYPE, "application/json")
@@ -138,12 +141,13 @@ async fn mount_create_retrieve_list_and_cancel_reach_the_provider() {
     ])
     .unwrap();
     let app = gateway(&server(&upstream.address.to_string()));
-    let created = answered(send(&app, Method::POST, JOBS, Some(CREATE)).await).await;
-    let retrieved = answered(send(&app, Method::GET, RETRIEVE, None).await).await;
+    let created = answered(send(&app, MASTER, Method::POST, JOBS, Some(CREATE)).await).await;
+    let retrieved = answered(send(&app, MASTER, Method::GET, RETRIEVE, None).await).await;
     let list_path = format!("{JOBS}?custom_llm_provider=openai");
-    let listed = answered(send(&app, Method::GET, &list_path, None).await).await;
+    let listed = answered(send(&app, MASTER, Method::GET, &list_path, None).await).await;
     let cancel_path = format!("{JOBS}/ft_a/cancel");
-    let cancelled = answered(send(&app, Method::POST, &cancel_path, Some(OPENAI_BODY)).await).await;
+    let cancelled =
+        answered(send(&app, MASTER, Method::POST, &cancel_path, Some(OPENAI_BODY)).await).await;
     assert_eq!(text(&created, "id"), Some("ftjob-1"));
     assert_eq!(text(&retrieved, "id"), Some("ftjob-1"));
     assert_eq!(text(&listed, "object"), Some("list"));
@@ -172,6 +176,7 @@ async fn mount_post_on_a_job_without_cancel_answers_405() {
     let app = gateway(&server(UNUSED));
     let response = send(
         &app,
+        MASTER,
         Method::POST,
         "/v1/fine_tuning/jobs/ft_a",
         Some(OPENAI_BODY),
@@ -214,6 +219,37 @@ fn mount_every_path_passes_the_route_match_gate(#[case] path: &str, #[case] meth
     admit(path, method).unwrap();
 }
 
+// a virtual key on create and cancel gets through both auth layers, and the handlers read the UserAPIKeyAuth the key pipeline inserted
+#[tokio::test]
+async fn mount_virtual_key_creates_and_cancels_through_the_provider() {
+    let upstream = serve_each(vec![
+        reply("200 OK", &JSON_HEADERS, JOB),
+        reply("200 OK", &JSON_HEADERS, JOB),
+    ])
+    .unwrap();
+    let mut state = server(&upstream.address.to_string());
+    install_key(&mut state, virtual_key_token(&[], &[]));
+    let app = gateway(&state);
+    let created = answered(send(&app, VIRTUAL, Method::POST, JOBS, Some(CREATE)).await).await;
+    let cancel_path = format!("{JOBS}/ft_a/cancel");
+    let cancelled = send(&app, VIRTUAL, Method::POST, &cancel_path, Some(OPENAI_BODY)).await;
+    let cancelled_job = answered(cancelled).await;
+    assert_eq!(text(&created, "id"), Some("ftjob-1"));
+    assert_eq!(text(&cancelled_job, "id"), Some("ftjob-1"));
+    let requests = upstream.finish().unwrap();
+    let lines: Vec<&str> = requests
+        .iter()
+        .map(|request| request.line.as_str())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "POST /v1/fine_tuning/jobs HTTP/1.1",
+            "POST /v1/fine_tuning/jobs/ft_a/cancel HTTP/1.1",
+        ]
+    );
+}
+
 #[rstest]
 #[case::job(HOOKED_JOB, "ftjob-hooked")]
 #[case::other_shape(r#"{"object":"other"}"#, "ftjob-1")]
@@ -229,7 +265,8 @@ async fn mount_success_hook_replaces_the_job_only_with_a_job(
         failures: AtomicUsize::new(0),
     };
     install_hooks_service(&state.shared.proxy_logging, Arc::new(hooks));
-    let created = answered(send(&gateway(&state), Method::POST, JOBS, Some(CREATE)).await).await;
+    let created =
+        answered(send(&gateway(&state), MASTER, Method::POST, JOBS, Some(CREATE)).await).await;
     assert_eq!(text(&created, "id"), Some(expected));
     upstream.finish().unwrap();
 }
@@ -244,7 +281,7 @@ async fn mount_failure_hook_sees_a_provider_failure() {
     });
     let installed: Arc<FixedHooks> = Arc::clone(&hooks);
     install_hooks_service(&state.shared.proxy_logging, installed);
-    let response = send(&gateway(&state), Method::GET, RETRIEVE, None).await;
+    let response = send(&gateway(&state), MASTER, Method::GET, RETRIEVE, None).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert_eq!(hooks.failures.load(Ordering::SeqCst), 1);
     upstream.finish().unwrap();

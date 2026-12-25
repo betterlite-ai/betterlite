@@ -5,7 +5,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::resolved_key::auth::readers::team_id;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::fine_tuning::job::FineTuneJob;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use tokio_util::task::TaskTracker;
@@ -14,8 +13,7 @@ use super::raised::Raised;
 use crate::api::fine_tuning_routes::ports::{
     TuningError, TuningHooks, TuningJob, caught, hook_error,
 };
-use crate::api::proxy_diagnostics::BugReportNotices;
-use crate::api::proxy_endpoint_support::{CaughtException, handle_exception_on_proxy};
+use crate::api::proxy_endpoint_support::CaughtException;
 use crate::failure_hook::hook::FailureKey;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -24,22 +22,24 @@ use crate::proxy_logging::state::route_hooks::{
 };
 use crate::proxy_logging::state::{FailureCall, ProxyLogging};
 
-const CALL_ID: &str = "litellm_call_id";
-
 // proxy_logging_obj's hooks around one fine-tuning call, the same for the create, retrieve, list and cancel routes
 pub struct RouteHooks {
     pub logging: Arc<ProxyLogging>,
-    pub notices: Arc<BugReportNotices>,
     // the server's tracker, where asyncio.create_task(update_request_status(...)) runs
     pub tasks: TaskTracker,
 }
 
 impl RouteHooks {
-    // post_call_failure_hook sees the exception the route then raises; what the hook answers changes nothing
+    // post_call_failure_hook sees the exception the route caught, before handle_exception_on_proxy logs it once for the reply; what the hook answers changes nothing
     async fn failed(&self, data: &JsonMap, auth: &UserAPIKeyAuth, caught: CaughtException<'_>) {
-        let call_id = data.get(CALL_ID).and_then(JsonValue::as_str);
-        let exception = handle_exception_on_proxy(caught, call_id, &*self.notices, None);
-        let error = ProxyHookError::Proxy(Box::new(exception));
+        let error = match caught {
+            CaughtException::Http(failure) => ProxyHookError::Http {
+                status: failure.status_code,
+                detail: failure.detail,
+            },
+            CaughtException::Proxy(exception) => ProxyHookError::Proxy(Box::new(exception)),
+            CaughtException::Failure(facts) => ProxyHookError::Other(facts.message.to_owned()),
+        };
         let mut request_data = data.clone();
         let call = FailureCall {
             request_data: &mut request_data,
