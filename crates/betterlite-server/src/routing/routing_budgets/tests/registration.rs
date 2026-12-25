@@ -131,8 +131,9 @@ async fn the_first_budgeted_spec_installs_over_the_catalog_and_lists_the_limiter
     assert_eq!(windowed(&state), ["dep-1", "dep-2"]);
     assert!(filter(&state, None).is_some());
     let after = listed(&state);
-    assert_eq!(after.len(), before.len() + 1);
-    assert_eq!(after.last().map(String::as_str), Some(CALLBACK_NAME));
+    let (last, earlier) = after.split_last().unwrap();
+    assert_eq!(earlier, before.as_slice());
+    assert_eq!(last, CALLBACK_NAME);
 }
 
 #[tokio::test]
