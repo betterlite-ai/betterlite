@@ -21,7 +21,6 @@ use super::health::{BufferCapture, CipherDecryptor, CompletionProbe, TokioTimer}
 use crate::api::proxy_diagnostics::BugReportNotices;
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
-use crate::state::audit_sink;
 use crate::state::auth_key_lookup::Slot;
 
 pub(in crate::routes) struct KeyBlockState {
@@ -97,7 +96,7 @@ pub(in crate::routes) fn build(state: &Arc<ServerState>) -> Arc<KeyBlockState> {
     let database = cli_writer_store(state);
     let teams = team_table(state, database.as_deref());
     let access = team_access(state);
-    let parts = audit_sink::Slot::parts(state);
+    let parts = &state.audit_sink.parts;
     let buffers = Arc::new(Mutex::new(Vec::new()));
     Arc::new(KeyBlockState {
         database,

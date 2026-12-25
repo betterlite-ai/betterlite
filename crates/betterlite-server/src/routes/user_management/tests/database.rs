@@ -1,7 +1,8 @@
 #![cfg(test)]
 
 use super::assembly;
-use crate::routes::tests::state_for;
+use crate::app::spend::cli_writer_store;
+use crate::routes::tests::{state_for, state_over};
 use crate::state::ServerState;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
@@ -9,6 +10,7 @@ use axum::{Extension, Router};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
 use betterlite_server_management::user_management::fields::Fields;
 use clap::Parser;
@@ -58,7 +60,8 @@ impl Database {
         }
         .load(&text)
         .unwrap();
-        let state = state_for(&config);
+        let store = cli_writer_store(&state_for(&config));
+        let state = state_over(&config, store.map(RoutedStores::writer_only));
         let tasks = TaskTracker::new();
         let router = assembly::creation_test_router(&state)
             .await
@@ -74,28 +77,7 @@ impl Database {
     }
 
     pub(super) async fn request(&self, body: &str, role: &str) -> (StatusCode, Fields) {
-        let auth = UserAPIKeyAuth::construct(AuthInput::Dict(Fields::from([
-            ("user_role".to_owned(), JsonData::String(role.to_owned())),
-            (
-                "user_id".to_owned(),
-                JsonData::String("test-admin".to_owned()),
-            ),
-        ])))
-        .unwrap();
-        let request = Request::post("/user/new")
-            .header("content-type", "application/json")
-            .body(Body::from(body.to_owned()))
-            .unwrap();
-        let response = self
-            .router
-            .clone()
-            .layer(Extension(auth))
-            .oneshot(request)
-            .await
-            .unwrap();
-        let status = response.status();
-        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        (status, serde_json::from_slice(&bytes).unwrap())
+        post(self.router.clone(), "/user/new", body, role).await
     }
 
     pub(super) async fn flag(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> bool {
@@ -128,3 +110,32 @@ pub(super) const TEAM: &str = r#"INSERT INTO "LiteLLM_TeamTable" (team_id, membe
 pub(super) const MEMBERSHIP: &str = r#"SELECT EXISTS(SELECT 1 FROM "LiteLLM_TeamMembership" WHERE team_id='default-team' AND user_id=$1)"#;
 pub(super) const USER: &str =
     r#"SELECT EXISTS(SELECT 1 FROM "LiteLLM_UserTable" WHERE user_id=$1)"#;
+
+// one caller for every creation route, so a test of another route on this database posts the same way
+pub(super) async fn post(
+    router: Router,
+    path: &str,
+    body: &str,
+    role: &str,
+) -> (StatusCode, Fields) {
+    let auth = UserAPIKeyAuth::construct(AuthInput::Dict(Fields::from([
+        ("user_role".to_owned(), JsonData::String(role.to_owned())),
+        (
+            "user_id".to_owned(),
+            JsonData::String("test-admin".to_owned()),
+        ),
+    ])))
+    .unwrap();
+    let request = Request::post(path)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_owned()))
+        .unwrap();
+    let response = router
+        .layer(Extension(auth))
+        .oneshot(request)
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}

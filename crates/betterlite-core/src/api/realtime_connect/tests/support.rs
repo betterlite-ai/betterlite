@@ -18,8 +18,11 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::api::realtime_backend_transport::dial::{
     ConnectedBackend, DialRequest, RealtimeWebSocketDialer,
@@ -36,8 +39,8 @@ use crate::dispatch::error::DispatchError;
 use super::super::dispatch::arealtime;
 use super::super::token::{VertexAccessTokenSource, VertexTokenError, VertexTokenFuture};
 use super::super::{
-    AzureAdTokenRequest, RealtimeConnectCall, RealtimeConnectDispatch, RealtimeConnectError,
-    RealtimeConnectParams, RealtimeConnection,
+    AzureAdTokenRequest, ConnectSources, RealtimeConnectCall, RealtimeConnectDispatch,
+    RealtimeConnectError, RealtimeConnectParams, RealtimeConnection,
 };
 
 type TestError = IoError;
@@ -314,14 +317,29 @@ pub(super) async fn run<Dispatch>(
 where
     Dispatch: RealtimeConnectDispatch,
 {
-    run_with_environment(dispatch, settings, call, &BTreeMap::new()).await
+    run_with_secrets(
+        dispatch,
+        settings,
+        call,
+        &environment_secrets(&BTreeMap::new()),
+    )
+    .await
 }
 
-pub(super) async fn run_with_environment<Dispatch>(
+// the environment-only lookup over one map, which is what the SDK reads with no secret manager
+pub(super) fn environment_secrets(environment: &BTreeMap<String, String>) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(environment.clone())),
+    }
+}
+
+// one connect whose resolution reads the same environment map the lookup holds
+pub(super) async fn run_with_secrets<Dispatch>(
     dispatch: &Dispatch,
     settings: &RealtimeConnectionSettings,
     call: &RealtimeConnectCall<'_>,
-    environment: &BTreeMap<String, String>,
+    secrets: &LiveSecrets,
 ) -> (
     LoggingState,
     Result<RealtimeConnection<Dispatch::ProviderConfig>, RealtimeConnectError<Dispatch::Error>>,
@@ -329,19 +347,21 @@ pub(super) async fn run_with_environment<Dispatch>(
 where
     Dispatch: RealtimeConnectDispatch,
 {
+    let environment = secrets.environment.lock().await.clone();
     let catalog = ModelCatalog::default();
     let names = BTreeSet::new();
     let resolution = ResolutionContext {
         catalog: &catalog,
         known_model_names: &names,
         custom_providers: &names,
-        environment,
+        environment: &environment,
         registry: JSONProviderRegistry::default(),
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::default(),
     };
     let mut logging = logging_state();
-    let result = arealtime(dispatch, settings, &mut logging, &resolution, call).await;
+    let sources = ConnectSources { settings, secrets };
+    let result = arealtime(dispatch, sources, &mut logging, &resolution, call).await;
     (logging, result)
 }
 

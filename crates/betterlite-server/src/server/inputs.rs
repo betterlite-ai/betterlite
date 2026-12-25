@@ -1,12 +1,14 @@
 #![allow(
     clippy::disallowed_types,
-    reason = "the spend producer slot starts empty and its owner fills it once"
+    reason = "the spend producer and audit service slots start empty and their owners fill each once"
 )]
 
 #[cfg(any(test, feature = "testing"))]
 pub mod memory;
 #[cfg(any(test, feature = "testing"))]
 pub mod model_sync_offline;
+#[cfg(any(test, feature = "testing"))]
+pub mod offline;
 mod tests;
 
 use std::sync::{Arc, OnceLock, RwLock};
@@ -28,6 +30,7 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
@@ -41,17 +44,18 @@ use tokio::sync::RwLock as AsyncRwLock;
 
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::app::admin::roi::RoiSlot;
-use crate::cache_settings_update::manager::CacheSettingsManager;
 use crate::credentials::registry::CredentialRegistry;
 use crate::health_readiness::shutdown_state::ShutdownState;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_router::handle::RouterHandle;
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
-use crate::shared_ports::cache::{ResponseCacheReinit, ResponseCacheSlot};
+use crate::shared_ports::cache::CacheRuntime;
 use crate::spend::runtime::SpendRuntimeSlot;
 use crate::spend::startup::SpendProducerHandle;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
-use crate::state::shared::{SharedCli, SharedGuardrails, SharedModelSync, SharedRedis};
+use crate::state::shared::{
+    SharedCli, SharedConfigSync, SharedGuardrails, SharedModelSync, SharedRedis,
+};
 
 impl Clone for SharedRedis {
     fn clone(&self) -> Self {
@@ -63,6 +67,9 @@ impl Clone for SharedRedis {
     }
 }
 
+// the AuditService start built and stop drains; in-memory outputs leave it empty, since the service starts workers that need a runtime
+pub type AuditServiceSlot = OnceLock<Arc<AuditService>>;
+
 // the one instance of each value the lifespan's start made; Shared clones these and derives the rest once
 pub struct StartupOutputs {
     pub db: Option<Arc<PostgresStore>>,
@@ -71,13 +78,12 @@ pub struct StartupOutputs {
     pub routed_db: Option<RoutedStores>,
     pub redis: SharedRedis,
     pub model_sync: SharedModelSync,
+    pub config_sync: SharedConfigSync,
     pub cli: SharedCli,
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
-    pub response_cache: Arc<ResponseCacheSlot>,
-    pub cache_reinit: Arc<ResponseCacheReinit>,
-    pub cache_settings: Arc<CacheSettingsManager>,
+    pub cache: CacheRuntime,
     pub cache_writes: Arc<CacheWriteTracker>,
-    // start's secret lookup and the environment map the overlay writes, which Shared copies once
+    // start's secret lookup and the environment map the overlay writes, which Shared copies once; Shared.secrets is its lookup
     pub live_secrets: LiveSecrets,
     // the custom_provider_map handlers and legacy settings the lifespan loaded once at its config step
     pub legacy_providers: Arc<LegacyProviders>,
@@ -109,6 +115,7 @@ pub struct StartupOutputs {
     pub in_flight: Arc<InFlightRequests>,
     pub shutdown: Arc<ShutdownState>,
     pub tool_calls: Arc<ToolCallStore>,
+    pub audit: Arc<AuditServiceSlot>,
     // ui_sso.py reads proxy_state's spend_logs_row_count on each request, so this reads the lifespan's live count
     pub spend_logs_row_count: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
