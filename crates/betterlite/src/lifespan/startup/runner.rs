@@ -16,6 +16,7 @@ use super::loading::{self, Loaded};
 use super::model_sync::{ModelSyncParts, deployment};
 use super::redis::{RedisSelection, Selecting, select_redis};
 use super::shared::{self, Shared};
+use super::spend::{SpendInstall, install_spend_runtime};
 use super::{
     Runner, Startup, boot, database, limiter, model_sync, non_llm, prometheus_directory, sync,
 };
@@ -152,7 +153,16 @@ impl Booting<'_, '_> {
             chat: &assembled.chat,
             tracebacks: &assembled.loaded.values.tracebacks,
         };
-        let redis = select_redis(self.runner, selecting).await?;
+        let redis = select_redis(self.runner, &selecting).await?;
+        // DBSpendUpdateWriter takes the same Redis and lock manager, before runtime() registers the spend jobs
+        let install = SpendInstall {
+            runner: self.runner,
+            selecting: &selecting,
+            redis: &redis,
+        };
+        install_spend_runtime(&install)
+            .await
+            .map_err(|source| StepError::new("spend_runtime", source))?;
         transaction_buffer::check_transaction_buffer(&coordination, redis.buffer_presence())?;
         let mock = &config.sections.mock_testing_params;
         warnings::warn_mock_testing(mock, &GATED_MOCK_PARAM_NAMES);

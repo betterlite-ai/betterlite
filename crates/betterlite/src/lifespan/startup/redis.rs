@@ -17,7 +17,6 @@ use super::Runner;
 use super::first::First;
 use super::model_sync::leases::{SpendLeases, spend_leases};
 use super::shared::Shared;
-use super::spend::{SpendInstall, install_spend_runtime};
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::ports::UsageRedisInputs;
@@ -66,7 +65,7 @@ pub(super) struct Selecting<'run> {
 // proxy_startup_event L1400-L1420: the coordination Redis, the buffer fallback, then startup logging over the buffer client
 pub(super) async fn select_redis(
     runner: &Runner<'_>,
-    selecting: Selecting<'_>,
+    selecting: &Selecting<'_>,
 ) -> Result<RedisSelection, LifespanError> {
     let startup = runner.inputs.startup.as_ref();
     let (config, env) = (&runner.inputs.config, &runner.inputs.environment);
@@ -88,7 +87,7 @@ pub(super) async fn select_redis(
     {
         let _kept = router.attach_redis(Arc::clone(redis));
     }
-    let buffer = buffer_redis(runner, &selecting, usage.as_ref()).await?;
+    let buffer = buffer_redis(runner, selecting, usage.as_ref()).await?;
     let router = Arc::clone(&shared.router);
     let logging = shared.proxy_logging.as_ref();
     startup
@@ -97,20 +96,12 @@ pub(super) async fn select_redis(
     // update_values hands the startup Redis to the writer's one lock manager, so the jobs lock over the same client
     let made = spend_leases(buffer.as_ref().map(Arc::clone), env)
         .map_err(|source| StepError::new("spend_leases", source))?;
-    let selection = RedisSelection {
+    let leases = Arc::new(made);
+    Ok(RedisSelection {
         usage,
         buffer,
-        leases: Arc::new(made),
-    };
-    // DBSpendUpdateWriter takes the same Redis and lock manager, before runtime() registers the spend jobs
-    install_spend_runtime(&SpendInstall {
-        runner,
-        selecting: &selecting,
-        redis: &selection,
+        leases,
     })
-    .await
-    .map_err(|source| StepError::new("spend_runtime", source))?;
-    Ok(selection)
 }
 
 // use_redis_transaction_buffer falls back to a standalone Redis only when the usage cache is not Redis
