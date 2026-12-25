@@ -6,6 +6,7 @@ use betterlite_sdk::router_batch_calls::BatchCall;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 
 use super::{FakeEmbeddings, assemble, completion_parts, installed, json_request};
+use crate::app::inference::google_sdk_call::GoogleSdkCall;
 
 const CONFIG: &str = "model_list:\n  - model_name: jobs\n    model_info:\n      id: jobs-one\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n      litellm_credential_name: shared\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n";
 const STORED: &str = r#"{"credential_name":"shared","credential_info":{},"credential_values":{"api_key":"sk-stored"}}"#;
@@ -23,6 +24,7 @@ async fn batch_cancel_reads_the_credential_stored_after_assembly() {
         &state,
         completion_parts(&state).unwrap(),
         vec![(String::from("acancel_batch"), registered)],
+        Arc::new(GoogleSdkCall::new(&state, &state.shared.environment).unwrap()),
     )
     .unwrap();
     let stored: CredentialItem = serde_json::from_str(STORED).unwrap();
