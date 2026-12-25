@@ -1,0 +1,41 @@
+# B4724 through B8700's mount: storing USER_TOKEN answers the merged status with is_set true and missing_count 0, and the next GET reads the same from the stored row
+name: mcp-user-env-vars-store-then-status-is-set
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-user-env-master
+  mcp_servers:
+    oracle_env:
+      server_id: oracle-env
+      url: https://mcp.example.test/env/mcp
+      transport: http
+      allow_all_keys: true
+      static_headers:
+        x-user-token: "${USER_TOKEN}"
+        x-region: "${REGION}"
+      env_vars:
+        - {name: USER_TOKEN, scope: user, description: Your personal upstream token}
+        - {name: REGION, scope: global, value: eu-west}
+env: {}
+database:
+  seed:
+    users: [{user_id: env-user}]
+    keys: [{token: sk-env-user, user_id: env-user, role: internal_user}]
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server/oracle-env/user-env-vars
+      headers: {authorization: Bearer sk-env-user, content-type: application/json}
+      body: {values: {USER_TOKEN: oracle-user-token}}
+    compare: &plain
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/mcp/server/oracle-env/user-env-vars
+      headers: {authorization: Bearer sk-env-user}
+      body: null
+    compare: *plain
