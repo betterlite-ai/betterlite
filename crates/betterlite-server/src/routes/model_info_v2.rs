@@ -19,7 +19,6 @@ use crate::state::ServerState;
 
 mod effects;
 mod health;
-mod overlay;
 mod query;
 mod tests;
 mod world;
@@ -64,7 +63,7 @@ async fn model_info(
         agents: agent_sources.map(|Extension(rows)| rows),
     };
     let rows = world.rows();
-    match list(rows, &request, &request_world, world.overlay.as_ref()).await {
+    match list(rows, &request, &request_world, &world.overlay).await {
         Ok(body) => (StatusCode::OK, Json(body)).into_response(),
         Err(error) => error.into_response(),
     }

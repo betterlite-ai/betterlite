@@ -19,11 +19,11 @@ use betterlite_server_management::key_rotation_write::token::SystemRandom;
 use chrono::Utc;
 use jiff::tz::TimeZoneDatabase;
 use tokio::sync::RwLock;
+use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::key_limit_policy::reads::PostgresKeyLimitReads;
 use crate::routes::key_update::events::{KeyEventDispatch, configured};
-use crate::spend::runtime::SpendRuntime;
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::{SharedCacheEviction, Slot};
 
@@ -40,15 +40,20 @@ pub(crate) struct Collaborators {
     pub(in crate::routes) events: Arc<KeyEventDispatch>,
 }
 
-// The spend runtime the server drains; the rotation job and its event deliveries join its tracker when it is installed.
+// The interval jobs and their event deliveries run on the spend runtime's tracker and stop on its shutdown token; before one is installed a job gets a pair of its own.
 #[cfg_attr(test, mutants::skip)]
-pub(crate) fn spend_runtime(state: &ServerState) -> Option<Arc<SpendRuntime>> {
+pub(crate) fn job_tasks(state: &ServerState) -> (TaskTracker, CancellationToken) {
     let slot = state
         .spend_runtime
         .runtime
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    slot.clone()
+    let installed = slot.clone();
+    drop(slot);
+    installed.map_or_else(
+        || (TaskTracker::new(), CancellationToken::new()),
+        |running| (running.tasks.clone(), running.shutdown_signal.clone()),
+    )
 }
 
 // The scheduled job keeps the stores it already holds, so they are an input here.

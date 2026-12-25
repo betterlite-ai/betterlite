@@ -49,7 +49,14 @@ async fn prepare(inputs: ServerInputs) -> Result<Prepared, ServerError> {
     let tasks = TaskTracker::new();
     let handoff = &inputs.config.sections.budget_admission_handoff;
     let reservations = !handoff.disable_budget_reservation;
-    let shared = shared_from_startup(&inputs.chat, inputs.startup, &tasks, reservations).await?;
+    let shared = shared_from_startup(
+        &inputs.config,
+        &inputs.chat,
+        inputs.startup,
+        &tasks,
+        reservations,
+    )
+    .await?;
     Ok(Prepared {
         config: inputs.config,
         chat: inputs.chat,
@@ -247,7 +254,7 @@ pub mod parallel_limiter;
 pub(crate) mod render;
 pub mod shared_state;
 pub mod startup_error;
-mod steps;
+pub(crate) mod steps;
 #[cfg(any(test, feature = "testing"))]
 pub mod test_support;
 pub(crate) mod tests;

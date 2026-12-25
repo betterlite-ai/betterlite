@@ -70,7 +70,6 @@ use super::{KeyEventDispatch, configured, updated};
 use crate::key_create::effects::GeneratedDelivery;
 use crate::proxy_request_contracts::key::KeyRequest;
 use crate::routes::tests::state_for;
-use crate::state::audit_sink::Slot as AuditSinkSlot;
 use secrecy::{ExposeSecret, SecretString};
 
 fn event(response: Option<&Row>) -> UpdatedEvent {
@@ -172,7 +171,7 @@ fn configured_event_settings() {
     assert!(delivery.settings.store_virtual_keys);
     assert_eq!(delivery.settings.prefix_for_stored_virtual_keys, "custom/");
     assert!(!delivery.audit.settings.is_audit_logging_enabled(None));
-    let parts = AuditSinkSlot::parts(&state);
+    let parts = &state.audit_sink.parts;
     assert!(Arc::ptr_eq(&delivery.audit.settings, &parts.settings));
     assert!(Arc::ptr_eq(&delivery.audit.scheduler, &parts.scheduler));
     assert!(Arc::ptr_eq(&delivery.secrets, &state.shared.secrets));

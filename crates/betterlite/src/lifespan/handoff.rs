@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use betterlite_server::server::inputs::{ServerInputs, StartupOutputs};
+use betterlite_server::server::inputs::{AuditServiceSlot, ServerInputs, StartupOutputs};
 use betterlite_server::state::shared::{SharedGuardrails, SharedModelSync};
 
 use crate::deployment_sync::DeploymentSync;
@@ -48,11 +48,10 @@ impl Started {
             routed_db: self.database.as_ref().map(RoutedStores::from),
             redis: self.redis.as_ref().clone(),
             model_sync: SharedModelSync::from(&self.model_sync),
+            config_sync: self.config_sync.shared.clone(),
             cli: self.cli.clone(),
             auth_cache: Arc::clone(&self.auth_cache.cache),
-            response_cache: Arc::clone(&self.cache.slot),
-            cache_reinit: Arc::clone(&self.cache.reinit),
-            cache_settings: Arc::clone(&self.cache.settings),
+            cache: self.cache.clone(),
             cache_writes: Arc::clone(&self.cache_writes),
             secrets: Arc::clone(&self.secrets),
             live_secrets: LiveSecrets::from(self),
@@ -81,6 +80,7 @@ impl Started {
             in_flight: Arc::clone(&self.in_flight),
             shutdown: Arc::clone(&self.shutdown),
             tool_calls: Arc::clone(&self.tool_calls),
+            audit: Arc::new(AuditServiceSlot::from(Arc::clone(&self.stop.audit))),
         }
     }
 }

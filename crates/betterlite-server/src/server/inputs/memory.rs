@@ -53,7 +53,7 @@ use crate::shared_ports::cache::{CacheAttachTargets, CacheRuntime, CacheRuntimeE
 use crate::state::end_user_identity::production_cache;
 use crate::state::shared::offline::{self, OfflineError};
 use crate::state::shared::{
-    CacheEvents, SharedCli, SharedGuardrails, SharedModelSync, SharedRedis,
+    CacheEvents, SharedCli, SharedConfigSync, SharedGuardrails, SharedModelSync, SharedRedis,
 };
 
 // LiteLLM's MAX_CALLBACKS default, the capacity of every callback list
@@ -85,10 +85,11 @@ pub enum InMemoryError {
     McpRegistry(#[source] Box<McpRegistryError>),
 }
 
-// what in_memory takes from the cache and logging values start makes
+// what in_memory takes from the cache, logging and reload values start makes
 struct MemoryValues {
     redis: SharedRedis,
     services: ClientServices,
+    config_sync: SharedConfigSync,
     auth_cache: MemoryAuthCache,
     spend_counter_cache: Arc<DualCache<LocalMemoryOps>>,
     router: Arc<RouterHandle>,
@@ -120,11 +121,10 @@ impl StartupOutputs {
             routed_db: None,
             redis: values.redis,
             model_sync: values.services.model_sync,
+            config_sync: values.config_sync,
             cli: SharedCli::default(),
             auth_cache: values.auth_cache,
-            response_cache: values.cache.slot,
-            cache_reinit: values.cache.reinit,
-            cache_settings: values.cache.settings,
+            cache: values.cache,
             cache_writes: values.cache_writes,
             secrets: Arc::clone(&values.services.live_secrets.lookup),
             plugins: Arc::default(),
@@ -153,6 +153,7 @@ impl StartupOutputs {
             shutdown: values.shutdown,
             live_secrets: values.services.live_secrets,
             tool_calls: values.services.tool_calls,
+            audit: Arc::default(),
         })
     }
 }
@@ -176,6 +177,7 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
             buffer: None,
         },
         services: client_services(&auth_cache)?,
+        config_sync: SharedConfigSync::offline(counter_cache(wall_clock())?),
         auth_cache,
         spend_counter_cache,
         router,

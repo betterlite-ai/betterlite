@@ -642,6 +642,14 @@ fn world_reads_the_shared_secret_lookup() {
     assert!(Arc::ptr_eq(&world.secrets, &state.shared.secrets));
 }
 
+#[test]
+fn world_reloads_through_the_shared_overlay() {
+    let state = state_of(CONFIG);
+    let world = World::new(&state);
+    let shared = &state.shared.config_sync.config_overlay;
+    assert!(Arc::ptr_eq(&world.overlay.0, shared));
+}
+
 #[derive(Default)]
 struct RouteManager(Mutex<Vec<String>>);
 
