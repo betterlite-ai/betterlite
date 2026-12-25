@@ -20,6 +20,7 @@ use betterlite_server::proxy_logging::state::{ProxyLogging, ProxyLoggingParts};
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::routing::routing_value_store::wall_clock;
 use betterlite_server::server::chat_setup::chat_executor_over;
+use betterlite_server::server::chat_setup::legacy_providers::LegacyProviders;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::credentials::registry::CredentialRegistry;
@@ -55,6 +56,7 @@ pub(super) struct Shared {
     pub(super) credentials: Arc<CredentialRegistry>,
     pub(super) jwt_signer: Arc<JwtSignerSlot>,
     pub(super) python_hooks: Arc<PythonHooks>,
+    pub(super) legacy_providers: Arc<LegacyProviders>,
     pub(super) prometheus_registry: Arc<CollectorRegistry>,
     pub(super) in_flight: Arc<InFlightRequests>,
     pub(super) shutdown: Arc<ShutdownState>,
@@ -70,6 +72,8 @@ pub(super) struct Resolved {
     // get_config resolves the file's os.environ/ references before environment_variables applies
     pub(super) references: Env,
     pub(super) chat: ChatExecutor,
+    // the custom_provider_map handlers, imported once over the overlaid environment
+    pub(super) legacy_providers: Arc<LegacyProviders>,
     pub(super) redis_factory: Arc<LiveClientFactory>,
     pub(super) aws: AwsCredentialChain,
     // the one cost map service the executor, Shared and the periodic check share, and the fetch it was seeded through
@@ -100,6 +104,7 @@ pub(super) async fn resolve(
     let model_cost = Arc::clone(&cost_map.current);
     let chat = chat_executor_over(&inputs.config, &inputs.environment, random, model_cost)
         .map_err(ServeError::ChatSetup)?;
+    let legacy_providers = load_legacy_providers(inputs, &chat).await?;
     let aws = AwsCredentialChain::from_environment(
         inputs.environment.clone(),
         &chat.client,
@@ -114,6 +119,7 @@ pub(super) async fn resolve(
         environment,
         references,
         chat,
+        legacy_providers,
         redis_factory: Arc::new(LiveClientFactory::new(redis_auth)),
         aws,
         cost_map,
@@ -185,6 +191,7 @@ pub(super) fn shared(
         credentials: Arc::new(CredentialRegistry::default()),
         jwt_signer: Arc::new(JwtSignerSlot::new()),
         python_hooks: Arc::clone(&runner.inputs.python_hooks),
+        legacy_providers: Arc::clone(&resolved.legacy_providers),
         prometheus_registry,
         shutdown: Arc::new(ShutdownState::new(counter, drain)),
         in_flight,
@@ -200,6 +207,23 @@ fn tool_call_store() -> Result<Arc<ToolCallStore>, LifespanError> {
     ToolCallStore::new(wall_clock())
         .map(Arc::new)
         .map_err(|source| LifespanError::ToolCalls { source })
+}
+
+// load_config imports every custom_handler while it walks litellm_settings, so a failed import stops startup
+async fn load_legacy_providers(
+    inputs: &LifespanInputs,
+    chat: &ChatExecutor,
+) -> Result<Arc<LegacyProviders>, StepError> {
+    let hooks = &inputs.python_hooks;
+    LegacyProviders::load(
+        &inputs.config,
+        &chat.deployments,
+        &inputs.environment,
+        hooks,
+    )
+    .await
+    .map(Arc::new)
+    .map_err(|error| StepError::new("custom_provider_map", error))
 }
 
 mod tests;
