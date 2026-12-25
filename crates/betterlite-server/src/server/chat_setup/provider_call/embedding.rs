@@ -28,6 +28,9 @@ pub(crate) fn embedding_error(error: OperationError) -> CallError<EmbeddingError
         | OperationError::UnsupportedOperation { provider, .. } => {
             EmbeddingError::UnsupportedProvider { model: provider }
         }
+        OperationError::UnknownProvider { provider } => {
+            EmbeddingError::UnknownProvider { provider }
+        }
         OperationError::Timeout => EmbeddingError::Http {
             source: HttpError::Timeout,
         },
@@ -35,7 +38,6 @@ pub(crate) fn embedding_error(error: OperationError) -> CallError<EmbeddingError
             source: HttpError::TooLarge { limit },
         },
         kept @ (OperationError::Http { .. }
-        | OperationError::UnknownProvider { .. }
         | OperationError::InvalidHeader { .. }
         | OperationError::TransformRetry(_)
         | OperationError::Parameters { .. }
