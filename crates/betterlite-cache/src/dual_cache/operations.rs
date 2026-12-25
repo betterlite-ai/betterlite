@@ -69,7 +69,6 @@ impl<Memory: MemoryCacheOps> DualCache<Memory> {
         }
     }
 
-    // the Redis tier attached right now, which a reload may attach or drop after startup
     #[must_use]
     pub fn redis(&self) -> Option<Arc<RedisCache>> {
         match self.redis_cache.read() {

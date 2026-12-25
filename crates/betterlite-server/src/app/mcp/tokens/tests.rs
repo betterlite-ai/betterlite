@@ -143,7 +143,7 @@ async fn a_mismatched_binding_proof_drops_the_stored_token() {
     };
     *mcp.core.registry.servers.write().await =
         ServerRegistry::new(settings, vec![server], Vec::new());
-    let stale = Arc::new(StoredRow {
+    let outdated = Arc::new(StoredRow {
         proof: Some("stale-proof".to_owned()),
         reads: AtomicUsize::new(0),
     });
@@ -152,7 +152,7 @@ async fn a_mismatched_binding_proof_drops_the_stored_token() {
         &mcp.identity,
         &state.shared,
         &mcp.tokens.redis,
-        stale,
+        outdated,
     );
     assert!(dropped.fetch("user-1", "server-1").await.unwrap().is_none());
     // a user_id caller field makes the principal the user id, so the current proof needs no user row

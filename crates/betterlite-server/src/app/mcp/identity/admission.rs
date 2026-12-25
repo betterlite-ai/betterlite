@@ -4,7 +4,6 @@ use std::error::Error;
 use std::sync::Weak;
 
 use betterlite_auth::admitted_user::{ReadFault, UserReads};
-use betterlite_auth::auth_key_lookup::permission::KeyPermissionLookup as _;
 use betterlite_auth::auth_prefetch::permission::lookup::PermissionError;
 use betterlite_auth::auth_read::table::AuthReadError;
 use betterlite_auth::auth_user_lookup::error::UserLookupError;
@@ -55,7 +54,7 @@ impl UserReads for ServerUserReads {
         users
             .get_user_object(request)
             .await
-            .map_err(|error| user_fault(&error))
+            .map_err(|error| read_fault(read_outage(ReadFailure::User(&error)), &error))
     }
 
     // the permission source the key lookup composes, so the key and user paths share one permission cache
@@ -73,34 +72,36 @@ impl UserReads for ServerUserReads {
         permissions
             .permission(object_permission_id, fresh)
             .await
-            .map_err(|error| permission_fault(&error))
+            .map_err(|error| read_fault(read_outage(ReadFailure::Permission(&error)), &error))
     }
 }
 
-// get_user_object's failure as reload_admitted_user's except arms see it
-fn user_fault(error: &UserLookupError) -> ReadFault {
-    let outage = match error {
-        // user_read_failure already found the outage on the cause chain, so only its text is left to pick
-        UserLookupError::Unavailable(cause) => {
-            Some(outage_text(&**cause).unwrap_or_else(|| TRANSIENT_MESSAGE.to_owned()))
-        }
-        UserLookupError::PreLookup(cause) => outage_text(&**cause),
-        UserLookupError::UserMissing(failure) => outage_text(&*failure.cause),
-        UserLookupError::NotFound(_) | UserLookupError::NoDatabase => None,
-    };
-    read_fault(outage, error)
+// the two reads reload_admitted_user makes, get_user_object and get_object_permission
+#[derive(Clone, Copy)]
+enum ReadFailure<'read> {
+    User(&'read UserLookupError),
+    Permission(&'read PermissionError),
 }
 
-fn permission_fault(error: &PermissionError) -> ReadFault {
-    let outage = match error {
-        PermissionError::Lookup(lookup) => lookup_outage(lookup),
-        PermissionError::NoDatabase
-        | PermissionError::Cache(_)
-        | PermissionError::MissingInDatabaseOnly
-        | PermissionError::Repository(_)
-        | PermissionError::Validation(_) => outage_message(error),
-    };
-    read_fault(outage, error)
+// the outage in a read's failure, which reload_admitted_user's except arms answer with a 503
+fn read_outage(failure: ReadFailure<'_>) -> Option<String> {
+    match failure {
+        // user_read_failure already found the outage on the cause chain, so only its text is left to pick
+        ReadFailure::User(UserLookupError::Unavailable(cause)) => {
+            Some(outage_text(&**cause).unwrap_or_else(|| TRANSIENT_MESSAGE.to_owned()))
+        }
+        ReadFailure::User(UserLookupError::PreLookup(cause)) => outage_text(&**cause),
+        ReadFailure::User(UserLookupError::UserMissing(missing)) => outage_text(&*missing.cause),
+        ReadFailure::User(UserLookupError::NotFound(_) | UserLookupError::NoDatabase) => None,
+        ReadFailure::Permission(PermissionError::Lookup(lookup)) => lookup_outage(lookup),
+        ReadFailure::Permission(
+            error @ (PermissionError::NoDatabase
+            | PermissionError::Cache(_)
+            | PermissionError::MissingInDatabaseOnly
+            | PermissionError::Repository(_)
+            | PermissionError::Validation(_)),
+        ) => outage_message(error),
+    }
 }
 
 // the user store's read and the lookup are transparent wrappers whose source() skips the database fault
