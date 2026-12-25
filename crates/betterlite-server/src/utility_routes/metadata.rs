@@ -39,13 +39,11 @@ impl MetadataState {
         router: Option<&ProxyRouter>,
     ) -> Result<Self, UtilityRouteError> {
         let live = router.map(ProxyRouter::live_snapshot);
-        let cost_map = match router {
-            Some(installed) => installed.cost_map_snapshot(),
-            None => {
-                let bytes =
-                    (BundledCatalog::default().asset)().map_err(|error| internal(&error))?;
-                Arc::new(ModelCostMap::parse(&bytes).map_err(|error| internal(&error))?)
-            }
+        let cost_map = if let Some(installed) = router {
+            installed.cost_map_snapshot()
+        } else {
+            let bytes = (BundledCatalog::default().asset)().map_err(|error| internal(&error))?;
+            Arc::new(ModelCostMap::parse(&bytes).map_err(|error| internal(&error))?)
         };
         Ok(Self {
             catalog,

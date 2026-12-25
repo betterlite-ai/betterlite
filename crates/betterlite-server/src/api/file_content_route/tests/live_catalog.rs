@@ -3,7 +3,6 @@ use betterlite_core::api::model_credentials::CredentialSource as _;
 use betterlite_models::decisions::Json;
 use secrecy::ExposeSecret as _;
 
-use crate::api::file_content_route::ports::CatalogSlot as _;
 use crate::proxy_router::tests::{load_config, model_id_of, router_from_config};
 use crate::routes::file_content::state;
 use crate::routes::tests::{empty_config, state_for};
