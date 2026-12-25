@@ -40,6 +40,7 @@ use betterlite_oracle_runner::helpers::sync_litellm;
 use betterlite_oracle_runner::mock::{MAX_BODY, MockProvider, ProviderRequest};
 use betterlite_oracle_runner::routing_mock_scripts::{MockScript, Wait};
 
+pub(crate) mod booted_pair;
 pub(crate) mod case_corpus;
 mod multipart;
 

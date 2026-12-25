@@ -67,6 +67,7 @@ async fn walk_with(caller: Option<&UserAPIKeyAuth>) -> CallerChecks {
         budget: Some(&checks),
         caller,
         observers: &[],
+        cooldown: None,
     };
     let mut request = forged_request();
     one_hop(&harness, &mut source, &mut request, &services)

@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use betterlite_guardrails::guardrail_base::GuardrailBase;
@@ -16,7 +16,7 @@ use betterlite_logging::callback_logger::hook_call::LoggingHookCall;
 use betterlite_logging::mcp_tool_hook::dispatch::async_post_mcp_tool_call_hook;
 use betterlite_logging::mcp_tool_hook::types::McpToolResult;
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_logging::registry::live::LiveLoggers;
+use betterlite_logging::registry::live::{LiveLoggers, set_live_loggers};
 use betterlite_models::decisions::Json;
 use chrono::DateTime;
 use indexmap::IndexMap;
@@ -262,7 +262,9 @@ async fn held_logger_cisco_mcp_blocks_a_tool_result_through_the_walk() {
         upstream.address
     );
     let source = held(ports(), "cisco", &params).await;
-    let registry = CallbackRegistry::new(10).with_live_loggers(source);
+    let mut callbacks = CallbackRegistry::new(10);
+    set_live_loggers(&mut callbacks, source);
+    let registry = RwLock::new(callbacks);
     let mut state = logging();
     state.model_call_details.insert(
         "mcp_tool_name".to_owned(),

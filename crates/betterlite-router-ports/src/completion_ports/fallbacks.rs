@@ -105,6 +105,7 @@ impl FallbacksAdapter {
             budget: self.config.budget.as_deref(),
             caller: None,
             observers: &[],
+            cooldown: None,
         }
     }
 

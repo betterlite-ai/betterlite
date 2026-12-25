@@ -24,14 +24,11 @@ use betterlite_config::types::Config;
 use betterlite_error::envelope::error_body_call_id;
 use betterlite_guardrails::guardrail_message_scope::scoped_indices::GlobalSkipFlags;
 use betterlite_logging::logging_service_events::middleware::service_events;
-use betterlite_logging::logging_service_events::wiring::LoggingWiring;
 use betterlite_logging::registry::live::LiveLoggers;
-use betterlite_logging::{logging_success::ports::StreamAssembler, registry::CallbackRegistry};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_server_guardrails::guardrail_dispatch::held_loggers::ClassLoggers;
 use inputs::ServerInputs;
-use logging_start::start_logging;
 use shared_state::shared_from_startup;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -188,17 +185,6 @@ pub(crate) async fn application(
         .layer(Extension(intake_recorder))
         .layer(from_fn_with_state(events, service_events));
     Ok((app, state))
-}
-
-pub(crate) fn start_logging_empty(
-    state: &ServerState,
-    stream_assembler: Arc<dyn StreamAssembler>,
-) -> Result<LoggingWiring, ServerError> {
-    start_logging(
-        state,
-        CallbackRegistry::new(state.config.sections.callback_settings.max_callbacks),
-        stream_assembler,
-    )
 }
 
 // init_guardrails_v2 appends the held guardrails to litellm.callbacks after load_config added the configured loggers

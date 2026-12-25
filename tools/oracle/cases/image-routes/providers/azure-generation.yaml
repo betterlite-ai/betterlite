@@ -1,0 +1,36 @@
+kind: http_scenario
+name: azure-generation
+config: |-
+  model_list:
+    - model_name: azure-image
+      litellm_params:
+        model: azure/dall-e-3
+        api_base: "{{upstream}}"
+        api_key: azure-key
+        api_version: "2024-02-01"
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  # AzureChatCompletion.image_generation posts to the deployment's dated path with the key in api-key
+  - name: dated-deployment-path-with-the-api-key
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: azure-image, prompt: a lighthouse, n: 1, size: "1024x1024"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          created: 7
+          data: [{url: "https://images.example/lighthouse.png", revised_prompt: a lighthouse at dusk}]
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [api-key, content-type]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each proxy stamps the image reply from its own clock}

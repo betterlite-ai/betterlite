@@ -28,3 +28,10 @@ pub fn registered_loggers(
         })
         .collect()
 }
+
+// init_guardrails_v2 adds every guardrail to litellm.callbacks after the configured callbacks
+pub fn set_live_loggers(registry: &mut CallbackRegistry, source: Arc<dyn LiveLoggers>) {
+    if registry.live.replace(source).is_some() {
+        tracing::warn!("the callback registry's live loggers were replaced");
+    }
+}

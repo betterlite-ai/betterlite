@@ -301,6 +301,7 @@ impl Harness {
             budget: None,
             caller: None,
             observers: &[],
+            cooldown: None,
         };
         run_search_with_fallbacks(route, call_params, &run, successors, random).await
     }
@@ -867,10 +868,10 @@ async fn fallbacks_error_passes_through_unchanged() {
         )
         .await
         .unwrap_err();
-    let SearchRunError::Fallback(FallbackError::Provider(class)) = error else {
+    let SearchRunError::Fallback(FallbackError::Provider(provider)) = error else {
         panic!("the engine must hand the search error back");
     };
-    assert_eq!(*class, expected);
+    assert_eq!(provider.error, expected);
 }
 
 #[tokio::test(start_paused = true)]
@@ -889,11 +890,11 @@ async fn fallbacks_missing_tool_is_reported_through_the_engine() {
         )
         .await
         .unwrap_err();
-    let SearchRunError::Fallback(FallbackError::Provider(class)) = error else {
+    let SearchRunError::Fallback(FallbackError::Provider(provider)) = error else {
         panic!("the engine must hand the helper's failure back");
     };
     assert_eq!(
-        class_message(&class),
+        class_message(&provider.error),
         "Search tool 'web' not found in router.search_tools"
     );
     assert!(search.recorded().is_empty());
@@ -918,11 +919,11 @@ async fn fallbacks_mock_rate_limit_fails_before_the_search_runs() {
         )
         .await
         .unwrap_err();
-    let SearchRunError::Fallback(FallbackError::Provider(class)) = error else {
+    let SearchRunError::Fallback(FallbackError::Provider(provider)) = error else {
         panic!("the mock switch must fail the search hop");
     };
     assert_eq!(
-        class_message(&class),
+        class_message(&provider.error),
         "This is a mock exception for model=web, to trigger a rate limit error."
     );
     assert!(search.recorded().is_empty());

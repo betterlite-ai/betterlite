@@ -16,8 +16,6 @@ enum Setting {
     Headers,
     GigachatKey,
     NlpCloudKey,
-    GigachatApiKey,
-    GigachatCredentials,
     NlpCloudApiKey,
     NlpCloudApiBase,
     MinimaxApiKey,
@@ -44,14 +42,12 @@ enum Setting {
     TencentApiKey,
 }
 
-const ALL: [Setting; 31] = [
+const ALL: [Setting; 29] = [
     Setting::ApiBase,
     Setting::ApiKey,
     Setting::Headers,
     Setting::GigachatKey,
     Setting::NlpCloudKey,
-    Setting::GigachatApiKey,
-    Setting::GigachatCredentials,
     Setting::NlpCloudApiKey,
     Setting::NlpCloudApiBase,
     Setting::MinimaxApiKey,
@@ -107,8 +103,6 @@ fn read(settings: &Settings, setting: Setting) -> Option<String> {
         Setting::Headers => settings.headers.as_ref().map(header_text),
         Setting::GigachatKey => secret(&settings.gigachat_key),
         Setting::NlpCloudKey => secret(&settings.nlp_cloud_key),
-        Setting::GigachatApiKey => secret(&environment.gigachat_api_key),
-        Setting::GigachatCredentials => secret(&environment.gigachat_credentials),
         Setting::NlpCloudApiKey => secret(&environment.nlp_cloud_api_key),
         Setting::NlpCloudApiBase => environment.nlp_cloud_api_base.clone(),
         Setting::MinimaxApiKey => secret(&environment.minimax_api_key),
@@ -140,7 +134,7 @@ fn read(settings: &Settings, setting: Setting) -> Option<String> {
 fn every_setting_is_unset_by_default() {
     let settings = load("", &[]).unwrap();
     let unset = ALL.map(|setting| read(&settings, setting).is_none());
-    assert_eq!(unset, [true; 31]);
+    assert_eq!(unset, [true; 29]);
 }
 
 #[rstest]
@@ -149,8 +143,6 @@ fn every_setting_is_unset_by_default() {
 #[case::headers(Setting::Headers, "litellm_settings:\n  headers:\n    x-scope: tenant\n", &[], Some("x-scope=tenant"))]
 #[case::gigachat_key(Setting::GigachatKey, "litellm_settings:\n  gigachat_key: sk-gigachat\n", &[], Some("sk-gigachat"))]
 #[case::nlp_cloud_key(Setting::NlpCloudKey, "litellm_settings:\n  nlp_cloud_key: sk-nlp\n", &[], Some("sk-nlp"))]
-#[case::gigachat_api_key(Setting::GigachatApiKey, "", &[("GIGACHAT_API_KEY", "sk-giga-env")], Some("sk-giga-env"))]
-#[case::gigachat_credentials(Setting::GigachatCredentials, "", &[("GIGACHAT_CREDENTIALS", "cred")], Some("cred"))]
 #[case::nlp_cloud_api_key(Setting::NlpCloudApiKey, "", &[("NLP_CLOUD_API_KEY", "sk-nlp-env")], Some("sk-nlp-env"))]
 #[case::nlp_cloud_api_base(Setting::NlpCloudApiBase, "", &[("NLP_CLOUD_API_BASE", "http://nlp")], Some("http://nlp"))]
 #[case::minimax_api_key(Setting::MinimaxApiKey, "", &[("MINIMAX_API_KEY", "sk-minimax")], Some("sk-minimax"))]
@@ -198,8 +190,6 @@ fn loads_each_listed_setting(
 #[case::headers(Setting::Headers, "litellm_settings:\n  headers: {}\n", &[])]
 #[case::gigachat_key(Setting::GigachatKey, "litellm_settings:\n  gigachat_key: \"\"\n", &[])]
 #[case::nlp_cloud_key(Setting::NlpCloudKey, "litellm_settings:\n  nlp_cloud_key: \"\"\n", &[])]
-#[case::gigachat_api_key(Setting::GigachatApiKey, "", &[("GIGACHAT_API_KEY", "")])]
-#[case::gigachat_credentials(Setting::GigachatCredentials, "", &[("GIGACHAT_CREDENTIALS", "")])]
 #[case::nlp_cloud_api_key(Setting::NlpCloudApiKey, "", &[("NLP_CLOUD_API_KEY", "")])]
 #[case::nlp_cloud_api_base(Setting::NlpCloudApiBase, "", &[("NLP_CLOUD_API_BASE", "")])]
 #[case::minimax_api_key(Setting::MinimaxApiKey, "", &[("MINIMAX_API_KEY", "")])]

@@ -138,6 +138,7 @@ async fn repeated_target_is_checked_before_it_is_skipped() {
         budget: Some(&budget),
         caller: None,
         observers: &[],
+        cooldown: None,
     };
     let mut request = request(GROUP);
     one_hop(&harness, &mut source, &mut request, &services)
@@ -169,6 +170,7 @@ async fn repeat_of_failed_group_never_reaches_the_checks() {
         budget: Some(&budget),
         caller: None,
         observers: &[],
+        cooldown: None,
     };
     let mut request = request(GROUP);
     one_hop(&harness, &mut source, &mut request, &services)
@@ -203,6 +205,7 @@ async fn parameterized_retarget_of_the_failed_group_is_attempted() {
         budget: None,
         caller: None,
         observers: &[],
+        cooldown: None,
     };
     let mut request = request(GROUP);
     one_hop(&harness, &mut source, &mut request, &services)
@@ -236,6 +239,7 @@ async fn provider_scoped_retarget_of_its_group_is_attempted() {
         budget: Some(&budget),
         caller: None,
         observers: &[],
+        cooldown: None,
     };
     let mut request = request(GROUP);
     request.insert(

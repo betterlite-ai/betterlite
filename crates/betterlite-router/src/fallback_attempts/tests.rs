@@ -21,6 +21,7 @@ use rand::{Rng, TryRng};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use crate::fallback_attempts::cooldown::FallbackCooldown;
 use crate::fallback_attempts::engine::attempts::run_async_fallback;
 use crate::fallback_attempts::engine::{
     ChainHop, FailedHop, FallbackRun, FallbackSuccessors, RetrySettings, Walk, run as fallback_run,
@@ -53,6 +54,8 @@ mod behaviors;
 mod boundaries;
 #[path = "tests/callers.rs"]
 mod callers;
+#[path = "tests/cooldown.rs"]
+mod cooldown;
 
 const CATALOG: &str = r#"{"gpt-4": {"litellm_provider": "openai"}}"#;
 const GROUP: &str = "gpt-4o";
@@ -236,6 +239,7 @@ pub(super) const fn observed(observers: &[Arc<dyn FallbackObserver>]) -> Service
         budget: None,
         caller: None,
         observers,
+        cooldown: None,
     }
 }
 
@@ -305,7 +309,7 @@ impl AttemptDispatch for Dispatch<'_> {
         };
         Err(AttemptFailure::Provider(Box::new(ProviderFailure {
             error,
-            deployment_id: Some(String::from("d")),
+            deployment_id: Some(format!("{}-deployment", self.hop.model_group)),
             deployment_num_retries: None,
             retry_after: None,
         })))
@@ -441,6 +445,7 @@ pub(super) struct Services<'services> {
     pub budget: Option<&'services dyn FallbackBudgetCheck>,
     pub caller: Option<&'services UserAPIKeyAuth>,
     pub observers: &'services [Arc<dyn FallbackObserver>],
+    pub cooldown: Option<&'services dyn FallbackCooldown>,
 }
 
 pub(super) struct Driver<'driver, S, D, R> {
@@ -510,6 +515,7 @@ where
         budget: services.budget,
         caller: services.caller,
         observers: services.observers,
+        cooldown: services.cooldown,
     };
     fallback_run(driver.source, driver.resolver, request, &run, driver.random).await
 }

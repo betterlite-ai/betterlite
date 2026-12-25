@@ -17,7 +17,7 @@ async fn applied_chains_walk_the_router_chain_when_the_settings_name_none() {
     };
     harness
         .router
-        .acompletion(chat_request("group"))
+        .acompletion(chat_request("group"), None, None)
         .await
         .expect("the fallback executor answers");
     let runs = lock(&harness.fallbacks.runs);
@@ -38,7 +38,7 @@ async fn applied_chains_lose_to_the_request_chain() {
     call.insert(String::from("fallbacks"), chain("group", "mine"));
     harness
         .router
-        .acompletion(call)
+        .acompletion(call, None, None)
         .await
         .expect("the fallback executor answers");
     let runs = lock(&harness.fallbacks.runs);

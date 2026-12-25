@@ -5,6 +5,7 @@ pub mod identity;
 pub mod live;
 pub mod phases;
 pub mod sink;
+pub mod startup;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -74,13 +75,6 @@ impl CallbackRegistry {
     #[must_use]
     pub fn with_resolver(mut self, resolver: Arc<dyn LoggerResolver>) -> Self {
         self.resolver = Some(resolver);
-        self
-    }
-
-    // init_guardrails_v2 adds every guardrail to litellm.callbacks after the configured callbacks
-    #[must_use]
-    pub fn with_live_loggers(mut self, source: Arc<dyn LiveLoggers>) -> Self {
-        self.live = Some(source);
         self
     }
 

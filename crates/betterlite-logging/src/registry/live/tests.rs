@@ -1,11 +1,11 @@
 #![cfg(test)]
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use indexmap::IndexMap;
 use rstest::rstest;
 
-use super::{LiveLoggers, registered_loggers};
+use super::{LiveLoggers, registered_loggers, set_live_loggers};
 use crate::callback_logger::CallbackLogger;
 use crate::logging_failure::callbacks::FailureCallbacks;
 use crate::registry::identity::CallbackIdentity;
@@ -54,7 +54,8 @@ fn registry(sink: CallbackSink, list: CallbackList, live: &Arc<Guardrails>) -> C
     let mut registry = CallbackRegistry::new(10);
     let registration = registry.register(identity("langfuse"), sink, list);
     assert_eq!(registration, Registration::Registered);
-    registry.with_live_loggers(Arc::<Guardrails>::clone(live))
+    set_live_loggers(&mut registry, Arc::<Guardrails>::clone(live));
+    registry
 }
 
 fn langfuse() -> CallbackSink {
@@ -106,8 +107,9 @@ fn live_loggers_stay_out_of_the_legacy_failure_count() {
     let registry = registry(CallbackSink::Tracing, CallbackList::Failure, &live);
     assert!(registered_loggers(&registry, CallbackPhase::Failure).is_empty());
     assert_eq!(names(&registry, CallbackPhase::Failure), ["guard-a"]);
+    let locked = RwLock::new(registry);
     let callbacks = FailureCallbacks {
-        registry: &registry,
+        registry: &locked,
         dynamic: None,
     };
     assert!(callbacks.should_run_sync_failure_callbacks_for_async_calls());
