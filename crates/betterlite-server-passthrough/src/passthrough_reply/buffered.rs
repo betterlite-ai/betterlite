@@ -105,11 +105,18 @@ where
         .success_json(scope.data, scope.key, parsed_body)
         .await
         .map_err(ReplyError::Hook)?;
-    if processed.is_object() {
-        return Ok(Bytes::from(processed.to_string()));
-    }
+    // type(processed).__name__, as LiteLLM's debug line prints it
+    let returned = match &processed {
+        JsonValue::Object(_) => return Ok(Bytes::from(processed.to_string())),
+        JsonValue::Null => "NoneType",
+        JsonValue::Bool(_) => "bool",
+        JsonValue::Number(number) if number.is_f64() => "float",
+        JsonValue::Number(_) => "int",
+        JsonValue::String(_) => "str",
+        JsonValue::Array(_) => "list",
+    };
     tracing::debug!(
-        "allm_passthrough_route: post_call_success_hook returned a non-object, leaving JSON response unmodified"
+        "allm_passthrough_route: post_call_success_hook returned {returned}, leaving JSON response unmodified"
     );
     Ok(body.clone())
 }
