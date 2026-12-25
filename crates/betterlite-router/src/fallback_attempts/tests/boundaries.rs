@@ -242,14 +242,12 @@ async fn provider_scoped_retarget_of_its_group_is_attempted() {
         cooldown: None,
     };
     let mut request = request(GROUP);
-    request.insert(
-        String::from("original_function"),
-        Json::Text(String::from("_acreate_batch")),
-    );
-    request.insert(
-        String::from("batch_id"),
-        Json::Text(String::from("batch-1")),
-    );
+    for (key, value) in [
+        ("original_function", "_acreate_batch"),
+        ("batch_id", "batch-1"),
+    ] {
+        request.insert(key.to_owned(), Json::Text(value.to_owned()));
+    }
     let error = one_hop(&harness, &mut source, &mut request, &services)
         .await
         .unwrap_err();
