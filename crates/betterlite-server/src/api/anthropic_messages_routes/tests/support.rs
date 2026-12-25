@@ -227,12 +227,16 @@ pub(crate) enum DispatchReply {
     },
 }
 
+// one dispatch: its request data and the litellm_call_id of the state it was handed, None for a call that got no state
+struct DispatchCall {
+    data: JsonMap,
+    state: Option<String>,
+}
+
 pub(crate) struct FakeDispatch {
     reply: DispatchReply,
     events: Events,
-    calls: Mutex<Vec<JsonMap>>,
-    // the litellm_call_id of the state each call was handed, None for a call that got no state
-    states: Mutex<Vec<Option<String>>>,
+    calls: Mutex<Vec<DispatchCall>>,
 }
 
 impl FakeDispatch {
@@ -241,22 +245,17 @@ impl FakeDispatch {
             reply,
             events,
             calls: Mutex::new(Vec::new()),
-            states: Mutex::new(Vec::new()),
         })
     }
 
     pub(crate) fn calls(&self) -> Vec<JsonMap> {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        let calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        calls.iter().map(|call| call.data.clone()).collect()
     }
 
     pub(crate) fn states(&self) -> Vec<Option<String>> {
-        self.states
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        let calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        calls.iter().map(|call| call.state.clone()).collect()
     }
 }
 
@@ -296,14 +295,10 @@ impl MessagesDispatch for FakeDispatch {
             let held = shared.lock().unwrap_or_else(PoisonError::into_inner);
             held.litellm_call_id.clone()
         });
-        self.states
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(state);
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(data);
+            .push(DispatchCall { data, state });
         self.reply.outcome()
     }
 }
