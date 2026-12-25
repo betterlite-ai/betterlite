@@ -2,3 +2,4 @@
 
 mod receiver;
 mod stream_output;
+mod tenant;

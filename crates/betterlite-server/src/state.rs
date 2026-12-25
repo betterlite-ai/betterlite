@@ -173,6 +173,7 @@ impl ServerState {
     )]
     pub fn new(config: &Config, executor: Arc<ChatExecutor>, shared: Arc<Shared>) -> Self {
         let anthropic_runtime = bedrock_runtime::install(config, &shared, &executor);
+        let callback_loggers = callback_loggers::Slot::new(config, &shared);
         Self {
             config: config.clone(),
             responses_polling: polling::store(config),
@@ -189,7 +190,11 @@ impl ServerState {
             adaptive_persistence: adaptive_persistence::Slot::new(config, &shared),
             anthropic_runtime,
             audit_sink: audit_sink::Slot::new(config, &shared),
-            auth_admission: auth_admission::Slot::new(config, &shared),
+            auth_admission: auth_admission::Slot::new(
+                config,
+                &shared,
+                callback_loggers.runtime.as_ref().ok(),
+            ),
             auth_backend_dispatch: auth_backend_dispatch::Slot::new(config, &shared),
             auth_cached_sessions: auth_cached_sessions::Slot::new(config, &shared),
             auth_common_checks: auth_common_checks::Slot::new(config, &shared),
@@ -215,7 +220,7 @@ impl ServerState {
             auth_tenant_budgets: auth_tenant_budgets::Slot::new(config, &shared),
             azure_runtime: azure_runtime::Slot::new(config, &shared),
             budget_admission_handoff: budget_admission_handoff::Slot::new(config, &shared),
-            callback_loggers: callback_loggers::Slot::new(config, &shared),
+            callback_loggers,
             central_auth_checks: central_auth_checks::Slot::new(config, &shared),
             cost_service: cost_service::Slot::new(config, &shared),
             credentials: credentials::Slot::new(config, &shared),
