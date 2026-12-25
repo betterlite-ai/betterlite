@@ -7,7 +7,6 @@ use betterlite_server_ops::config_param_cache::ConfigParamCacheError;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::error::Error as _;
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
@@ -19,7 +18,6 @@ use betterlite_core::api::messages_native_execute::seams::PreRequestHook as _;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_db::database_faults::ErrorType;
-use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::errors::DbError as NativeDbError;
 use betterlite_db::reload_schedule::evictor::ConfigParamEvictor as _;
 use betterlite_db::table_ops::{OperationCallType, TableFailureEvent, TableOpsError};
@@ -45,7 +43,6 @@ use rstest::rstest;
 use super::support::{FakeRuntime, Harness, dual_cache};
 use crate::config_boot::test_support::capture_logs;
 use crate::db_object_sync::settings_reloads::evictor::CacheEvictor;
-use crate::db_object_sync::settings_reloads::rows::availability_snapshot;
 use crate::db_object_sync::settings_reloads::secret_manager::{
     SelectingSecretManager, system_name,
 };
@@ -82,19 +79,6 @@ async fn table_ports_use_the_noop_retry_helpers() {
     };
     table.sink.record(event).await;
     table.invalidator.invalidate_param("param").await;
-}
-
-#[test]
-fn availability_snapshot_copies_both_flags() {
-    let original = Availability::default();
-    original.reader_unavailable.store(true, Ordering::SeqCst);
-    let snapshot = availability_snapshot(&original);
-    snapshot.writer_unavailable.store(true, Ordering::SeqCst);
-    assert!(snapshot.reader_unavailable.load(Ordering::SeqCst));
-    assert!(snapshot.writer_unavailable.load(Ordering::SeqCst));
-    assert!(!original.writer_unavailable.load(Ordering::SeqCst));
-    original.reader_unavailable.store(false, Ordering::SeqCst);
-    assert!(snapshot.reader_unavailable.load(Ordering::SeqCst));
 }
 
 #[rstest]

@@ -30,7 +30,6 @@ use tokio::time::timeout;
 
 pub(crate) use self::beta_headers::ReloadPorts;
 use self::config_rows::ConfigReloadRows;
-use self::rows::availability_snapshot;
 use self::secret_manager::SelectingSecretManager;
 use self::semantic_filter::SemanticFilterSlotReload;
 use self::websearch::WebsearchCallbacks;
@@ -149,8 +148,7 @@ impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<Memory> {
     pub async fn reload_cache_settings(&self) {
         let reloader = &mut *self.reloader.lock().await;
         let store = DatabaseCacheConfigStore {
-            store: Arc::clone(&self.handle.store),
-            availability: availability_snapshot(&self.handle.availability),
+            stores: RoutedStores::from(&self.handle),
         };
         let reload = self.cache_settings.init_from_db(
             &store,

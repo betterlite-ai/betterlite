@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -255,8 +255,7 @@ async fn the_cache_config_row_is_read_from_the_database() {
     let cipher = stored_cipher(cipher_settings(None));
     let found = stored_settings(
         &DatabaseCacheConfigStore {
-            store: store(&pool),
-            availability: Availability::default(),
+            stores: RoutedStores::writer_only(store(&pool)),
         },
         &cipher,
     )
@@ -273,8 +272,7 @@ async fn a_database_without_the_row_gives_no_stored_settings() {
     let cipher = stored_cipher(cipher_settings(None));
     let found = stored_settings(
         &DatabaseCacheConfigStore {
-            store: store(&pool),
-            availability: Availability::default(),
+            stores: RoutedStores::writer_only(store(&pool)),
         },
         &cipher,
     )
@@ -291,8 +289,7 @@ async fn a_database_row_holding_a_json_string_is_parsed() {
     let cipher = stored_cipher(cipher_settings(None));
     let found = stored_settings(
         &DatabaseCacheConfigStore {
-            store: store(&pool),
-            availability: Availability::default(),
+            stores: RoutedStores::writer_only(store(&pool)),
         },
         &cipher,
     )
@@ -315,8 +312,7 @@ async fn a_database_row_with_an_encrypted_value_decrypts_it() {
     .await;
     let found = stored_settings(
         &DatabaseCacheConfigStore {
-            store: store(&pool),
-            availability: Availability::default(),
+            stores: RoutedStores::writer_only(store(&pool)),
         },
         &cipher,
     )
