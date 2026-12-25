@@ -7,6 +7,7 @@ mod errors;
 mod handlers;
 mod helpers;
 mod logged_result;
+mod logging_hooks;
 mod message_logging;
 mod pass_through;
 mod privacy;

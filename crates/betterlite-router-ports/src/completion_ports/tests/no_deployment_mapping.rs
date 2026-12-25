@@ -162,6 +162,7 @@ async fn no_deployment_survives_the_fallback_walk(
         context_window_fallbacks: Json::Null,
         content_policy_fallbacks: Json::Null,
         include_fallback_errors: false,
+        caller: None,
     };
     let attempt: Arc<dyn AsyncAttempt> = Arc::new(Failing(failure.clone()));
     let error = cooled_walk(two_deployments(), Arc::new(Services))
@@ -197,6 +198,7 @@ async fn no_deployment_fallback_error_header_keeps_type_when_fallback_succeeds()
         context_window_fallbacks: Json::Null,
         content_policy_fallbacks: Json::Null,
         include_fallback_errors: true,
+        caller: None,
     };
     let attempt: Arc<dyn AsyncAttempt> = Arc::new(NoDeploymentThenSuccess);
     let answer = cooled_walk(with_backup(), Arc::new(Services))

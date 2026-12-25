@@ -1,3 +1,4 @@
+pub mod batch_calls;
 pub mod batch_retrieve;
 pub(crate) mod chains;
 pub mod controls;

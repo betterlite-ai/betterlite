@@ -1,0 +1,61 @@
+name: guardrails-legacy-callbacks-http-aporia-legacy-post-call-block
+# a default_on legacy item naming aporia_prompt_injection builds AporiaGuardrail() from APORIO_API_KEY and APORIO_API_BASE; its post_call /validate answers block, so the model's answer becomes a 400
+# metadata.guardrails names the item so the during_call check stays off: should_proceed_based_on_metadata looks for "aporia" among the item's callbacks and finds only aporia_prompt_injection, while an unskipped during_call /validate would race the model call
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  litellm_settings:
+    guardrails:
+      - aporia_guard:
+          callbacks: [aporia_prompt_injection]
+          default_on: true
+env:
+  APORIO_API_KEY: oracle-aporia-key
+  APORIO_API_BASE: "{{upstream}}"
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-legacy-aporia-post-call
+  body:
+    model: gpt-4o
+    metadata:
+      guardrails: {aporia_guard: true}
+    messages:
+      - {role: user, content: Describe a medieval battle.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-legacy-aporia-post-call
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o-2024-08-06
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: The knights cut down their enemies., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 6, completion_tokens: 6, total_tokens: 12}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      action: block
+      revised_response: null
+      explain_log:
+        - {policy_id: violence, target: response, result: issue_detected}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: LiteLLM renders the HTTPException detail mapping as Python text}
