@@ -169,7 +169,8 @@ pub(super) fn build_catalog(
         },
     };
     // every port answers a ready future, so one poll settles the whole update
-    let Some(outcome) = updater.set_model_list(&parts.entries).now_or_never() else {
+    let update = updater.set_model_list(&parts.entries, &parts.generated_ids);
+    let Some(outcome) = update.now_or_never() else {
         return Err(ProxyRouterError::ConstructionPending);
     };
     outcome?;

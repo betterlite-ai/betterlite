@@ -21,11 +21,12 @@ use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ProviderIdentity;
 use betterlite_openai::image_generation::reply::ImageGenerationReply;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use secrecy::SecretString;
 
 use super::super::{ImageCalls, error};
 use super::answer::{answered, generated};
 use super::mapper::RouteMapper;
-use super::{azure, bedrock, generic, openai};
+use super::{azure, bedrock, bfl, generic, openai};
 
 // what an arm that answers the route itself leaves for finish: the SDK's own result, or a reply B998's response cannot carry
 pub(super) enum Kept {
@@ -110,6 +111,21 @@ pub(super) fn looked_up<Answer>(
     })
 }
 
+// a config's `value or get_secret_str(name)` over its names in order, read only when the call leaves the value unset
+pub(super) async fn configured_secret(
+    operations: &RouteImageOperations<'_>,
+    unset: bool,
+    names: &[&str],
+    model: Option<&str>,
+    provider: &str,
+) -> Result<Option<SecretString>, Box<RawException>> {
+    if !unset {
+        return Ok(None);
+    }
+    let answer = operations.calls.generation.secrets.first_str(names).await;
+    looked_up(answer, model, provider)
+}
+
 impl ImageGenerationOperations for RouteImageOperations<'_> {
     // ProviderConfigManager's answer, kept only for the tags whose send arm the route has
     fn generation_config(
@@ -166,10 +182,8 @@ impl ImageGenerationOperations for RouteImageOperations<'_> {
                 azure::send_leaf(self, &leaf, "azure_ai", logging).await
             }
             Branch::Bedrock(request) => bedrock::send(self, &request, logging).await,
-            // B046 adds Black Forest Labs and B044 the custom handlers; until then both answer B998's ValueError
-            Branch::BlackForestLabs(request) => {
-                Err(not_supported("black_forest_labs", Some(request.model)))
-            }
+            Branch::BlackForestLabs(request) => bfl::send(self, &request, logging).await,
+            // B044 adds the custom handlers; until then they answer B998's ValueError
             Branch::Custom(request) => Err(not_supported(request.provider, request.model)),
         }
     }
