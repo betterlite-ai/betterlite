@@ -27,9 +27,11 @@ use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::error::RegistryError as LoggingRegistryError;
 use betterlite_logging::registry::phases::CallbackList;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex as AsyncMutex, RwLock};
 use tokio::task::yield_now;
 use tokio::time::timeout;
 use tracing::Level;
@@ -116,7 +118,11 @@ fn handler_with(env: BTreeMap<String, String>) -> InMemoryGuardrailHandler {
         strict_modes: true,
         global_skip_tool_message: false,
     };
-    InMemoryGuardrailHandler::new(factories, Box::new(env), settings)
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(env)),
+    };
+    InMemoryGuardrailHandler::new(factories, secrets, settings)
 }
 
 fn handler() -> InMemoryGuardrailHandler {

@@ -1,0 +1,31 @@
+# the pre-call limiter refuses the batch model at its zero rpm default, and create_batch turns that HTTPException into a ProxyException
+name: batch-create-create-limit-error
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: batch-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: sk-batch-create
+        default_api_key_rpm_limit: 0
+env: {}
+request:
+  method: POST
+  path: /v1/batches
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    input_file_id: file-abc
+    endpoint: /v1/chat/completions
+    completion_window: 24h
+    model: batch-model
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: the message repeats the wall-clock reset time, so every run prints a fresh value}
