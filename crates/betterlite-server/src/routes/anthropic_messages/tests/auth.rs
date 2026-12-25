@@ -10,7 +10,7 @@ use tower::ServiceExt as _;
 
 use super::REQUEST_BODY;
 use crate::api::anthropic_messages_routes::handler::{GATEWAY_PATH, MESSAGES_PATH};
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 
 #[rstest]
