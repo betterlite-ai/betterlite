@@ -1,6 +1,6 @@
 #![allow(
     clippy::disallowed_types,
-    reason = "the spend producer, pass-through logging, MCP area, router completion and strategy registration slots start empty and their owners fill each once"
+    reason = "the spend producer, pass-through logging, MCP area, router completion, strategy registration and SSO slots start empty and their owners fill each once"
 )]
 
 pub mod general_settings;
@@ -9,6 +9,7 @@ pub mod offline;
 mod tests;
 
 use super::ServerState;
+use axum::Router;
 use betterlite_logging::logging_success::ports::StreamAssembler;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_redis::redis_cache::RedisCache;
@@ -61,6 +62,8 @@ use betterlite_server_inference::router_preview_validation::catalog::AutoRouterC
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::model_team_assignment::types::ModelEviction;
 use betterlite_server_management::python_hooks::PythonHooks;
+use betterlite_server_management::sso::settings::Generation;
+use betterlite_server_management::sso_settings_routes::state::SharedRuntimeEnvironment;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_mcp::search_tool_refresh::RouterSearchRefresh;
 use betterlite_server_mcp::search_tool_routes::state::ConfigSearchTools;
@@ -73,6 +76,7 @@ use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use tokio::sync::RwLock as AsyncRwLock;
+use tokio::sync::watch;
 
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::app::admin::roi::RoiSlot;
@@ -122,6 +126,14 @@ pub struct SharedModelSync {
     // the search tool routes read the config through the overlay reload and refresh through the one object sync
     pub search_tools: Arc<dyn ConfigSearchTools>,
     pub search_refresh: Arc<dyn RouterSearchRefresh>,
+}
+
+// B063's SSO settings generation and its keyed and public routers, built once before the routes mount; the settings routes publish a new generation and edit the environment
+pub struct SharedSso {
+    pub settings: watch::Sender<Arc<Generation>>,
+    pub environment: Arc<SharedRuntimeEnvironment>,
+    pub keyed: Router,
+    pub public: Router,
 }
 
 // the --model quick start's values, which LiteLLM keeps in proxy_server's user_model and user_* globals
@@ -205,6 +217,9 @@ pub struct Shared {
     pub router_completion: OnceLock<AssembledCompletion>,
     // the router's strategy registries, which server start fills and the deployment sync shares
     pub strategies: StrategiesSlot,
+    // the lifespan's live spend log row count, read on each /sso/get/ui_settings request
+    pub spend_logs_row_count: Arc<dyn Fn() -> i64 + Send + Sync>,
+    pub sso: OnceLock<SharedSso>,
 }
 
 // the strategy registration slot, empty until server start registers the loaded config
