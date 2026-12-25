@@ -135,7 +135,7 @@ fn harness(state: &Arc<ServerState>) -> Harness {
         Arc::<RecordingProxyHooks>::clone(&hooks),
     );
     let calls = router_calls(state).unwrap();
-    let agents = GoogleAgents::new(state, &calls, &BTreeMap::new()).unwrap();
+    let agents = GoogleAgents::new(state, &calls.generic, &BTreeMap::new()).unwrap();
     let router = routes(AgentCollectionState {
         pre_call: Arc::new(PassingPreCall),
         processing: Arc::new(agents),

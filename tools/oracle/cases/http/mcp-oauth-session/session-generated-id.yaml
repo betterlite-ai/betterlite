@@ -1,0 +1,27 @@
+# B4718 through B8702's mount: a request without server_id gets a fresh id, and every other field of the record still compares
+name: mcp-oauth-session-session-generated-id
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-session-master
+env: {}
+request:
+  method: POST
+  path: /v1/mcp/server/oauth/session
+  headers: {authorization: Bearer sk-oauth-session-master, content-type: application/json}
+  body:
+    server_name: oracle_session
+    url: https://mcp.example.test/mcp
+    transport: http
+    auth_type: oauth2
+    authorization_url: https://idp.example.test/authorize
+    token_url: https://idp.example.test/token
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /server_id, why: each proxy mints its own UUID v4}
+    - {pointer: /created_at, why: each proxy stamps its own clock}
+    - {pointer: /updated_at, why: each proxy stamps its own clock}

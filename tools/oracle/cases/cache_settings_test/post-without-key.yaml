@@ -1,0 +1,8 @@
+name: cache-settings-test-post-without-key
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request: {method: POST, path: /cache/settings/test, headers: {content-type: application/json}, body: {cache_settings: {type: local}}}
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}

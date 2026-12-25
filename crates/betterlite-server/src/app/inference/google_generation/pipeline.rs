@@ -5,7 +5,6 @@ use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_models::decisions::Json as ModelJson;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::TryFutureExt as _;
 use futures_util::future::try_join;
@@ -16,7 +15,7 @@ use super::{GoogleGeneration, RouteKind};
 use crate::api::genai_routes::ports::{GenerateContentCall, GenerationAnswer};
 use crate::api::llm_api_exception::convert::RouteCallError;
 use crate::api::llm_api_exception::{
-    FailureCall, LlmApiAnswer, LlmApiFailure, handle_llm_api_exception,
+    FailureCall, LlmApiAnswer, LlmApiFailure, handle_llm_api_exception, logged_model_id,
 };
 use crate::app::inference::json_tail::PipelineError;
 use crate::app::inference::router_routing::router_routing;
@@ -181,29 +180,8 @@ impl GoogleGeneration {
             redactor: &self.sdk_call.session.redactor,
             notices: &self.state.proxy_diagnostics.notices,
             timing: self.state.config.sections.detailed_timing,
+            logging: None,
         };
         handle_llm_api_exception(failure, call, &self.state.shared.proxy_logging).await
     }
-}
-
-// maybe_get_model_id's logging object read: litellm_params at model_info, then at metadata.model_info
-pub(crate) fn logged_model_id(logging: &LoggingState) -> Option<String> {
-    let params = &logging.litellm_params;
-    if let Some(id) = info_id(params.get("model_info")) {
-        return Some(id);
-    }
-    let Some(ModelJson::Object(metadata)) = params.get("metadata") else {
-        return None;
-    };
-    info_id(metadata.get("model_info"))
-}
-
-fn info_id(info: Option<&ModelJson>) -> Option<String> {
-    let Some(ModelJson::Object(fields)) = info else {
-        return None;
-    };
-    let Some(ModelJson::Text(id)) = fields.get("id") else {
-        return None;
-    };
-    (!id.is_empty()).then(|| id.clone())
 }

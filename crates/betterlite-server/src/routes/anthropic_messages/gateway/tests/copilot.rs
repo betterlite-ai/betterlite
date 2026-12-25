@@ -17,8 +17,8 @@ use crate::routes::tests::state_for;
 use crate::stream_chunks::StreamItem;
 
 use super::{
-    GatewayMessagesConfig, GatewayMessagesDispatch, GatewaySelector, MESSAGE, STREAM, answer_of,
-    clock, failure_of, no_interceptors, object, text_of,
+    GatewayMessagesConfig, GatewayMessagesDispatch, MESSAGE, STREAM, answer_of, clock, failure_of,
+    gateway_selector, no_interceptors, object, text_of,
 };
 
 const CLOSED: &str = "http://127.0.0.1:1";
@@ -70,7 +70,7 @@ fn copilot_request(api_base: &str, extra: &str) -> JsonMap {
 
 #[test]
 fn the_selector_answers_github_copilot_only_for_claude_models() {
-    let selector = GatewaySelector::new();
+    let selector = gateway_selector();
     assert!(matches!(
         selector.select("github_copilot", "claude-sonnet-4-5"),
         Some(GatewayMessagesConfig::GithubCopilot)
