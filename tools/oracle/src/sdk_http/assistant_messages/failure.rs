@@ -64,6 +64,7 @@ fn setup_failure(setup: &SetupError) -> Result<Failure, SdkHttpError> {
         }),
         SetupError::Options(_)
         | SetupError::Timeout(_)
+        | SetupError::Secret(_)
         | SetupError::Data { .. }
         | SetupError::Deadline { .. } => Err(SdkHttpError::Invalid(format!(
             "the message setup failed outside a LiteLLM exception: {setup}"

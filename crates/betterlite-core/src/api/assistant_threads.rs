@@ -18,6 +18,7 @@ use betterlite_openai::assistants::client::SdkClient;
 use betterlite_openai::assistants::transport::AssistantsTransport;
 use betterlite_openai::threads::records::{ThreadMessageData, ThreadRecord};
 use betterlite_redact::secret::Redactor;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
 use crate::api::resource_sdk_settings::ResourceSdkSettings;
 
@@ -69,6 +70,7 @@ pub struct GetThreadCall<'call, T> {
 pub struct AssistantThreads<'deps, T> {
     pub transport: Arc<T>,
     pub resources: &'deps ResourceSdkSettings,
+    pub secrets: &'deps LiveSecrets,
     pub azure: &'deps azure_endpoints::Settings,
     pub environment: &'deps (dyn EnvironmentLookup + Sync),
     pub sources: &'deps (dyn CredentialSources + Sync),
@@ -175,20 +177,22 @@ where
     'deps: 'call,
 {
     let prepared = match call {
-        FacadeCall::Create(create) => threads.prepare(create_request(create)?)?,
+        FacadeCall::Create(create) => threads.prepare(create_request(create)?).await?,
         FacadeCall::Get(get) => {
             let flag = get
                 .kwargs
                 .remove("aget_thread")
                 .map(|value| matches!(value, Json::Bool(true)));
-            threads.prepare(PrepareRequest {
-                provider: get.custom_llm_provider,
-                operation: Operation::Retrieve(get.thread_id),
-                client: get.client,
-                kwargs: &*get.kwargs,
-                facade: ThreadOperation::Get,
-                flag,
-            })?
+            threads
+                .prepare(PrepareRequest {
+                    provider: get.custom_llm_provider,
+                    operation: Operation::Retrieve(get.thread_id),
+                    client: get.client,
+                    kwargs: &*get.kwargs,
+                    facade: ThreadOperation::Get,
+                    flag,
+                })
+                .await?
         }
     };
     runtime.run(prepared).await

@@ -5,11 +5,15 @@ use betterlite_azure::azure_urls::AuthParams;
 use betterlite_azure::endpoints::projection::LiteLlmParams;
 use betterlite_openai::threads::records::ThreadMessageData;
 use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::Number;
 use serde_with::rust::double_option;
 
+use crate::api::resource_sdk_settings::live_chains::assistant_reads::{
+    AdTokenRead, AssistantReads, AzureOrder,
+};
 use crate::api::resource_sdk_settings::timeout::{
     FineTuningTimeout, StructuredTimeout, TimeoutError, TimeoutValue, request_timeout,
     resolve_fine_tuning_timeout,
@@ -89,11 +93,12 @@ pub struct PrepareInput<'request> {
     pub data: Option<&'request MessageData>,
     pub params: &'request MessageParams,
     pub settings: &'request ResourceSdkSettings,
+    pub secrets: &'request LiveSecrets,
     pub drop_params: bool,
     pub asynchronous: bool,
 }
 
-pub fn prepare(input: &PrepareInput<'_>) -> Result<Prepared, SetupError> {
+pub async fn prepare(input: &PrepareInput<'_>) -> Result<Prepared, SetupError> {
     // add_message selects its options before any provider client exists; get_messages selects none (main.py#L1063-L1065)
     let selected = match input.data {
         Some(message) => Some(select_message_params(&MessageOptions {
@@ -109,7 +114,7 @@ pub fn prepare(input: &PrepareInput<'_>) -> Result<Prepared, SetupError> {
     };
     let timeout = resolve_timeout(input.params, input.provider)?;
     let deadline = deadline_of(&timeout)?;
-    let route = route_of(input)?;
+    let route = route_of(input).await?;
     Ok(Prepared {
         route,
         data: selected.as_ref().map(selected_data).transpose()?,
@@ -122,7 +127,8 @@ pub fn prepare(input: &PrepareInput<'_>) -> Result<Prepared, SetupError> {
     })
 }
 
-fn route_of(input: &PrepareInput<'_>) -> Result<Route, SetupError> {
+// add_message's and get_messages' azure arm reads base, version and key through get_secret, then the token
+async fn route_of(input: &PrepareInput<'_>) -> Result<Route, SetupError> {
     let settings = input.settings;
     let options = &ResourceSdkRequestOptions::from(input.params);
     match input.provider {
@@ -131,13 +137,23 @@ fn route_of(input: &PrepareInput<'_>) -> Result<Route, SetupError> {
             api_key: settings.openai_api_key(options).cloned(),
             organization: settings.openai_organization(options).map(str::to_owned),
         })),
-        "azure" => Ok(Route::Azure(AzureCredentials {
-            api_base: settings.azure_base(options).map(str::to_owned),
-            api_version: settings.azure_version(options).map(str::to_owned),
-            api_key: settings.azure_api_key(options).cloned(),
-            facade_ad_token: facade_ad_token(input.params, settings),
-            params: azure_params(input.params),
-        })),
+        "azure" => {
+            let (ad_token, body_token) = facade_ad_token(input.params);
+            let reads = AssistantReads {
+                order: AzureOrder::VersionThenKey,
+                ad_token,
+            };
+            let credentials = settings
+                .azure_assistant_credentials(options, input.secrets, reads)
+                .await?;
+            Ok(Route::Azure(AzureCredentials {
+                api_base: credentials.api_base,
+                api_version: credentials.api_version,
+                api_key: credentials.api_key,
+                facade_ad_token: body_token.or(credentials.env_ad_token),
+                params: azure_params(input.params),
+            }))
+        }
         other => Err(SetupError::UnsupportedProvider {
             provider: other.to_owned(),
             operation: input.operation,
@@ -201,17 +217,17 @@ fn selected_data(selected: &Object) -> Result<ThreadMessageData, SetupError> {
 }
 
 // extra_body.pop("azure_ad_token") only when the mapping is not null; a null one reads AZURE_AD_TOKEN instead (main.py#L985-L991).
-fn facade_ad_token(params: &MessageParams, settings: &ResourceSdkSettings) -> Option<SecretString> {
+fn facade_ad_token(params: &MessageParams) -> (AdTokenRead, Option<SecretString>) {
     match &params.extra_body {
         Some(Some(fields)) => match fields.get("azure_ad_token") {
-            Some(Json::Text(text)) => Some(SecretString::from(text.clone())),
+            Some(Json::Text(text)) => (AdTokenRead::Skip, Some(SecretString::from(text.clone()))),
             Some(
                 Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_),
             )
-            | None => None,
+            | None => (AdTokenRead::Skip, None),
         },
-        Some(None) => settings.azure_ad_token.clone(),
-        None => None,
+        Some(None) => (AdTokenRead::FromEnvironment, None),
+        None => (AdTokenRead::Skip, None),
     }
 }
 

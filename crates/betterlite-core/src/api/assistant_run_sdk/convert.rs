@@ -1,11 +1,14 @@
 use std::time::Duration;
 
+use betterlite_azure::azure_urls::AuthParams;
+use betterlite_azure::endpoints::projection::LiteLlmParams;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http::client_kind::ClientKind;
 use betterlite_openai::assistants::client::ClientOptions;
 use betterlite_openai::thread_runs::records::RunRequest;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 
+use crate::api::resource_sdk_settings::live_chains::assistant_reads::AdTokenRead;
 use crate::api::resource_sdk_settings::timeout::{
     FineTuningTimeout, TimeoutValue, request_timeout, resolve_fine_tuning_timeout,
 };
@@ -123,20 +126,16 @@ fn parse_timeout_text(text: &str) -> Result<Option<f64>, AssistantRunError> {
 // azure_ad_token = extra_body.pop("azure_ad_token", None), or the AZURE_AD_TOKEN secret when extra_body is null
 pub(super) fn facade_token(
     call: &RunThreadCall,
-    settings: &ResourceSdkSettings,
-) -> Result<Option<SecretString>, AssistantRunError> {
+) -> Result<(AdTokenRead, Option<SecretString>), AssistantRunError> {
     let Some(extra_body) = call.params.extra_body.as_ref() else {
-        return Ok(None);
+        return Ok((AdTokenRead::Skip, None));
     };
     match extra_body {
-        JsonValue::Null => {
-            let token = settings
-                .azure_ad_token
-                .as_ref()
-                .filter(|token| !token.expose_secret().is_empty());
-            Ok(token.cloned())
-        }
-        JsonValue::Object(body) => Ok(body.get("azure_ad_token").and_then(token_text)),
+        JsonValue::Null => Ok((AdTokenRead::FromEnvironment, None)),
+        JsonValue::Object(body) => Ok((
+            AdTokenRead::Skip,
+            body.get("azure_ad_token").and_then(token_text),
+        )),
         JsonValue::Array(_) | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::String(_) => {
             Err(AssistantRunError::InvalidExtraBody)
         }
@@ -166,4 +165,21 @@ impl From<&RunParams> for ResourceSdkRequestOptions {
             vertex_credentials: None,
         }
     }
+}
+
+// get_litellm_params' Azure subset, whose raw timeout keyword the Azure client reads in place of the facade's
+pub(super) fn litellm_params(call: &RunThreadCall) -> Result<LiteLlmParams, AssistantRunError> {
+    Ok(LiteLlmParams {
+        azure_ad_token: call.params.azure_ad_token.clone(),
+        auth: AuthParams {
+            tenant_id: call.params.tenant_id.clone(),
+            client_id: call.params.client_id.clone(),
+            client_secret: call.params.client_secret.clone(),
+            azure_username: call.params.azure_username.clone(),
+            azure_password: call.params.azure_password.clone(),
+            azure_scope: call.params.azure_scope.clone(),
+        },
+        max_retries: call.params.max_retries,
+        timeout: azure_timeout(&call.params)?,
+    })
 }

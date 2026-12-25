@@ -23,6 +23,14 @@ pub(crate) fn environment_only(pairs: &[(&str, &str)]) -> LiveSecrets {
     }
 }
 
+// the SDK's own read with no manager over a whole environment map, as a service fixture holds one
+pub(crate) fn live_environment(environment: BTreeMap<String, String>) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(environment)),
+    }
+}
+
 pub(crate) fn recording(answers: &[(&str, &str)]) -> Arc<RecordingReader> {
     let reader = RecordingReader::default();
     reader

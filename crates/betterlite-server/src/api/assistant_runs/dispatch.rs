@@ -93,6 +93,7 @@ impl ProductionDispatch {
         let dispatcher = AssistantDispatcher {
             settings: &self.server.config.sections.assistant_settings,
             resources: &self.server.config.sections.resource_sdk_settings,
+            secrets: &self.server.shared.live_secrets,
             azure: &self.server.config.sections.azure_endpoints,
             environment: &self.server.shared.environment,
             sources: NoSources,

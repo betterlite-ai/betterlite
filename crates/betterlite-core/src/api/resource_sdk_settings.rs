@@ -1,7 +1,10 @@
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use self::live_chains::{AzureCredentials, LiveChainError, VertexTarget, live_value};
+use self::live_chains::assistant_reads::{
+    AdTokenRead, AssistantCredentials, AssistantReads, AzureOrder,
+};
+use self::live_chains::{AzureCredentials, LiveChainError, ReadAs, VertexTarget, live_value};
 
 #[path = "resource_sdk_settings/tests.rs"]
 mod tests;
@@ -10,6 +13,10 @@ pub mod live_chains;
 
 #[path = "resource_sdk_settings/timeout.rs"]
 pub mod timeout;
+
+// get_azure_credentials and the assistant functions read AZURE_OPENAI_API_KEY before AZURE_API_KEY
+const AZURE_KEYS: [&str; 2] = ["AZURE_OPENAI_API_KEY", "AZURE_API_KEY"];
+const AZURE_VERSION: [&str; 1] = ["AZURE_API_VERSION"];
 
 #[derive(Clone, Debug, Default)]
 pub struct ResourceSdkSettings {
@@ -106,13 +113,47 @@ impl ResourceSdkSettings {
         let version = [&request.api_version, &self.api_version].map(Option::as_deref);
         let keys = [&request.api_key, &self.api_key, &self.azure_key];
         let key = keys.map(|tier| tier.as_ref().map(SecretString::expose_secret));
-        let api_base = live_value(secrets, &base, &["AZURE_API_BASE"]).await?;
-        let api_version = live_value(secrets, &version, &["AZURE_API_VERSION"]).await?;
-        let api_key = live_value(secrets, &key, &["AZURE_OPENAI_API_KEY", "AZURE_API_KEY"]).await?;
+        let api_base = live_value(secrets, &base, &["AZURE_API_BASE"], ReadAs::SecretStr).await?;
+        let api_version = live_value(secrets, &version, &AZURE_VERSION, ReadAs::SecretStr).await?;
+        let api_key = live_value(secrets, &key, &AZURE_KEYS, ReadAs::SecretStr).await?;
         Ok(AzureCredentials {
             api_base: api_base.map(|value| value.expose_secret().to_owned()),
             api_version: api_version.map(|value| value.expose_secret().to_owned()),
             api_key,
+        })
+    }
+
+    // the assistant functions' get_secret chains: base, version and key in the function's order, then AZURE_AD_TOKEN when asked
+    pub async fn azure_assistant_credentials(
+        &self,
+        request: &ResourceSdkRequestOptions,
+        secrets: &LiveSecrets,
+        reads: AssistantReads,
+    ) -> Result<AssistantCredentials, LiveChainError> {
+        let base = [&request.api_base, &self.api_base].map(Option::as_deref);
+        let version = [&request.api_version, &self.api_version].map(Option::as_deref);
+        let keys = [&request.api_key, &self.api_key, &self.azure_key];
+        let key = keys.map(|tier| tier.as_ref().map(SecretString::expose_secret));
+        let api_base = live_value(secrets, &base, &["AZURE_API_BASE"], ReadAs::Secret).await?;
+        let mut api_version = None;
+        if reads.order == AzureOrder::VersionThenKey {
+            api_version = live_value(secrets, &version, &AZURE_VERSION, ReadAs::Secret).await?;
+        }
+        let api_key = live_value(secrets, &key, &AZURE_KEYS, ReadAs::Secret).await?;
+        if reads.order == AzureOrder::KeyThenVersion {
+            api_version = live_value(secrets, &version, &AZURE_VERSION, ReadAs::Secret).await?;
+        }
+        let env_ad_token = match reads.ad_token {
+            AdTokenRead::FromEnvironment => {
+                live_value(secrets, &[], &["AZURE_AD_TOKEN"], ReadAs::Secret).await?
+            }
+            AdTokenRead::Skip => None,
+        };
+        Ok(AssistantCredentials {
+            api_base: api_base.map(|value| value.expose_secret().to_owned()),
+            api_version: api_version.map(|value| value.expose_secret().to_owned()),
+            api_key,
+            env_ad_token,
         })
     }
 
@@ -124,12 +165,17 @@ impl ResourceSdkSettings {
         let project = [&request.vertex_project, &self.vertex_project].map(Option::as_deref);
         let location = [&request.vertex_location, &self.vertex_location].map(Option::as_deref);
         Ok(VertexTarget {
-            project: live_value(secrets, &project, &["VERTEXAI_PROJECT"])
+            project: live_value(secrets, &project, &["VERTEXAI_PROJECT"], ReadAs::SecretStr)
                 .await?
                 .map(|value| value.expose_secret().to_owned()),
-            location: live_value(secrets, &location, &["VERTEXAI_LOCATION"])
-                .await?
-                .map(|value| value.expose_secret().to_owned()),
+            location: live_value(
+                secrets,
+                &location,
+                &["VERTEXAI_LOCATION"],
+                ReadAs::SecretStr,
+            )
+            .await?
+            .map(|value| value.expose_secret().to_owned()),
         })
     }
 
@@ -142,6 +188,12 @@ impl ResourceSdkSettings {
             .vertex_credentials
             .as_ref()
             .map(SecretString::expose_secret)];
-        live_value(secrets, &tiers, &["VERTEXAI_CREDENTIALS"]).await
+        live_value(
+            secrets,
+            &tiers,
+            &["VERTEXAI_CREDENTIALS"],
+            ReadAs::SecretStr,
+        )
+        .await
     }
 }
