@@ -135,7 +135,7 @@ async fn cooldown_of_the_whole_group_answers_the_no_deployment_error_without_a_r
     let state = cooldown_state(&source);
     cool(&state, "dep-one-all-cooled", 3.0_f64).await;
     cool(&state, "dep-two-all-cooled", 9.0_f64).await;
-    let completion = router_completion(&state).unwrap();
+    let completion = router_completion(&state).unwrap().completion;
     let Err(error) = completion.acompletion(chat_request(), None, None).await else {
         panic!("a group with every deployment cooling answered");
     };

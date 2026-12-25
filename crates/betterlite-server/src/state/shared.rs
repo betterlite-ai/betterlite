@@ -1,6 +1,6 @@
 #![allow(
     clippy::disallowed_types,
-    reason = "the spend producer, pass-through logging, MCP area and router completion slots start empty and their owners fill each once"
+    reason = "the spend producer, pass-through logging, MCP area, router completion, chat calls and router calls slots start empty and their owners fill each once"
 )]
 
 pub mod general_settings;
@@ -18,7 +18,6 @@ use betterlite_redis::redis_client_reuse::store::RedisClientStore;
 use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::redis_failure_policy::Settings as FailureSettings;
-use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
 use betterlite_server_ops::redis_cache_wiring::build::{
     RedisCacheRequest, RedisCacheWiring, RedisCacheWiringError,
@@ -71,6 +70,8 @@ use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use tokio::sync::RwLock as AsyncRwLock;
 
 use crate::admission_control::in_flight::InFlightRequests;
+use crate::app::inference::router_calls::RouterCalls;
+use crate::app::inference::router_completion::AssembledCompletion;
 use crate::app::mcp::state::McpState;
 use crate::app::spend::cli_writer_store;
 use crate::budget_services::BudgetServices;
@@ -82,6 +83,7 @@ use crate::pre_call::rewrites::CliOverrides;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_router::handle::RouterHandle;
 use crate::router_views::RouterViews;
+use crate::routes::chat::streaming::ChatCalls;
 use crate::shared_ports::agents::SharedAgents;
 use crate::shared_ports::cache::{ResponseCacheReinit, ResponseCacheSlot};
 use crate::spend::startup::SpendProducerHandle;
@@ -177,8 +179,15 @@ pub struct Shared {
     pub trace_receiver: Option<Arc<dyn TraceRuntime>>,
     pub pass_through_logging: OnceLock<Arc<PassThroughRuntime>>,
     pub mcp_area: OnceLock<Arc<McpState>>,
-    pub router_completion: OnceLock<RouterCompletion>,
+    pub router_completion: OnceLock<AssembledCompletion>,
+    // the process's one ChatCalls and RouterCalls, built from the finished state on first use
+    pub chat_calls: ChatCallsSlot,
+    pub router_calls: OnceLock<RouterCalls>,
 }
+
+// ChatCalls stays crate-private, so its cell sits behind this pub field
+#[derive(Default)]
+pub struct ChatCallsSlot(pub(crate) OnceLock<Arc<ChatCalls>>);
 
 pub(crate) struct CacheEvents(pub(crate) &'static str);
 

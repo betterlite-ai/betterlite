@@ -42,6 +42,8 @@ use crate::server::shared_state::shared_from_process;
 
 use super::{ChatSetupError, chat_executor};
 
+mod row_resolution;
+
 const ANSWER: &str = r#"{"id":"c1","object":"chat.completion","created":7,"model":"u","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}"#;
 
 fn server_identity() -> (CertificateDer<'static>, PrivateKeyDer<'static>) {

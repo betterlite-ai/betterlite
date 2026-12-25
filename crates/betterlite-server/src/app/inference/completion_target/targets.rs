@@ -30,14 +30,24 @@ enum Attempt {
 }
 
 #[derive(Clone, Copy)]
-enum CallKind {
+pub(crate) enum CallKind {
     AsyncCall,
     AsyncRetry,
     BlockingCall,
     BlockingRetry,
 }
 
-fn resolve_deployment(client: &Client, request: &RequestMap) -> Result<ChatDeployment, CallError> {
+// how a target finds the one deployment its B5656 dispatch holds for a request
+pub(crate) trait DeploymentPick: Send + Sync {
+    fn client(&self) -> &Client;
+
+    fn pick(&self, request: &RequestMap) -> Result<ChatDeployment, CallError>;
+}
+
+pub(crate) fn resolve_deployment(
+    client: &Client,
+    request: &RequestMap,
+) -> Result<ChatDeployment, CallError> {
     let Some(Json::Text(model)) = request.get("model") else {
         return Err(field_error("model", "a string"));
     };
@@ -61,13 +71,17 @@ where
     }
 }
 
-async fn call_target(
-    client: &Client,
+pub(crate) async fn call_target<T>(
+    target: &T,
     request: RequestMap,
     logging: Option<&LoggingHandle>,
     kind: CallKind,
-) -> Result<CallOutcome, CallError> {
-    let mut deployment = resolve_deployment(client, &request)?;
+) -> Result<CallOutcome, CallError>
+where
+    T: DeploymentPick,
+{
+    let client = target.client();
+    let mut deployment = target.pick(&request)?;
     // the SDK dispatch keys a router attempt by its model_info.id, so the one-deployment dispatch answers to it
     deployment.model_id = dispatch_model_id(&request, &deployment.model_id);
     let deadline = Deadline(deployment.timeout);
@@ -104,7 +118,7 @@ impl CallTarget for SdkAsyncTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        call_target(&self.client, request, logging, CallKind::AsyncCall).await
+        call_target(self, request, logging, CallKind::AsyncCall).await
     }
 
     async fn retry(
@@ -112,7 +126,7 @@ impl CallTarget for SdkAsyncTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        call_target(&self.client, request, logging, CallKind::AsyncRetry).await
+        call_target(self, request, logging, CallKind::AsyncRetry).await
     }
 }
 
@@ -127,7 +141,7 @@ impl CallTarget for SdkBlockingTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        call_target(&self.client, request, logging, CallKind::BlockingCall).await
+        call_target(self, request, logging, CallKind::BlockingCall).await
     }
 
     async fn retry(
@@ -135,6 +149,26 @@ impl CallTarget for SdkBlockingTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        call_target(&self.client, request, logging, CallKind::BlockingRetry).await
+        call_target(self, request, logging, CallKind::BlockingRetry).await
+    }
+}
+
+impl DeploymentPick for SdkAsyncTarget {
+    fn client(&self) -> &Client {
+        &self.client
+    }
+
+    fn pick(&self, request: &RequestMap) -> Result<ChatDeployment, CallError> {
+        resolve_deployment(&self.client, request)
+    }
+}
+
+impl DeploymentPick for SdkBlockingTarget {
+    fn client(&self) -> &Client {
+        &self.client
+    }
+
+    fn pick(&self, request: &RequestMap) -> Result<ChatDeployment, CallError> {
+        resolve_deployment(&self.client, request)
     }
 }
