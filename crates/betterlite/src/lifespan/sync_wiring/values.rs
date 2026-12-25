@@ -87,6 +87,6 @@ pub fn config_params(
     Arc::new(CachedConfigParams::new(
         Arc::clone(&values.config_cache),
         values.config_ttl_seconds,
-        DatabaseConfigParamStore::new(handle),
+        DatabaseConfigParamStore::new(&handle),
     ))
 }
