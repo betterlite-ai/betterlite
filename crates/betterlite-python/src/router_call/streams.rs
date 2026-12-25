@@ -1,16 +1,17 @@
-use std::pin::pin;
 use std::sync::{Arc, Mutex as StdMutex};
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_sdk::router_completion::types::{RouterError, RouterStream, SyncChunkStream};
-use futures_util::future::{Either, select};
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
-use tokio::sync::{Mutex, MutexGuard, watch};
+use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 use super::convert::{ConvertError, NativeErrorPayload};
 use super::error::{convert_error, native};
+
+mod tests;
 
 // The two stream shapes B6020 hands back: the wrapped async stream, or the sync fallback wrapper.
 pub(crate) enum ChatSource {
@@ -32,11 +33,7 @@ impl ChatSource {
 async fn next_of(source: &mut ChatSource) -> Result<Option<Json>, RouterError> {
     match source {
         ChatSource::Async(stream) => stream.next_chunk().await,
-        ChatSource::Sync(stream) => match stream.next_chunk() {
-            None => Ok(None),
-            Some(Ok(chunk)) => Ok(Some(chunk)),
-            Some(Err(error)) => Err(error),
-        },
+        ChatSource::Sync(stream) => stream.next_chunk().transpose(),
     }
 }
 
@@ -53,7 +50,7 @@ async fn close_source(source: &mut ChatSource) {
 pub(crate) struct NativeRouterChatStream {
     source: Arc<Mutex<Option<ChatSource>>>,
     hidden: Arc<StdMutex<JsonObject>>,
-    cancel: watch::Sender<bool>,
+    cancel: CancellationToken,
 }
 
 impl NativeRouterChatStream {
@@ -63,7 +60,7 @@ impl NativeRouterChatStream {
         Self {
             source: Arc::new(Mutex::new(Some(source))),
             hidden: Arc::new(StdMutex::new(hidden)),
-            cancel: watch::channel(false).0,
+            cancel: CancellationToken::new(),
         }
     }
 }
@@ -93,25 +90,23 @@ impl NativeRouterChatStream {
         })
     }
 
-    // A close never waits on a read in progress: it signals, and the read closes the source it holds.
     #[cfg_attr(test, mutants::skip)]
     fn close(&self, py: Python<'_>) {
-        let _previous = self.cancel.send_replace(true);
-        let taken = match self.source.try_lock() {
-            Ok(mut guard) => guard.take(),
-            Err(_busy) => None,
-        };
-        if let Some(mut source) = taken {
-            py.detach(move || {
-                get_runtime().block_on(async move { close_source(&mut source).await });
-            });
-        }
+        let source = Arc::clone(&self.source);
+        let cancel = self.cancel.clone();
+        py.detach(move || {
+            get_runtime().block_on(close_chat(&source, &cancel));
+        });
     }
 
     #[cfg_attr(test, mutants::skip)]
     fn aclose<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.close(py);
-        future_into_py(py, async { Ok::<(), PyErr>(()) })
+        let source = Arc::clone(&self.source);
+        let cancel = self.cancel.clone();
+        future_into_py(py, async move {
+            close_chat(&source, &cancel).await;
+            Ok::<(), PyErr>(())
+        })
     }
 
     // the current hidden params, read from the live source whenever no read holds it
@@ -139,61 +134,28 @@ fn store_hidden(hidden: &StdMutex<JsonObject>, value: JsonObject) {
     }
 }
 
-#[cfg_attr(test, mutants::skip)]
-async fn lock_source<'source>(
-    source: &'source Arc<Mutex<Option<ChatSource>>>,
-    closed: &mut watch::Receiver<bool>,
-) -> Option<MutexGuard<'source, Option<ChatSource>>> {
-    if *closed.borrow() {
-        return None;
-    }
-    let mut lock = pin!(source.lock());
-    let mut changed = pin!(closed.changed());
-    match select(lock.as_mut(), changed.as_mut()).await {
-        Either::Left((guard, _changed)) => Some(guard),
-        Either::Right((_changed, _lock)) => None,
+async fn close_chat(source: &Mutex<Option<ChatSource>>, cancel: &CancellationToken) {
+    cancel.cancel();
+    let taken = source.lock().await.take();
+    if let Some(mut stream) = taken {
+        close_source(&mut stream).await;
     }
 }
 
-#[cfg_attr(test, mutants::skip)]
-async fn next_step(
-    guard: &mut MutexGuard<'_, Option<ChatSource>>,
-    closed: &mut watch::Receiver<bool>,
-) -> Option<Result<Option<Json>, RouterError>> {
-    let stream = guard.as_mut()?;
-    let mut next = pin!(next_of(stream));
-    let mut changed = pin!(closed.changed());
-    match select(next.as_mut(), changed.as_mut()).await {
-        Either::Left((outcome, _changed)) => Some(outcome),
-        Either::Right((_changed, _next)) => None,
-    }
-}
-
-#[cfg_attr(test, mutants::skip)]
 async fn next_json(
-    source: &Arc<Mutex<Option<ChatSource>>>,
-    hidden: &Arc<StdMutex<JsonObject>>,
-    cancel: &watch::Sender<bool>,
+    source: &Mutex<Option<ChatSource>>,
+    hidden: &StdMutex<JsonObject>,
+    cancel: &CancellationToken,
 ) -> Result<Option<Json>, RouterError> {
-    let mut closed = cancel.subscribe();
-    let Some(mut guard) = lock_source(source, &mut closed).await else {
+    let mut guard = source.lock().await;
+    let Some(stream) = guard.as_mut() else {
         return Ok(None);
     };
-    let step = next_step(&mut guard, &mut closed).await;
-    match step {
-        Some(outcome) => {
-            if let Some(stream) = guard.as_mut() {
-                store_hidden(hidden, stream.hidden_params());
-            }
-            outcome
-        }
-        None => {
-            if let Some(mut source) = guard.take() {
-                close_source(&mut source).await;
-            }
-            Ok(None)
-        }
-    }
+    let Some(outcome) = cancel.run_until_cancelled(next_of(stream)).await else {
+        return Ok(None);
+    };
+    store_hidden(hidden, stream.hidden_params());
+    outcome
 }
 
 #[cfg_attr(test, mutants::skip)]

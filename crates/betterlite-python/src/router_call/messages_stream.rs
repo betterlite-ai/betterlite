@@ -2,14 +2,18 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_sdk::router_call_contract::GenericStream as _;
+use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_generic::messages_stream::MessagesStream;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use pyo3_async_runtimes::tokio::future_into_py;
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 use super::convert::{ConvertError, NativeErrorPayload};
 use super::error::{convert_error, native};
+
+mod tests;
 
 #[derive(Clone, Default)]
 struct MessagesFacts {
@@ -23,9 +27,11 @@ struct MessagesFacts {
 
 #[cfg_attr(test, mutants::skip)]
 fn facts_of(stream: &MessagesStream) -> MessagesFacts {
+    // The adapter swaps the source identity on fallback while the SDK wrapper retains the initial headers.
+    let hidden = stream.source.hidden_params();
     MessagesFacts {
-        hidden: stream.hidden_params.clone(),
-        adopted: stream.fallback_headers_adopted,
+        adopted: stream.fallback_headers_adopted || hidden != stream.hidden_params,
+        hidden,
         buffered: stream.source.has_buffered_provider_output(),
         chunks: stream.source.chunks(),
         messages: stream.source.messages(),
@@ -37,6 +43,7 @@ fn facts_of(stream: &MessagesStream) -> MessagesFacts {
 pub(crate) struct NativeRouterMessagesStream {
     stream: Arc<Mutex<Option<MessagesStream>>>,
     facts: Arc<StdMutex<MessagesFacts>>,
+    cancel: CancellationToken,
 }
 
 impl NativeRouterMessagesStream {
@@ -46,6 +53,7 @@ impl NativeRouterMessagesStream {
         Self {
             stream: Arc::new(Mutex::new(Some(stream))),
             facts: Arc::new(StdMutex::new(facts)),
+            cancel: CancellationToken::new(),
         }
     }
 }
@@ -56,15 +64,11 @@ impl NativeRouterMessagesStream {
     fn anext_chunk<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let stream = Arc::clone(&self.stream);
         let facts = Arc::clone(&self.facts);
+        let cancel = self.cancel.clone();
         future_into_py(py, async move {
-            let mut guard = stream.lock().await;
-            let Some(messages) = guard.as_mut() else {
-                return Ok::<_, PyErr>(None);
-            };
-            let outcome = messages.next_chunk().await;
-            store_facts(&facts, messages);
-            let chunk =
-                outcome.map_err(|error| native(NativeErrorPayload::from_generic_error(&error)))?;
+            let chunk = next_bytes(&stream, &facts, &cancel)
+                .await
+                .map_err(|error| native(NativeErrorPayload::from_generic_error(&error)))?;
             Python::attach(|attached| {
                 Ok::<_, PyErr>(chunk.map(|bytes| PyBytes::new(attached, &bytes).unbind()))
             })
@@ -74,11 +78,9 @@ impl NativeRouterMessagesStream {
     #[cfg_attr(test, mutants::skip)]
     fn aclose<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let stream = Arc::clone(&self.stream);
+        let cancel = self.cancel.clone();
         future_into_py(py, async move {
-            let taken = stream.lock().await.take();
-            if let Some(mut messages) = taken {
-                messages.close().await;
-            }
+            close_messages(&stream, &cancel).await;
             Ok::<(), PyErr>(())
         })
     }
@@ -137,12 +139,31 @@ impl NativeRouterMessagesStream {
     }
 }
 
-#[cfg_attr(test, mutants::skip)]
-fn store_facts(facts: &Arc<StdMutex<MessagesFacts>>, found: &MessagesStream) {
-    let current = facts_of(found);
+async fn next_bytes(
+    stream: &Mutex<Option<MessagesStream>>,
+    facts: &StdMutex<MessagesFacts>,
+    cancel: &CancellationToken,
+) -> Result<Option<Vec<u8>>, GenericError> {
+    let mut guard = stream.lock().await;
+    let Some(messages) = guard.as_mut() else {
+        return Ok(None);
+    };
+    let Some(outcome) = cancel.run_until_cancelled(messages.next_chunk()).await else {
+        return Ok(None);
+    };
+    let current = facts_of(messages);
     match facts.lock() {
         Ok(mut stored) => *stored = current,
         Err(poisoned) => *poisoned.into_inner() = current,
+    }
+    outcome
+}
+
+async fn close_messages(stream: &Mutex<Option<MessagesStream>>, cancel: &CancellationToken) {
+    cancel.cancel();
+    let taken = stream.lock().await.take();
+    if let Some(mut messages) = taken {
+        messages.close().await;
     }
 }
 
