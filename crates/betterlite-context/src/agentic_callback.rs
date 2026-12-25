@@ -1,7 +1,9 @@
 use async_trait::async_trait;
 use serde_json::value::RawValue;
 
-use crate::agentic_loop_plan::{AgenticLoopPlan, FollowupMessage, JsonMap};
+use crate::agentic_loop_plan::{
+    AgenticLoopPlan, AgenticLoopRequestPatch, FollowupMessage, JsonMap,
+};
 
 use error::AgenticHookError;
 
@@ -101,5 +103,33 @@ pub trait AgenticCallback: Send + Sync {
         _kwargs: &JsonMap,
     ) -> Result<(), AgenticHookError> {
         Ok(())
+    }
+
+    async fn should_run_chat_agentic_loop(
+        &self,
+        _call: &AgenticCall<'_>,
+    ) -> Result<AgenticGate, AgenticHookError> {
+        Ok(AgenticGate::default())
+    }
+
+    async fn build_chat_agentic_loop_plan(
+        &self,
+        _call: &AgenticLoopCall<'_>,
+    ) -> Result<AgenticLoopPlan, AgenticHookError> {
+        Ok(AgenticLoopPlan::default())
+    }
+
+    // LiteLLM's hook sends the follow-up itself; this crate sits below the continuation, so the hook returns the request
+    async fn run_chat_agentic_loop(
+        &self,
+        _call: &AgenticLoopCall<'_>,
+    ) -> Result<Option<AgenticLoopRequestPatch>, AgenticHookError> {
+        Ok(None)
+    }
+
+    // LiteLLM compares the class's async_build_chat_completion_agentic_loop_plan with CustomLogger's
+    #[must_use]
+    fn overrides_chat_plan(&self) -> bool {
+        false
     }
 }
