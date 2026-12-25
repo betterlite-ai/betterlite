@@ -6,7 +6,6 @@ use betterlite_error::normalize::{NormalizeError, Normalizer};
 use betterlite_guardrails::guardrail_startup::legacy::start_legacy_guardrails;
 use betterlite_guardrails::guardrail_startup::starter::RegistryStarter;
 use betterlite_logging::callback_config::FeatureFlags;
-use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::cold_storage_locator::CatalogColdStorage;
 use betterlite_logging::logging_metadata::base64::{Base64Error, Base64Truncator};
 use betterlite_logging::logging_service_events::clock::SystemClock;
@@ -20,11 +19,11 @@ use betterlite_logging::payload::deps::{
     AbsentAutorouterAudit, AbsentModelCostInformation, AbsentRequestAccessGroups,
     AbsentSavedCacheCost, PayloadSettings, PayloadSources, SystemPayloadClock, TagConfig,
 };
+use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_logging::registry::startup::set_resolver;
-use betterlite_logging::registry::{CallbackRegistry, Registration};
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
@@ -34,7 +33,7 @@ use thiserror::Error;
 use super::ServerError;
 use crate::proxy_logging::startup::register_callback_loggers;
 use crate::routing::router_observations::{RouterSuccesses, SUCCESS_CALLBACK_NAME};
-use crate::routing::routing_budgets::logger::{BudgetLogger, CALLBACK_NAME};
+use crate::routing::routing_budgets::logger::register_budget_logger;
 use crate::state::ServerState;
 use crate::state::sdk_callbacks::names::InterceptionName;
 
@@ -172,35 +171,13 @@ fn payload_sources(state: &ServerState) -> PayloadSources {
 // Router.__init__ adds deployment_callback_on_success to the async success list, then builds RouterBudgetLimiting, which adds itself to litellm.callbacks; both come after load_config's callbacks and before the proxy hooks
 fn register_router_loggers(state: &ServerState, registry: &mut CallbackRegistry) {
     if let Some(successes) = RouterSuccesses::of_server(state) {
-        let logger: Arc<dyn CallbackLogger> = Arc::new(successes);
-        let registration = register_named(
-            registry,
-            SUCCESS_CALLBACK_NAME,
-            logger,
-            CallbackList::Success,
-        );
+        let identity = CallbackIdentity {
+            class_name: SUCCESS_CALLBACK_NAME.to_owned(),
+            attributes: IndexMap::new(),
+        };
+        let sink = CallbackSink::Logger(Arc::new(successes));
+        let registration = registry.register(identity, sink, CallbackList::Success);
         tracing::debug!(?registration, "router success callback registration");
     }
-    let Some(installed) = state.routing_budgets.get() else {
-        return;
-    };
-    let logger: Arc<dyn CallbackLogger> = Arc::new(BudgetLogger {
-        runtime: Arc::clone(&installed.runtime),
-    });
-    let registration = register_named(registry, CALLBACK_NAME, logger, CallbackList::Callbacks);
-    tracing::debug!(?registration, "router budget limiter registration");
-}
-
-// a router callback is listed under its own name, with no attributes
-fn register_named(
-    registry: &mut CallbackRegistry,
-    name: &str,
-    logger: Arc<dyn CallbackLogger>,
-    list: CallbackList,
-) -> Registration {
-    let identity = CallbackIdentity {
-        class_name: name.to_owned(),
-        attributes: IndexMap::new(),
-    };
-    registry.register(identity, CallbackSink::Logger(logger), list)
+    register_budget_logger(state, registry);
 }
