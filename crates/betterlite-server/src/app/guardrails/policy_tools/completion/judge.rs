@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
-use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::error::CallError;
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
@@ -13,7 +12,6 @@ use betterlite_server_inference::judge_targets::call::JudgeCall;
 use betterlite_server_inference::judge_targets::error::JudgeDispatchError;
 use betterlite_server_inference::judge_targets::router::JudgeRouter;
 use betterlite_server_inference::judge_targets::sdk::JudgeSdk;
-use serde_json::Number;
 
 use self::error::JudgeFault;
 use super::answer_body;
@@ -30,24 +28,6 @@ pub(crate) struct LiveJudgeRouter {
 
 // litellm.acompletion: the SDK completion for a provider-qualified judge no deployment serves
 pub(crate) struct SdkJudge(pub(crate) Result<SdkAsyncTarget, Arc<SetupError>>);
-
-// judge_acompletion's call: model, messages, num_retries, fallbacks on the router path, drop_params, then the judge's own params
-fn call_arguments(call: JudgeCall) -> RequestMap {
-    let mut arguments = RequestMap::from([
-        (String::from("model"), Json::Text(call.model)),
-        (String::from("messages"), Json::List(call.messages)),
-        (
-            String::from("num_retries"),
-            Json::Number(Number::from(call.num_retries)),
-        ),
-    ]);
-    if let Some(fallbacks) = call.fallbacks {
-        arguments.insert(String::from("fallbacks"), Json::List(fallbacks));
-    }
-    arguments.insert(String::from("drop_params"), Json::Bool(call.drop_params));
-    arguments.extend(call.params);
-    arguments
-}
 
 #[async_trait]
 impl JudgeRouter for LiveJudgeRouter {
@@ -68,7 +48,8 @@ impl JudgeRouter for LiveJudgeRouter {
             .completion
             .as_ref()
             .map_err(|error| JudgeFault::RouterSetup(Arc::clone(error)))?;
-        let answer = Box::pin(service.acompletion(call_arguments(call), None, None))
+        let arguments = call.arguments().map_err(JudgeFault::Arguments)?;
+        let answer = Box::pin(service.acompletion(arguments, None, None))
             .await
             .map_err(|error| JudgeFault::Router(Box::new(error)))?;
         let body = answer_body(answer).await.ok_or(JudgeFault::Streamed)?;
@@ -94,6 +75,7 @@ impl JudgeSdk for SdkJudge {
             .0
             .as_ref()
             .map_err(|error| JudgeFault::SdkSetup(Arc::clone(error)))?;
-        Ok(outcome_body(target.call(call_arguments(call), None).await)?)
+        let arguments = call.arguments().map_err(JudgeFault::Arguments)?;
+        Ok(outcome_body(target.call(arguments, None).await)?)
     }
 }
