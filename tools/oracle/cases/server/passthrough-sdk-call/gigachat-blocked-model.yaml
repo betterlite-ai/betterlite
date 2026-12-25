@@ -1,0 +1,23 @@
+name: passthrough-sdk-call-gigachat-blocked-model
+config: |
+  model_list:
+    - model_name: gigachat-oracle
+      litellm_params: {model: gigachat/GigaChat-2, api_base: "{{upstream}}"}
+      model_info: {id: oracle-gigachat-1, blocked: true}
+  router_settings: {num_retries: 0}
+env:
+  GIGACHAT_ACCESS_TOKEN: oracle-gigachat-token
+# get_model_names still lists the blocked model, so the router-model branch runs and route_request's block check answers 403 before any upstream call
+upstream: []
+request:
+  method: POST
+  path: /gigachat/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b101-gigachat-blocked}
+  body:
+    model: gigachat-oracle
+    messages: [{role: user, content: hi}]
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

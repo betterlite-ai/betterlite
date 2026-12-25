@@ -6,10 +6,11 @@ use secrecy::ExposeSecret as _;
 use serde_json::Value;
 use url::form_urlencoded;
 
-use super::{BrowserFlowError, CapturedValue};
+use super::{BrowserFlowError, CapturedValue, StepState};
 use crate::case::browser_flow::{
     Encoding, PLACEHOLDER_PREFIX, PLACEHOLDER_SUFFIX, Step, find_placeholders,
 };
+use crate::case::saml_assertion::SamlAssertion;
 use betterlite_oracle_runner::case::BodyKind::{Bytes, Json, Multipart};
 use betterlite_oracle_runner::case::RequestBody;
 use betterlite_oracle_runner::multipart_oracle::request::decode_request_body;
@@ -55,11 +56,14 @@ fn encode(encoding: Encoding, text: &str) -> String {
 }
 
 // A JSON or multipart body is interpolated leaf by leaf so a captured value can never break its syntax; a bytes body is decoded to UTF-8 first.
-pub(crate) fn resolve_body(
+pub(super) fn step_body(
     index: usize,
     step: &Step,
-    captures: &BTreeMap<String, CapturedValue>,
+    state: &mut StepState<'_>,
 ) -> Result<RequestBody, BrowserFlowError> {
+    if let Some(assertion) = &step.saml_assertion {
+        return saml_body(index, assertion, state);
+    }
     let multipart = |source| BrowserFlowError::Multipart { index, source };
     match step.request.body_kind {
         Bytes => {
@@ -72,17 +76,42 @@ pub(crate) fn resolve_body(
             };
             let text = str::from_utf8(&bytes)
                 .map_err(|source| BrowserFlowError::BodyUtf8 { index, source })?;
-            let interpolated = resolve_text(index, text, captures)?;
+            let interpolated = resolve_text(index, text, state.captures)?;
             Ok(RequestBody::Raw {
                 content_type,
                 bytes: interpolated.into_bytes(),
             })
         }
         Json | Multipart => {
-            let resolved = resolve_value(index, &step.request.body, captures)?;
+            let resolved = resolve_value(index, &step.request.body, state.captures)?;
             decode_request_body(&resolved, step.request.body_kind).map_err(multipart)
         }
     }
+}
+
+fn saml_body(
+    index: usize,
+    assertion: &SamlAssertion,
+    state: &mut StepState<'_>,
+) -> Result<RequestBody, BrowserFlowError> {
+    let request_value = match &assertion.request_id_capture {
+        Some(name) => Some(
+            state
+                .captures
+                .get(name)
+                .ok_or_else(|| BrowserFlowError::MissingCapture {
+                    index,
+                    name: name.clone(),
+                })?
+                .text
+                .expose_secret(),
+        ),
+        None => None,
+    };
+    state
+        .signer
+        .form_body(assertion, request_value)
+        .map_err(|source| BrowserFlowError::Saml { index, source })
 }
 
 fn resolve_value(

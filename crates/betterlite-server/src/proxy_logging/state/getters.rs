@@ -20,7 +20,7 @@ use crate::proxy_logging::adapters::limiter::legacy::LegacyLimiter;
 use crate::proxy_logging::adapters::limiter::legacy::slot::{InstalledLimiter, LimiterSlot};
 use crate::proxy_logging::adapters::limiter::release::V3Release;
 use crate::proxy_logging::adapters::skills::SkillsHook;
-use crate::proxy_logging::adapters::{LimiterHookSet, RuntimeAlertHooks, limiter, live_hooks};
+use crate::proxy_logging::adapters::{LimiterHookSet, limiter, live_hooks};
 use crate::proxy_logging::ports::LimiterReleasePort;
 use crate::proxy_logging::startup::StartedFlags;
 use crate::proxy_logging::state::alerts;
@@ -52,14 +52,11 @@ impl ProxyLogging {
         premium_user: bool,
         mut parts: ProxyLoggingParts,
     ) -> Result<Self, ProxyLoggingError> {
-        let tasks = parts.runtime.tasks.clone();
         let core = Core::build(user_api_key_cache, premium_user, parts.runtime)?;
-        let runtime = Arc::clone(&core.slack_alerting);
-        let alerts = Arc::new(RuntimeAlertHooks { runtime, tasks });
         let live = live_hooks(
             parts.hook_parts.take(),
             Arc::clone(&core.capability_cache),
-            alerts,
+            core.alert_hooks(),
         );
         let callbacks = parts
             .configured_callbacks

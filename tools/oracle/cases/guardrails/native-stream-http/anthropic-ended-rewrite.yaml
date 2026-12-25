@@ -1,0 +1,86 @@
+# a post_call policy pipeline scans the raw Anthropic frames of an ended /v1/messages stream and writes the rewrite back: the first text_delta carries the whole replacement, the later one is blanked, and the message and block framing stays as sent
+# the gateway alias runs the same configuration, but LiteLLM maps no call type to /claude_code_gateway/v1/messages, so neither the pipeline nor the unified stream hook scans it and the original frames go out
+kind: http_scenario
+name: guardrails-native-stream-anthropic-ended-rewrite
+config: |-
+  general_settings:
+    master_key: sk-test
+    enable_claude_code_gateway: true
+  model_list:
+    - model_name: claude-native
+      litellm_params:
+        model: anthropic/claude-haiku-4-5-20251001
+        api_base: "{{upstream}}"
+        api_key: sk-upstream
+  guardrails:
+    - guardrail_name: stream-mask
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
+        default_on: false
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+  policies:
+    stream-writeback:
+      guardrails:
+        add: [stream-mask]
+      pipeline:
+        mode: post_call
+        steps:
+          - {guardrail: stream-mask, on_pass: allow, on_fail: block}
+  policy_attachments:
+    - {policy: stream-writeback, scope: "*"}
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: messages-route-writes-the-rewrite-into-the-raw-frames
+    request:
+      method: POST
+      path: /v1/messages
+      headers:
+        x-api-key: sk-test
+        anthropic-version: "2023-06-01"
+        content-type: application/json
+        x-litellm-call-id: oracle-call-native-anthropic-ended
+        x-litellm-trace-id: oracle-trace-native-anthropic-ended
+      body: &ended_request
+        model: claude-native
+        max_tokens: 64
+        stream: true
+        messages:
+          - {role: user, content: Read my card on file back to me.}
+    upstream:
+      - &ended_stream
+        status: 200
+        headers: {content-type: text/event-stream}
+        body: {body_kind: bytes, fixture: guardrail-native-stream/anthropic-ended.sse, content_type: text/event-stream}
+      - status: 200
+        headers: {content-type: application/json}
+        body: {action: GUARDRAIL_INTERVENED, texts: ["Your card [card] is on file."]}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [x-api-key, anthropic-version, content-type]
+      ignore:
+        - {pointer: /upstream/1/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}
+  - name: gateway-alias-releases-the-original-frames
+    request:
+      method: POST
+      path: /claude_code_gateway/v1/messages
+      headers:
+        x-api-key: sk-test
+        anthropic-version: "2023-06-01"
+        content-type: application/json
+        x-litellm-call-id: oracle-call-native-anthropic-ended-gateway
+        x-litellm-trace-id: oracle-trace-native-anthropic-ended-gateway
+      body: *ended_request
+    upstream:
+      - *ended_stream
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [x-api-key, anthropic-version, content-type]
+      ignore: []
