@@ -1,0 +1,40 @@
+# The Traces page's own request forms against a proxy without general_settings.tracing: every read answers 501 with the JSON detail
+# that useAgentTraces turns into the TracingSetupCard "Tracing is not enabled" state, for an administrator and for an internal user's key.
+name: ui-logs-trace-page-disabled-queries
+config: |
+  general_settings: {master_key: sk-trace-master}
+env: {ORACLE_CASE_GROUP: ui-logs-trace-page-disabled-queries}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: trace-admin}
+      - {user_id: trace-user}
+    keys:
+      - {token: sk-trace-admin, user_id: trace-admin, role: proxy_admin}
+      - {token: sk-trace-user, user_id: trace-user, role: internal_user}
+steps:
+  # useTraceAvailability's onboarding check sends start_ms=0 only
+  - request: {method: GET, path: "/v1/traces?start_ms=0", headers: &admin {authorization: Bearer sk-trace-admin, content-type: application/json}, body: null}
+    compare: &whole {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # agentTraceListCall's first page: start_ms and end_ms in unix ms, the null cursor left out
+  - request: {method: GET, path: "/v1/traces?start_ms=1784764800000&end_ms=1784851200000", headers: *admin, body: null}
+    compare: *whole
+  # Load more sends the previous page's next_cursor after the window
+  - request: {method: GET, path: "/v1/traces?start_ms=1784764800000&end_ms=1784851200000&cursor=eyJ0IjoxNzg0ODUxMjAwMDAwfQ", headers: *admin, body: null}
+    compare: *whole
+  # agentTraceCall: the trace id path segment and the run's trace_ref
+  - request: {method: GET, path: "/v1/traces/4bf92f3577b34da6a3ce929d0e0e4736?trace_ref=ref-2026-07-23", headers: *admin, body: null}
+    compare: *whole
+  # agentTraceSpanCall: trace and span ids with the same trace_ref
+  - request: {method: GET, path: "/v1/traces/4bf92f3577b34da6a3ce929d0e0e4736/spans/00f067aa0ba902b7?trace_ref=ref-2026-07-23", headers: *admin, body: null}
+    compare: *whole
+  # agentTraceSpanErrorCall: trace_ref first, then the error page cursor
+  - request: {method: GET, path: "/v1/traces/4bf92f3577b34da6a3ce929d0e0e4736/spans/00f067aa0ba902b7/error?trace_ref=ref-2026-07-23&cursor=err-2", headers: *admin, body: null}
+    compare: *whole
+  # an internal user's key reaches the same unavailable service before any trace scope is read
+  - request: {method: GET, path: "/v1/traces?start_ms=1784764800000&end_ms=1784851200000", headers: &user {authorization: Bearer sk-trace-user, content-type: application/json}, body: null}
+    compare: *whole
+  - request: {method: GET, path: "/v1/traces/4bf92f3577b34da6a3ce929d0e0e4736/spans/00f067aa0ba902b7/error?trace_ref=ref-2026-07-23&cursor=err-2", headers: *user, body: null}
+    compare: *whole

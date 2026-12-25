@@ -8,6 +8,7 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 use serde::Deserialize;
 use tokio::net::TcpListener;
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
@@ -57,15 +58,18 @@ fn regional_state(source: &str, environment: &BTreeMap<String, String>) -> Arc<S
     .load(source)
     .expect("config");
     let executor = chat_executor(&config, environment, StdRng::seed_from_u64(3)).expect("executor");
-    let state_shared = Arc::new(
-        shared(
-            Arc::clone(&executor.bundled_catalog),
-            executor.client.clone(),
-            BTreeMap::new(),
-        )
-        .expect("shared"),
-    );
-    Arc::new(ServerState::new(&config, Arc::new(executor), state_shared))
+    let mut state_shared = shared(
+        Arc::clone(&executor.bundled_catalog),
+        executor.client.clone(),
+        BTreeMap::new(),
+    )
+    .expect("shared");
+    state_shared.live_secrets.environment = Arc::new(AsyncMutex::new(environment.clone()));
+    Arc::new(ServerState::new(
+        &config,
+        Arc::new(executor),
+        Arc::new(state_shared),
+    ))
 }
 
 // The request the provider received: its start line and every needle the call should carry.
