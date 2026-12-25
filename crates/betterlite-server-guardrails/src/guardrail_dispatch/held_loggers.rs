@@ -96,7 +96,7 @@ struct HeldGuardrailLogger<T> {
     // the CustomLogger the guardrail also is: Rubrik's event logger, Cisco's MCP tool hook
     events: Option<Arc<dyn CallbackLogger>>,
     translations: Arc<TranslationRegistry<T>>,
-    // the server's one tool-call store; the scan reads the view of the empty key LiteLLM passes
+    // the server's one tool-call store; the logging path has no authenticated key, so the scan reads the identity-less view
     tool_calls: Arc<dyn CallerToolCalls>,
     sink: Arc<dyn GuardrailSpanSink + Send + Sync>,
     global_flags: GlobalSkipFlags,
@@ -162,7 +162,7 @@ impl<T: BaseTranslation + Send + Sync + 'static> HeldGuardrailLogger<T> {
             }),
             guardrail_name: callback.base.settings.guardrail_name.clone(),
             principal: request_principal(&key),
-            tool_calls: self.tool_calls.for_key(Some(&key)),
+            tool_calls: self.tool_calls.for_key(None),
             skip_flags: callback.scoping_flags(),
             global_flags: self.global_flags,
         };
