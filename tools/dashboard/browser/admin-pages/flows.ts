@@ -65,9 +65,19 @@ export const recordCalls = (page: Page): Call[] => {
 export const statusesOf = (calls: readonly Call[], route: string): number[] =>
   calls.filter((entry) => entry.path === proxyPath(route)).map((entry) => entry.status);
 
-// Starts waiting for the page's own request; await the result after the click that sends it.
-export const nextCall = (page: Page, method: string, route: string | RegExp): Promise<Response> =>
-  page.waitForResponse((response) => response.request().method() === method && routeMatches(pathOf(response), route));
+// Starts waiting for the page's own request, with every given query parameter when there are any; await the
+// result after the click that sends it.
+export const nextCall = (
+  page: Page,
+  method: string,
+  route: string | RegExp,
+  query: Readonly<Record<string, string>> = {},
+): Promise<Response> =>
+  page.waitForResponse((response) => {
+    const sent = new URL(response.url()).searchParams;
+    const queried = Object.entries(query).every(([name, value]) => sent.get(name) === value);
+    return response.request().method() === method && routeMatches(pathOf(response), route) && queried;
+  });
 
 // The access-group create answers 201 and its delete 204, as in LiteLLM; the other page writes answer 200.
 export const succeeded = async (pending: Promise<Response>, status = 200): Promise<Response> => {
@@ -80,7 +90,7 @@ export const denied = (status: number): void => {
   expect([401, 403], "the proxy refuses the write").toContain(status);
 };
 
-const member = (body: unknown, name: string): unknown =>
+export const member = (body: unknown, name: string): unknown =>
   typeof body === "object" && body !== null ? Reflect.get(body, name) : undefined;
 
 // The named string field of a JSON object, from a response body or a sent request body.
@@ -93,6 +103,12 @@ export const textField = (body: unknown, name: string): string => {
 export const listField = (body: unknown, name: string): unknown[] => {
   const value = member(body, name);
   if (!Array.isArray(value)) throw new Error(`no ${name} list in ${JSON.stringify(body)}`);
+  return value;
+};
+
+export const numberField = (body: unknown, name: string): number => {
+  const value = member(body, name);
+  if (typeof value !== "number") throw new Error(`no number ${name} in ${JSON.stringify(body)}`);
   return value;
 };
 
@@ -192,15 +208,21 @@ export const inviteUser = async (page: Page, email: string, role: RegExp): Promi
   return { userId, email, link };
 };
 
-// Claims an invitation through the retained onboarding form, then signs out and back in with the new password.
-export const claimInvitation = async (page: Page, invitation: Invitation, password: string): Promise<void> => {
+// Claims an invitation, or a reset-password link with the Reset Password action, through the retained onboarding
+// form, then signs out and back in with the new password.
+export const claimInvitation = async (
+  page: Page,
+  invitation: Invitation,
+  password: string,
+  action: "Sign Up" | "Reset Password" = "Sign Up",
+): Promise<void> => {
   const credentials = nextCall(page, "GET", "/onboarding/get_token");
   await page.goto(invitation.link);
   await succeeded(credentials);
   await expect(page.getByLabel("Email Address")).toHaveValue(invitation.email);
   await page.getByLabel("Password", { exact: true }).fill(password);
   const claimed = nextCall(page, "POST", "/onboarding/claim_token");
-  await page.getByRole("button", { name: "Sign Up", exact: true }).click();
+  await page.getByRole("button", { name: action, exact: true }).click();
   const claim = await succeeded(claimed);
   const sent: unknown = claim.request().postDataJSON();
   expect([textField(sent, "user_id"), textField(sent, "password")]).toEqual([invitation.userId, password]);

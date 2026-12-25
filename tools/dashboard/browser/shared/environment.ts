@@ -21,6 +21,7 @@ export const dashboard = {
   logoUrl: optional("DASHBOARD_LOGO_URL"),
   faviconUrl: optional("DASHBOARD_FAVICON_URL"),
   artifacts: required("DASHBOARD_ARTIFACTS"),
+  providerPort: optional("DASHBOARD_PROVIDER_PORT"),
 };
 
 export const proxyPath = (route: string): string => `${dashboard.rootPath}${route}`;
