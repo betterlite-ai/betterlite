@@ -1,6 +1,6 @@
 #![allow(
     clippy::disallowed_types,
-    reason = "the pass-through logging, MCP area and router completion slots start empty and their owners fill each once"
+    reason = "the pass-through logging, MCP area, router completion and SSO slots start empty and their owners fill each once"
 )]
 
 use std::collections::BTreeMap;
@@ -160,9 +160,9 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         callbacks: values.startup.callbacks,
         semantic_filter,
         guardrails: values.startup.guardrails,
+        policy_registry: Arc::clone(&values.startup.policies.policies),
+        attachment_registry: Arc::clone(&values.startup.policies.attachments),
         policies: values.startup.policies,
-        policy_registry: values.startup.policy_registry,
-        attachment_registry: values.startup.attachment_registry,
         router: values.startup.router,
         router_views: derived.router_views,
         credentials: values.startup.credentials,
@@ -171,11 +171,13 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         gateway_requests: values.startup.gateway_requests,
         vantage_loggers: values.startup.vantage_loggers,
         spend_producer: values.startup.spend_producer,
+        spend_runtime: values.startup.spend_runtime,
         failure_alerts: values.startup.failure_alerts,
         spend_counter_cache: values.startup.spend_counter_cache,
         proxy_config: values.startup.proxy_config,
         prompts: values.startup.prompts,
         agents: derived.agents,
+        mcp_registry: values.startup.mcp_registry,
         vector_stores: values.startup.vector_stores,
         budget: derived.budget,
         // no lifespan step starts a trace receiver yet, so the trace routes answer 501
@@ -183,6 +185,8 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         pass_through_logging: OnceLock::new(),
         mcp_area: OnceLock::new(),
         router_completion: OnceLock::new(),
+        spend_logs_row_count: values.startup.spend_logs_row_count,
+        sso: OnceLock::new(),
     }
 }
 

@@ -1,4 +1,4 @@
-mod database;
+pub(crate) mod database;
 mod tests;
 
 use std::env::current_exe;
