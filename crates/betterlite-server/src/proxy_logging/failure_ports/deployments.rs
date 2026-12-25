@@ -20,7 +20,7 @@ impl RouterDeployments {
     pub fn new(state: &ServerState) -> Self {
         Self {
             router: Arc::clone(&state.shared.router),
-            tables: CatalogTables::new(Arc::clone(&state.shared.bundled_catalog)),
+            tables: CatalogTables::new(Arc::clone(&state.shared.model_cost)),
         }
     }
 
