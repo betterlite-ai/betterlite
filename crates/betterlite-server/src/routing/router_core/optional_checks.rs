@@ -1,9 +1,11 @@
 use std::sync::{Mutex, PoisonError};
 
+use betterlite_config::sections::deployment_affinity::Settings as SectionSettings;
 use betterlite_config::types::Config;
 use betterlite_router::deployment_affinity::DeploymentAffinity;
 use betterlite_router::model_rate_limits::service::ModelRateLimits;
 use betterlite_router::prompt_affinity::service::{PromptAffinity, PromptAffinityDependencies};
+use betterlite_router::responses_affinity::config::AffinitySettings;
 use betterlite_router::static_eligibility::optional::{EnabledChecks, OptionalPreCallCheck};
 
 use crate::routing::deployment_affinity;
@@ -17,6 +19,36 @@ struct Reconciled {
     last: Option<Vec<OptionalPreCallCheck>>,
     // DeploymentAffinityCheck sits in Router.optional_callbacks once a flag, a group entry or the marker registered it, and is never removed
     affinity_registered: bool,
+    // add_optional_pre_call_checks ran for a set startup list or an applied one, the only path that builds EncryptedContentAffinityCheck
+    pre_call_listed: bool,
+}
+
+// EncryptedContentAffinityCheck after each list: global while the list names it, else rebuilt for a naming group with the switch off
+struct EncryptedAffinity {
+    listed: AffinitySettings,
+    grouped: Option<AffinitySettings>,
+}
+
+impl EncryptedAffinity {
+    fn from_section(section: &SectionSettings) -> Self {
+        let listed = AffinitySettings {
+            enable_global_affinity: true,
+            model_group_affinity_config: section
+                .model_group_affinity_config
+                .iter()
+                .flatten()
+                .map(|(group, checks)| (group.clone(), checks.clone()))
+                .collect(),
+        };
+        let grouped = AffinitySettings {
+            enable_global_affinity: false,
+            ..listed.clone()
+        };
+        Self {
+            grouped: grouped.has_group_affinity_enabled().then_some(grouped),
+            listed,
+        }
+    }
 }
 
 // Router.optional_callbacks over the running router: each service is built once from the inputs startup reads and answers only while its check is enabled
@@ -25,6 +57,7 @@ pub struct OptionalChecks {
     prompt_affinity: PromptAffinity,
     model_rate_limits: Option<ModelRateLimits>,
     deployment_affinity: Option<DeploymentAffinity>,
+    encrypted: EncryptedAffinity,
     // _ensure_deployment_affinity_callback appends the check after every listed one when no global flag registered it first
     pub(crate) affinity_after_listed: bool,
 }
@@ -51,11 +84,13 @@ impl OptionalChecks {
                 enabled,
                 last: None,
                 affinity_registered,
+                pre_call_listed: section.optional_pre_call_checks.is_some(),
             }),
             prompt_affinity: PromptAffinity::from(prompt_affinity),
             model_rate_limits: None,
             deployment_affinity: affinity
                 .map(|inputs| deployment_affinity::build(section, flags, inputs)),
+            encrypted: EncryptedAffinity::from_section(section),
             affinity_after_listed,
         }
     }
@@ -78,6 +113,7 @@ impl OptionalChecks {
             return false;
         }
         state.last = Some(requested.to_vec());
+        state.pre_call_listed = true;
         state.enabled.replace(Some(requested));
         let flags = deployment_affinity::enabled_flags(&state.enabled);
         // an existing DeploymentAffinityCheck ORs each requested flag into its own, and a first flag registers it
@@ -111,6 +147,23 @@ impl OptionalChecks {
                 .unwrap_or_else(PoisonError::into_inner)
                 .affinity_registered
         })
+    }
+
+    // the settings EncryptedContentAffinityCheck runs with, while a list names it or a group does after add_optional_pre_call_checks ran
+    #[must_use]
+    pub fn responses_affinity(&self) -> Option<&AffinitySettings> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state
+            .enabled
+            .checks
+            .contains(&OptionalPreCallCheck::EncryptedContentAffinity)
+        {
+            Some(&self.encrypted.listed)
+        } else if state.pre_call_listed {
+            self.encrypted.grouped.as_ref()
+        } else {
+            None
+        }
     }
 
     // _RUNTIME_TOGGLEABLE_PRE_CALL_CHECKS leave Router.optional_callbacks when a list drops them, so the set says whether one runs

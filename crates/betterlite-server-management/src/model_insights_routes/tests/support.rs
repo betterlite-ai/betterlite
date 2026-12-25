@@ -12,7 +12,9 @@ use betterlite_db::model_usage_reads::{
 use betterlite_server_base::auth_context::AuthContext;
 use chrono::{DateTime, TimeZone as _, Utc};
 use rust_decimal::Decimal;
-use serde_json::Value;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::Number;
 use tower::ServiceExt as _;
 
 use super::super::{ModelInsightsState, routes};
@@ -131,9 +133,73 @@ pub(super) struct Reply {
 }
 
 impl Reply {
-    pub(super) fn json(&self) -> Value {
+    pub(super) fn read<T>(&self) -> T
+    where
+        T: DeserializeOwned,
+    {
         serde_json::from_str(&self.body).unwrap()
     }
+}
+
+// HTTPException's body, which holds the detail alone
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Detail {
+    pub(super) detail: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct ErrorBody {
+    pub(super) error: ErrorFields,
+}
+
+#[derive(Deserialize)]
+pub(super) struct ErrorFields {
+    pub(super) message: String,
+    #[serde(rename = "type")]
+    pub(super) kind: String,
+}
+
+// the window both answers start with
+#[derive(Deserialize)]
+pub(super) struct Window {
+    pub(super) start_date: String,
+    pub(super) end_date: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct InsightsBody {
+    pub(super) daily: Vec<ModelRow>,
+    pub(super) daily_totals: Vec<DailyTotal>,
+    pub(super) top_models: Vec<ModelRow>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct ModelRow {
+    pub(super) model: String,
+    pub(super) date: Option<String>,
+}
+
+// the float fields stay JSON numbers, so a test compares the text LiteLLM prints
+#[derive(Deserialize)]
+pub(super) struct DailyTotal {
+    pub(super) spend: Number,
+    pub(super) requests: i64,
+}
+
+#[derive(Deserialize)]
+pub(super) struct TasksBody {
+    pub(super) tasks: Vec<TaskRow>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct TaskRow {
+    pub(super) task_type: String,
+    pub(super) label: String,
+    pub(super) value: Number,
+    pub(super) share: Number,
+    pub(super) leader: String,
+    pub(super) provider: String,
 }
 
 // the clock reads one minute before midnight UTC, so a local-time default would land on the next day

@@ -193,16 +193,12 @@ where
     // llm_router.adaptive_routers as the state route walks it: one list per name, one snapshot per tagged router
     #[must_use]
     pub fn adaptive_snapshots(&self) -> Vec<Vec<StateSnapshot>> {
-        self.adaptive
-            .entries
-            .values()
-            .map(|tagged| {
-                tagged
-                    .iter()
-                    .filter_map(|entry| entry.strategy.snapshot())
-                    .collect()
-            })
-            .collect()
+        let mut lists = Vec::with_capacity(self.adaptive.entries.len());
+        for tagged in self.adaptive.entries.values() {
+            let held = tagged.iter().filter_map(|entry| entry.strategy.snapshot());
+            lists.push(held.collect());
+        }
+        lists
     }
 }
 

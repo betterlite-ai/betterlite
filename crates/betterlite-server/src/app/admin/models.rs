@@ -1,6 +1,6 @@
 mod tests;
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use axum::Router;
 use betterlite_core::api::anthropic_beta_config::BetaConfigLoader;
@@ -30,8 +30,8 @@ use betterlite_server_spend::model_metrics_routes::{
 use chrono::Utc;
 
 use crate::proxy_router::handle::RouterHandle;
-use crate::routing::strategy_registration::LiveStrategies;
 use crate::state::ServerState;
+use crate::state::shared::StrategiesSlot;
 
 pub(crate) const PATHS: [&str; 15] = [
     HOME_PATH,
@@ -54,7 +54,7 @@ pub(crate) const PATHS: [&str; 15] = [
 // LiteLLM's llm_router.adaptive_routers, read per request since the database sync can install the router after mount
 struct LiveAdaptiveRouters {
     router: Arc<RouterHandle>,
-    strategies: Arc<OnceLock<Arc<LiveStrategies>>>,
+    strategies: StrategiesSlot,
 }
 
 impl AdaptiveRouterSnapshots for LiveAdaptiveRouters {
