@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::routing::post;
+use tokio::sync::OnceCell;
 
 use crate::api::responses_read_routes::state::ResponsesReadState;
 use crate::api::responses_routes::handler::{CreateState, create};
@@ -20,6 +21,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         guardrail: None,
         failure: None,
         chat: state.chat_calls(),
+        cache: Arc::new(OnceCell::new()),
         generator: Arc::new(SseDataGenerator {
             hooks: Arc::new(PassThroughHooks),
             error_state: Arc::new(StreamState),

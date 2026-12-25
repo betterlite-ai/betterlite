@@ -1,18 +1,15 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::io::Write as _;
-use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
-use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::request::{Request as ProviderRequest, read_request};
-use betterlite_http_fixture::server::{READ_TIMEOUT, Serving, serve};
+use betterlite_http_fixture::request::Request as ProviderRequest;
+use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_openai::chat::deployment::DeploymentError;
@@ -76,32 +73,8 @@ fn failure() -> Serving {
     serve(failure_bytes(), Duration::ZERO).unwrap()
 }
 
-struct SequenceFixture {
-    address: SocketAddr,
-    worker: thread::JoinHandle<Result<[ProviderRequest; 3], FixtureError>>,
-}
-
-fn accept_answer(listener: &TcpListener, response: &[u8]) -> Result<ProviderRequest, FixtureError> {
-    let (mut stream, _peer) = listener.accept()?;
-    stream.set_read_timeout(Some(READ_TIMEOUT))?;
-    let request = read_request(&mut stream)?;
-    stream.write_all(response)?;
-    Ok(request)
-}
-
-fn retry_fixture() -> SequenceFixture {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let worker = thread::Builder::new()
-        .name("retry-fixture".to_owned())
-        .spawn(move || {
-            let first = accept_answer(&listener, &failure_bytes())?;
-            let second = accept_answer(&listener, &failure_bytes())?;
-            let third = accept_answer(&listener, &answer_bytes())?;
-            Ok([first, second, third])
-        })
-        .unwrap();
-    SequenceFixture { address, worker }
+fn retry_fixture() -> Serving<Vec<ProviderRequest>> {
+    serve_each(vec![failure_bytes(), failure_bytes(), answer_bytes()]).unwrap()
 }
 
 fn request() -> RequestMap {
@@ -154,12 +127,13 @@ fn assert_bad_request(error: &CallError) {
     assert_eq!(class_status(&error.class), Some(400));
 }
 
-async fn assert_retry(target: &dyn CallTarget, fixture: SequenceFixture) {
+async fn assert_retry(target: &dyn CallTarget, fixture: Serving<Vec<ProviderRequest>>) {
     let error = target.call(request(), None).await.unwrap_err();
     assert_sdk_error(&error);
     let outcome = target.retry(retry_request(), None).await.unwrap();
     assert_eq!(completion_text(outcome), "Hello");
-    let sent = fixture.worker.join().unwrap().unwrap();
+    let sent = fixture.finish().unwrap();
+    assert_eq!(sent.len(), 3);
     assert_sent(&sent[0]);
     assert_sent(&sent[1]);
     assert_sent(&sent[2]);

@@ -43,6 +43,7 @@ fn standalone_routing_knows_the_config_groups_and_deployment_names() {
         "anthropic_messages",
         standalone_executor(DEPLOYMENT),
         Arc::new(FakeDispatch::default()),
+        None,
     );
     assert!(routing.is_recognized_model("messages-model"));
     assert!(routing.model_names_has("messages-model"));
@@ -63,6 +64,7 @@ fn standalone_routing_plans_its_groups_names_and_unknown_models() {
         "anthropic_messages",
         standalone_executor(DEPLOYMENT),
         Arc::new(FakeDispatch::default()),
+        None,
     );
     assert_eq!(
         plan_messages_route(&input(Some("messages-model"), true), Some(routing.as_ref())),
@@ -89,6 +91,7 @@ async fn standalone_anthropic_messages_writes_the_picked_deployment() {
         "anthropic_messages",
         Arc::clone(&executor),
         dispatch_port(Arc::clone(&dispatch)),
+        None,
     );
     let data = object(&[
         ("model", text("messages-model")),
@@ -129,6 +132,7 @@ async fn standalone_anthropic_messages_replaces_a_non_object_model_info() {
         "anthropic_messages",
         Arc::clone(&executor),
         dispatch_port(Arc::clone(&dispatch)),
+        None,
     );
     let numeric = object(&[
         ("model", text("messages-model")),
@@ -155,6 +159,7 @@ async fn standalone_specific_deployment_picks_the_named_litellm_model() {
         "anthropic_messages",
         Arc::clone(&executor),
         dispatch_port(Arc::clone(&dispatch)),
+        None,
     );
     routing
         .route_call(
@@ -178,6 +183,7 @@ async fn standalone_specific_deployment_skips_the_other_litellm_models() {
         "anthropic_messages",
         Arc::clone(&executor),
         dispatch_port(Arc::clone(&dispatch)),
+        None,
     );
     routing
         .route_call(
@@ -201,6 +207,7 @@ async fn standalone_a2a_and_an_unknown_pick_answer_no_agent_and_not_found() {
         "anthropic_messages",
         Arc::clone(&executor),
         dispatch_port(Arc::clone(&dispatch)),
+        None,
     );
     assert!(routing.a2a_agent(JsonMap::new()).await.is_none());
     let Err(error) = routing
@@ -218,6 +225,7 @@ async fn standalone_routing_names_its_route_type_in_not_found() {
         "agenerate_content",
         standalone_executor(DEPLOYMENT),
         dispatch_port(Arc::new(FakeDispatch::default())),
+        None,
     );
     let Err(error) = routing
         .route_call(object(&[("model", text("mystery"))]), false, None)
