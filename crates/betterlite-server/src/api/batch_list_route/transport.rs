@@ -153,10 +153,16 @@ async fn run_xai_list(
     limits: WireDecodeLimits,
 ) -> Result<BatchListRouteResult, ProviderError> {
     let timeout = window.timeout.duration().map_err(ProviderError::Timeout)?;
-    let settings = call_settings(xai, &provider).await?;
+    // the model-targeted route passes a deployment's empty base or key as Some(""), and `api_base or ...` treats it as unset
+    let api_base = provider.api_base.as_deref().filter(|base| !base.is_empty());
+    let api_key = provider
+        .api_key
+        .as_ref()
+        .filter(|key| !key.expose_secret().is_empty());
+    let settings = call_settings(xai, api_base, api_key).await?;
     let context = CallContext {
-        api_base: provider.api_base.as_deref(),
-        api_key: provider.api_key.as_ref(),
+        api_base,
+        api_key,
         timeout,
     };
     let response = XaiBatches {
@@ -175,14 +181,15 @@ async fn run_xai_list(
 // get_xai_api_base and the chat-order key read XAI_API_BASE and XAI_API_KEY when the call runs, each only when nothing before it in its chain is set
 async fn call_settings(
     xai: XaiSources<'_>,
-    provider: &XaiBatchListCall,
+    api_base: Option<&str>,
+    api_key: Option<&SecretString>,
 ) -> Result<XaiSettings, ProviderError> {
     let mut settings = XaiSettings::clone(xai.settings);
-    if provider.api_base.is_none() {
+    if api_base.is_none() {
         let base = read_secret(xai.secrets, XAI_API_BASE).await?;
         settings.api_base = base.map(|text| text.expose_secret().to_owned());
     }
-    if provider.api_key.is_none() && settings.xai_key.is_none() {
+    if api_key.is_none() && settings.xai_key.is_none() {
         settings.environment_key = read_secret(xai.secrets, XAI_API_KEY).await?;
     }
     Ok(settings)

@@ -7,6 +7,7 @@ use axum::http::{Request, StatusCode};
 use axum::routing::any;
 use betterlite_openai::xai_batches::error::XaiBatchesError;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
+use rstest::rstest;
 use secrecy::SecretString;
 
 use super::super::BatchListRouteState;
@@ -77,8 +78,12 @@ fn sent(seen: &Mutex<Vec<String>>) -> Vec<String> {
     seen.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
+// the model-targeted route hands a deployment's empty base and key over as Some(""), which LiteLLM's `or` chains skip like absent ones
+#[rstest]
+#[case::absent(None)]
+#[case::empty(Some(""))]
 #[tokio::test]
-async fn live_xai_list_reads_the_base_and_key_per_request() {
+async fn live_xai_list_reads_the_base_and_key_per_request(#[case] passed: Option<&str>) {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let (address, mut upstream_tasks) = start_upstream(recording_upstream(&seen)).await;
     let base = format!("http://{address}");
@@ -87,9 +92,19 @@ async fn live_xai_list_reads_the_base_and_key_per_request() {
         ("XAI_API_KEY", "vault-xai-one"),
     ]);
 
-    let first = xai_listing(&route_state, None, None).await;
+    let first = xai_listing(
+        &route_state,
+        passed.map(str::to_owned),
+        passed.map(SecretString::from),
+    )
+    .await;
     answer(&reader, &[("XAI_API_KEY", "vault-xai-two")]);
-    let second = xai_listing(&route_state, None, None).await;
+    let second = xai_listing(
+        &route_state,
+        passed.map(str::to_owned),
+        passed.map(SecretString::from),
+    )
+    .await;
 
     first.expect("the first listing reaches the reader's base");
     second.expect("the second listing reaches the reader's base");
