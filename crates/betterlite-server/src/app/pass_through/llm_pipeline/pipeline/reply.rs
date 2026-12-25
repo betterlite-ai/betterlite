@@ -48,12 +48,15 @@ pub(super) enum Shaped {
 }
 
 // The passthrough branches of _process_llm_request after the call: the stream relay or rewrite, or the buffered rewrite
-pub(super) async fn shaped<Router: Sync>(
+pub(super) async fn shaped<Router>(
     pipeline: &LlmPipeline,
     call: &BaseProcessCall<'_, UserAPIKeyAuth, Router>,
     held: &Held,
     reply: PassthroughReply,
-) -> Result<Shaped, LlmApiFailure> {
+) -> Result<Shaped, LlmApiFailure>
+where
+    Router: Sync,
+{
     let shared = &pipeline.state.shared;
     let listed = callbacks(&shared.proxy_logging).await;
     let deployments = RouterGuardrails {
@@ -137,12 +140,15 @@ async fn streamed(
 }
 
 // post_call_success_hook on the upstream reply, then the headers the route sets on its own response
-pub(super) async fn unbuffered<Router: Sync>(
+pub(super) async fn unbuffered<Router>(
     pipeline: &LlmPipeline,
     call: &BaseProcessCall<'_, UserAPIKeyAuth, Router>,
     held: &mut Held,
     upstream: Unbuffered,
-) -> Result<ProcessedReply, LlmApiFailure> {
+) -> Result<ProcessedReply, LlmApiFailure>
+where
+    Router: Sync,
+{
     let proxy_logging = &pipeline.state.shared.proxy_logging;
     // the hook gets the httpx reply object, which no JSON value stands for, and the reply goes back unchanged
     post_call_success_hook(proxy_logging, &mut held.data, call.key, JsonValue::Null).await?;

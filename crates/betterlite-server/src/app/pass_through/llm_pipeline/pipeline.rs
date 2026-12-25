@@ -36,7 +36,7 @@ use crate::api::llm_api_exception::LlmApiFailure;
 use crate::app::inference::google_generation::pipeline::logged_model_id;
 use crate::failure_hook::ports::RequestStatus;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput};
+use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::proxy_logging::state::route_hooks::{during_call_hook, update_request_status};
 use crate::state::ServerState;
 
@@ -83,10 +83,13 @@ where
 
 impl LlmPipeline {
     // _process_llm_request: the steps, and on a failure what the call had reached
-    async fn processed<Router: Sync>(
+    async fn processed<Router>(
         &self,
         call: &BaseProcessCall<'_, UserAPIKeyAuth, Router>,
-    ) -> Result<ProcessedReply, PassthroughFailure> {
+    ) -> Result<ProcessedReply, PassthroughFailure>
+    where
+        Router: Sync,
+    {
         let mut held = Held::default();
         match Box::pin(self.attempt(call, &mut held)).await {
             Ok(reply) => Ok(reply),
@@ -94,11 +97,14 @@ impl LlmPipeline {
         }
     }
 
-    async fn attempt<Router: Sync>(
+    async fn attempt<Router>(
         &self,
         call: &BaseProcessCall<'_, UserAPIKeyAuth, Router>,
         held: &mut Held,
-    ) -> Result<ProcessedReply, LlmApiFailure> {
+    ) -> Result<ProcessedReply, LlmApiFailure>
+    where
+        Router: Sync,
+    {
         let PreCallOutput { data, logging } = self.prepared(call, held).await?;
         let call_id = logging.litellm_call_id.clone();
         let lent = Arc::new(Mutex::new(PassthroughLog {
@@ -120,11 +126,14 @@ impl LlmPipeline {
     }
 
     // the shared pre-call step over the record; a refusal keeps the data it had reached
-    async fn prepared<Router: Sync>(
+    async fn prepared<Router>(
         &self,
         call: &BaseProcessCall<'_, UserAPIKeyAuth, Router>,
         held: &mut Held,
-    ) -> Result<PreCallOutput, LlmApiFailure> {
+    ) -> Result<PreCallOutput, LlmApiFailure>
+    where
+        Router: Sync,
+    {
         let input = PreCallInput {
             data: call.record.clone().into_iter().collect(),
             request: call.request,

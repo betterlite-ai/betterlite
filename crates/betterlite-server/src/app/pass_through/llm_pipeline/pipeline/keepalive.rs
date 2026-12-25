@@ -79,11 +79,14 @@ pub(super) fn ping_interval(
 }
 
 // base_process_llm_request: open_sse_before_first_byte around _process_llm_request; a failure before the first ping stays the route's
-pub(super) async fn kept_alive<Router: Sync>(
+pub(super) async fn kept_alive<Router>(
     pipeline: &LlmPipeline,
     call: &BaseProcessCall<'_, UserAPIKeyAuth, Router>,
     ping: PingSetting,
-) -> Result<ProcessedReply, PassthroughFailure> {
+) -> Result<ProcessedReply, PassthroughFailure>
+where
+    Router: Sync,
+{
     let stash: Stash = Arc::new(Mutex::new(None));
     let owned = OwnedCall {
         pipeline: pipeline.clone(),

@@ -39,8 +39,10 @@ pub(super) fn object(text: &str) -> JsonMap {
 
 pub(super) fn request(provider: &str, endpoint: &str) -> JsonMap {
     let mut data = object(r#"{"model": "claude"}"#);
-    let provider = JsonValue::String(provider.to_owned());
-    data.insert("custom_llm_provider".to_owned(), provider);
+    data.insert(
+        "custom_llm_provider".to_owned(),
+        JsonValue::String(provider.to_owned()),
+    );
     data.insert(
         "endpoint".to_owned(),
         JsonValue::String(endpoint.to_owned()),
