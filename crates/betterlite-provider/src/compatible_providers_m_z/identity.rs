@@ -1,3 +1,4 @@
+use super::embedding;
 use super::support::parse_url;
 use betterlite_config::sections::compatible_providers_m_z::Settings;
 use betterlite_models::identity::provider_id::ProviderId;
@@ -86,18 +87,16 @@ pub(super) fn effective_deployment(
     settings: &Settings,
     purpose: Purpose,
 ) -> Result<Deployment, OperationError> {
-    let explicit = explicit_base(deployment);
     let mut effective = deployment.clone();
-    // the credential step already resolved a custom host's key and base; a caller without it fills an empty base from litellm.api_base or the public one and keeps the key as it came
-    let (resolved_base, resolved_key) = custom_defaults(provider, purpose).map_or_else(
-        || standard_resolution(provider, deployment, settings, explicit),
-        |custom| {
-            let base = explicit
-                .or(settings.common.api_base.as_deref())
-                .unwrap_or(custom.default_base);
-            (Some(base.to_owned()), deployment.api_key.clone())
-        },
-    );
+    if let Some(custom) = custom_defaults(provider, purpose) {
+        // A live base can equal the OpenAI placeholder, so only an unstaged call applies the placeholder rule.
+        if deployment.regional.is_none() {
+            unstaged_base(&mut effective, custom)?;
+        }
+        return Ok(effective);
+    }
+    let (resolved_base, resolved_key) =
+        standard_resolution(provider, deployment, settings, explicit_base(deployment));
     effective.api_key = resolved_key;
     if let Some(base) = resolved_base.filter(|value| !value.is_empty()) {
         effective.endpoint = parse_url(&gpt_complete_url(Some(&base)))?;
@@ -108,7 +107,29 @@ pub(super) fn effective_deployment(
     Ok(effective)
 }
 
+pub(super) fn unstaged_base(
+    deployment: &mut Deployment,
+    custom: Custom,
+) -> Result<(), OperationError> {
+    let common = deployment
+        .regional
+        .as_deref()
+        .and_then(|runtime| runtime.compatible_m_z.common.api_base.as_deref());
+    let base = explicit_base(deployment)
+        .or(common)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(custom.default_base)
+        .to_owned();
+    deployment.endpoint = parse_url(&gpt_complete_url(Some(&base)))?;
+    deployment.api_base = base;
+    Ok(())
+}
+
 pub(super) fn custom_defaults(provider: ProviderId, purpose: Purpose) -> Option<Custom> {
+    // Maritalk and Nadir have no embedding arm in main.py, so their bindings keep get_llm_provider's credentials.
+    if purpose == Purpose::Embedding && !embedding::handles(provider) {
+        return None;
+    }
     if provider == ProviderId::Maritalk {
         return Some(MARITALK);
     }

@@ -144,7 +144,8 @@ impl Adapter for Compatible {
         request: &'call OperationRequest,
         deployment: &'call mut Deployment,
     ) -> Result<(), OperationError> {
-        credentials::stage(self.provider, request, deployment).await
+        credentials::stage(self.provider, request, deployment).await?;
+        compatible_providers_m_z::credentials::update_endpoint(self.provider, request, deployment)
     }
 
     async fn execute(

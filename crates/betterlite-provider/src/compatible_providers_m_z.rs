@@ -11,6 +11,7 @@ use crate::model_hub_dispatch::CustomPromptTable;
 use crate::operation::{OperationError, OperationRequest, RequestKind};
 use crate::prepared::PreparedRequest;
 use crate::prepared::deployment::Deployment;
+use crate::provider::credentials::Purpose;
 
 pub mod audio;
 mod chat;
@@ -88,10 +89,14 @@ impl Compatible {
         Post: FnOnce(&[ChatMessage], Option<&SecretString>, &Output),
     {
         let provider = self.provider;
-        if !chat::NATIVE_CHAT.contains(&provider) {
+        let Some(custom) = identity::custom_defaults(provider, Purpose::Chat) else {
             return Err(OperationError::UnknownProvider {
                 provider: provider.to_string(),
             });
+        };
+        // Direct SDK dispatch bypasses the async credential step even when it carries regional settings.
+        if call.context.deployment.regional.is_some() {
+            identity::unstaged_base(&mut call.context.deployment, custom)?;
         }
         let sent = chat::prepare(
             provider,

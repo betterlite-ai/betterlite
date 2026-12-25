@@ -150,6 +150,48 @@ fn native_context_headers_reach_the_http_handler(#[case] slug: &str) {
     assert_eq!(posted, slug == "nadir");
 }
 
+#[rstest]
+#[case::explicit(
+    "https://custom.test/v1",
+    "https://common.test/v1",
+    "https://custom.test/v1"
+)]
+#[case::common("", "https://common.test/v1", "https://common.test/v1")]
+#[case::empty_common("", "", "https://api.getnadir.com/v1")]
+fn nadir_dispatch_selects_the_base_without_a_credential_step(
+    #[case] passed: &str,
+    #[case] common: &str,
+    #[case] expected: &str,
+) {
+    let adapter = Compatible::from_slug("nadir").unwrap();
+    let prompts = CustomPromptTable::new();
+    let mut call = fixture(&prompts, false);
+    call.context.deployment = deployment(
+        &format!("litellm_settings:\n  api_base: '{common}'\n"),
+        &[("NADIR_API_BASE", "https://startup.test")],
+        r#"{"model":"test-model","api_key":"explicit"}"#,
+    );
+    call.context.deployment.api_base = String::from(passed);
+    adapter
+        .dispatch_chat(
+            call,
+            |_, sent, prepared| {
+                assert_eq!(sent.context.deployment.api_base, expected);
+                let PreparedRequest::Chat(chat) = prepared else {
+                    panic!("expected chat");
+                };
+                assert_eq!(
+                    chat.http.url.as_str(),
+                    format!("{expected}/chat/completions")
+                );
+                assert_eq!(sent.context.deployment.endpoint, chat.http.url);
+                Ok(())
+            },
+            |_, _, ()| {},
+        )
+        .unwrap();
+}
+
 #[test]
 fn maritalk_forwards_prompt_logger_and_encoding_without_post_call() {
     let adapter = Compatible::from_slug("maritalk").unwrap();
