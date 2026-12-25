@@ -4,6 +4,7 @@ pub(crate) use super::admission::create;
 use super::answer::{AnswerRequest, CalledRequest, answer};
 use super::chat::BridgedReply;
 use super::failed::CreateExit;
+use super::stream::StreamCall;
 use super::{blocked, hooked, processing};
 use crate::app::inference::failure_logging::{FailureExit, FailureSlot, route_exit};
 use crate::app::inference::response_cache::{CacheStepSlot, cache_step};
@@ -54,7 +55,7 @@ pub(crate) struct CreateState {
     pub(crate) pre_call: Arc<dyn PreCall<UserAPIKeyAuth>>,
     pub(crate) generator: Arc<
         dyn AsyncDataGenerator<
-                (),
+                StreamCall,
                 Response = StreamSource,
                 Stream = BoxStream<'static, Result<Bytes, io::Error>>,
             > + Send

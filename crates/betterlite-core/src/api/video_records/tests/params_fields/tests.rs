@@ -35,6 +35,7 @@ fn optional_params_carry_every_declared_field() {
             "custom_llm_provider".to_owned(),
             "openai".to_owned(),
         )])),
+        extra: object(&[("width", Json::Number(Number::from(1280_i64)))]),
     };
     assert_eq!(params.model.as_deref(), Some("sora-2"));
     assert_eq!(params.resolution.as_deref(), Some("1280x720"));
@@ -47,6 +48,7 @@ fn optional_params_carry_every_declared_field() {
     assert!(params.parameters.is_some());
     assert!(params.image.is_some());
     assert!(params.input_reference.is_some());
+    assert!(params.extra.contains_key("width"));
 }
 
 #[test]
@@ -63,6 +65,7 @@ fn optional_params_accept_absent_values() {
         user: None,
         extra_headers: None,
         extra_body: None,
+        extra: IndexMap::new(),
     };
     assert_eq!(params.model, None);
     assert_eq!(params.resolution, None);

@@ -1,0 +1,41 @@
+# A missing or unknown bearer gets the auth 401 before any quota or provider work, though the deployment's default key rpm of 0 would refuse any call that got that far.
+name: proxy-rate-limits-auth-before-limits
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: limited-chat
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+        default_api_key_rpm_limit: 0
+  router_settings: {num_retries: 0}
+env: {}
+database:
+  seed:
+    users: [{user_id: limits-owner}]
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json}
+      body: {model: limited-chat, messages: [{role: user, content: Say hello.}], stream: false}
+    compare:
+      headers: [content-type, rate_limit_type, retry-after]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer sk-not-a-limits-key}
+      body: {model: limited-chat, messages: [{role: user, content: Say hello.}], stream: false}
+    compare:
+      headers: [content-type, rate_limit_type, retry-after]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite's invalid-lookup message omits the key hash segment, B2326's recorded deviation}
