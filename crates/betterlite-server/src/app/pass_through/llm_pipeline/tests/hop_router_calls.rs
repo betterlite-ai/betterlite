@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_sdk::router_passthrough::RouterPassthroughCalls;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use indexmap::IndexMap;
-use serde_json::json;
 
-use super::support::{JSON_HEADERS, SSE_HEADERS, installed, two_deployments, upstream};
+use super::support::{JSON_HEADERS, SSE_HEADERS, installed, object, two_deployments, upstream};
 use crate::app::inference::router_calls::router_calls;
 use crate::app::pass_through::llm_pipeline::router_hop::RouterHop;
 use crate::passthrough_route_helpers::router_relay::{
@@ -26,13 +26,16 @@ fn hop(state: &Arc<ServerState>) -> RouterHop {
 }
 
 fn call(model: &str, stream: bool) -> RouterPassthroughCall {
+    let mut body = object(r#"{"messages": []}"#);
+    body.insert("model".to_owned(), JsonValue::String(model.to_owned()));
+    body.insert("stream".to_owned(), JsonValue::Bool(stream));
     RouterPassthroughCall {
         model: model.to_owned(),
         method: "POST".to_owned(),
         endpoint: "chat/completions".to_owned(),
         request_query_params: IndexMap::from([("trace".to_owned(), "on".to_owned())]),
         request_headers: IndexMap::from([("x-client".to_owned(), "relay".to_owned())]),
-        json: Some(json!({"model": model, "messages": [], "stream": stream})),
+        json: Some(JsonValue::Object(body)),
         stream,
         litellm_metadata: IndexMap::new(),
     }

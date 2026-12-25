@@ -48,16 +48,14 @@ pub async fn rewrite_event_stream<Hook>(
 where
     Hook: PostCallSuccessHook,
 {
-    match provider {
-        Some(BEDROCK) => de_anonymize_event_stream(&body, hook, &maps.key, &maps.data)
+    if provider == Some(BEDROCK) {
+        return de_anonymize_event_stream(&body, hook, &maps.key, &maps.data)
             .await
-            .map(Bytes::from),
-        Some(_) | None => {
-            tracing::debug!(
-                "LlmPassthroughRouteHandler: no event-stream handler for provider={}, leaving stream unmodified",
-                provider.unwrap_or("None")
-            );
-            Ok(body)
-        }
+            .map(Bytes::from);
     }
+    tracing::debug!(
+        "LlmPassthroughRouteHandler: no event-stream handler for provider={}, leaving stream unmodified",
+        provider.unwrap_or("None")
+    );
+    Ok(body)
 }

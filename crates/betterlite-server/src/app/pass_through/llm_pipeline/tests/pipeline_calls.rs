@@ -15,7 +15,6 @@ use betterlite_server_passthrough::passthrough_processor::{
     BaseProcessCall, LlmRequestProcessor as _, ProcessedReply,
 };
 use indexmap::IndexMap;
-use serde_json::json;
 
 use super::support::{
     JSON_HEADERS, SSE_HEADERS, budget_exception, configured, installed, key, logging_state, object,
@@ -131,21 +130,27 @@ fn direct_state() -> Arc<ServerState> {
     configured(&two_deployments(dead, dead))
 }
 
-fn record(fields: JsonValue) -> IndexMap<String, JsonValue> {
-    object(fields).into_iter().collect()
+fn record(text: &str) -> IndexMap<String, JsonValue> {
+    object(text).into_iter().collect()
 }
 
 // a vLLM pass-through call the pre-call step has to point at the upstream
 pub(super) fn direct_record(stream: bool) -> IndexMap<String, JsonValue> {
-    record(json!({
-        "method": "POST",
-        "endpoint": "chat/completions",
-        "model": "my-model",
-        "custom_llm_provider": "vllm",
-        "api_base": DEAD_BASE,
-        "json": {"messages": []},
-        "stream": stream,
-    }))
+    let mut fields = record(
+        r#"{
+            "method": "POST",
+            "endpoint": "chat/completions",
+            "model": "my-model",
+            "custom_llm_provider": "vllm",
+            "json": {"messages": []}
+        }"#,
+    );
+    fields.insert(
+        "api_base".to_owned(),
+        JsonValue::String(DEAD_BASE.to_owned()),
+    );
+    fields.insert("stream".to_owned(), JsonValue::Bool(stream));
+    fields
 }
 
 pub(super) async fn processed(
@@ -181,17 +186,11 @@ async fn pipeline_runs_the_pre_call_step_first_and_routes_on_its_data() {
     let proxy_logging = &state.shared.proxy_logging;
     install_hooks_service(proxy_logging, Arc::<RecordingProxyHooks>::clone(&hooks));
     let statuses = Arc::new(RecordingStatusWriter::default());
-    install_request_status_writer(
-        proxy_logging,
-        Arc::<RecordingStatusWriter>::clone(&statuses),
-    );
+    let writer = Arc::<RecordingStatusWriter>::clone(&statuses);
+    install_request_status_writer(proxy_logging, writer);
     let step = pre_call(Some(format!("http://{}/v1", served.address)), false);
-    let reply = processed(
-        &pipeline(&state, &step),
-        &direct_record(false),
-        Some("separate-model"),
-    )
-    .await;
+    let built = pipeline(&state, &step);
+    let reply = processed(&built, &direct_record(false), Some("separate-model")).await;
     let Ok(ProcessedReply::Upstream(answer)) = reply else {
         panic!("a plain JSON reply with no guardrail is no upstream reply");
     };
@@ -239,12 +238,14 @@ async fn pipeline_reaches_the_router_while_one_is_installed() {
     let backup = upstream("200 OK", &JSON_HEADERS, ANSWER);
     let state = installed(&two_deployments(primary.address, backup.address));
     let step = pre_call(None, false);
-    let fields = record(json!({
-        "method": "POST",
-        "endpoint": "chat/completions",
-        "model": "primary",
-        "json": {"model": "primary", "messages": []},
-    }));
+    let fields = record(
+        r#"{
+            "method": "POST",
+            "endpoint": "chat/completions",
+            "model": "primary",
+            "json": {"model": "primary", "messages": []}
+        }"#,
+    );
     let reply = processed(&pipeline(&state, &step), &fields, None).await;
     let Ok(ProcessedReply::Upstream(answer)) = reply else {
         panic!("the router's whole reply is no upstream reply");
@@ -266,7 +267,10 @@ async fn pipeline_a_refused_pre_call_fails_with_the_data_it_reached() {
     assert!(matches!(failure.kind, LlmApiFailure::Proxy(_)));
     let context = failure.context;
     assert_eq!(context.call_id.as_deref(), Some("call-refused"));
-    assert_eq!(context.data.get("model"), Some(&json!("my-model")));
+    assert_eq!(
+        context.data.get("model"),
+        Some(&JsonValue::String("my-model".to_owned()))
+    );
     assert_eq!(context.model_id, None);
 }
 

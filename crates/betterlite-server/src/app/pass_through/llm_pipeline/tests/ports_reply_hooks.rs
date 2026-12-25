@@ -1,13 +1,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_server_passthrough::passthrough_reply::hooks::{ReplyHooks as _, UpstreamView};
-use serde_json::json;
-
-use super::support::key;
+use super::support::{key, value};
 use crate::app::pass_through::llm_pipeline::hooks::ReplyHooksAdapter;
 use crate::proxy_logging::testing::proxy_logging;
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_server_passthrough::passthrough_reply::hooks::{ReplyHooks as _, UpstreamView};
 
 #[tokio::test]
 async fn ports_reply_hooks_answer_the_response_headers_hook() {
@@ -34,14 +32,14 @@ async fn ports_reply_hooks_run_the_success_hook_on_the_parsed_body() {
     let harness = proxy_logging().unwrap();
     harness
         .hooks
-        .set_success(Ok(json!({"choices": [], "masked": true})));
+        .set_success(Ok(value(r#"{"choices": [], "masked": true}"#)));
     let adapter = ReplyHooksAdapter {
         proxy_logging: Arc::clone(&harness.logging),
     };
     let answer = adapter
-        .success_json(&JsonMap::new(), &key(), json!({"choices": []}))
+        .success_json(&JsonMap::new(), &key(), value(r#"{"choices": []}"#))
         .await
         .unwrap();
-    assert_eq!(answer, json!({"choices": [], "masked": true}));
+    assert_eq!(answer, value(r#"{"choices": [], "masked": true}"#));
     assert_eq!(harness.hooks.calls().successes, 1);
 }

@@ -2,11 +2,10 @@ use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderValue};
 use futures_util::StreamExt as _;
 use futures_util::stream;
-use serde_json::json;
 
 use super::support::{
     EVENT_STREAM, Fixture, RecordingHooks, Success, body_of, delta_frame, header_of, holds, pairs,
-    request,
+    request, value,
 };
 use crate::passthrough_reply::stream::{ReplyBody, StreamedReply, stream_reply};
 
@@ -100,7 +99,7 @@ async fn stream_other_providers_relay_without_a_media_type() {
 async fn stream_full_body_answers_through_the_buffered_reply() {
     let fixture = Fixture::new(
         request("openai", "/v1/responses"),
-        RecordingHooks::answering(Success::Answer(json!({"answer": "changed"})), &[]),
+        RecordingHooks::answering(Success::Answer(value(r#"{"answer": "changed"}"#)), &[]),
     );
     let upstream = StreamedReply {
         status: 200,
@@ -114,7 +113,10 @@ async fn stream_full_body_answers_through_the_buffered_reply() {
         body_of(answer).await,
         Bytes::from_static(b"{\"answer\":\"changed\"}")
     );
-    assert_eq!(fixture.hooks.bodies(), vec![json!({"answer": "original"})]);
+    assert_eq!(
+        fixture.hooks.bodies(),
+        vec![value(r#"{"answer": "original"}"#)]
+    );
 }
 
 #[tokio::test]

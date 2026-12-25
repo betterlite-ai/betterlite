@@ -3,6 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::detailed_timing::DetailedTiming;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::passthrough_call::PassthroughCallError;
 use betterlite_core::dispatch::llm_passthrough::error::{LlmPassthroughError, ModelBlockedError};
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
@@ -14,7 +15,6 @@ use betterlite_server_passthrough::passthrough_processor::ExceptionMapper;
 use betterlite_server_passthrough::passthrough_reply::error::ReplyError;
 use betterlite_server_passthrough::passthrough_reply::gate::GateError;
 use betterlite_server_passthrough::passthrough_reply::parts::PartsError;
-use serde_json::json;
 
 use crate::api::llm_api_exception::convert::Raised;
 use crate::api::llm_api_exception::{
@@ -82,6 +82,15 @@ impl ExceptionMapper<UserAPIKeyAuth, PassthroughFailure> for PassthroughErrors {
     }
 }
 
+// ProxyModelNotFoundError is an HTTPException with an {"error": ...} detail
+impl From<ProxyModelNotFoundError> for LlmApiFailure {
+    fn from(not_found: ProxyModelNotFoundError) -> Self {
+        let error = JsonValue::String(not_found.detail.error);
+        let detail = JsonValue::Object([("error".to_owned(), error)].into_iter().collect());
+        Self::from((ProxyModelNotFoundError::STATUS.as_u16(), detail))
+    }
+}
+
 // What route_llm_request and litellm.allm_passthrough_route raise, in the shape _handle_llm_api_exception reads
 impl From<LlmPassthroughError> for LlmApiFailure {
     fn from(error: LlmPassthroughError) -> Self {
@@ -101,11 +110,7 @@ impl From<LlmPassthroughError> for LlmApiFailure {
             LlmPassthroughError::Call(PassthroughCallError::Mapped(provider)) => {
                 return Self::Other(Box::new(PlainFailure::from(*provider)));
             }
-            // ProxyModelNotFoundError is an HTTPException with an {"error": ...} detail
-            LlmPassthroughError::NotFound(not_found) => {
-                let detail = json!({ "error": not_found.detail.error });
-                return Self::from((ProxyModelNotFoundError::STATUS.as_u16(), detail));
-            }
+            LlmPassthroughError::NotFound(not_found) => return Self::from(not_found),
             LlmPassthroughError::Blocked(_) => {
                 return Self::from(Raised {
                     status: Some(ModelBlockedError::STATUS.as_u16()),

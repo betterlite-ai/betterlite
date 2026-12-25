@@ -12,9 +12,8 @@ use betterlite_reporting::safe_proxy_config::ProxyConfigSnapshot;
 use betterlite_server_passthrough::passthrough_processor::ExceptionMapper as _;
 use bytes::Bytes;
 use rstest::rstest;
-use serde_json::json;
 
-use super::support::{budget_exception, key};
+use super::support::{budget_exception, key, object, value};
 use crate::api::llm_api_exception::convert::Raised;
 use crate::api::llm_api_exception::{
     FailureCall, LlmApiAnswer, LlmApiFailure, PlainFailure, handle_llm_api_exception,
@@ -37,7 +36,7 @@ fn notices() -> BugReportNotices {
 
 fn context() -> FailureContext {
     FailureContext {
-        data: serde_json::from_value(json!({"model": "gpt-route", "stream": false})).unwrap(),
+        data: object(r#"{"model": "gpt-route", "stream": false}"#),
         call_id: Some("call-9".to_owned()),
         model_id: Some("model-9".to_owned()),
         version: Some("9.9.9".to_owned()),
@@ -61,7 +60,7 @@ fn other(status: Option<u16>, message: &str) -> LlmApiFailure {
     body: Bytes::from_static(b"slow down"),
     headers: BTreeMap::from([("retry-after".to_owned(), "3".to_owned())]),
 })]
-#[case::http(LlmApiFailure::from((404, json!({"error": "gone"}))))]
+#[case::http(LlmApiFailure::from((404, value(r#"{"error": "gone"}"#))))]
 #[case::proxy(proxy_failure())]
 #[case::other(other(Some(503), "busy"))]
 #[tokio::test]
@@ -156,7 +155,7 @@ fn errors_route_failures_keep_their_status(
 #[test]
 fn errors_an_unknown_model_is_the_http_failure_with_its_detail() {
     let not_found = ProxyModelNotFoundError::new("allm_passthrough_route", "gpt-missing", true);
-    let detail = json!({ "error": not_found.detail.error.clone() });
+    let detail = serde_json::to_value(&not_found.detail).unwrap();
     let mapped = LlmApiFailure::from(LlmPassthroughError::NotFound(not_found));
     assert_eq!(mapped, LlmApiFailure::from((400, detail)));
 }

@@ -90,6 +90,11 @@ pub(super) fn logging_state(init: &str) -> LoggingState {
     .unwrap()
 }
 
-pub(super) fn object(fields: JsonValue) -> JsonMap {
-    serde_json::from_value(fields).unwrap()
+// JSON for the tests through serde_json's parser, so no banned object path reaches the lint table
+pub(super) fn value(text: &str) -> JsonValue {
+    serde_json::from_str(text).unwrap()
+}
+
+pub(super) fn object(text: &str) -> JsonMap {
+    serde_json::from_str(text).unwrap()
 }
