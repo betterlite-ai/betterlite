@@ -20,7 +20,7 @@ Until those tasks merge, the walk fails on the first missing route. That is the 
 
 ## Browser tests
 
-`analytics_pages_round_trip` signs in as the admin and runs three specs in Europe/Berlin, so the usage pages send `timezone=-60` and the log window has a fixed UTC offset.
+`analytics_pages_round_trip` signs in as the admin and runs three specs in Africa/Lagos. That zone stays at UTC+1 all year, so the usage pages send `timezone=-60` and the log window has the same UTC offset on any date.
 
 `logs.spec.ts` finds today's seeded call in the default list, switches to a custom window on 2026-07-23 and checks that the grouped list shows one row for `sess-one` and one for `two-x`. It opens the session drawer, reads both calls with their messages and token counts, follows the second call's deep link, and searches by request id. A deep link survives a reload. The Audit Logs tab must show "Audit log history is unavailable in this build." with no request and no paid-tier text. The traces tab must turn the real 501 into its setup card.
 
@@ -40,4 +40,4 @@ Run them with:
 
 ## Limits
 
-The pinned OSS proxy has no audit list handler, so the audit tab stays unavailable instead of advertising a subscription. Lens traces need ClickHouse in LiteLLM, which [answers 501 without a receiver](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/tracing_runtime.py#L17-L23), and betterlite has no trace storage, so the test checks the setup state only. The Usage page imports a CloudZero export modal but never opens it at the pin, so the test reaches CloudZero through the logging and alerts settings tab and never starts an export, since an export would deliver data to a real service. The usage chat mock runs on the test machine, so no provider key or network call is involved.
+The pinned OSS proxy has no audit list handler, so the audit tab stays unavailable instead of advertising a subscription. Lens traces need ClickHouse in LiteLLM, and the pinned proxy [answers 501 without a trace receiver](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/tracing_runtime.py#L17-L23). betterlite has no trace storage, so the test checks the setup state only. The Usage page imports a CloudZero export modal but never opens it at the pin, so the test reaches CloudZero through the logging and alerts settings tab and never starts an export, since an export would deliver data to a real service. The usage chat mock runs on the test machine, so no provider key or network call is involved.

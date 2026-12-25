@@ -64,6 +64,7 @@ pub(crate) fn analytics_seed() -> FixtureSeed {
         finops: Some(key_aliases()),
         dashboard: Some(DashboardSeed {
             logs: first_session().into_iter().chain(other_logs()).collect(),
+            error_logs: Vec::new(),
         }),
         ..admin
     }

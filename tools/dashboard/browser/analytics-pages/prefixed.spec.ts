@@ -16,7 +16,7 @@ import {
   type Invitation,
 } from "../admin-pages/flows";
 import {
-  BERLIN,
+  LAGOS,
   LOGS,
   MEMBER,
   USAGE_TOTALS,
@@ -27,7 +27,7 @@ import {
   totalSpend,
 } from "./pages";
 
-test.use({ timezoneId: BERLIN });
+test.use({ timezoneId: LAGOS });
 test.describe.configure({ mode: "serial", timeout: 300_000 });
 
 const prepared = { invitations: new Map<string, Invitation>() };

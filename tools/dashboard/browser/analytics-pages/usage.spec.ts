@@ -4,7 +4,7 @@ import { expectClean, watchPage } from "../shared/watch";
 import { choose, dialogNamed, member, nextCall, select, signInAt, succeeded } from "../admin-pages/flows";
 import { ANSWER, startProvider, type ProviderCall } from "./provider";
 import {
-  BERLIN,
+  LAGOS,
   MEMBER,
   ONE_KEY,
   USAGE_TOTALS,
@@ -15,7 +15,7 @@ import {
   totalSpend,
 } from "./pages";
 
-test.use({ timezoneId: BERLIN });
+test.use({ timezoneId: LAGOS });
 test.describe.configure({ mode: "serial", timeout: 300_000 });
 
 // The usage views after Global Usage, each with the entity its daily aggregate is read for.

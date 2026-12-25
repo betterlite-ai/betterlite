@@ -14,13 +14,14 @@ import {
   type Invitation,
 } from "../admin-pages/flows";
 
-// tools/dashboard-browser/tests/dashboard_analytics_pages/fixture.rs seeds these values. The specs run in
-// Europe/Berlin, so the July log window starts at 12:00 UTC and the usage pages send timezone=-60.
-export const BERLIN = "Europe/Berlin";
+// dashboard_analytics_pages/fixture.rs and daily.rs in tools/dashboard-browser/tests seed these values. The specs run in
+// Africa/Lagos, a fixed UTC+1 with no summer time, so the July log window starts at 12:00 UTC and the usage pages
+// send timezone=-60 on any date.
+export const LAGOS = "Africa/Lagos";
 // B9741's request logs: sess-one (one-a, one-b) and two-x on 2026-07-23 UTC, plus recent-one stored at seed time.
 export const LOG_WINDOW = {
-  from: "2026-07-22T14:00",
-  to: "2026-07-23T14:00",
+  from: "2026-07-22T13:00",
+  to: "2026-07-23T13:00",
   start: "2026-07-22 12:00:00",
   end: "2026-07-23 12:00:00",
 };

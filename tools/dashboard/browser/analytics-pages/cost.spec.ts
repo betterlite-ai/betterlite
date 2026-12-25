@@ -2,9 +2,9 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { proxyPath, uiPath } from "../shared/environment";
 import { expectClean, watchPage } from "../shared/watch";
 import { dialogNamed, member, nextCall, numberField, select, signInAt, succeeded } from "../admin-pages/flows";
-import { BERLIN, pickUsageWindow } from "./pages";
+import { LAGOS, pickUsageWindow } from "./pages";
 
-test.use({ timezoneId: BERLIN });
+test.use({ timezoneId: LAGOS });
 test.describe.configure({ mode: "serial", timeout: 300_000 });
 
 const DISCOUNTS = "/config/cost_discount_config";

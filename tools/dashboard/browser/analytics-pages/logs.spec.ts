@@ -2,9 +2,9 @@ import { expect, test } from "@playwright/test";
 import { proxyPath, uiPath } from "../shared/environment";
 import { expectClean, watchPage } from "../shared/watch";
 import { nextCall, recordCalls, signInAt, succeeded } from "../admin-pages/flows";
-import { BERLIN, LOGS, LOG_WINDOW, openLogWindow, requestIds } from "./pages";
+import { LAGOS, LOGS, LOG_WINDOW, openLogWindow, requestIds } from "./pages";
 
-test.use({ timezoneId: BERLIN });
+test.use({ timezoneId: LAGOS });
 test.describe.configure({ mode: "serial", timeout: 300_000 });
 
 test.beforeEach(async ({ page }) => {
