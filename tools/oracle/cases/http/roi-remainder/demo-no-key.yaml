@@ -1,0 +1,19 @@
+# The demo report sits behind user_api_key_auth like every ROI route, so the sample never becomes public.
+name: roi-remainder-demo-no-key
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: roi-remainder-demo-no-key}
+request:
+  method: GET
+  path: /roi-calculator/report?mode=demo
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite supplies its own wording
