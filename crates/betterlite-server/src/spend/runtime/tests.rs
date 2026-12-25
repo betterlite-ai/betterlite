@@ -54,6 +54,7 @@ use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::savings_pricing::context::{ModelIdentity, SavingsPricingContext as _};
+use betterlite_models::source::CatalogStore;
 use betterlite_models::tool_spend::ToolUsageTransaction;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use chrono::{NaiveDateTime, Utc};
