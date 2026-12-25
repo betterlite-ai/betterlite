@@ -105,13 +105,15 @@ impl CreateAttempt {
         request: &mut RequestMap,
     ) -> Result<Deployment, GenericError> {
         let specific = specific_flag(request)?.and_then(|flag| flag.then_some(group));
-        let messages = Json::List(Vec::from(probe_messages(self.call.names().probe)));
+        let mut messages = Json::List(Vec::from(probe_messages(self.call.names().probe)));
         let selection = Selection(group, &messages, specific, request, None, None);
+        // the filters edit request_kwargs in place, and the create call sends that map
         self.completion
             .parts
             .routing
-            .select(&selection)
+            .select_editing(&selection)
             .await
+            .map(|picked| picked.apply(request, &mut messages))
             .map_err(router_error)
     }
 

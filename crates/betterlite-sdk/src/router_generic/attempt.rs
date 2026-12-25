@@ -44,7 +44,7 @@ pub(super) async fn generic_attempt(
     let group = text_argument(&request, MODEL)?;
     // the helper's signature binds original_generic_function, so it never joins the provider's arguments
     request.shift_remove(ORIGINAL_GENERIC_FUNCTION);
-    let messages = request.get(MESSAGES).cloned().unwrap_or(Json::Null);
+    let mut messages = request.get(MESSAGES).cloned().unwrap_or(Json::Null);
     let specific = take_argument::<Option<bool>>(&mut request, SPECIFIC_DEPLOYMENT)?;
     let selection = Selection(
         &group,
@@ -54,8 +54,10 @@ pub(super) async fn generic_attempt(
         None,
         Some(compaction),
     );
-    let deployment = match parts.completion.parts.routing.select(&selection).await {
-        Ok(deployment) => deployment,
+    let routing = &parts.completion.parts.routing;
+    let selected = routing.select_editing(&selection).await;
+    let deployment = match selected {
+        Ok(picked) => picked.apply(&mut request, &mut messages),
         Err(error) => {
             if !passthrough {
                 return Err(fail_selection(
