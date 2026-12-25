@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::{Future, ready};
 
 use betterlite_config::sections::regional_host_keys::Settings as RegionalKeys;
 use betterlite_context::non_default_params::Params;
@@ -83,19 +84,19 @@ pub(super) struct DerivedProvider<'env> {
 }
 
 impl CreateConfig for DerivedProvider<'_> {
-    async fn validate_environment(
+    fn validate_environment(
         &self,
         headers: Headers,
         model: &str,
         params: &CreateParams,
-    ) -> Result<Headers, ConfigFailure> {
+    ) -> impl Future<Output = Result<Headers, ConfigFailure>> + Send {
         let api_key = params.api_key.as_ref();
-        match &self.derived {
-            Derived::Fireworks(env) => {
-                let session =
-                    transcode::<_, SessionSource>(&params.extra).map_err(ConfigFailure::new)?;
-                fireworks_headers(&headers, api_key, &session, env).map_err(ConfigFailure::new)
-            }
+        let result = match &self.derived {
+            Derived::Fireworks(env) => transcode::<_, SessionSource>(&params.extra)
+                .map_err(ConfigFailure::new)
+                .and_then(|session| {
+                    fireworks_headers(&headers, api_key, &session, env).map_err(ConfigFailure::new)
+                }),
             Derived::Perplexity => Ok(perplexity_responses::validate_environment(
                 headers,
                 api_key,
@@ -119,12 +120,16 @@ impl CreateConfig for DerivedProvider<'_> {
                     })
                 })
             }
-        }
+        };
+        ready(result)
     }
 
-    async fn complete_url(&self, params: &CreateParams) -> Result<String, ConfigFailure> {
+    fn complete_url(
+        &self,
+        params: &CreateParams,
+    ) -> impl Future<Output = Result<String, ConfigFailure>> + Send {
         let api_base = params.api_base.as_deref();
-        Ok(match &self.derived {
+        ready(Ok(match &self.derived {
             Derived::Fireworks(env) => fireworks_url(api_base, env),
             Derived::Perplexity => {
                 perplexity_responses::get_complete_url(api_base, self.environment)
@@ -139,7 +144,7 @@ impl CreateConfig for DerivedProvider<'_> {
                 let base = resolve_api_base(api_base, env);
                 get_complete_url(Some(&base), None, None, None)
             }
-        })
+        }))
     }
 
     fn transform_request(
