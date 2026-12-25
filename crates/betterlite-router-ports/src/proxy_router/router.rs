@@ -14,12 +14,10 @@ use betterlite_router::catalog_queries::CatalogQueries;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_model_info::cache::DiscoveryCache;
 use betterlite_router::model_catalog_lookup::alias;
-use betterlite_router::model_catalog_lookup::alias::AliasMap;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::model_group_lookups::access_groups::AccessGroups;
 use betterlite_router::model_group_lookups::group_info::GroupInfoCache;
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
-use betterlite_router::routing_groups::index::RoutingGroupIndex;
 use betterlite_router::routing_plugins::{RoutingPlugin, TierPlugins};
 use betterlite_router::search_tool_routing::entry::SearchToolList;
 use indexmap::IndexMap;
@@ -30,6 +28,7 @@ use super::build::{
 };
 use super::construction::{build_catalog, registered_cost_map};
 use super::error::ProxyRouterError;
+use super::indexes::RouterIndexes;
 use super::model_info::live_snapshot::LiveCostSnapshot;
 use super::model_info::{RouterMetadata, RouterModelInfo, SelfHostedLookups};
 use super::parts::RouterParts;
@@ -46,8 +45,8 @@ const MODEL_INFO_CAPACITY: i64 = 64;
 // The proxy's one router: the catalog behind one lock, the router settings, the shared search tools, the response-cache flag and the usage Redis.
 pub struct ProxyRouter {
     pub catalog: RwLock<Arc<DeploymentCatalog>>,
-    pub aliases: AliasMap,
-    pub routing_groups: RoutingGroupIndex,
+    // the aliases and routing groups of one moment; a router_settings update swaps in the next pair and keeps this one readable
+    pub indexes: RwLock<Arc<RouterIndexes>>,
     pub group_info: GroupInfoCache,
     pub access_groups: AccessGroups,
     pub discovery: DiscoveryCache,
@@ -105,8 +104,10 @@ impl ProxyRouter {
         let indexes = CatalogIndexes::new(&parts, &catalog)?;
         Ok(Self {
             catalog: RwLock::new(catalog),
-            aliases: alias::from_config(&parts.model_group_alias),
-            routing_groups: indexes.routing_groups,
+            indexes: RwLock::new(Arc::new(RouterIndexes {
+                aliases: alias::from_config(&parts.model_group_alias),
+                routing_groups: indexes.routing_groups,
+            })),
             group_info: GroupInfoCache::new(GROUP_INFO_CAPACITY),
             access_groups: AccessGroups::default(),
             discovery: indexes.discovery,
@@ -173,17 +174,27 @@ impl ProxyRouter {
         applied
     }
 
-    // CatalogQueries over the snapshot and the router's live lookup handles.
+    // The aliases and routing groups of one consistent moment; the next settings update swaps in a new pair and keeps this one readable.
+    #[must_use]
+    pub fn indexes_snapshot(&self) -> Arc<RouterIndexes> {
+        let held = self.indexes.read().unwrap_or_else(PoisonError::into_inner);
+        let indexes = Arc::clone(&held);
+        drop(held);
+        indexes
+    }
+
+    // CatalogQueries over the snapshot, the index pair taken with it and the router's live lookup handles.
     #[must_use]
     pub fn catalog_queries<'router>(
         &'router self,
         snapshot: &'router DeploymentCatalog,
+        indexes: &'router RouterIndexes,
     ) -> CatalogQueries<'router> {
         CatalogQueries {
             lookup: CatalogLookup {
                 catalog: snapshot,
-                model_group_alias: &self.aliases,
-                routing_groups: &self.routing_groups,
+                model_group_alias: &indexes.aliases,
+                routing_groups: &indexes.routing_groups,
                 inferred_provider: &*self.inferred,
             },
             access_groups: &self.access_groups,
@@ -194,7 +205,8 @@ impl ProxyRouter {
     // Router.model_group_alias as the policy engine reads it: each alias with the group it resolves to.
     #[must_use]
     pub fn model_group_aliases(&self) -> Vec<(String, String)> {
-        self.aliases
+        self.indexes_snapshot()
+            .aliases
             .iter()
             .filter_map(|(alias, target)| {
                 target

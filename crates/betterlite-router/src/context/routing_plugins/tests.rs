@@ -113,6 +113,7 @@ async fn filtered(
             request_kwargs: Some(request_kwargs),
         },
         kind: RouteKind::Selection,
+        tags: None,
     };
     let pool = CandidateSet {
         deployments: vec![deployment("openai/a"), deployment("openai/b")],

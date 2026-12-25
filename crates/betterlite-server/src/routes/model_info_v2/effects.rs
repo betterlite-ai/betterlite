@@ -122,7 +122,8 @@ async fn scope(
                 .await
                 .map_err(|error| management_scope_error(&error))?;
             let snapshot = router.catalog_snapshot();
-            let queries = router.catalog_queries(&snapshot);
+            let indexes = router.indexes_snapshot();
+            let queries = router.catalog_queries(&snapshot, &indexes);
             non_admin_all_models(stored, &queries.lookup)
                 .map_err(|error| management_scope_error(&error))?
         }
@@ -131,7 +132,8 @@ async fn scope(
                 .await
                 .map_err(|error| management_scope_error(&error))?;
             let snapshot = router.catalog_snapshot();
-            let queries = router.catalog_queries(&snapshot);
+            let indexes = router.indexes_snapshot();
+            let queries = router.catalog_queries(&snapshot, &indexes);
             scope_caller
                 .accessible_models(specs, true, rows, (&queries.lookup, queries.access_groups))
                 .map_err(|error| management_scope_error(&error))?

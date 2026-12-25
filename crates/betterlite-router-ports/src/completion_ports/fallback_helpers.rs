@@ -174,9 +174,10 @@ impl AttemptDispatch for Dispatch<'_> {
     async fn availability(&mut self) -> Result<Availability, RoutingError> {
         let source = self.source;
         let group = Some(self.hop.model_group.as_str());
+        let indexes = source.router.indexes_snapshot();
         let all = source
             .router
-            .catalog_queries(&source.snapshot)
+            .catalog_queries(&source.snapshot, &indexes)
             .lookup
             .get_model_list(group, None)
             .unwrap_or_default();

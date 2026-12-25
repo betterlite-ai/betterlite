@@ -68,8 +68,9 @@ impl MessagesRouting for RouterRouting {
     fn map_team_model(&self, model: Option<&str>, team_id: &str) -> Option<String> {
         let router = self.views.handle.get()?;
         let snapshot = router.catalog_snapshot();
+        let indexes = router.indexes_snapshot();
         router
-            .catalog_queries(&snapshot)
+            .catalog_queries(&snapshot, &indexes)
             .map_team_model(model, team_id)
             .inspect_err(|error| tracing::warn!(%error, "the team model lookup failed"))
             .ok()
@@ -79,7 +80,10 @@ impl MessagesRouting for RouterRouting {
     fn is_recognized_model(&self, model: &str) -> bool {
         self.views.handle.get().is_some_and(|router| {
             let snapshot = router.catalog_snapshot();
-            router.catalog_queries(&snapshot).is_recognized_model(model)
+            let indexes = router.indexes_snapshot();
+            router
+                .catalog_queries(&snapshot, &indexes)
+                .is_recognized_model(model)
         })
     }
 

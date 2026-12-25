@@ -83,7 +83,8 @@ impl RouterSuccesses {
 // the picked deployment's limits come from the live catalog, and a deployment it no longer holds counts nothing
 fn picked_usage(router: &ProxyRouter, deployment_id: &str) -> Option<DeploymentUsage> {
     let snapshot = router.catalog_snapshot();
-    let queries = router.catalog_queries(&snapshot);
+    let indexes = router.indexes_snapshot();
+    let queries = router.catalog_queries(&snapshot, &indexes);
     match queries.lookup.get_deployment(deployment_id) {
         Ok(found) => found.map(deployment_usage),
         Err(error) => {

@@ -70,7 +70,8 @@ async fn judge_dispatch(arm: JudgeArm<'_>, call: JudgeCall) -> Result<Json, Judg
 impl JudgeRouter for RouterJudge {
     fn resolved_litellm_models(&self, model: &str, team_id: Option<&str>) -> Vec<String> {
         let snapshot = self.router.catalog_snapshot();
-        let queries = self.router.catalog_queries(&snapshot);
+        let indexes = self.router.indexes_snapshot();
+        let queries = self.router.catalog_queries(&snapshot, &indexes);
         match queries.resolved_litellm_models(model, team_id) {
             Ok(models) => models,
             Err(error) => {

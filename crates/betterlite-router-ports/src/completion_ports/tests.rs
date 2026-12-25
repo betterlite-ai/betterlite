@@ -133,6 +133,7 @@ async fn router_pick(router: &ProxyRouter, request: &RequestMap, skipped: &[Stri
             drop_params: false,
             prompt: PromptInputs::default(),
             kind: RouteKind::Selection,
+            tags: None,
         },
         clients: None,
         catalog: None,

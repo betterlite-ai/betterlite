@@ -15,7 +15,8 @@ impl DeploymentLimitCatalog for HandleDeploymentLimitCatalog {
     fn model_list(&self, model_name: &str) -> Option<Vec<DeploymentLimits>> {
         let router = self.router.get()?;
         let snapshot = router.catalog_snapshot();
-        let queries = router.catalog_queries(&snapshot);
+        let indexes = router.indexes_snapshot();
+        let queries = router.catalog_queries(&snapshot, &indexes);
         let Ok(specs) = queries.lookup.get_model_list(Some(model_name), None) else {
             return Some(Vec::new());
         };

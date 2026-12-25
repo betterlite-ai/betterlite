@@ -29,14 +29,16 @@ pub(super) struct DeploymentCalls {
 impl VideoRouteView for DeploymentCalls {
     fn is_recognized_model(&self, model: &str) -> bool {
         let snapshot = self.router.catalog_snapshot();
+        let indexes = self.router.indexes_snapshot();
         self.router
-            .catalog_queries(&snapshot)
+            .catalog_queries(&snapshot, &indexes)
             .is_recognized_model(model)
     }
     fn map_team_model(&self, model: &str, team_id: &str) -> Option<String> {
         let snapshot = self.router.catalog_snapshot();
+        let indexes = self.router.indexes_snapshot();
         self.router
-            .catalog_queries(&snapshot)
+            .catalog_queries(&snapshot, &indexes)
             .map_team_model(Some(model), team_id)
             .inspect_err(|error| tracing::warn!(%error,"video team model lookup failed"))
             .ok()
@@ -116,9 +118,10 @@ impl DeploymentCalls {
         {
             return Ok((vec![found.deployment], 503));
         }
+        let indexes = self.router.indexes_snapshot();
         let group = self
             .router
-            .catalog_queries(&snapshot)
+            .catalog_queries(&snapshot, &indexes)
             .lookup
             .get_model_list(Some(model), team)
             .map_err(|error| rejected(error.to_string()))?;

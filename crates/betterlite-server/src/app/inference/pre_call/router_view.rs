@@ -43,8 +43,9 @@ impl RouterView<StepKey> for ProxyRouterView {
             return Vec::new();
         };
         let snapshot = router.catalog_snapshot();
+        let indexes = router.indexes_snapshot();
         router
-            .catalog_queries(&snapshot)
+            .catalog_queries(&snapshot, &indexes)
             .resolved_litellm_models(model, team_id)
             .inspect_err(|error| tracing::debug!(%error, "the model group lists no litellm models"))
             .unwrap_or_default()
@@ -152,7 +153,8 @@ impl CredentialCatalog for RouterRows {
             return Ok(Vec::new());
         };
         let snapshot = router.catalog_snapshot();
-        let queries = router.catalog_queries(&snapshot);
+        let indexes = router.indexes_snapshot();
+        let queries = router.catalog_queries(&snapshot, &indexes);
         queries
             .lookup
             .get_model_names(team_id)
@@ -164,7 +166,8 @@ impl CredentialCatalog for RouterRows {
             return Ok(IndexMap::new());
         };
         let snapshot = router.catalog_snapshot();
-        let queries = router.catalog_queries(&snapshot);
+        let indexes = router.indexes_snapshot();
+        let queries = router.catalog_queries(&snapshot, &indexes);
         queries
             .access_groups
             .get_model_access_groups(&queries.lookup, None, None, None)

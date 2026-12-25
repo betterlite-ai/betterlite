@@ -106,7 +106,8 @@ impl Slot {
 impl DeploymentLookup for RouterView {
     fn deployment_credentials(&self, model_id: &str) -> Option<DeploymentCredentials> {
         let snapshot = self.router.catalog_snapshot();
-        let queries = self.router.catalog_queries(&snapshot);
+        let indexes = self.router.indexes_snapshot();
+        let queries = self.router.catalog_queries(&snapshot, &indexes);
         let deployment = queries.lookup.get_deployment(model_id).ok()??;
         let params = deployment_credentials(&snapshot, model_id).ok()??;
         let values = params

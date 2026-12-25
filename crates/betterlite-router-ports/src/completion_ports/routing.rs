@@ -27,6 +27,7 @@ use betterlite_router::strategy_dispatch::groups::RoutingScope;
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::strategy_dispatch::types::StrategyOverride;
+use betterlite_router::tag_routing::service::TagPolicy;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::Routing;
 use betterlite_sdk::router_completion::types::{Deployment, Picked, RouterError, Selection};
@@ -55,6 +56,8 @@ pub struct RoutingConfig {
     pub strategy: RoutingStrategy,
     pub enable_pre_call_checks: bool,
     pub drop_params: bool,
+    // the router_settings tag policy the config resolved at startup, under which update_settings' values apply
+    pub tags: TagPolicy,
     pub checks: Vec<Arc<dyn DeploymentPreCallCheck>>,
     pub cooldown: Arc<dyn SetCooldown>,
     pub cooldown_time: Seconds,

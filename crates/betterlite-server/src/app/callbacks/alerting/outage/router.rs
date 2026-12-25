@@ -55,7 +55,8 @@ impl RouterOutagePorts {
             return Ok(None);
         };
         let snapshot = view.router.catalog_snapshot();
-        let queries = view.router.catalog_queries(&snapshot);
+        let indexes = view.router.indexes_snapshot();
+        let queries = view.router.catalog_queries(&snapshot, &indexes);
         let Some(deployment) = queries
             .lookup
             .get_deployment(deployment_id)

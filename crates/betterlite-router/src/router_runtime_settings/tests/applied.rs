@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use betterlite_config::sections::deployment_catalog::GroupAlias;
 use betterlite_config::sections::settings::JsonValue;
 use rstest::rstest;
 use serde_json::json;
@@ -11,6 +12,7 @@ use crate::router_runtime_settings::applied::AppliedSettings;
 use crate::router_runtime_settings::error::RouterSettingsError;
 use crate::routing_timeouts::seconds::Seconds as TimeoutSeconds;
 use crate::static_eligibility::optional::OptionalPreCallCheck;
+use crate::tag_routing::service::TagPolicy;
 
 fn values(entries: Vec<(&str, JsonValue)>) -> BTreeMap<String, JsonValue> {
     pairs(entries).into_iter().collect()
@@ -269,4 +271,83 @@ fn applied_checks_reach_the_published_values() {
         kept.optional_pre_call_checks,
         Some(vec![OptionalPreCallCheck::PromptCaching])
     );
+}
+
+#[test]
+fn applied_flags_parse_the_alias_failover_and_tag_keys() {
+    let stored = values(vec![
+        (
+            "model_group_alias",
+            object(vec![
+                ("fast", json!("chat")),
+                (
+                    "quiet",
+                    object(vec![("model", json!("chat")), ("hidden", json!(true))]),
+                ),
+            ]),
+        ),
+        ("enable_weighted_failover", json!(true)),
+        ("enable_tag_filtering", json!(true)),
+        ("tag_routing_prefix", json!("route:")),
+    ]);
+    let applied = AppliedSettings::from_values(&stored).unwrap();
+    let aliases = applied.model_group_alias.as_ref().unwrap();
+    let visible = GroupAlias {
+        model: String::from("chat"),
+        hidden: false,
+    };
+    let hidden = GroupAlias {
+        model: String::from("chat"),
+        hidden: true,
+    };
+    assert_eq!(aliases.get("fast"), Some(&visible));
+    assert_eq!(aliases.get("quiet"), Some(&hidden));
+    assert_eq!(applied.enable_weighted_failover, Some(true));
+    assert_eq!(applied.enable_tag_filtering, Some(true));
+    assert_eq!(applied.tag_routing_prefix.as_deref(), Some("route:"));
+}
+
+#[test]
+fn applied_flags_read_a_null_as_no_aliases_off_and_no_prefix() {
+    let stored = values(vec![
+        ("model_group_alias", JsonValue::Null),
+        ("enable_weighted_failover", JsonValue::Null),
+        ("enable_tag_filtering", JsonValue::Null),
+        ("tag_routing_prefix", JsonValue::Null),
+    ]);
+    let applied = AppliedSettings::from_values(&stored).unwrap();
+    assert!(applied.model_group_alias.as_ref().unwrap().is_empty());
+    assert_eq!(applied.enable_weighted_failover, Some(false));
+    assert_eq!(applied.enable_tag_filtering, Some(false));
+    assert_eq!(applied.tag_routing_prefix.as_deref(), Some(""));
+}
+
+#[test]
+fn applied_flags_refuse_a_value_their_section_refuses() {
+    let stored = values(vec![("enable_weighted_failover", json!("yes"))]);
+    let error = AppliedSettings::from_values(&stored).unwrap_err();
+    assert!(
+        matches!(&error, RouterSettingsError::Target { name, .. } if name == "enable_weighted_failover"),
+        "{error}"
+    );
+}
+
+#[test]
+fn applied_flags_lay_the_tag_keys_over_the_startup_policy() {
+    let startup = TagPolicy {
+        enable_tag_filtering: None,
+        match_any: false,
+        routing_prefix: String::from("old:"),
+    };
+    assert_eq!(AppliedSettings::default().tag_policy(&startup), startup);
+    let stored = values(vec![
+        ("enable_tag_filtering", json!(true)),
+        ("tag_routing_prefix", json!("new:")),
+    ]);
+    let policy = AppliedSettings::from_values(&stored)
+        .unwrap()
+        .tag_policy(&startup);
+    assert_eq!(policy.enable_tag_filtering, Some(true));
+    assert!(!policy.match_any);
+    assert_eq!(policy.routing_prefix, "new:");
 }

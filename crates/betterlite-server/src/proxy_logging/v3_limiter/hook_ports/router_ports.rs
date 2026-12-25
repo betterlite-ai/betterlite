@@ -33,7 +33,8 @@ impl DeploymentHealthSource for HandleDeploymentHealth {
             return Ok(None);
         };
         let snapshot = router.catalog_snapshot();
-        let queries = router.catalog_queries(&snapshot);
+        let indexes = router.indexes_snapshot();
+        let queries = router.catalog_queries(&snapshot, &indexes);
         let specs = queries
             .lookup
             .get_model_list(Some(model), None)
@@ -115,7 +116,7 @@ impl ModelGroupResolver for HandleModelGroups {
     fn resolve(&self, model: &str) -> Option<String> {
         let router = self.router.get()?;
         let resolver = RouterModelGroupResolver {
-            aliases: Arc::new(RwLock::new(alias_table(&router.aliases))),
+            aliases: Arc::new(RwLock::new(alias_table(&router.indexes_snapshot().aliases))),
         };
         resolver.resolve(model)
     }

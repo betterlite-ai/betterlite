@@ -178,7 +178,8 @@ impl FallbackRuns for FallbacksAdapter {
     fn update(&self, model: &str, request: &mut RequestMap) -> Result<(), RouterError> {
         let router = self.source.current()?;
         let key = router_metadata_key(text(request, "original_function"));
-        update_kwargs_before_fallbacks(request, model, &router.aliases, key).map_err(fallback_error)
+        update_kwargs_before_fallbacks(request, model, &router.indexes_snapshot().aliases, key)
+            .map_err(fallback_error)
     }
 
     async fn run(

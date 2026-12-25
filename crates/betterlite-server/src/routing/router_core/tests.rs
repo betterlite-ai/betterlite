@@ -482,7 +482,8 @@ async fn cool_rate_limited(runtime: &Runtime, handle: &RouterHandle) -> bool {
     let cooling = {
         let router = handle.get().unwrap();
         let snapshot = router.catalog_snapshot();
-        let lookup = router.catalog_queries(&snapshot).lookup;
+        let indexes = router.indexes_snapshot();
+        let lookup = router.catalog_queries(&snapshot, &indexes).lookup;
         runtime
             .cooldowns
             .cool_deployment(&lookup, CooldownSource::Callback(&attempt))

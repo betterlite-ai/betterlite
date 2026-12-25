@@ -4,12 +4,12 @@ use std::sync::{Arc, PoisonError};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_router::lar1_routing::thresholds::{ThresholdArgs, Thresholds};
+use betterlite_router::model_catalog_lookup::alias;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use betterlite_router::router_runtime_settings::target::RouterSettingsTarget;
 use betterlite_router::routing_groups::group::{RoutingGroup, parse_routing_groups};
-use betterlite_router::routing_groups::index::RoutingGroupIndex;
 use betterlite_router::strategy_dispatch::args::{LatencyArgs, SelectorArgs, UsageArgs};
 use betterlite_router::strategy_dispatch::groups::GroupStrategy;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
@@ -17,7 +17,8 @@ use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use rust_decimal::Decimal;
 
 use crate::deployment_sync::json::config_object;
-use crate::deployment_sync::router_port::invalidate_router_caches;
+
+mod indexes;
 
 const SET_OPTIONAL: &str = "set_optional_pre_call_checks";
 const INIT_STRATEGY: &str = "init_routing_strategy";
@@ -26,6 +27,8 @@ const INIT_GROUPS: &str = "init_routing_groups";
 
 pub(super) struct LiveSettingsTarget<'router> {
     pub(super) router: &'router ProxyRouter,
+    // the groups init_routing_groups parsed, indexed in publish against the aliases the same pass stores, as _init_routing_groups runs after every setattr
+    pub(super) groups: Option<Vec<RoutingGroup>>,
 }
 
 #[rustfmt::skip]
@@ -60,14 +63,16 @@ impl RouterSettingsTarget for LiveSettingsTarget<'_> {
     }
 
     fn init_routing_groups(&mut self, input: Option<&JsonValue>) -> Result<(), RouterSettingsError> {
-        apply_routing_groups(self.router, input)
+        self.groups = Some(parse_groups(self.router, input)?);
+        Ok(())
     }
 
-    // setattr already moved the router's attributes, so the cooldown, retry and fallback readers take the new values on their next call
+    // setattr already moved the router's attributes, so the cooldown, retry, fallback, alias and tag readers take the new values on their next call
     fn publish(&mut self, values: &BTreeMap<String, JsonValue>) -> Result<(), RouterSettingsError> {
         let applied = AppliedSettings::from_values(values)?;
+        let aliases = applied.model_group_alias.as_ref().map(alias::from_config);
         *self.router.applied.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(applied);
-        Ok(())
+        indexes::publish_indexes(self.router, aliases, self.groups.take())
     }
 }
 
@@ -189,16 +194,13 @@ fn threshold(value: Option<&JsonValue>, field: &str) -> Result<Option<Decimal>, 
 }
 
 #[rustfmt::skip]
-fn apply_routing_groups(router: &ProxyRouter, input: Option<&JsonValue>) -> Result<(), RouterSettingsError> {
+fn parse_groups(router: &ProxyRouter, input: Option<&JsonValue>) -> Result<Vec<RoutingGroup>, RouterSettingsError> {
     let raw = match input {
         None | Some(JsonValue::Null) => Vec::new(),
         Some(JsonValue::Array(items)) => convert_groups(items)?,
         Some(other @ (JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::String(_) | JsonValue::Object(_))) => return Err(target_error(INIT_GROUPS, format!("routing_groups must be a list of objects, got {other}"))),
     };
     let known: BTreeSet<String> = router.catalog_snapshot().name_index.keys().cloned().collect();
-    let aliases: BTreeMap<String, String> = router.aliases.iter()
-        .map(|(name, target)| (name.clone(), target.resolved().unwrap_or_default().to_owned()))
-        .collect();
     let slice: &[JsonMap] = raw.as_slice();
     let parsed = parse_routing_groups(Some(slice), &known).map_err(|error| target_error(INIT_GROUPS, error.to_string()))?;
     for warning in &parsed.warnings {
@@ -207,12 +209,7 @@ fn apply_routing_groups(router: &ProxyRouter, input: Option<&JsonValue>) -> Resu
     for group in &parsed.groups {
         validate_group_args(group)?;
     }
-    let built = RoutingGroupIndex::build(parsed.groups, &known, &aliases).map_err(|error| target_error(INIT_GROUPS, error.to_string()))?;
-    for warning in &built.warnings {
-        tracing::warn!("{warning}");
-    }
-    invalidate_router_caches(router);
-    Ok(())
+    Ok(parsed.groups)
 }
 
 #[rustfmt::skip]

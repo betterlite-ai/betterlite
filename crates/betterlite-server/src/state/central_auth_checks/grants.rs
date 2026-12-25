@@ -149,7 +149,8 @@ impl ServingGroups for RouterServing {
             return Ok(BTreeSet::new());
         };
         let snapshot = router.router.catalog_snapshot();
-        let queries = router.router.catalog_queries(&snapshot);
+        let indexes = router.router.indexes_snapshot();
+        let queries = router.router.catalog_queries(&snapshot, &indexes);
         let groups = queries
             .access_groups
             .get_model_access_groups(&queries.lookup, Some(model), None, team_id)

@@ -67,8 +67,9 @@ impl RouterModelIds for RouterViewModelIds {
             return Vec::new();
         };
         let snapshot = view.router.catalog_snapshot();
+        let indexes = view.router.indexes_snapshot();
         view.router
-            .catalog_queries(&snapshot)
+            .catalog_queries(&snapshot, &indexes)
             .lookup
             .get_model_ids(Some(model_name), false)
             .into_iter()

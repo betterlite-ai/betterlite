@@ -11,6 +11,7 @@ use crate::router_core::tests::support::{
 };
 use crate::static_eligibility::request::RequestFacts;
 use crate::tag_routing::error::TagRoutingError;
+use crate::tag_routing::service::TagPolicy;
 
 use super::apply;
 
@@ -119,4 +120,30 @@ async fn an_empty_pool_stays_empty() {
     let route = route_context(&request, &services, &limits, &params);
     let routed = apply(CandidateSet::default(), &route).await.unwrap();
     assert!(routed.deployments.is_empty());
+}
+
+// update_settings' enable_tag_filtering reaches the route through the policy, with no request-level flag
+#[tokio::test]
+async fn the_router_tag_policy_turns_filtering_on() {
+    let object = kwargs(r#"{"metadata": {"tags": ["beta"]}}"#);
+    let policy = TagPolicy {
+        enable_tag_filtering: Some(true),
+        match_any: true,
+        routing_prefix: String::new(),
+    };
+    let facts = RequestFacts::default();
+    let request = route_request("gpt-4o", &facts);
+    let (services, limits, params) = (NoServices, NoLimits, Providers::Unknown);
+    let mut route = route_context(&request, &services, &limits, &params);
+    route.policy.prompt.request_kwargs = Some(&object);
+    let unfiltered = apply(candidates(), &route).await.unwrap();
+    assert_eq!(unfiltered.deployments.len(), 2);
+    route.policy.tags = Some(&policy);
+    let routed = apply(candidates(), &route).await.unwrap();
+    let ids: Vec<&str> = routed
+        .deployments
+        .iter()
+        .filter_map(|deployment| deployment.id())
+        .collect();
+    assert_eq!(ids, ["b"]);
 }

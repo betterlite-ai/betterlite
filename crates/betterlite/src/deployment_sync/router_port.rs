@@ -104,7 +104,7 @@ impl DeploymentRouter for HandleRouter {
         let Some(router) = self.handle.get() else {
             return Ok(());
         };
-        let mut target = settings::LiveSettingsTarget { router: router.as_ref() };
+        let mut target = settings::LiveSettingsTarget { router: router.as_ref(), groups: None };
         apply(&mut target)
     }
 }

@@ -144,7 +144,8 @@ impl Effects for RequestWorld {
             .map_err(|error| scope_error(&error))?;
         let router = self.loaded_router()?;
         let snapshot = router.catalog_snapshot();
-        let queries = router.catalog_queries(&snapshot);
+        let indexes = router.indexes_snapshot();
+        let queries = router.catalog_queries(&snapshot, &indexes);
         let specs = models
             .iter()
             .map(spec_of_row)

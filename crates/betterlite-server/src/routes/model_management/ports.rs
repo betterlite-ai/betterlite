@@ -55,8 +55,9 @@ impl GroupInfoPorts for RoutePorts<'_> {
             return Ok(Vec::new());
         };
         let snapshot = router.catalog_snapshot();
+        let indexes = router.indexes_snapshot();
         router
-            .catalog_queries(&snapshot)
+            .catalog_queries(&snapshot, &indexes)
             .lookup
             .get_model_names(None)
             .map_err(DependencyError::from)
@@ -122,7 +123,8 @@ impl GroupInfoPorts for RoutePorts<'_> {
             return Ok(BTreeSet::new());
         };
         let snapshot = router.catalog_snapshot();
-        let queries = router.catalog_queries(&snapshot);
+        let indexes = router.indexes_snapshot();
+        let queries = router.catalog_queries(&snapshot, &indexes);
         let lookup: &CatalogLookup<'_> = &queries.lookup;
         undiscoverable_model_names(names, Some(lookup), auth, team_id)
             .map_err(DependencyError::from)
@@ -188,7 +190,8 @@ impl DeploymentLookup for RouterListing<'_> {
         team_id: Option<&str>,
     ) -> Result<Vec<ModelParameters>, WildcardError> {
         let snapshot = self.router.catalog_snapshot();
-        let queries = self.router.catalog_queries(&snapshot);
+        let indexes = self.router.indexes_snapshot();
+        let queries = self.router.catalog_queries(&snapshot, &indexes);
         let specs = queries
             .lookup
             .get_model_list(Some(model), team_id)
@@ -204,7 +207,8 @@ impl DeploymentLookup for RouterListing<'_> {
 impl ListingRouter for RouterListing<'_> {
     fn model_names(&self) -> Vec<String> {
         let snapshot = self.router.catalog_snapshot();
-        let queries = self.router.catalog_queries(&snapshot);
+        let indexes = self.router.indexes_snapshot();
+        let queries = self.router.catalog_queries(&snapshot, &indexes);
         match queries.lookup.get_model_list(None, None) {
             Ok(specs) => specs.into_iter().map(|spec| spec.model_name).collect(),
             Err(error) => {
@@ -216,7 +220,8 @@ impl ListingRouter for RouterListing<'_> {
 
     fn model_access_groups(&self) -> IndexMap<String, Vec<String>> {
         let snapshot = self.router.catalog_snapshot();
-        let queries = self.router.catalog_queries(&snapshot);
+        let indexes = self.router.indexes_snapshot();
+        let queries = self.router.catalog_queries(&snapshot, &indexes);
         match queries
             .access_groups
             .get_model_access_groups(&queries.lookup, None, None, None)

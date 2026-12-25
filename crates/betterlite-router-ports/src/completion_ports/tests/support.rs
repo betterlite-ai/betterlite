@@ -30,6 +30,7 @@ use betterlite_router::routing_timeouts::seconds::Seconds as TimeoutSeconds;
 use betterlite_router::static_eligibility::optional::{DeploymentPreCallCheck, PreCallError};
 use betterlite_router::static_eligibility::tokens::{TokenCountError, TokenCounter, TokenLimits};
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
+use betterlite_router::tag_routing::service::TagPolicy;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::error::CallError;
@@ -274,6 +275,7 @@ pub(crate) fn routing_config(
         strategy: RoutingStrategy::SimpleShuffle,
         enable_pre_call_checks: true,
         drop_params: false,
+        tags: TagPolicy::default(),
         checks,
         cooldown,
         cooldown_time: COOLDOWN,

@@ -54,8 +54,9 @@ impl ModelDeploymentList for ModelListAdapter {
     fn model_list(&self, model_name: Option<&str>) -> Result<Vec<Deployment>, ModelListError> {
         let router = self.source.current().map_err(RouterError::from)?;
         let snapshot = router.catalog_snapshot();
+        let indexes = router.indexes_snapshot();
         let rows = router
-            .catalog_queries(&snapshot)
+            .catalog_queries(&snapshot, &indexes)
             .lookup
             .get_model_list(model_name, None)
             .map_err(catalog_error)?;
@@ -151,8 +152,9 @@ fn candidates(
     model: Option<&str>,
 ) -> Result<CatalogMatch, RouterError> {
     if model.is_none() {
+        let indexes = router.indexes_snapshot();
         let rows = router
-            .catalog_queries(snapshot)
+            .catalog_queries(snapshot, &indexes)
             .lookup
             .get_model_list(None, None)
             .map_err(catalog_error)?;
@@ -178,7 +180,8 @@ struct BatchCatalog<'catalog> {
 
 impl CandidateView for BatchCatalog<'_> {
     fn routing_group(&self, model: &str, team_id: Option<&str>) -> Option<Vec<DeploymentSpec>> {
-        let group = self.router.routing_groups.callable_group(model)?;
+        let indexes = self.router.indexes_snapshot();
+        let group = indexes.routing_groups.callable_group(model)?;
         let mut deployments = Vec::new();
         for name in &group.models {
             for member in all_deployments(self.snapshot, name, team_id) {

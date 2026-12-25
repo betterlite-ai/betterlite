@@ -54,7 +54,8 @@ impl EvalDeployments for RouterEvalDeployments {
     fn group_params(&self, model_group: &str) -> Option<JsonMap> {
         let view = self.views.current()?;
         let snapshot = view.router.catalog_snapshot();
-        let queries = view.router.catalog_queries(&snapshot);
+        let indexes = view.router.indexes_snapshot();
+        let queries = view.router.catalog_queries(&snapshot, &indexes);
         let deployment = queries
             .lookup
             .deployment_by_group_name(model_group)
@@ -73,7 +74,8 @@ impl BlockedModels for RouterViews {
             return false;
         };
         let snapshot = view.router.catalog_snapshot();
-        let queries = view.router.catalog_queries(&snapshot);
+        let indexes = view.router.indexes_snapshot();
+        let queries = view.router.catalog_queries(&snapshot, &indexes);
         let Ok(deployments) = queries.lookup.get_model_list(Some(model), team_id) else {
             return false;
         };

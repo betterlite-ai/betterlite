@@ -120,7 +120,8 @@ impl Successors {
     ) -> Result<Vec<Option<i64>>, FallbackError> {
         let metadata = object(request, "metadata");
         let team_id = text(&metadata, "user_api_key_team_id");
-        let queries = self.router.catalog_queries(&self.snapshot);
+        let indexes = self.router.indexes_snapshot();
+        let queries = self.router.catalog_queries(&self.snapshot, &indexes);
         let deployments = queries
             .lookup
             .get_model_list(Some(group), team_id)
@@ -142,6 +143,7 @@ impl Successors {
             .unwrap_or_default();
         let levels = self.order_levels(order_group, failed.request)?;
         let class = failed.error.class();
+        let applied = self.router.applied_settings();
         let request = SuccessorRequest {
             failure: failure_of(&class),
             original_model_group: group,
@@ -153,7 +155,7 @@ impl Successors {
                 current_target: failed.request.get("_target_order").and_then(integer),
                 external: resolved.external(),
             },
-            weighted_failover: weighted_failover_off(),
+            weighted_failover: weighted_failover(applied.enable_weighted_failover.unwrap_or(false)),
             context_window: resolved.window.chain(),
             content_policy: resolved.policy.chain(),
             ordinary: resolved.ordinary(),
@@ -201,10 +203,10 @@ const fn failure_of(class: &ErrorClass) -> FallbackFailure {
     }
 }
 
-// enable_weighted_failover stays off: a failed hop reaches the walk without the deployment id the planner excludes
-const fn weighted_failover_off() -> WeightedFailover<'static> {
+// enable_weighted_failover as update_settings left it; a failed hop reaches the walk without the deployment id the planner excludes, so no failover is planned yet
+const fn weighted_failover(enabled: bool) -> WeightedFailover<'static> {
     WeightedFailover {
-        enabled: false,
+        enabled,
         inputs: FailoverInputs {
             strategy: "",
             failed_deployment_id: None,

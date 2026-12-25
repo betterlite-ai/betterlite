@@ -211,7 +211,8 @@ impl Call<'_> {
         let model = text_of(data, "model")?;
         let router = server.shared.router.get()?;
         let snapshot = router.catalog_snapshot();
-        let queries = router.catalog_queries(&snapshot);
+        let indexes = router.indexes_snapshot();
+        let queries = router.catalog_queries(&snapshot, &indexes);
         let known = is_known_model(Some(&model), Some(&queries.lookup)).unwrap_or(false);
         known.then_some(model)
     }

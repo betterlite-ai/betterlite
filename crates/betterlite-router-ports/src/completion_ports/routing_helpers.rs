@@ -36,7 +36,8 @@ pub(super) struct RoutingView<'router> {
 
 impl CandidateView for RoutingView<'_> {
     fn routing_group(&self, model: &str, team_id: Option<&str>) -> Option<Vec<DeploymentSpec>> {
-        let group = self.router.routing_groups.callable_group(model)?;
+        let indexes = self.router.indexes_snapshot();
+        let group = indexes.routing_groups.callable_group(model)?;
         let members = group.models.iter();
         let rows =
             members.flat_map(|member| get_all_deployments(self.snapshot, member, None, team_id));

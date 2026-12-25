@@ -53,8 +53,9 @@ fn services(state: &Arc<ServerState>) -> Routes {
                 return Ok(None);
             };
             let snapshot = router.catalog_snapshot();
+            let indexes = router.indexes_snapshot();
             router
-                .catalog_queries(&snapshot)
+                .catalog_queries(&snapshot, &indexes)
                 .lookup
                 .resolve_model_name(Some(id))
         }),

@@ -119,8 +119,9 @@ fn live_models_read_the_router_installed_later() {
     let listed = adapter.model_list();
     let router = handle.get().unwrap();
     let snapshot = router.catalog_snapshot();
+    let indexes = router.indexes_snapshot();
     let expected = router
-        .catalog_queries(&snapshot)
+        .catalog_queries(&snapshot, &indexes)
         .lookup
         .get_model_list(None, None)
         .unwrap();

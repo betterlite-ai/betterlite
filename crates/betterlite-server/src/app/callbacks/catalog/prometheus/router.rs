@@ -74,9 +74,10 @@ impl RemainingModelGroupUsage for LiveRouterPorts {
             return Ok(BTreeMap::new());
         };
         let snapshot = view.router.catalog_snapshot();
+        let indexes = view.router.indexes_snapshot();
         let model_list = view
             .router
-            .catalog_queries(&snapshot)
+            .catalog_queries(&snapshot, &indexes)
             .lookup
             .get_model_list(Some(model_group), None)
             .map_err(|error| {

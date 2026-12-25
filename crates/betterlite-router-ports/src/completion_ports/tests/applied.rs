@@ -4,7 +4,9 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
+use betterlite_router::model_catalog_lookup::alias::AliasTarget;
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
+use betterlite_router::routing_groups::index::RoutingGroupIndex;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::FallbackRuns as _;
 use betterlite_sdk::router_completion::types::{
@@ -12,10 +14,12 @@ use betterlite_sdk::router_completion::types::{
 };
 use serde_json::Number;
 
+use super::routes::{pick, plain_config};
 use super::support::{
     Absent, Services, chat_request, cooled_walk, lock, server_error, two_deployments,
 };
 use crate::completion_ports::fallbacks::FallbacksAdapter;
+use crate::proxy_router::indexes::RouterIndexes;
 use crate::proxy_router::router::ProxyRouter;
 
 // what update_settings would publish for these pairs, swapped into the router the way the database sync does
@@ -114,4 +118,27 @@ fn applied_router_chains_are_empty_without_a_router() {
         config: cooled_walk(two_deployments(), Arc::new(Services)).config,
     };
     assert_eq!(walk.router_chains(), RouterChains::default());
+}
+
+// the routing port reads the router's aliases on every pick, so an alias the settings sync swaps in routes at once
+#[tokio::test]
+async fn indexes_route_an_alias_added_at_runtime_to_its_group() {
+    let router = two_deployments();
+    assert!(
+        pick(Arc::clone(&router), plain_config(), "fast")
+            .await
+            .is_err()
+    );
+    let mut aliases = router.indexes_snapshot().aliases.clone();
+    aliases.insert(
+        String::from("fast"),
+        AliasTarget::Name(String::from("chat")),
+    );
+    let swapped = RouterIndexes {
+        aliases,
+        routing_groups: RoutingGroupIndex::default(),
+    };
+    *router.indexes.write().unwrap() = Arc::new(swapped);
+    let picked = pick(router, plain_config(), "fast").await.unwrap();
+    assert_eq!(picked.model_name, "chat");
 }

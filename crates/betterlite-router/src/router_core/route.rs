@@ -16,6 +16,7 @@ use crate::static_eligibility::request::RequestFacts;
 use crate::static_eligibility::tokens::TokenLimits;
 use crate::strategy_dispatch::selector::SelectorId;
 use crate::strategy_dispatch::types::{RequestBindings, Resolution};
+use crate::tag_routing::service::TagPolicy;
 
 // What one request asks the router for, typed: no request dict is read or written.
 pub struct RouteRequest<'request> {
@@ -46,6 +47,8 @@ pub struct RoutePolicy<'request> {
     pub drop_params: bool,
     pub prompt: PromptInputs<'request>,
     pub kind: RouteKind,
+    // the router's tag policy with the values update_settings applied, absent on a route that filters by request tags alone
+    pub tags: Option<&'request TagPolicy>,
 }
 
 // async_get_healthy_deployments' health_check_probe: an eligibility probe keeps no unhealthy deployment as a last resort

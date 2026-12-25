@@ -73,14 +73,19 @@ fn can_fall_back(
         attempted_targets: attempted.as_ref().unwrap_or(&empty),
     };
     let tables = ProviderTables::new(router);
+    // the check reads enable_weighted_failover again on every call, so an applied value wins over the config's
+    let failover = router.applied_settings().enable_weighted_failover;
     let router_fallbacks = RouterFallbacks {
         settings: &config.plans,
-        weighted_failover: config.weighted_failover,
+        weighted_failover: weighted_failover::Settings {
+            enabled: failover.unwrap_or(config.weighted_failover.enabled),
+        },
         provider_names: tables.provider_names(),
     };
     let snapshot = router.catalog_snapshot();
+    let indexes = router.indexes_snapshot();
     router
-        .catalog_queries(&snapshot)
+        .catalog_queries(&snapshot, &indexes)
         .messages_can_fall_back(model_group, &query, &router_fallbacks)
         .unwrap_or(true)
 }
@@ -98,7 +103,7 @@ fn fallback_arguments(
     Arguments {
         model_group,
         kwargs: hop,
-        aliases: router.aliases.clone(),
+        aliases: router.indexes_snapshot().aliases.clone(),
         fallbacks: chain_json(&config.plans.fallbacks),
         context_window_fallbacks: chain_json(&config.plans.context_window_fallbacks),
         content_policy_fallbacks: chain_json(&config.plans.content_policy_fallbacks),

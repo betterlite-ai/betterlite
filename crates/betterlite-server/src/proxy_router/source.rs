@@ -54,7 +54,8 @@ pub(crate) fn model_group_info(
     let catalog = CatalogSnapshot {
         catalog: &installed.snapshot,
     };
-    let queries = router.catalog_queries(&installed.snapshot);
+    let indexes = router.indexes_snapshot();
+    let queries = router.catalog_queries(&installed.snapshot, &indexes);
     cached_group_info(
         &queries,
         &installed.metadata(&catalog),

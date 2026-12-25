@@ -12,6 +12,7 @@ use betterlite_router::router_predicates::params::ParamSupport;
 use betterlite_router::static_eligibility::request::RequestFacts;
 use betterlite_router::static_eligibility::tokens::TokenLimits;
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
+use betterlite_router::tag_routing::service::TagPolicy;
 use betterlite_sdk::router_completion::types::{RouterError, Selection};
 
 use super::RoutingAdapter;
@@ -33,6 +34,8 @@ pub(super) struct RouteInputs<'route> {
     pub(super) skipped: Vec<String>,
     pub(super) scoped: Option<Group>,
     pub(super) shape: RouteShape<'route>,
+    // the startup tag policy under the enable_tag_filtering and tag_routing_prefix update_settings applied, read again for every route
+    pub(super) tags: TagPolicy,
 }
 
 impl RouteInputs<'_> {
@@ -67,6 +70,7 @@ pub(super) async fn prepared_route<'route>(
         skipped: routing_helpers::skipped_ids(selection.3),
         scoped: routing_helpers::scoped_weights(router, selection),
         shape,
+        tags: router.applied_settings().tag_policy(&adapter.config.tags),
     };
     let (dispatch, resolved) = adapter.prepare_route(router, &inputs)?;
     Ok((inputs, dispatch, resolved))
@@ -90,6 +94,7 @@ pub(super) fn route_context<'route>(
             drop_params: adapter.config.drop_params,
             prompt: PromptInputs::default(),
             kind: inputs.shape.kind,
+            tags: Some(&inputs.tags),
         },
         clients: None,
         catalog: Some(inputs.snapshot.as_ref()),

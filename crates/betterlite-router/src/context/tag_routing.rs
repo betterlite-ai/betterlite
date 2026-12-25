@@ -23,7 +23,8 @@ pub(super) fn apply(
         .map(|object| RequestKwargs::from_object(object, route.request.model));
     let deployments = candidates.deployments;
     let tagged: Vec<TagDeployment> = deployments.iter().map(TagDeployment::from_spec).collect();
-    let outcome = TagRouter::default().route(&TagRequest {
+    let policy = route.policy.tags.cloned().unwrap_or_default();
+    let outcome = TagRouter { policy }.route(&TagRequest {
         model: route.request.model,
         group: None,
         healthy: &tagged,

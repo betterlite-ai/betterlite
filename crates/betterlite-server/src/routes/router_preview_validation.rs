@@ -220,13 +220,14 @@ async fn check(
         compaction: None,
         max_recurse_depth: state.auth_model_patterns.max_recurse_depth,
     };
+    let indexes = router.indexes_snapshot();
     let dependencies = MemberRouterServices {
         objects: None,
         admission: &shared.teams.admission(&models),
         catalog: MemberCatalog {
             catalog: &router.catalog_snapshot(),
-            model_group_alias: &router.aliases,
-            routing_groups: &router.routing_groups,
+            model_group_alias: &indexes.aliases,
+            routing_groups: &indexes.routing_groups,
             inferred_provider: router.inferred.as_ref(),
         },
         lookup: Some(&ports.teams),

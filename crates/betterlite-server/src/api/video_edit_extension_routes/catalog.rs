@@ -15,12 +15,12 @@ pub(super) struct Catalog(pub(super) Arc<ProxyRouter>);
 impl VideoRouteView for Catalog {
     fn is_recognized_model(&self, model: &str) -> bool {
         self.0
-            .catalog_queries(&self.0.catalog_snapshot())
+            .catalog_queries(&self.0.catalog_snapshot(), &self.0.indexes_snapshot())
             .is_recognized_model(model)
     }
     fn map_team_model(&self, model: &str, team_id: &str) -> Option<String> {
         self.0
-            .catalog_queries(&self.0.catalog_snapshot())
+            .catalog_queries(&self.0.catalog_snapshot(), &self.0.indexes_snapshot())
             .map_team_model(Some(model), team_id)
             .ok()
             .flatten()
