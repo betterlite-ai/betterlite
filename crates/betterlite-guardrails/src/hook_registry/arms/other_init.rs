@@ -9,7 +9,7 @@ use crate::content_filter_init::initialize_content_filter;
 use crate::hook_initializers::agent_365::{IgnoredOverride, initialize_agent_365};
 use crate::mcp_jwt_signer_init::initialize_mcp_jwt_signer;
 
-pub(super) fn build(
+pub(super) async fn build(
     kind: &str,
     params: &LitellmParams,
     name: &str,
@@ -17,7 +17,7 @@ pub(super) fn build(
     ports: &HookPorts,
 ) -> Option<Result<HookSpec, HookRegistryError>> {
     Some(match kind {
-        wire::AGENT_365 => match initialize_agent_365(params, Some(name), ports.secrets.as_ref()) {
+        wire::AGENT_365 => match initialize_agent_365(params, Some(name), &ports.secrets).await {
             Ok((args, ignored)) => {
                 if !ignored.is_empty() {
                     let fields = ignored
