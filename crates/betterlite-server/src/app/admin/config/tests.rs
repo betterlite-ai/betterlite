@@ -1,27 +1,31 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
-use betterlite_server_ops::plugin_routes::config::PluginConfig;
 use rstest::rstest;
+use secrecy::ExposeSecret as _;
 use serde::Deserialize;
 use tower::ServiceExt as _;
 
 use super::mount_config;
 use crate::admin_settings_views::{ALERTING_SETTINGS_PATH, MODEL_SETTINGS_PATH};
+use crate::app::spend::cli_writer_store;
 use crate::auth::route_match::admit;
 use crate::routes;
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{empty_config, state_for, state_over};
+use crate::state::auth_key_lookup::tests::database;
 
 const MASTER_KEY: &str = "sk-config-master";
 const MASTER: &str = "general_settings:\n  master_key: sk-config-master\n";
+const PLUGIN_UPDATE: &str = r#"{"field_name": "plugins", "field_value": [{"name": "docs", "url": "http://plugin.test"}], "config_type": "general_settings"}"#;
 
 #[derive(Deserialize)]
 struct ProviderName {
@@ -58,14 +62,18 @@ async fn send(
     method: Method,
     path: &str,
     key: Option<&str>,
+    payload: &'static str,
 ) -> (StatusCode, Vec<u8>) {
     let mut request = Request::builder().method(method).uri(path);
     if let Some(secret) = key {
         request = request.header(header::AUTHORIZATION, format!("Bearer {secret}"));
     }
+    if !payload.is_empty() {
+        request = request.header(header::CONTENT_TYPE, "application/json");
+    }
     let response = app
         .clone()
-        .oneshot(request.body(Body::empty()).unwrap())
+        .oneshot(request.body(Body::from(payload)).unwrap())
         .await
         .unwrap();
     let status = response.status();
@@ -95,7 +103,7 @@ async fn oneshot_every_path_is_mounted_and_admitted(#[case] method: Method, #[ca
     let app = mount_config(Router::new(), &state);
     let route = path.split('?').next().unwrap();
     assert!(admit(route, method.as_str()).is_ok(), "{path}");
-    let (status, _body) = send(&app, method, path, None).await;
+    let (status, _body) = send(&app, method, path, None, "").await;
     assert_ne!(status, StatusCode::NOT_FOUND, "{path}");
     assert_ne!(status, StatusCode::METHOD_NOT_ALLOWED, "{path}");
 }
@@ -108,7 +116,7 @@ async fn oneshot_every_path_is_mounted_and_admitted(#[case] method: Method, #[ca
 #[case::plugin_list(Method::GET, "/api/plugins")]
 #[tokio::test]
 async fn oneshot_the_booted_proxy_asks_for_a_key(#[case] method: Method, #[case] path: &str) {
-    let (status, _body) = send(&booted(), method, path, None).await;
+    let (status, _body) = send(&booted(), method, path, None, "").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
 }
 
@@ -119,6 +127,7 @@ async fn oneshot_the_booted_proxy_lists_the_provider_settings() {
         Method::GET,
         MODEL_SETTINGS_PATH,
         Some(MASTER_KEY),
+        "",
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -138,7 +147,7 @@ async fn oneshot_without_a_database_the_admin_reads_db_not_connected(
     #[case] method: Method,
     #[case] path: &str,
 ) {
-    let (status, body) = send(&booted(), method, path, Some(MASTER_KEY)).await;
+    let (status, body) = send(&booted(), method, path, Some(MASTER_KEY), "").await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
     let reply: ErrorDetail = serde_json::from_slice(&body).unwrap();
     assert_eq!(
@@ -147,31 +156,21 @@ async fn oneshot_without_a_database_the_admin_reads_db_not_connected(
     );
 }
 
-// the field update's registry is Shared's, so what it holds is what /api/plugins lists through the booted proxy
+// the field update re-registers the PluginRegistry in Shared, so the next /api/plugins call lists what it saved
 #[tokio::test]
-async fn oneshot_the_field_routes_and_the_plugin_list_share_one_registry() {
-    let state = state_for(&config(MASTER));
-    let shared = &state.shared;
-    assert!(Arc::ptr_eq(
-        &shared.general_settings.state.plugins,
-        &shared.plugins
+async fn oneshot_a_plugin_saved_through_the_field_update_is_listed() {
+    let fixture = database().await;
+    let loaded = config(&format!(
+        "{MASTER}  database_url: {}\n",
+        fixture.options.url.expose_secret()
     ));
-    let docs = PluginConfig {
-        name: "docs".to_owned(),
-        display_name: None,
-        url: "http://plugin.test".to_owned(),
-        plugin_key: None,
-    };
-    shared
-        .general_settings
-        .state
-        .plugins
-        .plugins
-        .write()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(docs.name.clone(), docs);
+    let store = cli_writer_store(&state_for(&loaded)).expect("the writer store builds");
+    let state = state_over(&loaded, Some(RoutedStores::writer_only(Arc::clone(&store))));
     let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
-    let (status, body) = send(&app, Method::GET, "/api/plugins", Some(MASTER_KEY)).await;
+    let path = "/config/field/update";
+    let (saved, _row) = send(&app, Method::POST, path, Some(MASTER_KEY), PLUGIN_UPDATE).await;
+    assert_eq!(saved, StatusCode::OK);
+    let (status, body) = send(&app, Method::GET, "/api/plugins", Some(MASTER_KEY), "").await;
     assert_eq!(status, StatusCode::OK);
     let listed: Vec<ListedPlugin> = serde_json::from_slice(&body).unwrap();
     let expected = ListedPlugin {
@@ -180,4 +179,8 @@ async fn oneshot_the_field_routes_and_the_plugin_list_share_one_registry() {
         url: "http://plugin.test".to_owned(),
     };
     assert_eq!(listed, [expected]);
+    drop(app);
+    drop(state);
+    drop(store);
+    fixture.close_async().await.unwrap();
 }
