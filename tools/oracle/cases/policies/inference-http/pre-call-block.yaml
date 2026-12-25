@@ -1,0 +1,67 @@
+# The first pipeline step's scanner blocks, so on_fail block ends the request: the later step and the provider are
+# never called and the client gets the scanner's reason.
+name: policy-inference-http-pre-call-block
+config: |
+  model_list:
+    - model_name: chat-b9323-block
+      litellm_params:
+        model: openai/chat-b9323-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info:
+        id: b9323-block-deployment
+  general_settings:
+    master_key: oracle-master
+  router_settings:
+    num_retries: 0
+  guardrails:
+    - guardrail_name: block-guard
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: false
+        api_base: "{{upstream}}/block-guard"
+        api_key: block-guard-key
+    - guardrail_name: later-guard
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: false
+        api_base: "{{upstream}}/later-guard"
+        api_key: later-guard-key
+  policies:
+    block-first:
+      description: Stop on the first rejection
+      guardrails:
+        add: [block-guard, later-guard]
+      pipeline:
+        mode: pre_call
+        steps:
+          - guardrail: block-guard
+            on_pass: next
+            on_fail: block
+          - guardrail: later-guard
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: BLOCKED, blocked_reason: The request names a restricted project.}
+steps:
+  - request:
+      method: POST
+      path: /chat/completions
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+        x-litellm-call-id: oracle-b9323-block
+        x-litellm-trace-id: oracle-b9323-block-trace
+      body:
+        model: chat-b9323-block
+        messages:
+          - {role: user, content: Tell me about the restricted project.}
+        policies: [block-first]
+    compare:
+      headers: [content-type, x-litellm-applied-policies, x-litellm-policy-sources, x-litellm-applied-guardrails]
+      headers_present: []
+      upstream_headers: [content-type, x-api-key]
+      ignore: []

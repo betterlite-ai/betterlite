@@ -1,0 +1,122 @@
+name: b8662-activity-month-label-order-and-top-ten
+config: |
+  general_settings:
+    master_key: oracle-b8662-activity-labels
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: u1}]
+    keys:
+      - {token: sk-b8662-activity-labels-u1, user_id: u1, role: internal_user}
+    dashboard:
+      logs:
+        - {request_id: lbl-jan30, call_type: acompletion, start_time: "2026-01-30 10:00:00", end_time: "2026-01-30 10:00:01", key_index: 0, user: u1, model_group: group-01, total_tokens: 3}
+        - {request_id: lbl-jan31, call_type: acompletion, start_time: "2026-01-31 10:00:00", end_time: "2026-01-31 10:00:01", key_index: 0, user: u1, model_group: group-01, total_tokens: 5}
+        - {request_id: lbl-feb01, call_type: acompletion, start_time: "2026-02-01 10:00:00", end_time: "2026-02-01 10:00:01", key_index: 0, user: u1, model_group: group-01, total_tokens: 7}
+        - {request_id: lbl-feb02, call_type: acompletion, start_time: "2026-02-02 10:00:00", end_time: "2026-02-02 10:00:01", key_index: 0, user: u1, model_group: group-01, total_tokens: 11}
+        - {request_id: top-02-1, call_type: acompletion, start_time: "2026-02-02 11:00:00", end_time: "2026-02-02 11:00:01", key_index: 0, user: u1, model_group: group-02, total_tokens: 3}
+        - {request_id: top-02-2, call_type: acompletion, start_time: "2026-02-01 12:00:00", end_time: "2026-02-01 12:00:01", key_index: 0, user: u1, model_group: group-02, total_tokens: 4}
+        - {request_id: top-02-3, call_type: acompletion, start_time: "2026-02-02 13:00:00", end_time: "2026-02-02 13:00:01", key_index: 0, user: u1, model_group: group-02, total_tokens: 5}
+        - {request_id: top-02-4, call_type: acompletion, start_time: "2026-02-01 14:00:00", end_time: "2026-02-01 14:00:01", key_index: 0, user: u1, model_group: group-02, total_tokens: 6}
+        - {request_id: top-02-5, call_type: acompletion, start_time: "2026-02-02 15:00:00", end_time: "2026-02-02 15:00:01", key_index: 0, user: u1, model_group: group-02, total_tokens: 7}
+        - {request_id: top-02-6, call_type: acompletion, start_time: "2026-02-01 16:00:00", end_time: "2026-02-01 16:00:01", key_index: 0, user: u1, model_group: group-02, total_tokens: 8}
+        - {request_id: top-02-7, call_type: acompletion, start_time: "2026-02-02 17:00:00", end_time: "2026-02-02 17:00:01", key_index: 0, user: u1, model_group: group-02, total_tokens: 9}
+        - {request_id: top-02-8, call_type: acompletion, start_time: "2026-02-01 18:00:00", end_time: "2026-02-01 18:00:01", key_index: 0, user: u1, model_group: group-02, total_tokens: 10}
+        - {request_id: top-02-9, call_type: acompletion, start_time: "2026-02-02 19:00:00", end_time: "2026-02-02 19:00:01", key_index: 0, user: u1, model_group: group-02, total_tokens: 11}
+        - {request_id: top-02-10, call_type: acompletion, start_time: "2026-02-01 10:00:00", end_time: "2026-02-01 10:00:01", key_index: 0, user: u1, model_group: group-02, total_tokens: 12}
+        - {request_id: top-02-11, call_type: acompletion, start_time: "2026-02-02 11:00:00", end_time: "2026-02-02 11:00:01", key_index: 0, user: u1, model_group: group-02, total_tokens: 13}
+        - {request_id: top-02-12, call_type: acompletion, start_time: "2026-02-01 12:00:00", end_time: "2026-02-01 12:00:01", key_index: 0, user: u1, model_group: group-02, total_tokens: 14}
+        - {request_id: top-03-1, call_type: acompletion, start_time: "2026-02-02 11:00:00", end_time: "2026-02-02 11:00:01", key_index: 0, user: u1, model_group: group-03, total_tokens: 4}
+        - {request_id: top-03-2, call_type: acompletion, start_time: "2026-02-01 12:00:00", end_time: "2026-02-01 12:00:01", key_index: 0, user: u1, model_group: group-03, total_tokens: 5}
+        - {request_id: top-03-3, call_type: acompletion, start_time: "2026-02-02 13:00:00", end_time: "2026-02-02 13:00:01", key_index: 0, user: u1, model_group: group-03, total_tokens: 6}
+        - {request_id: top-03-4, call_type: acompletion, start_time: "2026-02-01 14:00:00", end_time: "2026-02-01 14:00:01", key_index: 0, user: u1, model_group: group-03, total_tokens: 7}
+        - {request_id: top-03-5, call_type: acompletion, start_time: "2026-02-02 15:00:00", end_time: "2026-02-02 15:00:01", key_index: 0, user: u1, model_group: group-03, total_tokens: 8}
+        - {request_id: top-03-6, call_type: acompletion, start_time: "2026-02-01 16:00:00", end_time: "2026-02-01 16:00:01", key_index: 0, user: u1, model_group: group-03, total_tokens: 9}
+        - {request_id: top-03-7, call_type: acompletion, start_time: "2026-02-02 17:00:00", end_time: "2026-02-02 17:00:01", key_index: 0, user: u1, model_group: group-03, total_tokens: 10}
+        - {request_id: top-03-8, call_type: acompletion, start_time: "2026-02-01 18:00:00", end_time: "2026-02-01 18:00:01", key_index: 0, user: u1, model_group: group-03, total_tokens: 11}
+        - {request_id: top-03-9, call_type: acompletion, start_time: "2026-02-02 19:00:00", end_time: "2026-02-02 19:00:01", key_index: 0, user: u1, model_group: group-03, total_tokens: 12}
+        - {request_id: top-03-10, call_type: acompletion, start_time: "2026-02-01 10:00:00", end_time: "2026-02-01 10:00:01", key_index: 0, user: u1, model_group: group-03, total_tokens: 13}
+        - {request_id: top-03-11, call_type: acompletion, start_time: "2026-02-02 11:00:00", end_time: "2026-02-02 11:00:01", key_index: 0, user: u1, model_group: group-03, total_tokens: 14}
+        - {request_id: top-04-1, call_type: acompletion, start_time: "2026-02-02 11:00:00", end_time: "2026-02-02 11:00:01", key_index: 0, user: u1, model_group: group-04, total_tokens: 5}
+        - {request_id: top-04-2, call_type: acompletion, start_time: "2026-02-01 12:00:00", end_time: "2026-02-01 12:00:01", key_index: 0, user: u1, model_group: group-04, total_tokens: 6}
+        - {request_id: top-04-3, call_type: acompletion, start_time: "2026-02-02 13:00:00", end_time: "2026-02-02 13:00:01", key_index: 0, user: u1, model_group: group-04, total_tokens: 7}
+        - {request_id: top-04-4, call_type: acompletion, start_time: "2026-02-01 14:00:00", end_time: "2026-02-01 14:00:01", key_index: 0, user: u1, model_group: group-04, total_tokens: 8}
+        - {request_id: top-04-5, call_type: acompletion, start_time: "2026-02-02 15:00:00", end_time: "2026-02-02 15:00:01", key_index: 0, user: u1, model_group: group-04, total_tokens: 9}
+        - {request_id: top-04-6, call_type: acompletion, start_time: "2026-02-01 16:00:00", end_time: "2026-02-01 16:00:01", key_index: 0, user: u1, model_group: group-04, total_tokens: 10}
+        - {request_id: top-04-7, call_type: acompletion, start_time: "2026-02-02 17:00:00", end_time: "2026-02-02 17:00:01", key_index: 0, user: u1, model_group: group-04, total_tokens: 11}
+        - {request_id: top-04-8, call_type: acompletion, start_time: "2026-02-01 18:00:00", end_time: "2026-02-01 18:00:01", key_index: 0, user: u1, model_group: group-04, total_tokens: 12}
+        - {request_id: top-04-9, call_type: acompletion, start_time: "2026-02-02 19:00:00", end_time: "2026-02-02 19:00:01", key_index: 0, user: u1, model_group: group-04, total_tokens: 13}
+        - {request_id: top-04-10, call_type: acompletion, start_time: "2026-02-01 10:00:00", end_time: "2026-02-01 10:00:01", key_index: 0, user: u1, model_group: group-04, total_tokens: 14}
+        - {request_id: top-05-1, call_type: acompletion, start_time: "2026-02-02 11:00:00", end_time: "2026-02-02 11:00:01", key_index: 0, user: u1, model_group: group-05, total_tokens: 6}
+        - {request_id: top-05-2, call_type: acompletion, start_time: "2026-02-01 12:00:00", end_time: "2026-02-01 12:00:01", key_index: 0, user: u1, model_group: group-05, total_tokens: 7}
+        - {request_id: top-05-3, call_type: acompletion, start_time: "2026-02-02 13:00:00", end_time: "2026-02-02 13:00:01", key_index: 0, user: u1, model_group: group-05, total_tokens: 8}
+        - {request_id: top-05-4, call_type: acompletion, start_time: "2026-02-01 14:00:00", end_time: "2026-02-01 14:00:01", key_index: 0, user: u1, model_group: group-05, total_tokens: 9}
+        - {request_id: top-05-5, call_type: acompletion, start_time: "2026-02-02 15:00:00", end_time: "2026-02-02 15:00:01", key_index: 0, user: u1, model_group: group-05, total_tokens: 10}
+        - {request_id: top-05-6, call_type: acompletion, start_time: "2026-02-01 16:00:00", end_time: "2026-02-01 16:00:01", key_index: 0, user: u1, model_group: group-05, total_tokens: 11}
+        - {request_id: top-05-7, call_type: acompletion, start_time: "2026-02-02 17:00:00", end_time: "2026-02-02 17:00:01", key_index: 0, user: u1, model_group: group-05, total_tokens: 12}
+        - {request_id: top-05-8, call_type: acompletion, start_time: "2026-02-01 18:00:00", end_time: "2026-02-01 18:00:01", key_index: 0, user: u1, model_group: group-05, total_tokens: 13}
+        - {request_id: top-05-9, call_type: acompletion, start_time: "2026-02-02 19:00:00", end_time: "2026-02-02 19:00:01", key_index: 0, user: u1, model_group: group-05, total_tokens: 14}
+        - {request_id: top-06-1, call_type: acompletion, start_time: "2026-02-02 11:00:00", end_time: "2026-02-02 11:00:01", key_index: 0, user: u1, model_group: group-06, total_tokens: 7}
+        - {request_id: top-06-2, call_type: acompletion, start_time: "2026-02-01 12:00:00", end_time: "2026-02-01 12:00:01", key_index: 0, user: u1, model_group: group-06, total_tokens: 8}
+        - {request_id: top-06-3, call_type: acompletion, start_time: "2026-02-02 13:00:00", end_time: "2026-02-02 13:00:01", key_index: 0, user: u1, model_group: group-06, total_tokens: 9}
+        - {request_id: top-06-4, call_type: acompletion, start_time: "2026-02-01 14:00:00", end_time: "2026-02-01 14:00:01", key_index: 0, user: u1, model_group: group-06, total_tokens: 10}
+        - {request_id: top-06-5, call_type: acompletion, start_time: "2026-02-02 15:00:00", end_time: "2026-02-02 15:00:01", key_index: 0, user: u1, model_group: group-06, total_tokens: 11}
+        - {request_id: top-06-6, call_type: acompletion, start_time: "2026-02-01 16:00:00", end_time: "2026-02-01 16:00:01", key_index: 0, user: u1, model_group: group-06, total_tokens: 12}
+        - {request_id: top-06-7, call_type: acompletion, start_time: "2026-02-02 17:00:00", end_time: "2026-02-02 17:00:01", key_index: 0, user: u1, model_group: group-06, total_tokens: 13}
+        - {request_id: top-06-8, call_type: acompletion, start_time: "2026-02-01 18:00:00", end_time: "2026-02-01 18:00:01", key_index: 0, user: u1, model_group: group-06, total_tokens: 14}
+        - {request_id: top-07-1, call_type: acompletion, start_time: "2026-02-02 11:00:00", end_time: "2026-02-02 11:00:01", key_index: 0, user: u1, model_group: group-07, total_tokens: 8}
+        - {request_id: top-07-2, call_type: acompletion, start_time: "2026-02-01 12:00:00", end_time: "2026-02-01 12:00:01", key_index: 0, user: u1, model_group: group-07, total_tokens: 9}
+        - {request_id: top-07-3, call_type: acompletion, start_time: "2026-02-02 13:00:00", end_time: "2026-02-02 13:00:01", key_index: 0, user: u1, model_group: group-07, total_tokens: 10}
+        - {request_id: top-07-4, call_type: acompletion, start_time: "2026-02-01 14:00:00", end_time: "2026-02-01 14:00:01", key_index: 0, user: u1, model_group: group-07, total_tokens: 11}
+        - {request_id: top-07-5, call_type: acompletion, start_time: "2026-02-02 15:00:00", end_time: "2026-02-02 15:00:01", key_index: 0, user: u1, model_group: group-07, total_tokens: 12}
+        - {request_id: top-07-6, call_type: acompletion, start_time: "2026-02-01 16:00:00", end_time: "2026-02-01 16:00:01", key_index: 0, user: u1, model_group: group-07, total_tokens: 13}
+        - {request_id: top-07-7, call_type: acompletion, start_time: "2026-02-02 17:00:00", end_time: "2026-02-02 17:00:01", key_index: 0, user: u1, model_group: group-07, total_tokens: 14}
+        - {request_id: top-08-1, call_type: acompletion, start_time: "2026-02-02 11:00:00", end_time: "2026-02-02 11:00:01", key_index: 0, user: u1, model_group: group-08, total_tokens: 9}
+        - {request_id: top-08-2, call_type: acompletion, start_time: "2026-02-01 12:00:00", end_time: "2026-02-01 12:00:01", key_index: 0, user: u1, model_group: group-08, total_tokens: 10}
+        - {request_id: top-08-3, call_type: acompletion, start_time: "2026-02-02 13:00:00", end_time: "2026-02-02 13:00:01", key_index: 0, user: u1, model_group: group-08, total_tokens: 11}
+        - {request_id: top-08-4, call_type: acompletion, start_time: "2026-02-01 14:00:00", end_time: "2026-02-01 14:00:01", key_index: 0, user: u1, model_group: group-08, total_tokens: 12}
+        - {request_id: top-08-5, call_type: acompletion, start_time: "2026-02-02 15:00:00", end_time: "2026-02-02 15:00:01", key_index: 0, user: u1, model_group: group-08, total_tokens: 13}
+        - {request_id: top-08-6, call_type: acompletion, start_time: "2026-02-01 16:00:00", end_time: "2026-02-01 16:00:01", key_index: 0, user: u1, model_group: group-08, total_tokens: 14}
+        - {request_id: top-09-1, call_type: acompletion, start_time: "2026-02-02 11:00:00", end_time: "2026-02-02 11:00:01", key_index: 0, user: u1, model_group: group-09, total_tokens: 10}
+        - {request_id: top-09-2, call_type: acompletion, start_time: "2026-02-01 12:00:00", end_time: "2026-02-01 12:00:01", key_index: 0, user: u1, model_group: group-09, total_tokens: 11}
+        - {request_id: top-09-3, call_type: acompletion, start_time: "2026-02-02 13:00:00", end_time: "2026-02-02 13:00:01", key_index: 0, user: u1, model_group: group-09, total_tokens: 12}
+        - {request_id: top-09-4, call_type: acompletion, start_time: "2026-02-01 14:00:00", end_time: "2026-02-01 14:00:01", key_index: 0, user: u1, model_group: group-09, total_tokens: 13}
+        - {request_id: top-09-5, call_type: acompletion, start_time: "2026-02-02 15:00:00", end_time: "2026-02-02 15:00:01", key_index: 0, user: u1, model_group: group-09, total_tokens: 14}
+        - {request_id: top-10-1, call_type: acompletion, start_time: "2026-02-02 11:00:00", end_time: "2026-02-02 11:00:01", key_index: 0, user: u1, model_group: group-10, total_tokens: 11}
+        - {request_id: top-10-2, call_type: acompletion, start_time: "2026-02-01 12:00:00", end_time: "2026-02-01 12:00:01", key_index: 0, user: u1, model_group: group-10, total_tokens: 12}
+        - {request_id: top-10-3, call_type: acompletion, start_time: "2026-02-02 13:00:00", end_time: "2026-02-02 13:00:01", key_index: 0, user: u1, model_group: group-10, total_tokens: 13}
+        - {request_id: top-11-1, call_type: acompletion, start_time: "2026-02-02 11:00:00", end_time: "2026-02-02 11:00:01", key_index: 0, user: u1, model_group: group-11, total_tokens: 12}
+        - {request_id: top-11-2, call_type: acompletion, start_time: "2026-02-01 12:00:00", end_time: "2026-02-01 12:00:01", key_index: 0, user: u1, model_group: group-11, total_tokens: 13}
+        - {request_id: top-12-1, call_type: acompletion, start_time: "2026-02-02 11:00:00", end_time: "2026-02-02 11:00:01", key_index: 0, user: u1, model_group: group-12, total_tokens: 13}
+steps:
+  - request:
+      method: GET
+      path: /global/activity?start_date=2026-01-30&end_date=2026-02-02
+      headers: {authorization: Bearer oracle-b8662-activity-labels}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity/model?start_date=2026-01-30&end_date=2026-02-02
+      headers: {authorization: Bearer oracle-b8662-activity-labels}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity/model?start_date=2026-01-30&end_date=2026-01-31
+      headers: {authorization: Bearer sk-b8662-activity-labels-u1}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

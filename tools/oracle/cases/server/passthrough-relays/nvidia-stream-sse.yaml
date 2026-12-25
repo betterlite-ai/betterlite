@@ -1,0 +1,36 @@
+name: passthrough-relays-nvidia-stream-sse
+# A body with stream: true makes the NIM relay stream the deployment's server-sent events back.
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: oracle-nim-chat
+      litellm_params:
+        model: nvidia_nim/meta/llama-3.1-8b-instruct
+        api_base: "{{upstream}}"
+        api_key: oracle-nim-deployment-key
+env: {}
+request:
+  method: POST
+  path: /nvidia_nim/oracle-nim-chat/v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    model: meta/llama-3.1-8b-instruct
+    stream: true
+    messages:
+      - role: user
+        content: Say hello.
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"chatcmpl-oracle-nim","object":"chat.completion.chunk","created":1700000000,"model":"meta/llama-3.1-8b-instruct","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello!"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-oracle-nim","object":"chat.completion.chunk","created":1700000000,"model":"meta/llama-3.1-8b-instruct","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '[DONE]'
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore: []
