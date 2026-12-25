@@ -197,9 +197,10 @@ fn insert_upload(uploads: &mut Uploads, name: &str, upload: &UploadFile) {
     let Some(field_name) = upload_field(name) else {
         return;
     };
+    // uploadfile_to_bytesio keeps the upload's name, which a provider config sends as the part's filename
     let file = ImageEditFile {
         content: upload.content.clone(),
-        name: None,
+        name: Some(upload.filename.clone()),
     };
     if field_name == IMAGE_FIELD {
         uploads.image.push(file);

@@ -12,8 +12,10 @@ use betterlite_vertex::credential_sources::sdk::SystemClock;
 use secrecy::ExposeSecret as _;
 
 use crate::api::image_routes;
+use crate::api::image_routes::operations::GenerationSetup;
 use crate::api::image_routes::success::PassthroughHooks;
 use crate::api::image_routes::{ImageCalls, ImageState};
+use crate::api::rerank_routes::direct::environment;
 use crate::app::inference::pre_call::{pre_call_step, step_over, step_settings};
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
@@ -41,6 +43,12 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let image_state = ImageState {
         calls: Arc::new(ImageCalls {
             executor: Arc::clone(&state.executor),
+            generation: GenerationSetup::new(
+                config,
+                environment(state),
+                state.shared.live_secrets.clone(),
+                state.shared.aws_credentials.clone(),
+            ),
         }),
         dispatch: Arc::new(
             Dispatch::new(
