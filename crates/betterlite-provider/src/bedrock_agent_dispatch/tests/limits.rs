@@ -107,13 +107,12 @@ pub(super) async fn throttled(settings: &Deployment, source: &str, surface: Surf
 
 pub(super) async fn null_override(surface: Surface) {
     let mut deployment = inputs(PLATFORM);
-    let shared = Arc::get_mut(deployment.anthropic.as_mut().unwrap()).unwrap();
-    let platform = &mut shared.bedrock.as_mut().unwrap().platform;
+    let anthropic = Arc::get_mut(deployment.anthropic.as_mut().unwrap()).unwrap();
+    let platform = &mut anthropic.bedrock.as_mut().unwrap().platform;
     let configured = platform.deployments.first_mut().unwrap();
     let name = "temperature".to_owned();
-    configured.unsupported_params = Some(UnsupportedParams::List(vec![PlatformValue::Text(
-        name.clone(),
-    )]));
+    let listed = vec![PlatformValue::Text(name.clone())];
+    configured.unsupported_params = Some(UnsupportedParams::List(listed));
     let source = r#"{"messages":[{"role":"user","content":"hello"}],"max_tokens":5,"temperature":0.5,"claude_platform_unsupported_params":null}"#;
     let chat = ChatOperation {
         model: deployment.model.clone(),
@@ -127,23 +126,18 @@ pub(super) async fn null_override(surface: Surface) {
         .completion
         .optional
         .insert(OVERRIDE_PARAMS_KEY.to_owned(), ParamValue::Null);
-    let (runtime_shared, runtime, index) = deployment.bedrock().unwrap();
+    let (shared, runtime, index) = deployment.bedrock().unwrap();
     let request = Inputs {
         runtime,
         index,
         chat: &inner.chat,
         call: &inner.completion,
         deployment: &deployment,
-        platform: &live_platform_environment(
-            &runtime_shared.secrets,
-            &inner.completion,
-            runtime,
-            index,
-        )
-        .await
-        .unwrap(),
+        platform: &live_platform_environment(&shared.secrets, &inner.completion, runtime, index)
+            .await
+            .unwrap(),
     };
-    let signed = wire::request(runtime_shared, &request).await.unwrap();
+    let signed = wire::request(shared, &request).await.unwrap();
     let body: ParamMap = serde_json::from_slice(&signed.request.body).unwrap();
     assert!(!body.contains_key(&name));
     assert!(!body.contains_key(OVERRIDE_PARAMS_KEY));

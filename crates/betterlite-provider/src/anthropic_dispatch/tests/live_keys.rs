@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::iter::repeat_with;
 use std::sync::Arc;
 
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
@@ -36,13 +37,13 @@ async fn live_harness(hosted: &[&str], calls: usize) -> Live {
         Some(hosted_keys),
         Arc::clone(&environment),
     );
-    let answers = (0..calls)
-        .map(|_| wire::Answer {
-            status: 200,
-            content_type: "application/json",
-            body: String::from(REPLY),
-        })
-        .collect();
+    let answers = repeat_with(|| wire::Answer {
+        status: 200,
+        content_type: "application/json",
+        body: String::from(REPLY),
+    })
+    .take(calls)
+    .collect();
     Live {
         harness: Harness::live(answers, secrets).await,
         reader,
