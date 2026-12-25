@@ -121,7 +121,12 @@ impl SelectRoute for SelectionRoute<'_, '_> {
             .adapter
             .pick(&routed, parts.as_ref().map(|held| &held.lent))
             .await?;
-        let edits = parts.map_or_else(|| Ok(RequestMap::new()), AffinityParts::edits)?;
+        // LiteLLM rebinds only its local messages to the hook's own list, so the call keeps request_kwargs["messages"] and only the strip of that reaches it
+        let edits = match parts {
+            None => RequestMap::new(),
+            Some(held) if replaced.is_some() => held.request_edits()?,
+            Some(held) => held.edits()?,
+        };
         Ok((deployment, edits))
     }
 }

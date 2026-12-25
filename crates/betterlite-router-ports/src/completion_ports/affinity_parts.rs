@@ -35,4 +35,11 @@ impl AffinityParts {
             .unwrap_or_else(PoisonError::into_inner);
         Ok(after.edits(&self.before)?)
     }
+
+    // The keys the filter rewrote on the request alone: the messages argument it was lent is a list the caller never sends, so its strip stays out.
+    pub(crate) fn request_edits(mut self) -> Result<RequestMap, RouterError> {
+        let lent = self.lent.get_mut().unwrap_or_else(PoisonError::into_inner);
+        lent.messages.clone_from(&self.before.messages);
+        self.edits()
+    }
 }

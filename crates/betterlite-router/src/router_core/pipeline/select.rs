@@ -82,7 +82,12 @@ where
     if !ports.pin(model, &tier_params, request_kwargs, responses_call)? {
         restore_ceiling_without_pin(request_kwargs);
     }
-    let left = RouteMessages::Replaced(response.messages.as_deref());
+    // a strategy lent the call's messages hands them back as LiteLLM's pydantic copy, whose content lists the call shares, so a strip of them reaches the call
+    let left = if response.messages.as_deref() == call.messages {
+        RouteMessages::Own
+    } else {
+        RouteMessages::Replaced(response.messages.as_deref())
+    };
     let routed = ports.route(model, left, request_kwargs).await;
     routed.map_err(SelectError::Route)
 }

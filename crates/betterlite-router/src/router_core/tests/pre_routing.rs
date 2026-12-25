@@ -218,6 +218,24 @@ async fn a_replaced_model_routes_in_its_own_group() {
     assert_eq!(services.0.calls.load(Ordering::SeqCst), 1);
 }
 
+// every strategy hands back the messages it was lent, and the route reads those as the call's own
+#[tokio::test]
+async fn the_calls_messages_handed_back_route_as_its_own() {
+    let mut answer = reply("tier-b", None);
+    answer.messages = Some(from_str(USER).unwrap());
+    let services = Hooked(Scripted::answering(Some(answer)));
+    let mut kwargs = JsonMap::new();
+    let (result, handed) = select_smart(&services, &mut kwargs, None).await;
+    assert_eq!(picked(&result), "b-1");
+    let expected = Handed {
+        model: "tier-b".to_owned(),
+        own_messages: true,
+        messages: None,
+        kwargs,
+    };
+    assert_eq!(handed, vec![expected]);
+}
+
 #[tokio::test]
 async fn the_tier_params_are_pinned_on_the_request() {
     let params = object(&[("max_tokens", number(64)), ("top_k", number(5))]);
