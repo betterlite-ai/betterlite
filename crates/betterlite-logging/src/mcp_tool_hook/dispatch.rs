@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_models::decisions::Json;
 use chrono::{DateTime, FixedOffset};
@@ -16,13 +16,15 @@ use crate::registry::phases::CallbackPhase;
 
 pub async fn async_post_mcp_tool_call_hook(
     state: &mut LoggingState,
-    registry: &CallbackRegistry,
+    registry: &RwLock<CallbackRegistry>,
     mut result: McpToolResult,
     start_time: DateTime<FixedOffset>,
     end_time: DateTime<FixedOffset>,
 ) -> McpToolResult {
     let lists = DynamicCallbackLists::from(&state.dynamic_callbacks);
     let global: Vec<DynamicCallback> = registry
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
         .loggers(CallbackPhase::Success)
         .into_iter()
         .map(DynamicCallback::Logger)

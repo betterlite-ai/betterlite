@@ -145,7 +145,10 @@ impl BodyError {
             self.loc.last(),
             Some(Location::Field(name)) if booleans.contains(&name.as_str())
         );
-        let expected = if boolean {
+        // serde_path_to_error already ends loc with the rejected key, as pydantic's [body, <field>] does
+        let expected = if self.msg.starts_with("unknown field `") {
+            Some(("extra_forbidden", "Extra inputs are not permitted"))
+        } else if boolean {
             Some((
                 "bool_parsing",
                 "Input should be a valid boolean, unable to interpret input",

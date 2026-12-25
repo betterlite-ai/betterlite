@@ -28,7 +28,7 @@ async fn budget_crossed_answers_the_bare_error_with_no_upstream_request() {
     let (state, tasks) = budgeted(OPENAI).await;
     let target = stand_in(None);
     let completion = assembled(&state, &target);
-    let Err(error) = completion.acompletion(chat_request()).await else {
+    let Err(error) = completion.acompletion(chat_request(), None, None).await else {
         panic!("the spent provider's deployment answered");
     };
     assert!(matches!(error.class, ErrorClass::Unclassified(_)));
