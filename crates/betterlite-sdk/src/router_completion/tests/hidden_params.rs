@@ -62,13 +62,13 @@ async fn deployment_identity(
     call.insert(String::from("stream"), Json::Bool(streaming));
     let hidden = if blocking {
         lock(&harness.sync_target.queue).push_back(Ok(outcome));
-        match router.completion(call).await.unwrap() {
+        match router.completion(call, None, None).await.unwrap() {
             SyncAnswer::Response(body) => identity(&body),
             SyncAnswer::Stream(stream) => stream.hidden_params(),
         }
     } else {
         lock(&harness.async_target.queue).push_back(Ok(outcome));
-        match router.acompletion(call).await.unwrap() {
+        match router.acompletion(call, None, None).await.unwrap() {
             AsyncAnswer::Response(body) => identity(&body),
             AsyncAnswer::Stream(stream) => stream.hidden_params(),
         }

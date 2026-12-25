@@ -140,8 +140,10 @@ pub fn init_callbacks(
             CallbackEntry::Named(configured) => configured.as_str() == name.as_str(),
             CallbackEntry::Built(_) => false,
         });
-        if let Some(entry) = position.and_then(|index| callbacks.get_mut(index)) {
-            *entry = CallbackEntry::Built(callback);
+        match position.and_then(|index| callbacks.get_mut(index)) {
+            Some(entry) => *entry = CallbackEntry::Built(callback),
+            // a legacy guardrail hook has no Named entry, and LiteLLM's litellm.callbacks.extend appends it
+            None => callbacks.push(CallbackEntry::Built(callback)),
         }
     }
     drop(callbacks);

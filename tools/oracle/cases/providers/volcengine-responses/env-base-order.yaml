@@ -1,0 +1,42 @@
+name: volcengine-responses-env-base-order
+# no deployment api_base or api_key: the provider path and the hashed authorization header show which env base and key won
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: volcengine-responses
+      litellm_params:
+        model: volcengine/deepseek-v3-2-251201
+      model_info: {id: volcengine-responses-deployment}
+  router_settings: {num_retries: 0}
+env:
+  VOLCENGINE_API_BASE: "{{upstream}}/volcengine-base"
+  ARK_API_BASE: "{{upstream}}/ark-base"
+  ARK_API_KEY: oracle-ark-key
+  VOLCENGINE_API_KEY: oracle-volcengine-key
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: resp_volc_env
+      object: response
+      created_at: 1741476543
+      status: completed
+      model: deepseek-v3-2-251201
+      output:
+        - type: message
+          id: msg_volc_env
+          status: completed
+          role: assistant
+          content: [{type: output_text, text: Hi, annotations: []}]
+      usage: {input_tokens: 2, output_tokens: 1, total_tokens: 3}
+request:
+  method: POST
+  path: /v1/responses
+  headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b9231-env-base-order}
+  body: {model: volcengine-responses, input: Say hi.}
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-model-group, x-litellm-model-id, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /id, why: the proxy encrypts the advertised response id with a fresh nonce}
