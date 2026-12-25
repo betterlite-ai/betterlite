@@ -39,7 +39,7 @@ steps:
         body: {action: GUARDRAIL_INTERVENED, texts: ["Repaint the vault door at [address]."]}
       - status: 200
         headers: {content-type: application/json}
-        body: {id: video_456, object: video, status: queued, seconds: "4", remixed_from_video_id: video_123}
+        body: {id: video_new, object: video, status: queued, seconds: "4"}
     compare: &scan_then_video
       headers: [content-type, x-litellm-call-id]
       headers_present: []
