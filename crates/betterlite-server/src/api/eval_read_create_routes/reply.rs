@@ -14,7 +14,7 @@ use crate::error_handlers::request::{ErrorRequest, ProxyFailure};
 use crate::failure_hook::hook::FailureKey;
 use crate::failure_hook::ports::RequestStatus;
 use crate::pre_call::key::PreCallKey as _;
-use crate::pre_call_step::PreCallOutput;
+use crate::pre_call::step_port::PreCallOutput;
 use crate::proxy_logging::state::FailureCall;
 use crate::proxy_logging::state::route_hooks::{post_call_failure_hook, update_request_status};
 // ast-grep-ignore: no-long-names - ProxyLogging owns this hook name
