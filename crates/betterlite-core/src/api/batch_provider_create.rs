@@ -6,6 +6,7 @@ use betterlite_openai::api::batch_records::CreateBatchRequest;
 use betterlite_openai::batches::records::{
     BatchEndpoint, BatchObject, CompletionWindow, OutputExpiry,
 };
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -14,11 +15,12 @@ use self::timeout::RequestTimeout;
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::batch_provider_create::body::create_request;
 use crate::api::batch_provider_create::error::BatchProviderCreateError;
-use crate::api::batch_provider_create::provider::build_call;
+use crate::api::batch_provider_create::provider::{build_call, resolve_credentials};
 use crate::api::batch_provider_create::transports::BatchCreateTransport;
 
 mod body;
 pub mod error;
+pub mod http;
 mod provider;
 mod tests;
 pub mod timeout;
@@ -156,10 +158,11 @@ pub struct BatchProviderCreate<'context, Transport> {
     pub resolution: &'context ResolutionContext<'context>,
     pub transport: Transport,
     pub limits: ApiLimits,
+    pub secrets: LiveSecrets,
 }
 
 impl<Transport: BatchCreateTransport> BatchProviderCreate<'_, Transport> {
-    pub fn create(
+    pub async fn create(
         &self,
         input: &BatchProviderCreateInput,
     ) -> Result<BatchProviderCreateResult, BatchProviderCreateError> {
@@ -172,8 +175,9 @@ impl<Transport: BatchCreateTransport> BatchProviderCreate<'_, Transport> {
             input.optional_params.request_timeout,
         );
         let body = create_request(input, self.limits)?;
-        let call = build_call(input, model.as_deref(), &self.settings, timeout, body)?;
-        let batch = self.transport.create(&call)?;
+        let resolved = resolve_credentials(input, &self.settings, &self.secrets).await?;
+        let call = build_call(input, model.as_deref(), resolved, timeout, body)?;
+        let batch = self.transport.create(&call).await?;
         Ok(BatchProviderCreateResult { call, batch })
     }
 }

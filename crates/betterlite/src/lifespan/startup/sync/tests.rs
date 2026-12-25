@@ -14,6 +14,7 @@ use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_logging::testing::proxy_logging as test_proxy_logging;
 use betterlite_server::server::chat_setup::chat_executor;
@@ -65,10 +66,16 @@ fn resolved(config: &Config, environment: BTreeMap<String, String>) -> Resolved 
     );
     let fetch =
         Arc::new(HttpFetch::new(config.litellm_settings.proxy_trust, &environment).unwrap());
+    let live_environment = Arc::new(AsyncMutex::new(environment.clone()));
+    let live_secrets = LiveSecrets {
+        lookup: Arc::clone(&secrets),
+        environment: Arc::clone(&live_environment),
+    };
     Resolved {
         secrets,
-        references: environment.clone(),
-        environment: Arc::new(AsyncMutex::new(environment)),
+        environment: live_environment,
+        live_secrets,
+        references: environment,
         chat,
         legacy_providers: Arc::default(),
         redis_factory: Arc::new(LiveClientFactory::new(None)),

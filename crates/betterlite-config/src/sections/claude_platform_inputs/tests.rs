@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 
 use rstest::rstest;
-use secrecy::{ExposeSecret, SecretString};
 
 use super::{PlatformInputs, PlatformValue, Settings, UnsupportedParams};
 use crate::loader::{ConfigError, ConfigLoader};
@@ -29,10 +28,6 @@ fn deployment_and_settings(key: &str) -> String {
     format!(
         "model_list:\n- model_name: unit\n  litellm_params: {{model: bedrock/unit, {key}: deploy-value}}\nlitellm_settings: {{{key}: global-value}}\n"
     )
-}
-
-fn revealed(value: Option<&SecretString>) -> Option<&str> {
-    value.map(ExposeSecret::expose_secret)
 }
 
 type Read = fn(&PlatformInputs) -> Option<String>;
@@ -89,117 +84,15 @@ fn claude_workspace_aliases_config_cases(#[case] key: &str, #[case] read: Read) 
 
 #[derive(Clone, Copy)]
 enum Case {
-    AnthropicAwsWorkspaceId,
-    AnthropicWorkspaceId,
-    AnthropicAwsBaseUrl,
-    AnthropicAwsApiBase,
-    AnthropicAwsApiKey,
     UnsupportedParams,
     RejectsUnrelatedKey,
 }
 
 #[rstest]
-#[case::loads_anthropic_aws_workspace_id(Case::AnthropicAwsWorkspaceId)]
-#[case::loads_anthropic_workspace_id(Case::AnthropicWorkspaceId)]
-#[case::loads_anthropic_aws_base_url(Case::AnthropicAwsBaseUrl)]
-#[case::loads_anthropic_aws_api_base(Case::AnthropicAwsApiBase)]
-#[case::loads_anthropic_aws_api_key(Case::AnthropicAwsApiKey)]
 #[case::loads_claude_platform_unsupported_params(Case::UnsupportedParams)]
 #[case::rejects_unrelated_key(Case::RejectsUnrelatedKey)]
 fn claude_platform_inputs_config_cases(#[case] case: Case) {
     match case {
-        Case::AnthropicAwsWorkspaceId => {
-            let default = load("", &[]).unwrap();
-            assert_eq!(
-                revealed(default.environment.anthropic_aws_workspace_id.as_ref()),
-                None
-            );
-            let set = load("", &[("ANTHROPIC_AWS_WORKSPACE_ID", "fixture-workspace")]).unwrap();
-            assert_eq!(
-                revealed(set.environment.anthropic_aws_workspace_id.as_ref()),
-                Some("fixture-workspace")
-            );
-            assert!(!format!("{:?}", set.environment).contains("fixture-workspace"));
-            let empty = load("", &[("ANTHROPIC_AWS_WORKSPACE_ID", "")]).unwrap();
-            assert_eq!(
-                revealed(empty.environment.anthropic_aws_workspace_id.as_ref()),
-                Some("")
-            );
-            let boolean = load("", &[("ANTHROPIC_AWS_WORKSPACE_ID", "true")]).unwrap();
-            assert_eq!(
-                revealed(boolean.environment.anthropic_aws_workspace_id.as_ref()),
-                None
-            );
-        }
-        Case::AnthropicWorkspaceId => {
-            let default = load("", &[]).unwrap();
-            assert_eq!(
-                revealed(default.environment.anthropic_workspace_id.as_ref()),
-                None
-            );
-            let set = load("", &[("ANTHROPIC_WORKSPACE_ID", "fixture-workspace")]).unwrap();
-            assert_eq!(
-                revealed(set.environment.anthropic_workspace_id.as_ref()),
-                Some("fixture-workspace")
-            );
-            assert!(!format!("{:?}", set.environment).contains("fixture-workspace"));
-            let empty = load("", &[("ANTHROPIC_WORKSPACE_ID", "")]).unwrap();
-            assert_eq!(
-                revealed(empty.environment.anthropic_workspace_id.as_ref()),
-                Some("")
-            );
-            let boolean = load("", &[("ANTHROPIC_WORKSPACE_ID", "false")]).unwrap();
-            assert_eq!(
-                revealed(boolean.environment.anthropic_workspace_id.as_ref()),
-                None
-            );
-        }
-        Case::AnthropicAwsBaseUrl => {
-            let default = load("", &[]).unwrap();
-            assert_eq!(default.environment.anthropic_aws_base_url, None);
-            let set = load("", &[("ANTHROPIC_AWS_BASE_URL", "https://base.example")]).unwrap();
-            assert_eq!(
-                set.environment.anthropic_aws_base_url.as_deref(),
-                Some("https://base.example")
-            );
-            let empty = load("", &[("ANTHROPIC_AWS_BASE_URL", "")]).unwrap();
-            assert_eq!(
-                empty.environment.anthropic_aws_base_url.as_deref(),
-                Some("")
-            );
-        }
-        Case::AnthropicAwsApiBase => {
-            let default = load("", &[]).unwrap();
-            assert_eq!(default.environment.anthropic_aws_api_base, None);
-            let set = load("", &[("ANTHROPIC_AWS_API_BASE", "https://api.example")]).unwrap();
-            assert_eq!(
-                set.environment.anthropic_aws_api_base.as_deref(),
-                Some("https://api.example")
-            );
-            let empty = load("", &[("ANTHROPIC_AWS_API_BASE", "")]).unwrap();
-            assert_eq!(
-                empty.environment.anthropic_aws_api_base.as_deref(),
-                Some("")
-            );
-        }
-        Case::AnthropicAwsApiKey => {
-            let default = load("", &[]).unwrap();
-            assert_eq!(
-                revealed(default.environment.anthropic_aws_api_key.as_ref()),
-                None
-            );
-            let set = load("", &[("ANTHROPIC_AWS_API_KEY", "fixture-key")]).unwrap();
-            assert_eq!(
-                revealed(set.environment.anthropic_aws_api_key.as_ref()),
-                Some("fixture-key")
-            );
-            assert!(!format!("{:?}", set.environment).contains("fixture-key"));
-            let empty = load("", &[("ANTHROPIC_AWS_API_KEY", "")]).unwrap();
-            assert_eq!(
-                revealed(empty.environment.anthropic_aws_api_key.as_ref()),
-                Some("")
-            );
-        }
         Case::UnsupportedParams => {
             let key = "claude_platform_unsupported_params";
             let default = load("", &[]).unwrap();

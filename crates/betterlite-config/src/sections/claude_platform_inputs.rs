@@ -1,4 +1,3 @@
-use betterlite_secret_managers::secret_lookup::text_to_bool;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize;
@@ -53,7 +52,6 @@ pub struct PlatformEnvironment {
 pub struct Settings {
     pub deployments: Vec<PlatformInputs>,
     pub litellm_settings: PlatformInputs,
-    pub environment: PlatformEnvironment,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -84,7 +82,7 @@ struct RawParams {
 impl Section for Raw {
     type Settings = Settings;
 
-    fn convert<L>(self, lookup: &L) -> Result<Settings, ConfigError>
+    fn convert<L>(self, _lookup: &L) -> Result<Settings, ConfigError>
     where
         L: EnvironmentLookup,
     {
@@ -96,13 +94,6 @@ impl Section for Raw {
         Ok(Settings {
             deployments,
             litellm_settings: self.litellm_settings.into_inputs(),
-            environment: PlatformEnvironment {
-                anthropic_aws_workspace_id: secret_str(lookup, "ANTHROPIC_AWS_WORKSPACE_ID"),
-                anthropic_workspace_id: secret_str(lookup, "ANTHROPIC_WORKSPACE_ID"),
-                anthropic_aws_base_url: lookup.lookup("ANTHROPIC_AWS_BASE_URL"),
-                anthropic_aws_api_base: lookup.lookup("ANTHROPIC_AWS_API_BASE"),
-                anthropic_aws_api_key: secret_str(lookup, "ANTHROPIC_AWS_API_KEY"),
-            },
         })
     }
 }
@@ -129,16 +120,4 @@ fn override_of(value: PlatformValue) -> UnsupportedParams {
         | PlatformValue::Text(_)
         | PlatformValue::Mapping(_) => UnsupportedParams::Other(value),
     }
-}
-
-// get_secret_str keeps an empty value as a real setting and reads true or false as unset
-fn secret_str<L>(lookup: &L, name: &str) -> Option<SecretString>
-where
-    L: EnvironmentLookup,
-{
-    let value = lookup.lookup(name)?;
-    if text_to_bool(&value).is_some() {
-        return None;
-    }
-    Some(SecretString::from(value))
 }

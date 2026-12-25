@@ -9,6 +9,9 @@ pub(crate) struct SuccessBody {
     pub(crate) status: &'static str,
 }
 
+// LiteLLM's handlers catch the HTTPException they raised themselves, and its str() leads with the status code
+pub(crate) const NOT_INITIALIZED: &str = "503: Cache not initialized. litellm.cache is None";
+
 #[must_use]
 pub fn unhealthy(message: &str) -> Response {
     let body = DetailBody {

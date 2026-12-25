@@ -42,6 +42,8 @@ pub(crate) struct Runtimes<'runtime> {
     pub(crate) azure: &'runtime Arc<Composition>,
     // the custom_provider_map handlers and the legacy settings, None where a caller has no Shared
     pub(crate) legacy: Option<&'runtime Arc<LegacyProviders>>,
+    // litellm.openai_system_messages_first as this call reads it; an embedding has no messages to reorder
+    pub(crate) system_messages_first: bool,
 }
 
 impl Runtimes<'_> {
@@ -54,6 +56,7 @@ impl Runtimes<'_> {
         inputs.self_hosted = self.self_hosted.cloned();
         inputs.subscription = self.subscription.cloned();
         inputs.legacy = self.legacy.and_then(|all| all.inputs(deployment));
+        inputs.openai_system_messages_first = self.system_messages_first;
         inputs
     }
 }
