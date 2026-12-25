@@ -1,42 +1,35 @@
 #![cfg(test)]
 
-use std::convert::Infallible;
-use std::future::pending;
+mod providers;
+
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use async_stream::stream;
-use axum::Router;
-use axum::body::Body;
-use axum::extract::State;
 use axum::http::StatusCode;
-use axum::http::header::CONTENT_TYPE;
-use axum::response::{IntoResponse, Response};
-use axum::routing::post;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::proxy_hook_selection::LEGACY_RATE_LIMITING_VARIABLE;
 use betterlite_rate_limit::limiter_records::{RateLimitType, create_rate_limit_keys};
 use chrono::{NaiveDateTime, TimeDelta, Utc};
 use futures_util::StreamExt as _;
+use indexmap::IndexMap;
 use rstest::rstest;
-use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
 
+use self::providers::{Hold, held_provider, stream_provider, streamed_provider};
 use crate::app::inference::tests::booted_proxy::{
     ANSWER, Answer, CONFIG, HELLO, POLL, POLLS, Proxy, Stored, answering, boot, chat, count,
     hashed, header_text, key, open, provider_calls, read, settles_to, stop,
 };
 use crate::proxy_logging::adapters::limiter::legacy::slot::InstalledLimiter;
+use crate::proxy_logging::adapters::limiter::tests::support::{event, payload, with_usage};
 
-const CHAT: &str = "/v1/chat/completions";
 const WAIT: Duration = Duration::from_secs(10);
 const SINGLE_SLOT: &str = r#"{"max_parallel_requests":1}"#;
 const REMAINING_TOKENS: &str = "x-ratelimit-api_key-remaining-tokens";
 const UNRESERVED: &[(&str, &str)] = &[("LITELLM_TPM_TOKEN_RESERVATION_ENABLED", "false")];
 const STREAM: &str = r#"{"model":"limited-chat","messages":[{"role":"user","content":"Say hello."}],"stream":true,"stream_options":{"include_usage":true}}"#;
-const FIRST_CHUNK: &str = "data: {\"id\":\"chatcmpl-limit-parity\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o-mini-2024-07-18\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hello\"},\"finish_reason\":null}]}\n\n";
-const STREAMED: &str = "data: {\"id\":\"chatcmpl-limit-parity\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o-mini-2024-07-18\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hello.\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-limit-parity\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o-mini-2024-07-18\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"chatcmpl-limit-parity\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o-mini-2024-07-18\",\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":3,\"total_tokens\":12}}\n\ndata: [DONE]\n\n";
+const CHILD_RESPONSE: &str =
+    r#"{"usage":{"prompt_tokens":5,"completion_tokens":15,"total_tokens":20}}"#;
 const RESET_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 
 // which handler startup put in the one parallel_request_limiter slot
@@ -44,49 +37,6 @@ const RESET_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 enum Selected {
     V3,
     Legacy,
-}
-
-// the provider's first call, held until the test lets it go; later calls answer at once
-#[derive(Clone, Default)]
-struct Hold {
-    arrived: Arc<Notify>,
-    release: Arc<Notify>,
-    taken: Arc<AtomicBool>,
-}
-
-async fn held_answer(State(hold): State<Hold>) -> impl IntoResponse {
-    if !hold.taken.swap(true, Ordering::SeqCst) {
-        hold.arrived.notify_one();
-        hold.release.notified().await;
-    }
-    ([(CONTENT_TYPE, "application/json")], ANSWER)
-}
-
-// a first call streams one chunk and never ends, as a provider still generating does; later calls answer at once
-fn streaming_or_answer(first: bool) -> Response {
-    if !first {
-        return ([(CONTENT_TYPE, "application/json")], ANSWER).into_response();
-    }
-    let body = stream! {
-        yield Ok::<_, Infallible>(FIRST_CHUNK);
-        pending::<()>().await;
-    };
-    (
-        [(CONTENT_TYPE, "text/event-stream")],
-        Body::from_stream(body),
-    )
-        .into_response()
-}
-
-fn stream_provider() -> Router {
-    let taken = Arc::new(AtomicBool::new(false));
-    Router::new().route(
-        CHAT,
-        post(move || {
-            let first = !taken.swap(true, Ordering::SeqCst);
-            async move { streaming_or_answer(first) }
-        }),
-    )
 }
 
 // the v3 counter the reservation and the success charge both move
@@ -116,10 +66,7 @@ async fn admitted(proxy: &Proxy) -> Answer {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn held_request_releases_slot() {
     let hold = Hold::default();
-    let provider = Router::new()
-        .route(CHAT, post(held_answer))
-        .with_state(hold.clone());
-    let proxy = Box::pin(boot(CONFIG, &[], key(SINGLE_SLOT), provider)).await;
+    let proxy = Box::pin(boot(CONFIG, &[], key(SINGLE_SLOT), held_provider(&hold))).await;
     let first = tokio::spawn(open(proxy.router.clone(), HELLO));
     timeout(WAIT, hold.arrived.notified()).await.unwrap();
     // the held call still owns the key's one slot
@@ -213,11 +160,7 @@ async fn usage_settles_before_next_call() {
 async fn stream_usage_is_settled() {
     let auth = key(r#"{"tpm_limit":16}"#);
     let tokens = tokens_key(&auth);
-    let provider = Router::new().route(
-        CHAT,
-        post(|| async { ([(CONTENT_TYPE, "text/event-stream")], STREAMED) }),
-    );
-    let proxy = Box::pin(boot(CONFIG, &[], auth, provider)).await;
+    let proxy = Box::pin(boot(CONFIG, &[], auth, streamed_provider())).await;
     let streamed = chat(&proxy, STREAM).await;
     assert_eq!(streamed.status, StatusCode::OK, "{}", streamed.text);
     assert!(
@@ -282,8 +225,49 @@ async fn selection_and_header_contracts(
             assert!(ahead > TimeDelta::zero(), "{moment}");
             assert!(ahead <= TimeDelta::seconds(60_i64), "{moment}");
         }
-        Selected::Legacy => assert_eq!(reset, None),
+        Selected::Legacy => assert!(reset.is_none()),
     }
     assert_eq!(provider_calls(&proxy), 0_usize);
+    stop(&proxy).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn child_keeps_parent_stash() {
+    let hold = Hold::default();
+    let auth = key(r#"{"max_parallel_requests":1,"tpm_limit":1000}"#);
+    let hash = hashed(&auth);
+    let tokens = tokens_key(&auth);
+    let proxy = Box::pin(boot(CONFIG, &[], auth, held_provider(&hold))).await;
+    let parent = tokio::spawn(open(proxy.router.clone(), HELLO));
+    timeout(WAIT, hold.arrived.notified()).await.unwrap();
+    let reserved = count(&proxy, &tokens).await.unwrap();
+    let Some(InstalledLimiter::V3(set)) = proxy.state.shared.proxy_logging.limiter.inner.get()
+    else {
+        panic!("startup installs the v3 limiter");
+    };
+    // a success callback under the parent's key with its own call id, as the compaction summary's completion sends
+    let mut child = with_usage(payload(Some("child-call")), Some(CHILD_RESPONSE), None);
+    child.metadata.user_api_key_hash = Some(hash);
+    let logged = Arc::new(event(child, IndexMap::new()));
+    set.callbacks
+        .success
+        .async_log_success_event(logged)
+        .await
+        .unwrap();
+    assert_eq!(count(&proxy, &tokens).await, reserved.checked_add(20_i64));
+    // the child charge released nothing, so the parent still holds the key's one slot
+    let refused = chat(&proxy, HELLO).await;
+    assert_eq!(
+        refused.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        refused.text
+    );
+    hold.release.notify_one();
+    let answered = read(timeout(WAIT, parent).await.unwrap().unwrap()).await;
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.text);
+    // the parent's own settlement swaps its untouched reservation for its 7 tokens beside the child's 20
+    settles_to(&proxy, &tokens, Stored::Count(27_i64)).await;
+    assert_eq!(provider_calls(&proxy), 1_usize);
     stop(&proxy).await;
 }
