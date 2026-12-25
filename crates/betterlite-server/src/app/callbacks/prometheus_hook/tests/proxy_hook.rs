@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use rstest::rstest;
@@ -126,6 +127,32 @@ async fn a_failure_counts_under_its_class_and_keeps_the_client_error(
     assert_eq!(reply, FailureReply::Original);
     assert_eq!(failed_label(&state, "exception_class"), class);
     assert_eq!(failed_label(&state, "exception_status"), status);
+}
+
+// LiteLLM keeps a refused key off the 401 sample, and every other status labels the key the caller carries
+#[rstest]
+#[case::unauthorized(401, "None")]
+#[case::bad_request(400, "plain-key")]
+#[tokio::test]
+async fn only_a_401_leaves_the_key_off_the_failed_sample(
+    #[case] status: u16,
+    #[case] hashed: &str,
+) {
+    let state = state_for(&config(PROMETHEUS_CALLBACKS));
+    let caller = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::from([(
+        "api_key".to_owned(),
+        JsonData::String("plain-key".to_owned()),
+    )])))
+    .unwrap();
+    let error = ProxyHookError::Http {
+        status,
+        detail: "refused".to_owned(),
+    };
+    proxy_hook(&state)
+        .post_call_failure(&mut JsonMap::new(), &error, &caller, None)
+        .await
+        .unwrap();
+    assert_eq!(failed_label(&state, "hashed_api_key"), hashed);
 }
 
 #[rstest]

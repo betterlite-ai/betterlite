@@ -1,3 +1,5 @@
+mod tests;
+
 use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
@@ -25,7 +27,7 @@ impl AuthFailureHook for ProxyAuthFailureHook {
         let mut request_data = serde_json::to_value(call.request_data)
             .and_then(serde_json::from_value::<JsonMap>)
             .map_err(|_unencodable| HookError::Raised)?;
-        let error = ProxyHookError::from(as_proxy_exception(call.original).exception().clone());
+        let error = raised(call.original);
         let hook = FailureCall {
             request_data: &mut request_data,
             error: &error,
@@ -48,6 +50,28 @@ impl AuthFailureHook for ProxyAuthFailureHook {
             status_code: raised.status,
             invalid_virtual_key: false,
         }))
+    }
+}
+
+// the callbacks get the exception user_api_key_auth raised; the kinds ProxyHookError has no variant for go as their ProxyException
+fn raised(failure: &AuthFailure) -> ProxyHookError {
+    match failure {
+        AuthFailure::Http {
+            detail,
+            status_code,
+            ..
+        } => ProxyHookError::Http {
+            status: *status_code,
+            detail: detail.clone(),
+        },
+        AuthFailure::Database(_) | AuthFailure::Other { .. } => {
+            ProxyHookError::Other(failure.to_string())
+        }
+        AuthFailure::Proxy { .. }
+        | AuthFailure::BudgetExceeded { .. }
+        | AuthFailure::ModelAccessDenied { .. } => {
+            ProxyHookError::from(as_proxy_exception(failure).exception().clone())
+        }
     }
 }
 

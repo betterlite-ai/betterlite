@@ -116,7 +116,7 @@ async fn a_stream_counts_one_proxy_request() {
     );
 }
 
-// with no database a key that is not the master key raises LiteLLM's 400 no_db_connection, and the auth handler's failure hook counts it once
+// with no database a wrong key is LiteLLM's 400 no_db_connection, counted once under the key as sent, since only sk- keys are hashed and only a 401 drops the key
 #[rstest]
 #[case::failed("litellm_proxy_failed_requests_metric_total", "exception_status")]
 #[case::proxy_requests(PROXY_TOTAL, "status_code")]
@@ -136,7 +136,11 @@ async fn a_wrong_key_counts_one_failed_proxy_request(#[case] name: &str, #[case]
     let (scrape, received) = scraped(answer, call).await;
     assert!(matches!(received, Err(FixtureError::NoRequest)));
     assert_eq!(
-        sample_values(&scrape, name, &[(label, "400")]),
+        sample_values(
+            &scrape,
+            name,
+            &[(label, "400"), ("hashed_api_key", "wrong-key")]
+        ),
         ["1.0"],
         "{scrape}"
     );

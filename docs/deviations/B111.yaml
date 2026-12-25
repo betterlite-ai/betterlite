@@ -3,4 +3,7 @@ deviations:
   - what: The exception_class label of litellm_proxy_failed_requests_metric is the class of betterlite's ProxyHookError variant, so a provider error LiteLLM labels with its provider and class (Openai.RateLimitError) reads ProxyException, with the same status_code.
     why: The proxy failure hook gets ProxyHookError, and it keeps no provider or LiteLLM exception class; carrying them needs a change to the error type that no task owns yet.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/prometheus.py#L3374-L3411
+  - what: An auth rejection that LiteLLM raises as BudgetExceededError or ModelAccessDeniedProxyException reaches the proxy failure callbacks as a ProxyException, and a database error as a plain Exception, so the exception_class label of litellm_proxy_failed_requests_metric reads ProxyException or Exception for them.
+    why: ProxyHookError, the type the proxy failure hook takes, has no budget, model-access or database variant; HTTPException, ProxyException and plain exceptions keep their own class.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_exception_handler.py#L240-L246
 kept_bugs: []
