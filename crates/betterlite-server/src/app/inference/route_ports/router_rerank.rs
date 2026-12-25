@@ -72,7 +72,7 @@ impl RerankRouting for RouterRerank {
         let mut data: JsonMap = converted(router_request(args.clone())).map_err(class_failure)?;
         data.insert(String::from("model"), JsonValue::String(args.model.clone()));
         data.remove("enable_tag_filtering");
-        let input = route_input(&data, is_proxy_admin, None);
+        let input = route_input(ARERANK, &data, is_proxy_admin, None);
         match plan_messages_route(&input, Some(calls.routing.as_ref())) {
             MessagesRoute::Router {
                 specific_deployment,

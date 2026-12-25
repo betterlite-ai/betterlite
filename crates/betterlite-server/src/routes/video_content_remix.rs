@@ -28,7 +28,7 @@ use super::with_request_timeout;
 use crate::api::vector_file_routes::failure::internal_error;
 use crate::api::video_content_remix_routes::{Routes, Startup, mount};
 use crate::app::inference::pre_call::pre_call_step;
-use crate::pre_call_step::PreCallOutput;
+use crate::pre_call::step_port::PreCallOutput;
 use crate::proxy_router::router::ProxyRouter;
 use crate::proxy_router::standby::config_router;
 use crate::state::ServerState;

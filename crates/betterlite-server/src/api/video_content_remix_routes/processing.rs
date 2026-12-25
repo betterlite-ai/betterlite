@@ -34,7 +34,7 @@ use crate::error_handlers::handlers::proxy_exception_response;
 use crate::error_handlers::request::{ErrorRequest, ProxyFailure};
 use crate::messages_call::steps::mock_params_disallowed;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCallInput, PreCallOutput};
+use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 
 pub(crate) async fn run(
     routes: &Routes,

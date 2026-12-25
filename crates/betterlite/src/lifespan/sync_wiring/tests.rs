@@ -3,12 +3,13 @@
 mod database_ui;
 mod live_settings;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::future::{Future, ready};
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_auth::agent_registry::AgentRegistry;
@@ -44,6 +45,10 @@ use betterlite_guardrails::guardrail_registry::registry::GuardrailRegistry;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::tool_policy::{RequestToolNames, ToolPolicyLookup};
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_mcp::credential_contracts::byok_cache::{
+    BYOK_CREDENTIAL_CACHE_MAX_SIZE, BYOK_CREDENTIAL_CACHE_TTL_SECS, ByokCredentialCache,
+    SystemClock as ByokClock,
+};
 use betterlite_models::capture_rate::settings::SpendCaptureRateCheckSettings;
 use betterlite_models::decisions::Json;
 use betterlite_models::fetch_policy::outcome::Unavailable;
@@ -53,6 +58,7 @@ use betterlite_models::source::CatalogProvenance;
 use betterlite_prompts::registry::mutation::prompt_registry_mutation::callbacks::PromptCallbackManager;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings};
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_logging::testing::proxy_logging as test_proxy_logging;
@@ -74,9 +80,7 @@ use betterlite_server_ops::periodic_reloads::sources::{
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::server_registries::PassThroughState;
-use betterlite_server_passthrough::pass_through_credentials::{
-    PassThroughSecrets, ProviderResolver,
-};
+use betterlite_server_passthrough::pass_through_credentials::ProviderResolver;
 use betterlite_vertex::credential_sources::sdk::{CredentialClock, SystemClock as VertexClock};
 use betterlite_vertex::token_cache::error::CredentialCacheError;
 use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
@@ -377,7 +381,7 @@ impl World {
 }
 
 fn pass_through_state() -> Arc<PassThroughState> {
-    let secrets = PassThroughSecrets {
+    let secrets = LiveSecrets {
         environment: Arc::new(AsyncMutex::new(BTreeMap::<String, String>::new())),
         lookup: Arc::new(SecretLookup::environment_only()),
     };
@@ -587,6 +591,12 @@ fn job_parts(base: &Base, slack_alerting: Option<SlackAlertingArgs>) -> JobParts
     );
     JobParts {
         additional_caches: Vec::new(),
+        byok_credentials: Arc::new(ByokCredentialCache {
+            max_size: BYOK_CREDENTIAL_CACHE_MAX_SIZE,
+            ttl: Duration::from_secs(BYOK_CREDENTIAL_CACHE_TTL_SECS),
+            clock: Box::new(ByokClock),
+            entries: Mutex::new(HashMap::new()),
+        }),
         logging: Arc::clone(&base.logging),
         slack_alerting,
         tasks: TaskTracker::new(),

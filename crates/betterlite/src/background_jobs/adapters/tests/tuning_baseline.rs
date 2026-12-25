@@ -185,7 +185,7 @@ fn catalog_spec(id: &str, model_name: &str, keywords: &str, db_model: bool) -> D
     .expect("a router deployment spec")
 }
 
-fn router_handle(specs: Vec<DeploymentSpec>) -> Arc<RouterHandle> {
+pub(super) fn router_handle(specs: Vec<DeploymentSpec>) -> Arc<RouterHandle> {
     let router = ProxyRouter::build(RouterParts {
         entries: Vec::new(),
         settings: RouterSettings::default(),
@@ -193,6 +193,7 @@ fn router_handle(specs: Vec<DeploymentSpec>) -> Arc<RouterHandle> {
         routing_groups: None,
         search_tools: Vec::new(),
         cache_responses: false,
+        environment: BTreeMap::new(),
         construction: RouterConstruction::default(),
         timezones: TimeZoneDatabase::from_env(),
     })

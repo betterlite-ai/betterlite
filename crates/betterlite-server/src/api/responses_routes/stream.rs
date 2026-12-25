@@ -35,6 +35,7 @@ use betterlite_tokenizer::count::Counter;
 use futures_util::{StreamExt as _, stream::BoxStream};
 use indexmap::IndexMap;
 
+pub(super) mod cache;
 mod cost;
 mod estimate;
 mod state;

@@ -3,7 +3,59 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::outcome::MessagesRouting;
 
-// A bool in the route input; the newtype keeps struct_excessive_bools off a record that declares three
+// route_request's no-model list (route_llm_request.py L616-L636), copied whole although the steps run only some of these
+const NO_MODEL_ROUTE_TYPES: [&str; 17] = [
+    "avideo_list",
+    "avideo_status",
+    "avideo_content",
+    "avideo_remix",
+    "avideo_create_character",
+    "avideo_get_character",
+    "avideo_edit",
+    "avideo_extension",
+    "avector_store_file_list",
+    "avector_store_file_retrieve",
+    "avector_store_file_content",
+    "avector_store_file_delete",
+    "acreate_skill",
+    "alist_skills",
+    "aget_skill",
+    "adelete_skill",
+    "aingest",
+];
+
+// route_request's with-or-without-model list (route_llm_request.py L660-L690), copied whole for the same reason
+const MODEL_OPTIONAL_ROUTE_TYPES: [&str; 27] = [
+    "amoderation",
+    "aget_responses",
+    "adelete_responses",
+    "acancel_responses",
+    "alist_input_items",
+    "avector_store_create",
+    "avector_store_search",
+    "avector_store_retrieve",
+    "avector_store_list",
+    "avector_store_update",
+    "avector_store_delete",
+    "avector_store_file_create",
+    "avector_store_file_list",
+    "avector_store_file_retrieve",
+    "avector_store_file_content",
+    "avector_store_file_update",
+    "avector_store_file_delete",
+    "asearch",
+    "acreate_container",
+    "alist_containers",
+    "aretrieve_container",
+    "adelete_container",
+    "aupload_container_file",
+    "alist_container_files",
+    "aretrieve_container_file",
+    "adelete_container_file",
+    "aretrieve_container_file_content",
+];
+
+// A bool in the route input; the newtype keeps struct_excessive_bools off a record that declares five
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RouteFlag(pub bool);
 
@@ -16,6 +68,8 @@ pub struct MessagesRouteInput {
     pub has_api_key_or_base: RouteFlag,
     pub has_user_config: RouteFlag,
     pub has_override: RouteFlag,
+    pub direct_without_model: RouteFlag,
+    pub model_optional: RouteFlag,
     pub user_model: Option<String>,
 }
 
@@ -45,17 +99,20 @@ pub fn team_id_from_data(data: &JsonMap) -> Option<String> {
 }
 
 // The request facts the route plan branches on
-pub(crate) fn route_input(
+#[must_use]
+pub fn route_input(
+    route_type: &str,
     data: &JsonMap,
     is_proxy_admin: bool,
     user_model: Option<&str>,
 ) -> MessagesRouteInput {
+    let model = data.get("model");
+    // route_request reads data.get("model") is None or == "": an absent key, null and "" count, a model of another type does not
+    let no_model =
+        model.is_none_or(|value| value.is_null() || value.as_str().is_some_and(str::is_empty));
     MessagesRouteInput {
-        model: data
-            .get("model")
-            .and_then(JsonValue::as_str)
-            .map(str::to_owned),
-        has_model: data.contains_key("model"),
+        model: model.and_then(JsonValue::as_str).map(str::to_owned),
+        has_model: model.is_some(),
         team_id: team_id_from_data(data),
         is_proxy_admin,
         has_api_key_or_base: RouteFlag(
@@ -63,6 +120,8 @@ pub(crate) fn route_input(
         ),
         has_user_config: RouteFlag(data.contains_key("user_config")),
         has_override: RouteFlag(data.contains_key("router_settings_override")),
+        direct_without_model: RouteFlag(no_model && NO_MODEL_ROUTE_TYPES.contains(&route_type)),
+        model_optional: RouteFlag(MODEL_OPTIONAL_ROUTE_TYPES.contains(&route_type)),
         user_model: user_model.map(str::to_owned),
     }
 }
@@ -109,6 +168,10 @@ fn plan_with_router(input: &MessagesRouteInput, routing: &dyn MessagesRouting) -
     {
         return MessagesRoute::Blocked;
     }
+    // route_request hands these route types to the SDK function itself when the body names no model
+    if input.direct_without_model.0 {
+        return MessagesRoute::Direct;
+    }
     // LiteLLM reads data["model"] past here, which is a KeyError on a body without one
     if !input.has_model {
         return MessagesRoute::MissingModel;
@@ -129,12 +192,12 @@ fn plan_with_router(input: &MessagesRouteInput, routing: &dyn MessagesRouting) -
     }
     let Some(model) = input.model.as_deref() else {
         // A model that is not a string compares as absent from every list
-        return plan_unlisted(routing, None);
+        return plan_unlisted(routing, None, input.model_optional);
     };
     if routing.model_names_has(model) {
         return MessagesRoute::NotFound;
     }
-    plan_unlisted(routing, Some(model))
+    plan_unlisted(routing, Some(model), input.model_optional)
 }
 
 fn admin_public_or_recognized(input: &MessagesRouteInput, routing: &dyn MessagesRouting) -> bool {
@@ -148,7 +211,11 @@ fn admin_public_or_recognized(input: &MessagesRouteInput, routing: &dyn Messages
             && routing.team_public_model_names_has(model))
 }
 
-fn plan_unlisted(routing: &dyn MessagesRouting, model: Option<&str>) -> MessagesRoute {
+fn plan_unlisted(
+    routing: &dyn MessagesRouting,
+    model: Option<&str>,
+    model_optional: RouteFlag,
+) -> MessagesRoute {
     if routing.pass_through_all_models() {
         return MessagesRoute::Direct;
     }
@@ -157,15 +224,20 @@ fn plan_unlisted(routing: &dyn MessagesRouting, model: Option<&str>) -> Messages
             specific_deployment: false,
         };
     }
-    let Some(name) = model else {
-        return MessagesRoute::NotFound;
-    };
-    if routing.is_deployment_name(name) {
+    if let Some(name) = model
+        && routing.is_deployment_name(name)
+    {
         return MessagesRoute::Router {
             specific_deployment: true,
         };
     }
-    if name.starts_with("a2a/") {
+    // route_request's with-or-without-model list takes the router whatever the model, a non-string one included
+    if model_optional.0 {
+        return MessagesRoute::Router {
+            specific_deployment: false,
+        };
+    }
+    if model.is_some_and(|name| name.starts_with("a2a/")) {
         return MessagesRoute::A2aAgent;
     }
     MessagesRoute::NotFound

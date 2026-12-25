@@ -129,7 +129,7 @@ async fn builder_errors_keep_resolved_identity() {
     let hook = Arc::new(Hook::default());
     *state.auth_errors.hook.lock().unwrap() = Some(Arc::<Hook>::clone(&hook));
     let called = Arc::new(AtomicBool::new(false));
-    let application = routes::router(
+    let application = routes::tests::router(
         state,
         Router::new().route("/v1/chat/completions", post(downstream)),
         Router::new(),

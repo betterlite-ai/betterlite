@@ -133,6 +133,7 @@ mod video_create;
 mod video_edit;
 
 use crate::app;
+use crate::app::inference::router_calls::RouterCalls;
 use crate::auth::auth_route_patterns::{self, AuthSettings};
 use crate::compliance_checks::router as compliance_router;
 use crate::cost_estimate_route::router as cost_estimate_router;
@@ -273,7 +274,12 @@ macro_rules! stub_router {
     };
 }
 
-pub(crate) fn router(state: Arc<ServerState>, chat: Router, embeddings: Router) -> Router {
+pub(crate) fn router(
+    state: Arc<ServerState>,
+    chat: Router,
+    embeddings: Router,
+    calls: &RouterCalls,
+) -> Router {
     let auth = AuthSettings {
         master_key: state.config.general_settings.master_key.clone(),
         routes: state.config.sections.auth_route_patterns.clone(),
@@ -294,8 +300,9 @@ pub(crate) fn router(state: Arc<ServerState>, chat: Router, embeddings: Router) 
         .merge(embeddings)
         .merge(stub_router!(&router_state))
         .merge(scim_router(&router_state));
-    let mut router = key_auth::with_key_auth(app::mount(application, &router_state), &router_state)
-        .merge(outside_gate);
+    let mut router =
+        key_auth::with_key_auth(app::mount(application, &router_state, calls), &router_state)
+            .merge(outside_gate);
     router = router.merge(app::mount_public(Router::new(), &router_state));
     router = router.merge(login::routes(&router_state));
     app::wrap(router, &router_state)

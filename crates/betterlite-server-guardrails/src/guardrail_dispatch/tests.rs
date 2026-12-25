@@ -7,7 +7,7 @@ mod management;
 mod pipeline;
 mod registry;
 mod semantic;
-pub(super) mod test_ports;
+pub(crate) mod test_ports;
 mod tool_calls;
 mod transport;
 
