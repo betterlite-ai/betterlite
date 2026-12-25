@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use betterlite_db::queues::pod_lock::{PodLockCallType, PodLockEvent, PodLockEventSink as _};
 use chrono::{DateTime, FixedOffset};
@@ -62,7 +62,7 @@ async fn delivers_pod_lock_service_events(
         settings: WorkerSettings::default(),
         clock: Arc::new(FixedClock(now)),
         sink: Arc::<RecordingSink>::clone(&sink),
-        registry: Arc::new(CallbackRegistry::new(8)),
+        registry: Arc::new(RwLock::new(CallbackRegistry::new(8))),
     })
     .unwrap();
     pipeline.emit(PodLockEvent {
@@ -115,7 +115,7 @@ fn recording_pipeline(now: DateTime<FixedOffset>) -> (Arc<RecordingSink>, Arc<Se
         settings: WorkerSettings::default(),
         clock: Arc::new(FixedClock(now)),
         sink: Arc::<RecordingSink>::clone(&sink),
-        registry: Arc::new(CallbackRegistry::new(8)),
+        registry: Arc::new(RwLock::new(CallbackRegistry::new(8))),
     })
     .unwrap();
     (sink, Arc::new(pipeline))

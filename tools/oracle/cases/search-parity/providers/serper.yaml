@@ -1,0 +1,18 @@
+name: serper
+# Serper sends X-API-KEY with q, num and a lowercase gl, and projects the organic list.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: parity-serper, litellm_params: {search_provider: serper, api_key: sk-serper-fixture, api_base: "{{upstream}}"}}
+env: {}
+request:
+  method: POST
+  path: /v1/search/parity-serper
+  headers: {authorization: Bearer search-parity, content-type: application/json}
+  body: {query: serper google results, max_results: 3, country: US}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {organic: [{title: Serper fixture result, link: "https://serper.example.test/result", snippet: Serper organic snippet., date: "Jan 2, 2025", position: 1}], knowledgeGraph: {title: Dropped graph}}
+compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [x-api-key, content-type], ignore: []}

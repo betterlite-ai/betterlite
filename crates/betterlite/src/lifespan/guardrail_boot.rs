@@ -10,7 +10,6 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use betterlite_config::sections::guardrail_params::Settings as GuardrailSettings;
-use betterlite_config::sections::legacy_guardrails::Settings as LegacySettings;
 use betterlite_config::types::Config;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -23,9 +22,6 @@ use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailR
 use betterlite_guardrails::guardrail_registry::registry::GuardrailRegistry;
 use betterlite_guardrails::guardrail_startup::error::StartupError;
 use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
-use betterlite_guardrails::guardrail_startup::legacy::{
-    LegacyCallbackStarter, start_legacy_guardrails,
-};
 use betterlite_guardrails::guardrail_startup::router_list::RouterGuardrail;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::hook_registry::ports::HookPorts;
@@ -72,7 +68,7 @@ pub fn boot_guardrails(
 ) -> Result<GuardrailBoot, GuardrailBootError> {
     let stream_parts = super::guardrail_classes::stream_parts()?;
     let hooks = HookPorts {
-        secrets: Arc::clone(&inputs.class_ports.secrets),
+        secrets: inputs.class_ports.secrets.clone(),
         environment: Arc::clone(&inputs.class_ports.environment),
         client: inputs.class_ports.client.client.clone(),
         slot: inputs.jwt_signer,
@@ -109,14 +105,6 @@ pub fn boot_guardrails(
     let registry = GuardrailRegistry::new(rows);
     let runtime = Arc::new(GuardrailRuntime::new(handler, registry));
     Ok(GuardrailBoot { store, runtime })
-}
-
-pub fn start_legacy(
-    settings: &LegacySettings,
-    starter: &mut dyn LegacyCallbackStarter,
-) -> Result<(), GuardrailBootError> {
-    start_legacy_guardrails(settings, starter)?;
-    Ok(())
 }
 
 pub async fn start_configured(

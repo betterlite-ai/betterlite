@@ -69,13 +69,13 @@ pub(super) fn capture_logs() -> (Captured, DefaultGuard) {
 }
 
 // the test's own WebSocket client, so the 101 headers, the 403 answer and each frame stay visible
-pub(super) struct RawClient {
+pub(crate) struct RawClient {
     reader: BufReader<OwnedReadHalf>,
     writer: OwnedWriteHalf,
 }
 
-pub(super) struct UpgradeAnswer {
-    pub(super) status: u16,
+pub(crate) struct UpgradeAnswer {
+    pub(crate) status: u16,
     headers: Vec<(String, String)>,
 }
 
@@ -89,7 +89,7 @@ impl UpgradeAnswer {
 }
 
 impl RawClient {
-    pub(super) async fn upgrade(
+    pub(crate) async fn upgrade(
         address: SocketAddr,
         target: &str,
         extra: &[(&str, &str)],
@@ -227,7 +227,7 @@ impl RawClient {
     }
 
     // the next frame that isn't a pong, and bounded so a dropped frame fails the test instead of hanging it
-    pub(super) async fn read_data(&mut self) -> (u8, Vec<u8>) {
+    pub(crate) async fn read_data(&mut self) -> (u8, Vec<u8>) {
         timeout(Duration::from_secs(5), self.read_next_data())
             .await
             .expect("the server sends a frame")

@@ -9,6 +9,7 @@ pub(super) mod ovalix;
 pub(super) mod rubrik;
 mod tests;
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
@@ -68,6 +69,11 @@ pub(super) const AZURE_TEXT_OVERRIDES: HookOverrides = HookOverrides {
 
 pub(super) trait ApplyVendor: Send + Sync + 'static {
     const CLASS: &'static str;
+
+    fn streaming_attributes(&self) -> BTreeMap<String, GuardrailValue> {
+        BTreeMap::new()
+    }
+
     fn apply<'call>(
         &'call self,
         inputs: GuardrailApiInputs,
@@ -86,6 +92,10 @@ impl<G: ApplyVendor> VendorHook for VendorApply<G> {
         APPLY_ONLY
     }
 
+    fn streaming_attributes(&self) -> BTreeMap<String, GuardrailValue> {
+        self.0.streaming_attributes()
+    }
+
     fn apply_guardrail<'call>(
         &'call self,
         inputs: GuardrailApiInputs,
@@ -97,7 +107,7 @@ impl<G: ApplyVendor> VendorHook for VendorApply<G> {
     }
 }
 // a match here would need the other 45 HookKind variants named, since wildcard arms are denied
-pub(super) fn build(
+pub(super) async fn build(
     ports: &ClassPorts,
     kind: &HookKind,
     base: &GuardrailBase,
@@ -109,7 +119,7 @@ pub(super) fn build(
         return onyx::build(ports, args, base);
     }
     if let HookKind::OpenaiModeration(args) = kind {
-        return openai_moderation::build(ports, args, base);
+        return openai_moderation::build(ports, args, base).await;
     }
     if let HookKind::NomaV2(args) = kind {
         return noma_v2::build(ports, args, base);
@@ -124,7 +134,7 @@ pub(super) fn build(
         return rubrik::build(ports, args, base);
     }
     if let HookKind::AzurePromptShield(args) | HookKind::AzureTextModerations(args) = kind {
-        return azure::build(ports, args, base);
+        return azure::build(ports, args, base).await;
     }
     if let HookKind::Agent365(args) = kind {
         return agent_365::build(ports, args, base);

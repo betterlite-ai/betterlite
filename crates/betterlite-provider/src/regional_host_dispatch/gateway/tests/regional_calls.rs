@@ -5,28 +5,29 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::regional_host_keys::Environment;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use http::{HeaderMap, HeaderValue};
 use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::timeout;
 use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::MakeWriter;
 
 use crate::bedrock_dispatch::frames::projection::{self, UsageMode};
-use crate::hosted_platform_dispatch::call::CompletionCall;
 use crate::operation::{
     ChatCompletion, ChatOperation, OperationError, OperationRequest, OperationResult,
 };
@@ -37,34 +38,55 @@ use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use crate::stream_frames;
 use crate::stream_frames::{ProviderOrigin, StreamUsageState};
 
-use super::super::execute::upload_credentials;
 use super::super::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use super::super::{Call, Regional, RegionalResult};
 use super::{catalog, client, config, deployment};
 
 fn built_runtime() -> Arc<RegionalRuntime> {
     Arc::new(
-        RegionalRuntime::new(&config(), &client(), Arc::new(ModelCatalog::default()))
-            .expect("the runtime"),
+        RegionalRuntime::new(
+            &config(),
+            &client(),
+            Arc::new(ModelCatalog::default()),
+            LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::default(),
+            },
+        )
+        .expect("the runtime"),
     )
 }
 
 fn token_runtime() -> Arc<RegionalRuntime> {
+    let lookup = BTreeMap::from([(
+        String::from("GIGACHAT_ACCESS_TOKEN"),
+        String::from("route-token"),
+    )]);
     let loaded = ConfigLoader {
-        lookup: BTreeMap::from([(
-            String::from("GIGACHAT_ACCESS_TOKEN"),
-            String::from("route-token"),
-        )]),
+        lookup: lookup.clone(),
     }
     .load("model_list: []\n")
     .expect("the config");
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(lookup)),
+    };
     Arc::new(
-        RegionalRuntime::new(&loaded, &client(), Arc::new(ModelCatalog::default()))
-            .expect("the runtime"),
+        RegionalRuntime::new(
+            &loaded,
+            &client(),
+            Arc::new(ModelCatalog::default()),
+            secrets,
+        )
+        .expect("the runtime"),
     )
 }
 
-fn regional_entry(model: &str, api_base: &str, runtime: Arc<RegionalRuntime>) -> Deployment {
+pub(super) fn regional_entry(
+    model: &str,
+    api_base: &str,
+    runtime: Arc<RegionalRuntime>,
+) -> Deployment {
     let mut entry = deployment();
     entry.model = String::from(model);
     entry.api_base = String::from(api_base);
@@ -74,12 +96,12 @@ fn regional_entry(model: &str, api_base: &str, runtime: Arc<RegionalRuntime>) ->
     entry
 }
 
-const CHAT: &[u8] =
+pub(super) const CHAT: &[u8] =
     br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"temperature":0.2}"#;
 const STREAM_CHAT: &[u8] =
     br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
 
-fn chat_request(body: &'static [u8], stream: bool) -> OperationRequest {
+pub(super) fn chat_request(body: &'static [u8], stream: bool) -> OperationRequest {
     let operation = Box::new(ChatOperation {
         model: String::from("up"),
         request: ChatRequest::parse(body).expect("a chat request"),
@@ -208,63 +230,7 @@ fn a_streaming_minimax_call_sends_only_the_callers_stream_options(
     }
 }
 
-fn credentials_call(api_key: Option<&str>) -> CompletionCall {
-    CompletionCall {
-        model: String::from("GigaChat-2"),
-        stream: None,
-        acompletion: true,
-        api_base: None,
-        api_key: api_key.map(SecretString::from),
-        custom_llm_provider: String::from("gigachat"),
-        headers: None,
-        litellm_params: Object::new(),
-        optional_params: Object::new(),
-        messages: Vec::new(),
-        timeout: None,
-        provider_config: None,
-    }
-}
-
-// validate_environment's chain gives the uploader the first credential that is not empty.
-#[test]
-fn the_first_non_empty_gigachat_credential_is_the_uploader_credential() {
-    let keys = Environment {
-        gigachat_api_key: Some(SecretString::from("api-key")),
-        gigachat_credentials: Some(SecretString::from("credential")),
-        nlp_cloud_api_key: None,
-        nlp_cloud_api_base: None,
-        minimax_api_key: None,
-        minimax_api_base: None,
-        ark_api_key: None,
-        volcengine_api_key: None,
-        volcengine_api_base: None,
-        ark_api_base: None,
-        dashscope_api_key: None,
-        dashscope_base: None,
-        dashscope_rerank_base: None,
-        dashscope_image_base: None,
-        qwencloud_key: None,
-        qwencloud_base: None,
-        qwencloud_rerank_base: None,
-        qwencloud_image_base: None,
-        qwen_ai_platform_key: None,
-        qwen_ai_platform_base: None,
-        qwen_ai_platform_rerank_base: None,
-        qwen_ai_platform_image_base: None,
-        modelscope_api_base: None,
-        modelscope_api_key: None,
-        tencent_api_base: None,
-        tencent_api_key: None,
-    };
-    let call = credentials_call(Some("call-key"));
-    let chosen = upload_credentials(&call, &keys).expect("the call credential");
-    assert_eq!(chosen.expose_secret(), "call-key");
-    let empty = credentials_call(Some(""));
-    let fallback = upload_credentials(&empty, &keys).expect("the environment credential");
-    assert_eq!(fallback.expose_secret(), "credential");
-}
-
-async fn loopback() -> (TcpListener, String) {
+pub(super) async fn loopback() -> (TcpListener, String) {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("the listener");
@@ -291,7 +257,7 @@ async fn read_request(stream: &mut TcpStream) -> (String, Vec<u8>) {
     (text, body)
 }
 
-async fn serve_once(listener: TcpListener, response: &str) -> (String, Vec<u8>) {
+pub(super) async fn serve_once(listener: TcpListener, response: &str) -> (String, Vec<u8>) {
     let (mut stream, _peer) = timeout(Duration::from_secs(5), listener.accept())
         .await
         .expect("the connection wait")
@@ -304,7 +270,7 @@ async fn serve_once(listener: TcpListener, response: &str) -> (String, Vec<u8>) 
     (head, body)
 }
 
-fn reply(status: u16, content_type: &str, body: &str) -> String {
+pub(super) fn reply(status: u16, content_type: &str, body: &str) -> String {
     format!(
         "HTTP/1.1 {status} X\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
