@@ -1,7 +1,7 @@
 pub mod cli;
-mod error;
+pub(crate) mod error;
 mod exchange;
-mod tests;
+pub(crate) mod tests;
 
 use self::error::CallbackError;
 use self::exchange::Verified;
@@ -209,7 +209,7 @@ impl Context {
     }
 }
 
-fn cookie(request: &Request, name: &str) -> Option<String> {
+pub(crate) fn cookie(request: &Request, name: &str) -> Option<String> {
     let raw = request.headers().get(header::COOKIE)?;
     let text: String = raw.as_bytes().iter().copied().map(char::from).collect();
     let selected = Cookie::split_parse(text.as_str())
