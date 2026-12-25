@@ -269,6 +269,7 @@ fn steps_case(steps: Vec<Step>) -> Case {
             body_kind: BodyKind::Json,
         }),
         upstream: Vec::new(),
+        upstream_barrier: 0,
         compare: Box::new(Compare::default()),
         steps: Some(steps),
         database: None,

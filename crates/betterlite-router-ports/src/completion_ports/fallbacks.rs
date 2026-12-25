@@ -103,6 +103,7 @@ impl FallbacksAdapter {
             retry,
             access: self.config.access.as_deref(),
             budget: self.config.budget.as_deref(),
+            caller: None,
             observers: &[],
             cooldown: None,
         }
@@ -123,7 +124,8 @@ impl FallbacksAdapter {
         let tables = NameTables::new(&snapshot);
         let names = tables.names();
         let retry = self.retry_settings(&applied, &policies, &plan);
-        let engine_run = self.engine_run(&settings, &names, retry);
+        let mut engine_run = self.engine_run(&settings, &names, retry);
+        engine_run.caller = run.caller.as_deref();
         let mut source = Source {
             kind,
             snapshot: Arc::clone(&snapshot),
