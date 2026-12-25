@@ -12,7 +12,7 @@ use rstest::rstest;
 use serde::Deserialize;
 use tower::ServiceExt as _;
 
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 
 use super::catalog::field_default;
