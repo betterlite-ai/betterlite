@@ -1,6 +1,6 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 
 use crate::coordination_redis_routes::audit::CoordinationRedisAudit;
@@ -20,5 +20,5 @@ pub struct CoordinationRedisRoutesState {
     pub config: Arc<ProxyConfigState>,
     // litellm.cache.cache is a plain RedisCache or RedisClusterCache, the cache_backend source.
     pub cache_is_redis: bool,
-    pub environment: Arc<BTreeMap<String, String>>,
+    pub secrets: LiveSecrets,
 }

@@ -2,7 +2,6 @@ use betterlite_env::EnvError;
 use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use thiserror::Error;
-use tokio::task::JoinError;
 
 use crate::redis_cache_wiring::build::RedisCacheWiringError;
 use betterlite_server_management::proxy_request_contracts::ContractError;
@@ -36,13 +35,6 @@ pub enum CoordRedisError {
     Build(#[from] RedisCacheWiringError),
     #[error(transparent)]
     Secrets(#[from] SecretLookupError),
-    #[error("the coordination Redis secret lookup task failed: {source}")]
-    LookupTask {
-        #[from]
-        source: JoinError,
-    },
-    #[error("the coordination Redis secret lookup task ended without a result")]
-    LookupMissing,
     #[error(transparent)]
     Environment(#[from] EnvError),
     #[error(transparent)]

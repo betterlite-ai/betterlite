@@ -21,10 +21,13 @@ const REDIS_SENTINEL_NODES: &str = "REDIS_SENTINEL_NODES";
 const REDIS_SOCKET_TIMEOUT: &str = "REDIS_SOCKET_TIMEOUT";
 
 // litellm only branches on cluster mode for a non-empty node list; an empty or absent REDIS_CLUSTER_NODES keeps the plain client.
-pub fn usage_family(
+pub fn usage_family<E>(
     params: &CoordinationRedisParams,
-    env: &BTreeMap<String, String>,
-) -> Result<RedisCacheFamily, CoordRedisError> {
+    env: &E,
+) -> Result<RedisCacheFamily, CoordRedisError>
+where
+    E: EnvironmentLookup + ?Sized,
+{
     match params.startup_nodes.as_ref() {
         Some(nodes) if nodes.is_empty() => Ok(RedisCacheFamily::Standalone),
         Some(_) => Ok(RedisCacheFamily::Cluster),
@@ -68,15 +71,31 @@ where
         .filter(|text| text_to_bool(text.as_str()).is_none())
 }
 
+// _build_redis_usage_cache reads REDIS_CLUSTER_NODES when the block names no nodes, then RedisCache reads every REDIS_* name, all through get_secret
+pub async fn usage_reads(
+    params: &CoordinationRedisParams,
+    secrets: &LiveSecrets,
+) -> Result<(BTreeMap<String, String>, RedisCacheFamily), CoordRedisError> {
+    let (copy, replayed) = read_through_manager(secrets, |probe| {
+        let family = usage_family(params, probe)?;
+        let request = usage_cache_request(params, family)?;
+        let resolved = resolve_redis_kwargs(request.overrides, ClientKind::Async, probe);
+        Ok::<_, CoordRedisError>((family, resolved))
+    })
+    .await?;
+    let (family, _resolved) = replayed?;
+    Ok((copy, family))
+}
+
 pub async fn build_usage_redis(
     params: &CoordinationRedisParams,
     wiring: &RedisCacheWiring,
-    env: &BTreeMap<String, String>,
+    secrets: &LiveSecrets,
 ) -> Result<RedisCache, CoordRedisError> {
-    let family = usage_family(params, env)?;
+    let (copy, family) = usage_reads(params, secrets).await?;
     let request = usage_cache_request(params, family)?;
     wiring
-        .build(request, env)
+        .build(request, &copy)
         .await
         .map_err(CoordRedisError::from)
 }

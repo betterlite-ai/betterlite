@@ -15,6 +15,7 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::proxy_logging::startup::startup_event;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_router::handle::RouterHandle;
@@ -80,8 +81,7 @@ pub type StepUnit<'run> = StepFuture<'run, ()>;
 pub struct UsageRedisInputs<'run> {
     pub db: Option<Db<'run>>,
     pub config: &'run Config,
-    pub env: &'run Env,
-    pub lookup: &'run SecretLookup,
+    pub secrets: &'run LiveSecrets,
     pub previous: Option<&'run Arc<RedisCache>>,
     pub targets: Option<&'run CacheAttachTargets>,
     pub factory: &'run Arc<LiveClientFactory>,
@@ -228,7 +228,7 @@ pub trait StartupSteps: Send + Sync {
         &'run self,
         usage_redis: Option<&'run Arc<RedisCache>>,
         cfg: &'run Config,
-        env: &'run Env,
+        secrets: &'run LiveSecrets,
         factory: &'run Arc<LiveClientFactory>,
     ) -> StepFuture<'run, Option<Arc<RedisCache>>>;
     fn jwt_auth<'run>(

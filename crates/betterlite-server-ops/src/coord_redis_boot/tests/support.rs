@@ -24,22 +24,21 @@ use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::redis_failure_policy::Settings;
 use betterlite_router::routing_state_store::BreakerClock;
-use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_secret_managers::secret_lookup::live::fake::RecordingReader;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
-    OidcTokenCache,
 };
-use betterlite_secret_managers::secret_lookup::{SecretLookup, SecretValue};
 use betterlite_test_ports::refused_port::RefusedPort;
 use secrecy::SecretString;
+use tokio::sync::Mutex as AsyncMutex;
 use tracing::field::{Field, Visit};
 use tracing::subscriber::{set_default, with_default};
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
 
 use crate::coord_redis_boot::attach::{ConfigCacheTarget, UsageCacheTarget, UsageCaches};
-use crate::coord_redis_boot::env_refs::{CoordSecretLookup, EnvironmentSecrets};
-use crate::coord_redis_boot::error::CoordRedisError;
 use crate::coord_redis_boot::init::UsageRedisProbe;
 use crate::coord_redis_boot::settings::{CoordinationRedisBlock, CoordinationRedisSettings};
 use crate::redis_cache_wiring::build::{RedisCacheRequest, RedisCacheWiring};
@@ -171,17 +170,6 @@ pub(crate) fn dual_cache(redis: Option<Arc<RedisCache>>) -> DualCache<LocalMemor
 // The real auth cache over two partition tiers, as the proxy builds it.
 pub(crate) fn auth_cache() -> AuthCache<DualCache<LocalMemoryOps>> {
     gateway_cache(memory(), memory(), None, dual_cache_settings(), 45.0_f64)
-}
-
-// A secret lookup with no manager and no OIDC provider reads the environment alone.
-pub(crate) fn secret_lookup() -> SecretLookup {
-    SecretLookup {
-        manager: Arc::default(),
-        oidc_http: Arc::new(NoopOidc),
-        azure_tokens: Arc::new(NoopOidc),
-        clock: Arc::new(NoopOidc),
-        oidc_cache: OidcTokenCache::default(),
-    }
 }
 
 pub(crate) struct NoopOidc;
@@ -317,49 +305,21 @@ impl UsageRedisProbe for RecordingProbe {
     }
 }
 
-pub(crate) struct FakeSecrets {
-    values: BTreeMap<String, SecretValue>,
-    pub(crate) fails: bool,
-}
-
-impl FakeSecrets {
-    pub(crate) fn new(pairs: &[(&str, SecretValue)]) -> Self {
-        Self {
-            values: pairs
-                .iter()
-                .map(|(name, value)| ((*name).to_owned(), value.clone()))
-                .collect(),
-            fails: false,
-        }
-    }
-
-    pub(crate) fn failing() -> Self {
-        Self {
-            values: BTreeMap::new(),
-            fails: true,
-        }
+pub(crate) fn live_environment(env: BTreeMap<String, String>) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(env)),
     }
 }
 
-// A test injects named secrets and failures in front of the environment-only lookup.
-#[async_trait]
-impl CoordSecretLookup for FakeSecrets {
-    async fn get_secret(
-        &self,
-        env: &BTreeMap<String, String>,
-        name: &str,
-    ) -> Result<Option<SecretValue>, CoordRedisError> {
-        if self.fails {
-            return Err(CoordRedisError::Secrets(
-                SecretLookupError::GoogleOidcFailed,
-            ));
-        }
-        let stripped = name.replace("os.environ/", "");
-        if let Some(value) = self.values.get(&stripped) {
-            return Ok(Some(value.clone()));
-        }
-        EnvironmentSecrets.get_secret(env, name).await
-    }
+pub(crate) fn reader(pairs: &[(&str, &str)]) -> Arc<RecordingReader> {
+    let recording = RecordingReader::default();
+    recording
+        .answers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .extend(environment(pairs));
+    Arc::new(recording)
 }
 
 #[derive(Clone)]

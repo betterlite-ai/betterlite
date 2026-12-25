@@ -2,9 +2,10 @@ use std::collections::BTreeSet;
 use std::iter;
 
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use thiserror::Error;
 
-use crate::coord_redis_boot::env_refs::{ResolveContext, resolve_params};
+use crate::coord_redis_boot::env_refs::{ReferenceRead, resolve_params};
 use crate::coord_redis_boot::error::CoordRedisError;
 use crate::coord_redis_boot::settings::CoordinationRedisBlock;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
@@ -26,25 +27,25 @@ pub enum ValidationError {
 #[error("Invalid coordination_redis settings for fields: {0}")]
 pub struct InvalidFields(pub String);
 
-// litellm's _validated_params: resolve os.environ references the way startup does, then require a connection target.
+// litellm's _validated_params: resolve os.environ references with get_secret_str, then require a connection target.
 pub async fn validated_params(
     settings: &JsonValue,
-    context: &ResolveContext<'_>,
+    secrets: &LiveSecrets,
 ) -> Result<CoordinationRedisParams, ValidationError> {
     let block = CoordinationRedisBlock {
         value: settings.clone(),
     };
-    match resolve_params(&block, context).await {
+    match resolve_params(&block, secrets, ReferenceRead::SecretStr).await {
         Ok(params) if params.has_connection_target() => Ok(params),
         Ok(_) => Err(ValidationError::MissingTarget),
-        Err(error) => Err(failure(settings, context, error).await),
+        Err(error) => Err(failure(settings, secrets, error).await),
     }
 }
 
 // A value the caller sent, or the environment value it names, is a 400 with the field named; a lookup failure stays a server error.
 async fn failure(
     settings: &JsonValue,
-    context: &ResolveContext<'_>,
+    secrets: &LiveSecrets,
     error: CoordRedisError,
 ) -> ValidationError {
     let is_input_error = matches!(
@@ -54,7 +55,7 @@ async fn failure(
     if !is_input_error {
         return ValidationError::Resolution(error);
     }
-    match rejected_fields(settings, context).await {
+    match rejected_fields(settings, secrets).await {
         Ok(fields) => {
             let names: Vec<String> = fields.iter().map(|field| format!("'{field}'")).collect();
             let joined = names.join(", ");
@@ -67,7 +68,7 @@ async fn failure(
 // litellm collects one name per pydantic error; one probe per top-level key keeps each name to the field that failed.
 async fn rejected_fields(
     settings: &JsonValue,
-    context: &ResolveContext<'_>,
+    secrets: &LiveSecrets,
 ) -> Result<Vec<String>, CoordRedisError> {
     let JsonValue::Object(members) = settings else {
         return Ok(Vec::new());
@@ -76,7 +77,7 @@ async fn rejected_fields(
     for (name, value) in members {
         let probe = JsonValue::Object(iter::once((name.clone(), value.clone())).collect());
         let block = CoordinationRedisBlock { value: probe };
-        match resolve_params(&block, context).await {
+        match resolve_params(&block, secrets, ReferenceRead::SecretStr).await {
             Ok(_) => {}
             Err(CoordRedisError::Params(_) | CoordRedisError::Environment(_)) => {
                 rejected.insert(name.clone());

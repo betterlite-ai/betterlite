@@ -7,11 +7,10 @@ pub async fn settings_response(
     state: &CoordinationRedisRoutesState,
 ) -> Result<SettingsResponse, SettingsFailure> {
     let current = state.settings.current().await?;
-    let source = state.settings.source(
-        current.as_ref(),
-        state.cache_is_redis,
-        state.environment.as_ref(),
-    );
+    let source = state
+        .settings
+        .source(current.as_ref(), state.cache_is_redis, &state.secrets)
+        .await?;
     Ok(SettingsResponse {
         values: state.settings.values(current.as_ref()),
         fields: state.settings.fields(current.as_ref()),

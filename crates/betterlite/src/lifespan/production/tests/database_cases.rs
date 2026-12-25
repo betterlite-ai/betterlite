@@ -13,7 +13,7 @@ use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
-use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationRedisSettings;
 use secrecy::ExposeSecret as _;
 use tokio::task::yield_now;
@@ -23,14 +23,13 @@ use super::super::config_json;
 use super::doubles::{recording_targets, test_shutdown};
 use super::support::{
     batch_execute, capture_logs, close_opened, config_with_litellm, detached_startup,
-    environment_map, execute_sql, gateway_cache, load_config, open_fixture, provision, query_value,
-    redis_factory, refused_port, secret_lookup, set_general_settings, setup_inputs,
+    environment_map, execute_sql, gateway_cache, live_environment, load_config, open_fixture,
+    provision, query_value, redis_factory, refused_port, secret_lookup, set_general_settings,
+    setup_inputs,
 };
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::auth_cache::GatewayAuthCache;
-use crate::lifespan::ports::{
-    Env, ShutdownSteps as _, StartupSteps as _, StepResult, UsageRedisInputs,
-};
+use crate::lifespan::ports::{ShutdownSteps as _, StartupSteps as _, StepResult, UsageRedisInputs};
 use crate::lifespan::production::ProductionStartup;
 use crate::startup_checks::database_steps::OpenDatabase;
 
@@ -182,15 +181,13 @@ async fn select_from_database(
     startup: &ProductionStartup,
     handle: &DatabaseHandle,
     config: &Config,
-    env: &Env,
-    lookup: &SecretLookup,
+    secrets: &LiveSecrets,
 ) -> StepResult<Option<Arc<RedisCache>>> {
     startup
         .select_usage_redis(UsageRedisInputs {
             db: Some(handle),
             config,
-            env,
-            lookup,
+            secrets,
             previous: None,
             targets: None,
             factory: &redis_factory(),
@@ -203,36 +200,23 @@ struct UsageRedisCase<'run> {
     startup: &'run ProductionStartup,
     handle: &'run DatabaseHandle,
     config: &'run Config,
-    env: &'run Env,
-    lookup: &'run SecretLookup,
+    secrets: &'run LiveSecrets,
 }
 
 async fn assert_select_none_logs(case: UsageRedisCase<'_>, expected: &str) {
     let (logs, guard) = capture_logs();
-    let selected = select_from_database(
-        case.startup,
-        case.handle,
-        case.config,
-        case.env,
-        case.lookup,
-    )
-    .await
-    .unwrap();
+    let selected = select_from_database(case.startup, case.handle, case.config, case.secrets)
+        .await
+        .unwrap();
     drop(guard);
     assert!(selected.is_none());
     assert!(logs.contents().contains(expected));
 }
 
 async fn select_usage_redis_ignores_bad_documents(case: UsageRedisCase<'_>) {
-    let empty = select_from_database(
-        case.startup,
-        case.handle,
-        case.config,
-        case.env,
-        case.lookup,
-    )
-    .await
-    .unwrap();
+    let empty = select_from_database(case.startup, case.handle, case.config, case.secrets)
+        .await
+        .unwrap();
     assert!(empty.is_none());
     set_general_settings(
         &case.handle.store,
@@ -251,7 +235,7 @@ async fn select_usage_redis_rejects_malformed_config(case: UsageRedisCase<'_>) {
             ConfigValue::Text("yes".to_owned()),
         )]),
     );
-    let error = select_from_database(case.startup, case.handle, &malformed, case.env, case.lookup)
+    let error = select_from_database(case.startup, case.handle, &malformed, case.secrets)
         .await
         .err()
         .expect("the malformed document is rejected");
@@ -289,8 +273,7 @@ async fn select_persisted_usage_redis(case: UsageRedisCase<'_>) {
         .select_usage_redis(UsageRedisInputs {
             db: Some(case.handle),
             config: case.config,
-            env: case.env,
-            lookup: case.lookup,
+            secrets: case.secrets,
             previous: None,
             targets: Some(targets.as_ref()),
             factory: &redis_factory(),
@@ -314,15 +297,13 @@ async fn select_usage_redis_uses_a_persisted_target() {
     let (fixture, opened) = open_fixture().await;
     let startup = detached_startup();
     let config = redis_config();
-    let env = environment_map(&[]);
-    let lookup = secret_lookup();
+    let secrets = live_environment(environment_map(&[]));
     let handle = &opened.handle;
     let case = UsageRedisCase {
         startup: &startup,
         handle,
         config: &config,
-        env: &env,
-        lookup: &lookup,
+        secrets: &secrets,
     };
     select_usage_redis_ignores_bad_documents(case).await;
     select_usage_redis_rejects_malformed_config(case).await;

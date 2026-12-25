@@ -1,7 +1,6 @@
-use std::collections::BTreeMap;
-
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
 use thiserror::Error;
 
@@ -43,6 +42,9 @@ pub enum SettingsFailure {
     NotAnObject,
     #[error("{0}")]
     Database(String),
+    // the text names the variable the manager read failed for, never a value it answered
+    #[error("{0}")]
+    Secret(String),
 }
 
 // Every settings helper the route reads from B1652, so this crate never reimplements its semantics.
@@ -67,10 +69,10 @@ pub trait CoordinationSettings: Send + Sync {
 
     fn scrub(&self, message: &str, settings: &JsonValue) -> String;
 
-    fn source(
+    async fn source(
         &self,
         settings: Option<&JsonValue>,
         cache_is_redis: bool,
-        environment: &BTreeMap<String, String>,
-    ) -> Option<&'static str>;
+        secrets: &LiveSecrets,
+    ) -> Result<Option<&'static str>, SettingsFailure>;
 }

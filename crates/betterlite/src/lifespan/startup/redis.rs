@@ -74,8 +74,7 @@ pub(super) async fn select_redis(
         .select_usage_redis(UsageRedisInputs {
             db: selecting.database,
             config,
-            env,
-            lookup: shared.secrets.as_ref(),
+            secrets: &shared.live_secrets,
             previous: selecting.cache.usage_redis.as_ref(),
             targets: Some(&selecting.cache.runtime.reinit.attach),
             factory: &shared.redis_factory,
@@ -116,11 +115,11 @@ async fn buffer_redis(
     if !transaction_buffer::wants_buffer_redis(selecting.coordination) {
         return Ok(None);
     }
-    let (config, env) = (&runner.inputs.config, &runner.inputs.environment);
-    let factory = &selecting.shared.redis_factory;
+    let config = &runner.inputs.config;
+    let shared = selecting.shared;
     let startup = runner.inputs.startup.as_ref();
     Ok(startup
-        .build_buffer_redis(None, config, env, factory)
+        .build_buffer_redis(None, config, &shared.live_secrets, &shared.redis_factory)
         .await?)
 }
 

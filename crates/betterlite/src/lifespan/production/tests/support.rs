@@ -128,6 +128,13 @@ pub(super) fn environment_map(pairs: &[(&str, &str)]) -> Env {
         .collect()
 }
 
+pub(super) fn live_environment(env: Env) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(env)),
+    }
+}
+
 pub(super) fn database_environment(fixture: &PostgresFixture) -> Env {
     environment_map(&[("DATABASE_URL", fixture.options.url.expose_secret())])
 }
@@ -466,10 +473,7 @@ pub(super) fn cache_runtime() -> Arc<CacheRuntime> {
     let clock: CacheClock = Arc::new(|| 0.0_f64);
     let env = CacheRuntimeEnv {
         environment: BTreeMap::new(),
-        secrets: LiveSecrets {
-            lookup: Arc::new(SecretLookup::environment_only()),
-            environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
-        },
+        secrets: live_environment(BTreeMap::new()),
         wiring: Arc::new(wiring),
         router: Arc::new(RouterHandle::default()),
         enable_redis_auth_cache: false,

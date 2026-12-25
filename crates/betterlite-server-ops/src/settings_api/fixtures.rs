@@ -20,6 +20,7 @@ use axum::{
 use betterlite_config::sections::settings::{Section, SettingsStore};
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use betterlite_secrets::secret_codec::{
     Algorithm, CipherSettings, OsNonces, diagnostics::TracingDiagnostics,
 };
@@ -55,7 +56,10 @@ pub(super) fn settings(fake: &Arc<Fixture>) -> SettingsState {
             audit: Arc::<Ports>::clone(&ports),
             config: Arc::clone(&signup.config),
             cache_is_redis: false,
-            environment: Arc::new(BTreeMap::new()),
+            secrets: LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+            },
         },
         search: SearchState {
             config: Arc::clone(&signup.config),

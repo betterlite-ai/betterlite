@@ -211,7 +211,7 @@ fn client_services(
         memory_guardrails(client.clone(), &proxy_logging, &secrets, &jwt_signer)?;
     Ok(ClientServices {
         model_sync: SharedModelSync::offline(&client, model_cost)?,
-        mcp_registry: mcp::memory_mcp(&client)?,
+        mcp_registry: memory_mcp(&client)?,
         policies: Arc::new(PolicyRuntime::new(Arc::clone(&guards.runtime), None)),
         live_secrets: LiveSecrets {
             lookup: secrets,
