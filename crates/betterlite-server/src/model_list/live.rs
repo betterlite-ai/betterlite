@@ -127,7 +127,7 @@ impl<'request> LiveListing<'request> {
                 .as_ref()
                 .map(|found| -> &dyn ListingRouter { found }),
             access: &access,
-            providers: &self.state.auth_model_lists.providers,
+            providers: &*self.state.auth_model_lists.providers,
             credentials: &credentials,
         };
         if expand {

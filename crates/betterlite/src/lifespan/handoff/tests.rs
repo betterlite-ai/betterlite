@@ -112,6 +112,10 @@ async fn handoff_outputs_share_the_request_services() {
     let started = handoff.started();
     let outputs = started.outputs();
     assert!(Arc::ptr_eq(&outputs.live_secrets.lookup, &started.secrets));
+    assert!(Arc::ptr_eq(
+        &outputs.legacy_providers,
+        &started.legacy_providers
+    ));
     assert!(Arc::ptr_eq(&outputs.plugins, &started.plugins));
     assert!(Arc::ptr_eq(&outputs.jwt_signer, &started.jwt_signer));
     assert!(Arc::ptr_eq(&outputs.proxy_logging, &started.proxy_logging));

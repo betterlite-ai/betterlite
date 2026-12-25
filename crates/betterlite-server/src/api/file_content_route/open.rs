@@ -7,7 +7,7 @@ use betterlite_config::sections::azure_endpoints::Settings as EndpointSettings;
 use betterlite_config::sections::resource_sdk_settings::Settings as ResourceSettings;
 use betterlite_core::api::file_content_stream::error::FileContentError;
 use betterlite_core::api::file_content_stream::{
-    ContentAnswer, ContentCall, ContentContext, ContentEntry, ContentKwargs, FileContentStream,
+    ContentCall, ContentContext, ContentEntry, ContentKwargs, FileContentStream,
 };
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::controls::call_params::TrustedCredentials;
@@ -20,20 +20,21 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::files::FilesApi;
 use betterlite_openai::files::error::{FilesError, StatusError};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::Utc;
 use secrecy::SecretString;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 use super::dispatch::{ContentDispatch, DispatchError};
-use super::ports::{
-    BufferedReply, ContentOpener, OpenCall, OpenFailure, OpenedContent, StreamHidden, StreamedReply,
-};
+use super::ports::{ContentOpener, OpenCall, OpenFailure, OpenedContent};
 use crate::state::ServerState;
 
 pub(super) mod environment;
+mod opened;
 
 use self::environment::{environment_variables, resource_settings};
+use self::opened::opened;
 
 pub(crate) struct ProductionOpener {
     client: ProxiedClient,
@@ -44,6 +45,7 @@ pub(crate) struct ProductionOpener {
     pub(super) model_cost: Arc<CatalogStore>,
     api_key: Option<SecretString>,
     api_base: Option<String>,
+    secrets: LiveSecrets,
 }
 
 impl ProductionOpener {
@@ -57,6 +59,7 @@ impl ProductionOpener {
             api_base: settings.api_base.clone(),
             settings,
             model_cost: Arc::clone(&state.shared.model_cost),
+            secrets: state.shared.live_secrets.clone(),
         }
     }
 
@@ -126,6 +129,7 @@ impl ContentOpener for ProductionOpener {
             resolution: &resolution,
             clock: || Utc::now().fixed_offset(),
             call_ids: Uuid::new_v4,
+            secrets: self.secrets.clone(),
         };
         let context = ContentContext {
             trusted: call.trusted.as_ref(),
@@ -133,35 +137,12 @@ impl ContentOpener for ProductionOpener {
             logger: None,
             logging: None,
         };
-        match service
+        let answer = service
             .run(ContentEntry::Async, &content_call, context)
-            .await
-        {
-            Ok(answer) => Ok(opened(&call.data, answer)),
-            Err(error) => Err(failure(error)),
-        }
-    }
-}
-
-fn opened(data: &JsonObject, answer: ContentAnswer) -> OpenedContent {
-    match answer {
-        ContentAnswer::Buffered(content) => OpenedContent::Buffered(
-            Some(BufferedReply {
-                status: content.status,
-                headers: content.headers,
-                body: content.body,
-            }),
-            String::new(),
-        ),
-        ContentAnswer::Streamed(streamed) => OpenedContent::Streamed(Box::new(StreamedReply {
-            headers: streamed.headers,
-            response: streamed.response,
-            hidden: StreamHidden {
-                model_id: String::new(),
-                cache_key: String::new(),
-                api_base: text(data, "api_base").map_or_else(String::new, str::to_owned),
-            },
-        })),
+            .await;
+        answer
+            .map(|content| opened(&call.data, content))
+            .map_err(failure)
     }
 }
 
@@ -237,6 +218,7 @@ pub(super) fn failure(error: FileContentError<DispatchError>) -> OpenFailure {
         FileContentError::Reply => OpenFailure::Failure(String::from(
             "the file content dispatch answered with another reply kind",
         )),
+        FileContentError::Secret(secret) => OpenFailure::Failure(secret.to_string()),
     }
 }
 

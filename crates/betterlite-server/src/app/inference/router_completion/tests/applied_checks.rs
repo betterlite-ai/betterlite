@@ -14,7 +14,7 @@ use crate::state::ServerState;
 const RATE_LIMITED: &str = "model_list:\n  - model_name: chat\n    model_info:\n      id: dep-one\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n      rpm: 0\nrouter_settings:\n  routing_strategy: simple-shuffle\n";
 
 // update_settings(optional_pre_call_checks=...) as the database sync publishes it to the running router
-fn apply_checks(state: &Arc<ServerState>, checks: &[&str]) {
+pub(crate) fn apply_checks(state: &Arc<ServerState>, checks: &[&str]) {
     let values = BTreeMap::from([(
         String::from("optional_pre_call_checks"),
         JsonValue::from(checks.to_vec()),

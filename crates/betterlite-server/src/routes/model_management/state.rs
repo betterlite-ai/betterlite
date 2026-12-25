@@ -11,6 +11,7 @@ use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverri
 use crate::guardrails::callback_caps::caps::CallbackCapabilities;
 use crate::proxy_router::handle::RouterHandle;
 use crate::state::ServerState;
+use crate::state::auth_model_lists::CatalogModels;
 use crate::state::shared::routed_stores;
 use crate::utility_routes::listing::ListingFilters;
 
@@ -28,6 +29,8 @@ pub(crate) struct RouteState {
     pub(crate) use_team_public_model_name: bool,
     pub(crate) stores: Option<RoutedStores>,
     pub(crate) credentials: CredentialSnapshot,
+    // the Slot's provider listing, which a wildcard group expands through as /models does
+    pub(crate) providers: Arc<CatalogModels>,
     pub(crate) user_model: Option<String>,
 }
 
@@ -52,6 +55,7 @@ impl RouteState {
                 .use_team_public_model_name,
             stores: routed_stores(state),
             credentials: CredentialSnapshot::new(Vec::new()),
+            providers: Arc::clone(&state.auth_model_lists.providers),
             user_model: state.shared.cli.user_model.clone(),
         }
     }

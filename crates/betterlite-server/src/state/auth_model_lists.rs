@@ -33,8 +33,8 @@ pub struct Slot {
     pub(crate) service: ListingService,
     // the one models_by_provider of the process, which the model_info_v1 listing reads too
     pub(crate) sets: Arc<ProviderSets>,
-    // the provider catalogue a wildcard or infer_model_from_keys expands through, which /v1/models lists with
-    pub(crate) providers: CatalogModels,
+    // the one provider catalogue a wildcard or infer_model_from_keys expands through, for /v1/models and /model_group/info alike
+    pub(crate) providers: Arc<CatalogModels>,
     // the router whose deployment rows a wildcard expands over, read per listing since a reload swaps it
     router: Arc<RouterHandle>,
 }
@@ -47,7 +47,11 @@ impl Slot {
         });
         Self {
             service: ListingService::from_config(config),
-            providers: CatalogModels::from_config(config, shared, Arc::clone(&sets)),
+            providers: Arc::new(CatalogModels::from_config(
+                config,
+                shared,
+                Arc::clone(&sets),
+            )),
             sets,
             router: Arc::clone(&shared.router),
         }
@@ -65,7 +69,7 @@ impl Slot {
             .as_ref()
             .map(|found| -> &dyn DeploymentLookup { found });
         self.service
-            .authorized_models(request, &self.providers, deployments)
+            .authorized_models(request, &*self.providers, deployments)
     }
 }
 

@@ -42,6 +42,7 @@ use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use self::mcp::memory_mcp;
 use super::StartupOutputs;
 use super::model_sync_offline::ModelSyncOfflineError;
 use crate::admission_control::in_flight::InFlightRequests;
@@ -130,6 +131,7 @@ impl StartupOutputs {
             cache_reinit: values.cache.reinit,
             cache_settings: values.cache.settings,
             cache_writes: values.cache_writes,
+            legacy_providers: Arc::default(),
             plugins: Arc::default(),
             jwt_signer: values.services.jwt_signer,
             guardrails: values.services.guards,
@@ -260,6 +262,10 @@ fn cache_runtime(
     };
     let env = CacheRuntimeEnv {
         environment: BTreeMap::new(),
+        secrets: LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
         wiring: Arc::new(wiring),
         router: Arc::clone(router),
         enable_redis_auth_cache: false,

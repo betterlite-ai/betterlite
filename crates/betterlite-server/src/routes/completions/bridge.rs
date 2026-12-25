@@ -111,6 +111,7 @@ pub(super) async fn chat_bridge(
         self_hosted: calls.state.self_hosted_runtime.runtime.as_ref().ok(),
         subscription: Some(&calls.state.subscription_runtime),
         azure: &calls.state.azure_runtime.composition,
+        legacy: Some(&calls.state.shared.legacy_providers),
     };
     mark_text_stream_absent(&mut chat, call, runtimes);
     if matches!(mode, ChatCallMode::Streamed) {
@@ -149,11 +150,7 @@ async fn streamed_answer(
     let executor = &calls.state.executor;
     let route = StreamRoute {
         usage: StreamUsage::Text,
-        anthropic: runtimes.anthropic,
-        regional: runtimes.regional,
-        self_hosted: runtimes.self_hosted,
-        subscription: runtimes.subscription,
-        azure: runtimes.azure,
+        runtimes,
     };
     let started = Instant::now();
     let answered = provider_stream(executor, &call.deployment, chat, control, route).await;

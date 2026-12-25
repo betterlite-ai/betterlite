@@ -17,6 +17,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -32,6 +33,7 @@ use super::routes;
 use super::state::team_public_names;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
+use crate::auth_context::testing::caller_through_key_stage;
 use crate::routes::tests::{empty_config, snapshot_over, state_for};
 use crate::state::ServerState;
 
@@ -43,15 +45,20 @@ model_list:
     litellm_params: {model: openai/gpt-4o-mini}
 ";
 
+const WILDCARD_CONFIG: &str = "
+model_list:
+  - model_name: gpt-4o
+    litellm_params: {model: openai/gpt-4o, api_key: sk-openai}
+  - model_name: 'cerebras/*'
+    litellm_params: {model: 'cerebras/*', api_key: sk-cerebras}
+";
+
 const SECRET: &str = "sk-live-secret";
 
 // The config file loaded, with no router in the handle yet, as a proxy before its first install.
-fn loaded_state() -> Arc<ServerState> {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(CONFIG)
-    .expect("config");
+fn loaded_state(source: &str) -> Arc<ServerState> {
+    let lookup = BTreeMap::<String, String>::new();
+    let config = ConfigLoader { lookup }.load(source).expect("config");
     state_for(&config)
 }
 
@@ -237,7 +244,7 @@ fn stored_dates(bytes: &Bytes) -> Vec<String> {
 
 #[tokio::test]
 async fn agent_rows_append_after_the_model_group_filter() {
-    let state = with_config_router(loaded_state());
+    let state = with_config_router(loaded_state(CONFIG));
     let master = master_caller();
     let (status, body) = call_with_agents(
         &state,
@@ -270,7 +277,7 @@ async fn agent_rows_append_after_the_model_group_filter() {
 
 #[tokio::test]
 async fn db_override_public_model_groups() {
-    let state = with_config_router(loaded_state());
+    let state = with_config_router(loaded_state(CONFIG));
     let app = routes(&state);
     let master = master_caller();
     let (_status, configured) = send(app.clone(), Some(&master), "/model_group/info", None).await;
@@ -343,7 +350,7 @@ fn team_public_names_follow_use_team_public_model_name() {
 // A deployment only the installed router holds is listed and dated, as LiteLLM's llm_router after a database sync.
 #[tokio::test]
 async fn live_router_lists_and_dates_a_stored_deployment() {
-    let state = loaded_state();
+    let state = loaded_state(CONFIG);
     assert!(state.shared.router.install(stored_router(&state.config)));
     let master = master_caller();
     let (status, groups) = send(routes(&state), Some(&master), "/model_group/info", None).await;
@@ -361,7 +368,7 @@ async fn live_router_lists_and_dates_a_stored_deployment() {
 #[case::router_without_deployments(true)]
 #[tokio::test]
 async fn live_router_absent_or_empty_answers_no_groups(#[case] install_empty: bool) {
-    let state = loaded_state();
+    let state = loaded_state(CONFIG);
     if install_empty {
         let parts = RouterParts::from_config(&empty_config(), false, RouterConstruction::default());
         let empty = ProxyRouter::build(parts).expect("the empty router builds");
@@ -381,7 +388,7 @@ async fn live_router_absent_or_empty_answers_no_groups(#[case] install_empty: bo
 // The routes read the handle per request, so a router installed after they were built answers the next call.
 #[tokio::test]
 async fn live_router_installed_after_mount_answers_the_next_request() {
-    let state = loaded_state();
+    let state = loaded_state(CONFIG);
     let app = routes(&state);
     let master = master_caller();
     let (_, groups_before) = send(app.clone(), Some(&master), "/model_group/info", None).await;
@@ -406,11 +413,103 @@ async fn live_router_installed_after_mount_answers_the_next_request() {
 #[case::v1_deprecations("/v1/model/deprecations")]
 #[tokio::test]
 async fn live_router_bodies_never_carry_the_api_key(#[case] uri: &str) {
-    let state = loaded_state();
+    let state = loaded_state(CONFIG);
     assert!(state.shared.router.install(stored_router(&state.config)));
     let (status, bytes) = send(routes(&state), Some(&master_caller()), uri, None).await;
     assert_eq!(status, StatusCode::OK);
     let text = String::from_utf8(bytes.to_vec()).expect("a utf-8 body");
     assert!(text.contains("stored"));
     assert!(!text.contains(SECRET));
+}
+
+// Every cerebras model of the bundled cost map, the set LiteLLM's get_known_models_from_wildcard gives cerebras/*.
+fn cerebras_models(state: &ServerState) -> BTreeSet<String> {
+    let mut sets = ProviderModelSets::default();
+    sets.add_known_models(&state.shared.model_cost.load().catalog);
+    let models = sets
+        .models_by_provider
+        .remove("cerebras")
+        .expect("the bundled cost map lists cerebras models");
+    assert!(!models.is_empty());
+    models
+}
+
+// The providers of the body's only row.
+fn only_row_providers(body: &Json) -> Vec<String> {
+    let Json::Object(fields) = body else {
+        panic!("body object");
+    };
+    let Some(Json::List(rows)) = fields.get("data") else {
+        panic!("data list");
+    };
+    let [Json::Object(row)] = rows.as_slice() else {
+        panic!("one row");
+    };
+    let Some(Json::List(providers)) = row.get("providers") else {
+        panic!("providers list");
+    };
+    providers
+        .iter()
+        .map(|provider| {
+            let Json::Text(name) = provider else {
+                panic!("provider text");
+            };
+            name.clone()
+        })
+        .collect()
+}
+
+// The listing names as a set, after checking that none is listed twice; LiteLLM keeps a provider's models in a set.
+fn listed_once(names: &[String]) -> BTreeSet<String> {
+    let set: BTreeSet<String> = names.iter().cloned().collect();
+    assert_eq!(set.len(), names.len());
+    set
+}
+
+// The admin listing drops cerebras/* and lists each cerebras model of the cost map after gpt-4o.
+#[tokio::test]
+async fn wildcard_groups_expand_for_the_master_key() {
+    let state = with_config_router(loaded_state(WILDCARD_CONFIG));
+    let (status, bytes) = send(
+        routes(&state),
+        Some(&master_caller()),
+        "/model_group/info",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = group_names(&bytes);
+    let Some((first, expanded)) = listed.split_first() else {
+        panic!("no group listed");
+    };
+    assert_eq!(first, "gpt-4o");
+    // the cost map has no cerebras/* entry, so the set also shows that the wildcard row is gone
+    assert_eq!(listed_once(expanded), cerebras_models(&state));
+}
+
+// An expanded name answers one row through the cerebras/* deployment, named after the request.
+#[tokio::test]
+async fn wildcard_groups_answer_one_expanded_name() {
+    let state = with_config_router(loaded_state(WILDCARD_CONFIG));
+    let (status, body) = call_with_agents(
+        &state,
+        Some(&master_caller()),
+        "/model_group/info?model_group=cerebras/llama3.1-8b",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(names(&body), vec!["cerebras/llama3.1-8b"]);
+    assert_eq!(only_row_providers(&body), vec!["cerebras"]);
+}
+
+// get_available_models_for_user expands a key's cerebras/* grant the same way and lists nothing else.
+#[tokio::test]
+async fn wildcard_groups_expand_a_key_grant() {
+    let state = with_config_router(loaded_state(WILDCARD_CONFIG));
+    let caller = caller_through_key_stage(r#"{"models": ["cerebras/*"]}"#);
+    let (status, bytes) = send(routes(&state), Some(&caller), "/model_group/info", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = group_names(&bytes);
+    assert_eq!(listed_once(&listed), cerebras_models(&state));
 }
