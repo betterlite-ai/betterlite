@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::str::from_utf8;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -60,62 +61,46 @@ impl SamlResponseVerifier for Toolkit {
         now: i64,
     ) -> Result<VerifiedResponse, SamlVerificationError> {
         assert_eq!(now, NOW);
-        let document = std::str::from_utf8(request.response_xml)?;
-        let (in_response_to, assertion_id, subject, email) = match document {
-            "solicited" => (
-                Some("ONELOGIN_bound"),
-                "_fresh",
-                "saml-subject",
-                "user@example.org",
-            ),
-            "replayed" => (
-                Some("ONELOGIN_bound"),
-                "_replayed",
-                "saml-subject",
-                "user@example.org",
-            ),
-            "stale" => (
-                Some("ONELOGIN_stale"),
-                "_fresh",
-                "saml-subject",
-                "user@example.org",
-            ),
-            "unsolicited" => (None, "_fresh", "saml-subject", "user@example.org"),
-            "no-email" => (Some("ONELOGIN_bound"), "_fresh", "saml-subject", ""),
-            "special-use-email" => (
-                Some("ONELOGIN_bound"),
-                "_fresh",
-                "saml-subject",
-                "user@example.test",
-            ),
+        let bound = Some("ONELOGIN_bound");
+        let (in_response_to, assertion_id, email) = match from_utf8(request.response_xml)? {
+            "solicited" => (bound, "_fresh", "user@example.org"),
+            "replayed" => (bound, "_replayed", "user@example.org"),
+            "stale" => (Some("ONELOGIN_stale"), "_fresh", "user@example.org"),
+            "unsolicited" => (None, "_fresh", "user@example.org"),
+            "no-email" => (bound, "_fresh", ""),
+            "special-use-email" => (bound, "_fresh", "user@example.test"),
             _ => {
                 return Err(SamlVerificationError::Rejected(
                     ResponseRejection::WrongAudience,
                 ));
             }
         };
-        Ok(VerifiedResponse {
-            in_response_to: in_response_to.map(str::to_owned),
+        Ok(verified(in_response_to, assertion_id, email))
+    }
+}
+
+fn verified(in_response_to: Option<&str>, assertion_id: &str, email: &str) -> VerifiedResponse {
+    VerifiedResponse {
+        in_response_to: in_response_to.map(str::to_owned),
+        issuer: Some("https://idp.example/metadata".to_owned()),
+        destination: Some("https://app.test/proxy/sso/saml/callback".to_owned()),
+        assertions: vec![VerifiedAssertion {
+            assertion_id: Some(assertion_id.to_owned()),
+            subject: Some("saml-subject".to_owned()),
+            name_id_format: None,
+            session_index: None,
             issuer: Some("https://idp.example/metadata".to_owned()),
-            destination: Some("https://app.test/proxy/sso/saml/callback".to_owned()),
-            assertions: vec![VerifiedAssertion {
-                assertion_id: Some(assertion_id.to_owned()),
-                subject: Some(subject.to_owned()),
-                name_id_format: None,
-                session_index: None,
-                issuer: Some("https://idp.example/metadata".to_owned()),
-                audience: Vec::new(),
-                in_response_to: None,
-                not_on_or_after: Some(NOW + 300),
-                attributes: vec![VerifiedAttribute {
-                    name: "email".to_owned(),
-                    values: vec![email.to_owned()],
-                }],
-                signed_assertion: true,
-                signed_response: false,
+            audience: Vec::new(),
+            in_response_to: None,
+            not_on_or_after: Some(NOW + 300),
+            attributes: vec![VerifiedAttribute {
+                name: "email".to_owned(),
+                values: vec![email.to_owned()],
             }],
+            signed_assertion: true,
             signed_response: false,
-        })
+        }],
+        signed_response: false,
     }
 }
 

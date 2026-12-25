@@ -7,7 +7,9 @@ use betterlite_auth::saml_assertion::binding::{
 use betterlite_auth::saml_assertion::decode::decode_saml_response;
 use betterlite_auth::saml_provider::provider::ProviderUrls;
 use betterlite_auth::saml_provider::verify::VerifyRequest;
+use betterlite_auth::sso_mappings::repository::SsoSettingsRows;
 use betterlite_auth::sso_types::identity::OpenIdIdentity;
+use betterlite_config::saml_assertion::SamlAssertionPolicy;
 use betterlite_server_base::middleware::request_root_paths::get_request_root_path;
 use betterlite_server_base::request_host::RequestHost;
 
@@ -54,6 +56,7 @@ pub(super) async fn accept<Rows, Redis, User, Sessions>(
     request: Request,
 ) -> Result<Response, AcsError>
 where
+    Rows: SsoSettingsRows,
     Redis: LoginCodeCache,
     User: LoginCodeCache + SamlReplayCache,
     Sessions: Dashboard,
@@ -66,7 +69,14 @@ where
     let saml_response = post_data
         .get("SAMLResponse")
         .ok_or(AcsError::MissingResponse)?;
-    let identity = handle_acs(state, &services.providers.user, browser, saml_response).await?;
+    let identity = handle_acs(
+        &state.entry,
+        &state.policy,
+        &services.providers.user,
+        browser,
+        saml_response,
+    )
+    .await?;
     let control_plane_url = services
         .providers
         .login
@@ -83,8 +93,9 @@ where
 }
 
 // SAMLAuthHandler.handle_acs: the toolkit's settings and signature checks, the browser binding, then the identity
-async fn handle_acs<Rows, Redis, User, Sessions>(
-    state: &AcsState<Rows, Redis, User, Sessions>,
+async fn handle_acs<User>(
+    entry: &SamlEntrypointsState,
+    policy: &SamlAssertionPolicy,
     cache: &User,
     browser: &Browser,
     saml_response: &str,
@@ -92,7 +103,7 @@ async fn handle_acs<Rows, Redis, User, Sessions>(
 where
     User: SamlReplayCache,
 {
-    let provider = &state.entry.provider;
+    let provider = &entry.provider;
     let settings = provider.prepared_settings(&browser.urls, false).await?;
     let xml = decode_saml_response(saml_response)?;
     let verify = VerifyRequest {
@@ -102,11 +113,10 @@ where
     let verified = provider.verify_response(&verify, &settings).await?;
     let binding = BindingInput {
         browser_request_id: browser.request_id.as_deref(),
-        allow_unsolicited: state.policy.allow_unsolicited,
+        allow_unsolicited: policy.allow_unsolicited,
         now: (provider.clock)(),
     };
     let assertion = enforce_response_binding(&verified, cache, &binding).await?;
-    let policy = &state.policy;
     let mut identity =
         identity_from_assertion(assertion, &policy.attributes, policy.email_required)?;
     // CustomOpenID's EmailStr refuses what pydantic refuses and keeps the normalized address
@@ -125,6 +135,7 @@ async fn issue<Rows, Redis, User, Sessions>(
     return_to: Option<&str>,
 ) -> Result<Response, AcsError>
 where
+    Rows: SsoSettingsRows,
     Redis: LoginCodeCache,
     User: LoginCodeCache,
     Sessions: Dashboard,
