@@ -50,7 +50,9 @@ pub struct SdkSuggestModel {
 }
 
 #[derive(Debug, Error)]
-enum CompletionError {
+pub enum CompletionError {
+    #[error("the completion arguments hold no text model")]
+    MissingModel,
     #[error(transparent)]
     Resolve(#[from] ResolutionError),
     #[error(transparent)]
@@ -166,11 +168,12 @@ impl SdkSuggestModel {
         )?)
     }
 
-    async fn complete(
-        &self,
-        request: &SuggestModelRequest,
-    ) -> Result<SuggestModelReply, CompletionError> {
-        let deployment = self.deployment(&request.model)?;
+    // litellm.acompletion(**arguments) for a public model name: the bundled catalog and the environment's credentials pick the deployment
+    pub async fn acompletion(&self, arguments: RequestMap) -> Result<CallOutcome, CompletionError> {
+        let Some(Json::Text(model)) = arguments.get("model") else {
+            return Err(CompletionError::MissingModel);
+        };
+        let deployment = self.deployment(model)?;
         let bridge = ModelBridgeFacts {
             facts: self,
             foundry: &NoFoundryRules,
@@ -183,7 +186,10 @@ impl SdkSuggestModel {
             callbacks: &[],
             fake_stream: self.runtime.as_ref(),
         };
-        first_tool(target.call(arguments(request)?, None).await?)
+        target
+            .call(arguments, None)
+            .await
+            .map_err(CompletionError::from)
     }
 
     fn target<'call>(
@@ -266,10 +272,14 @@ impl PolicySuggestModel for SdkSuggestModel {
         &self,
         request: &SuggestModelRequest,
     ) -> Result<SuggestModelReply, SuggestModelError> {
-        Box::pin(self.complete(request))
-            .await
-            .map_err(|error| SuggestModelError {
-                message: error.to_string(),
-            })
+        let reply = match arguments(request) {
+            Ok(suggestion) => Box::pin(self.acompletion(suggestion))
+                .await
+                .and_then(first_tool),
+            Err(error) => Err(CompletionError::from(error)),
+        };
+        reply.map_err(|error| SuggestModelError {
+            message: error.to_string(),
+        })
     }
 }

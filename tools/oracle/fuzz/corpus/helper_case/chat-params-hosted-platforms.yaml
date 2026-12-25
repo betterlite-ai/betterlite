@@ -1,0 +1,5 @@
+kind: helper
+name: chat-params-hosted-platforms-seed
+call: {b10542: {calls: [{model: openai/gpt-oss-120b, custom_llm_provider: groq, base_model: null}]}}
+env: {}
+compare: {ignore: []}
