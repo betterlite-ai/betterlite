@@ -30,7 +30,7 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     router.merge(guarded)
 }
 
-fn docs_urls(environment: &BTreeMap<String, String>) -> DocsUrls {
+pub(crate) fn docs_urls(environment: &BTreeMap<String, String>) -> DocsUrls {
     DocsEnv {
         docs_url: environment.get("DOCS_URL").cloned(),
         redoc_url: environment.get("REDOC_URL").cloned(),

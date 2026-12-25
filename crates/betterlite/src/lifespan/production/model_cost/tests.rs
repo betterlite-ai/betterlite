@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::{CostMapSeed, seed_cost_map};
-use crate::lifespan::sync_wiring::reload_sources::{CatalogJitter, CatalogJitterSource};
+use betterlite_server_ops::periodic_reloads::sources::{CatalogJitter, CatalogJitterSource};
 
 const URL: &str = "https://catalog.test/model_prices.json";
 

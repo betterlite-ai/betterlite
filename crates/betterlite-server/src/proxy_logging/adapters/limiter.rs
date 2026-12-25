@@ -18,7 +18,7 @@ pub(crate) mod testing_support;
 #[path = "limiter/tests/support_guardrails.rs"]
 mod support_guardrails;
 
-mod tests;
+pub(crate) mod tests;
 
 use std::sync::Arc;
 

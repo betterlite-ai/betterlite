@@ -1,0 +1,23 @@
+name: langfuse-passthrough-upstream-error-relayed
+# a Langfuse 404 goes back through the pass-through relay's own error handling
+config: |
+  model_list: []
+env:
+  LANGFUSE_HOST: "{{upstream}}"
+  LANGFUSE_PUBLIC_KEY: pk-lf-oracle
+  LANGFUSE_SECRET_KEY: sk-lf-oracle
+request:
+  method: GET
+  path: /langfuse/api/public/traces/trace-404
+  headers:
+    authorization: Basic cGstbGYtY2xpZW50Om9yYWNsZS1tYXN0ZXI=
+  body: null
+upstream:
+  - status: 404
+    headers: {content-type: application/json}
+    body: {message: Trace not found}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore: []

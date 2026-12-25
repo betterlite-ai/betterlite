@@ -51,6 +51,22 @@ pub enum FailureCause {
     },
 }
 
+impl FailureCause {
+    // the class a retry, a cooldown or a route reads; a pass-through or argument failure is a bare Exception, so a plain class
+    #[must_use]
+    pub fn class(&self) -> ErrorClass {
+        match self {
+            Self::Class(class) | Self::Messages { class, .. } | Self::Hop { class, .. } => {
+                class.clone()
+            }
+            Self::Passthrough(error) => plain_error(&error.to_string()),
+            Self::Argument { key, expected } => {
+                plain_error(&format!("the {key} argument is not {expected}"))
+            }
+        }
+    }
+}
+
 impl From<ErrorClass> for GenericError {
     fn from(class: ErrorClass) -> Self {
         Self::Failed(Box::new(GenericFailure {

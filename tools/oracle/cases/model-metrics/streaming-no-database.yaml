@@ -1,0 +1,17 @@
+# Without a database /model/streaming_metrics answers the db_not_connected 500.
+name: model-metrics-streaming-no-database
+config: |
+  model_list: []
+env: {}
+request:
+  method: GET
+  path: /model/streaming_metrics
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
