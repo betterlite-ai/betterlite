@@ -1,0 +1,95 @@
+kind: http_scenario
+name: aiml-comet-image-aliases
+config: |-
+  model_list:
+    - model_name: aiml-flux
+      litellm_params:
+        model: aiml/flux/dev
+        api_base: "{{upstream}}/v1"
+        api_key: sk-aiml
+    - model_name: aiml-gpt-image
+      litellm_params:
+        model: aiml/openai/gpt-image-1
+        api_base: "{{upstream}}"
+    - model_name: comet-image
+      litellm_params:
+        model: cometapi/dall-e-3
+        api_base: "{{upstream}}/v1"
+        api_key: sk-comet
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env:
+  AIMLAPI_KEY: sk-aiml-env
+steps:
+  # AIML's Flux schema renames n and size and posts to the base without its /v1, with the deployment key
+  - name: aiml-flux-v1-images-generations
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: aiml-flux, prompt: a lighthouse, n: 1, size: "1024x768"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {data: [{url: "https://images.example/aiml-1.png", revised_prompt: a bright lighthouse}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each proxy stamps the image reply from its own clock}
+  # an openai/ model keeps the OpenAI names, and without a deployment key the config reads AIMLAPI_KEY
+  - name: aiml-openai-style-images-generations-alias
+    request:
+      method: POST
+      path: /images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: aiml-gpt-image, prompt: a lighthouse, size: "1024x1024", quality: high}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {data: [{b64_json: aGVsbG8=}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each proxy stamps the image reply from its own clock}
+  # CometAPI maps through its own config and then posts the OpenAI SDK body with the deployment key
+  - name: comet-deployment-path
+    request:
+      method: POST
+      path: /openai/deployments/comet-image/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: comet-image, prompt: a lighthouse, n: 1, style: vivid}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {created: 1, data: [{url: "https://images.example/comet-1.png"}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      body: whole
+      ignore: []
+  # an AIML upstream error keeps its status through both proxies
+  - name: aiml-upstream-error
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: aiml-flux, prompt: a lighthouse}
+    upstream:
+      - status: 429
+        headers: {content-type: application/json}
+        body: {error: {message: slow down}}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}

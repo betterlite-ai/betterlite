@@ -101,7 +101,7 @@ async fn inputs_shared_holds_the_startup_instances() {
     let failure_alerts = Arc::clone(&outputs.failure_alerts);
     let shutdown = Arc::clone(&outputs.shutdown);
     let in_flight = Arc::clone(&outputs.in_flight);
-    let secrets = Arc::clone(&outputs.secrets);
+    let secrets = Arc::clone(&outputs.live_secrets.lookup);
     let factory = Arc::clone(&outputs.redis.factory);
     let response_cache = Arc::clone(&outputs.response_cache);
     let proxy_config = Arc::clone(&outputs.proxy_config);
@@ -384,6 +384,15 @@ async fn inputs_config_sync_in_memory_group_is_empty() {
         .serve_pass_through_endpoints(&[])
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn inputs_spend_runtime_shares_the_lifespan_slot() {
+    let outputs = StartupOutputs::in_memory().unwrap();
+    let slot = Arc::clone(&outputs.spend_runtime);
+    assert!(slot.get().is_none());
+    let shared = shared_over(outputs).await;
+    assert!(Arc::ptr_eq(&shared.spend_runtime, &slot));
 }
 
 #[tokio::test]
