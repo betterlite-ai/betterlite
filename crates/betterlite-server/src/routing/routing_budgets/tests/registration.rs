@@ -61,8 +61,8 @@ fn listed(state: &ServerState) -> Vec<String> {
     names
 }
 
-// a server that started with no budgets, whose router then holds dep-1 at 10 a day, as the database sync adds a deployment
-async fn unbudgeted() -> (Arc<ServerState>, TaskTracker) {
+// a server that started with no budgets, whose router then holds dep-1 at 10 per `duration`, as the database sync adds a deployment
+async fn unbudgeted(duration: &str) -> (Arc<ServerState>, TaskTracker) {
     let state = state_for(&empty_config());
     let tasks = TaskTracker::new();
     install(
@@ -80,7 +80,7 @@ async fn unbudgeted() -> (Arc<ServerState>, TaskTracker) {
     .unwrap();
     let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
     for entry in &mut parts.entries {
-        budget(&mut entry.litellm_params, Some(10), Some("1d"));
+        budget(&mut entry.litellm_params, Some(10), Some(duration));
     }
     assert!(
         state
@@ -117,7 +117,7 @@ async fn a_spec_without_budget_duration_unregisters() {
 
 #[tokio::test]
 async fn the_first_budgeted_spec_installs_over_the_catalog_and_lists_the_limiter_last() {
-    let (state, tasks) = unbudgeted().await;
+    let (state, tasks) = unbudgeted("1d").await;
     let before = listed(&state);
     state
         .routing_budgets
@@ -133,7 +133,7 @@ async fn the_first_budgeted_spec_installs_over_the_catalog_and_lists_the_limiter
 
 #[tokio::test]
 async fn specs_registered_while_installing_land_without_a_second_logger() {
-    let (state, tasks) = unbudgeted().await;
+    let (state, tasks) = unbudgeted("1d").await;
     let slot = &state.routing_budgets;
     slot.registered(&spec("dep-2", Some(5), Some("1d")));
     slot.registered(&spec("dep-3", Some(5), Some("1d")));
@@ -149,7 +149,7 @@ async fn specs_registered_while_installing_land_without_a_second_logger() {
 
 #[tokio::test]
 async fn released_without_a_runtime_is_a_no_op() {
-    let (state, tasks) = unbudgeted().await;
+    let (state, tasks) = unbudgeted("1d").await;
     let before = listed(&state);
     let slot = &state.routing_budgets;
     slot.released("dep-1");
@@ -157,4 +157,18 @@ async fn released_without_a_runtime_is_a_no_op() {
     shutdown(&tasks).await;
     assert!(slot.current.load().is_none());
     assert_eq!(listed(&state), before);
+}
+
+// a database row whose budget_duration does not parse loses only its own window, and the install still runs, as _init_deployment_budgets parses no duration
+#[tokio::test]
+async fn a_catalog_row_whose_duration_does_not_parse_leaves_the_rest_budgeted() {
+    let (state, tasks) = unbudgeted("soon").await;
+    state
+        .routing_budgets
+        .registered(&spec("dep-2", Some(5), Some("1d")));
+    shutdown(&tasks).await;
+    assert_eq!(windowed(&state), ["dep-2"]);
+    let names = listed(&state);
+    let limiters = names.iter().filter(|name| *name == CALLBACK_NAME).count();
+    assert_eq!(limiters, 1);
 }

@@ -117,7 +117,8 @@ pub(crate) async fn install(
         database,
     });
     later.context = Some(Arc::clone(&context));
-    let Some(windows) = startup_windows(state, context.parser()) else {
+    let gated = !state.config.sections.routing_budgets.enabled;
+    let Some(windows) = router_windows(state, context.parser(), gated) else {
         return;
     };
     later.queued = Some(IndexMap::new());
@@ -126,13 +127,16 @@ pub(crate) async fn install(
     let _stored = finish(slot, built);
 }
 
-// Router.__init__ appends router_budget_limiting when the config lists it or a provider, tag or deployment budget exists; the startup model sync adds the database deployments before the server state exists, so their budgets join the config's as add_deployment would add them
-fn startup_windows(state: &ServerState, parser: PeriodParser<'_>) -> Option<BudgetWindows> {
+// Router.__init__ appends router_budget_limiting when the config lists it or a provider, tag or deployment budget exists; the startup model sync adds the database deployments before the server state exists, so their budgets join the config's as add_deployment would add them, and a database row whose duration does not parse loses only its own budget
+fn router_windows(
+    state: &ServerState,
+    parser: PeriodParser<'_>,
+    gated: bool,
+) -> Option<BudgetWindows> {
     let catalog = catalog_limits(state, parser);
-    let sections = &state.config.sections;
-    let gated = !sections.routing_budgets.enabled;
+    let section = &state.config.sections.budget_windows;
     let ids = config_ids(state);
-    let Some(mut windows) = read_windows(&sections.budget_windows, &ids, parser, gated) else {
+    let Some(mut windows) = read_windows(section, &ids, parser, gated) else {
         let budgeted = catalog
             .iter()
             .any(|limits| limits.max_budget.is_some() && limits.period.is_some());

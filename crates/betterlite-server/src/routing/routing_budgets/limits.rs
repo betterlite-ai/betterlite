@@ -8,10 +8,10 @@ use rust_decimal::Decimal;
 use crate::routing::budget_windows::{PeriodParser, deployment_limit};
 use crate::state::ServerState;
 
-// _init_deployment_budgets reads max_budget and budget_duration from a deployment's litellm_params
-pub(super) fn spec_budget(spec: &DeploymentSpec) -> DeploymentBudgetConfig {
+// _deployment_has_budget_limits over a deployment added at runtime, parsed as model_list's litellm_params are
+pub(super) fn spec_limits(spec: &DeploymentSpec, parser: PeriodParser<'_>) -> DeploymentLimits {
     let params = &spec.litellm_params;
-    DeploymentBudgetConfig {
+    let budget = DeploymentBudgetConfig {
         max_budget: money(params.get("max_budget")),
         budget_duration: match params.get("budget_duration") {
             Some(Json::Text(text)) => Some(text.clone()),
@@ -21,12 +21,7 @@ pub(super) fn spec_budget(spec: &DeploymentSpec) -> DeploymentBudgetConfig {
                 None
             }
         },
-    }
-}
-
-// _deployment_has_budget_limits over a deployment added at runtime, parsed as model_list's litellm_params are
-pub(super) fn spec_limits(spec: &DeploymentSpec, parser: PeriodParser<'_>) -> DeploymentLimits {
-    let budget = spec_budget(spec);
+    };
     let model_id = spec.id();
     deployment_limit(model_id, &budget, "litellm_params", parser).unwrap_or_else(|error| {
         tracing::warn!(%error, model_id, "a deployment's budget_duration does not parse; it has no budget");
