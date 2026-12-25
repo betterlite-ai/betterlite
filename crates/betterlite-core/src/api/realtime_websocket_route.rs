@@ -11,15 +11,15 @@ use tokio_util::sync::CancellationToken;
 use url::form_urlencoded;
 
 use crate::api::realtime_connect::{GUARDRAILS_KEY, QUERY_MODEL_KEY};
+use crate::api::realtime_connection_plan::azure::INTENT_KEY;
 use crate::api::realtime_contracts::close::{realtime_error_event, websocket_close_reason};
 use crate::api::realtime_contracts::error::{RealtimeContractError, WebSocketError};
 use crate::api::realtime_contracts::transport::{ClientWebSocket, WebSocketScope};
+use crate::api::realtime_http_calls::DEFAULT_TRANSCRIPTION_MODEL;
 
-pub const TRANSCRIPTION_DEFAULT_MODEL: &str = "gpt-realtime-whisper";
 pub const MODEL_REQUIRED_REASON: &str = "model query parameter is required";
 pub const PRE_CALL_REASON: &str = "Pre-call error";
 const TRANSCRIPTION_INTENT: &str = "transcription";
-const INTENT_KEY: &str = "intent";
 const PROTOCOL_HEADER: &str = "sec-websocket-protocol";
 const POLICY_CLOSE_CODE: u16 = 1008;
 const ERROR_CLOSE_CODE: u16 = 1011;
@@ -62,7 +62,7 @@ impl RealtimeQuery {
     pub fn route_model(&self) -> Option<&str> {
         self.model.as_deref().or_else(|| {
             (self.intent.as_deref() == Some(TRANSCRIPTION_INTENT))
-                .then_some(TRANSCRIPTION_DEFAULT_MODEL)
+                .then_some(DEFAULT_TRANSCRIPTION_MODEL)
         })
     }
 

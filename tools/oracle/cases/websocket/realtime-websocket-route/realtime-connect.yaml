@@ -3,9 +3,8 @@ name: realtime-connect
 path: /v1/realtime?model=realtime-a&intent=conversation&ignored=x
 headers:
   Authorization: Bearer sk-test
-requested_subprotocols:
-- realtime
-- second
+  Sec-WebSocket-Protocol: " realtime, second "
+requested_subprotocols: []
 expected_http_status: 101
 negotiated_subprotocol: realtime
 frames:

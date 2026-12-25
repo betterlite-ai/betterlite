@@ -1,13 +1,12 @@
 use super::support::pairs;
-use crate::api::realtime_websocket_route::{
-    QueryTemplates, RealtimeQuery, TRANSCRIPTION_DEFAULT_MODEL,
-};
+use crate::api::realtime_http_calls::DEFAULT_TRANSCRIPTION_MODEL;
+use crate::api::realtime_websocket_route::{QueryTemplates, RealtimeQuery};
 
 // the whisper default authorizes the call but never reaches the upstream query
 #[test]
 fn a_transcription_intent_routes_whisper_without_a_query_model() {
     let query = RealtimeQuery::parse("intent=transcription");
-    assert_eq!(query.route_model(), Some(TRANSCRIPTION_DEFAULT_MODEL));
+    assert_eq!(query.route_model(), Some(DEFAULT_TRANSCRIPTION_MODEL));
     let templates = QueryTemplates::default();
     let projected = templates.projection(query.model.as_deref(), query.intent.as_deref());
     assert_eq!(projected, pairs(&[("intent", "transcription")]));
