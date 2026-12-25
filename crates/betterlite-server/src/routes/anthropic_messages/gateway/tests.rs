@@ -31,6 +31,7 @@ use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use tokio::runtime::Handle;
 
+use crate::app::inference::sdk_hooks::SdkHooks;
 use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome};
 use crate::messages_call::{CallFailure, MessagesCallError};
 use crate::routes::tests::state_for;
@@ -441,8 +442,13 @@ async fn the_mcp_outcome_answers_the_not_built_failure() {
     let data = object(&format!(
         r#"{{"model":"anthropic/claude-3-haiku-20240307","max_tokens":16,"messages":[{{"role":"user","content":"hello"}}],"api_key":"sk-upstream"{tools}}}"#
     ));
+    let hooks = SdkHooks {
+        deployment: Vec::new(),
+        pre_request: Vec::new(),
+        search: Vec::new(),
+    };
     let message = entry_of(error_of(
-        service::dispatch_with(&dispatch.parts, &[], &ExpandingMcp, data).await,
+        service::dispatch_with(&dispatch.parts, &[], &hooks, &ExpandingMcp, data).await,
     ));
     assert!(message.contains("anthropic_messages_mcp"));
 }
