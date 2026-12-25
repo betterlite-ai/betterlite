@@ -33,6 +33,7 @@ mod non_llm;
 pub mod redis;
 mod runner;
 mod shared;
+mod spend;
 mod sync;
 
 const PROMETHEUS_DIR: &str = "PROMETHEUS_MULTIPROC_DIR";
@@ -57,7 +58,7 @@ pub(super) async fn start_with_secrets(
     inputs: &mut LifespanInputs,
     secrets: Arc<SecretLookup>,
 ) -> Result<Startup, LifespanError> {
-    let first = first::made_first()?;
+    let first = first::made_first(inputs.startup.spend_runtime())?;
     let (tasks, health_cancel) = (first.tasks.clone(), first.health_cancel.clone());
     inputs
         .startup

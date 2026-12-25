@@ -36,7 +36,7 @@ pub struct ClassifierRequest<'request> {
 
 // the llm, heuristic_first and hybrid classifier paths over one router's resolved settings
 pub struct ClassifierService {
-    pub(super) settings: Settings,
+    pub(crate) settings: Settings,
     pub(super) scorer: Scorer,
     completion: Arc<dyn ClassifierCompletion>,
     circuit: Option<ClassifierCircuit>,

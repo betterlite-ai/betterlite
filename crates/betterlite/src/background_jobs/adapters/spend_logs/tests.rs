@@ -149,7 +149,7 @@ fn guardrail_metadata() -> SpendLogValue {
 }
 
 // A spend log row the table takes and the guardrail usage tracker reads one passed guardrail from.
-fn spend_log_row(request_id: &str) -> SpendLogRow {
+pub(crate) fn spend_log_row(request_id: &str) -> SpendLogRow {
     BTreeMap::from([
         ("request_id".to_owned(), text(request_id)),
         ("call_type".to_owned(), text("acompletion")),

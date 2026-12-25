@@ -20,6 +20,7 @@ use super::Call;
 use crate::api::batch_create_route::answer::{hidden_params, split_answer};
 use crate::api::batch_create_route::failure::{detail_error, raised};
 use crate::api::batch_create_route::provider::generic_status;
+use crate::api::file_content_route::ports::CatalogSlot as _;
 use crate::api::fine_tuning_routes::ports::TuningError;
 use crate::api::vector_file_resolution::{header_text, last_query_value};
 
@@ -74,7 +75,7 @@ async fn by_model(
     let _snapshot =
         prepare_data_with_credentials(data, &credentials, Some(original_batch_id.as_str()), false);
     model_read_data(data, &original_batch_id, model).map_err(|error| raised(&error, None))?;
-    add_deployment_model_info(data, Some(&access.catalog), model)
+    add_deployment_model_info(data, access.catalog.current().as_deref(), model)
         .map_err(|error| raised(&error, None))?;
     let provider =
         text_of(&credentials, PROVIDER).ok_or_else(|| raised(&format!("'{PROVIDER}'"), None))?;
@@ -102,7 +103,11 @@ async fn routed(
     if ids.unified_batch_id.is_some() {
         // the deployment snapshot only feeds batch cost accounting, which this build does not run
         let model_id = ids.unified_model_id.as_deref();
-        let _snapshot = add_internal_model_credentials(data, Some(&route.access.catalog), model_id);
+        let _snapshot = add_internal_model_credentials(
+            data,
+            route.access.catalog.current().as_deref(),
+            model_id,
+        );
     }
     // aretrieve_batch(**data) binds the data's model to its own parameter, so no deployment call sees it
     let mut request = data.clone();
