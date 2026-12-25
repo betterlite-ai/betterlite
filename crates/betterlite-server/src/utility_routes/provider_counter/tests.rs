@@ -35,12 +35,12 @@ async fn bedrock_counter_reads_the_shared_live_secrets() {
             serve_once(listener, BEDROCK_COUNT_REPLY)
         )
     );
-    let head = served
+    let request_head = served
         .expect("the count request arrives within the timeout")
         .to_lowercase();
     assert!(
-        head.contains("authorization: bearer live-count-bearer"),
-        "{head}"
+        request_head.contains("authorization: bearer live-count-bearer"),
+        "{request_head}"
     );
     let answer = result.expect("the provider count answers");
     assert_eq!(answer.total_tokens, 12);

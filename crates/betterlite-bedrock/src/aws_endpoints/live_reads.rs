@@ -53,8 +53,9 @@ pub async fn read_environment(
         match read {
             // both region functions read AWS_REGION_NAME and then AWS_REGION, and only the caller picks between them
             AwsRead::RegionNames => {
-                environment.region_name = read_text(secrets, AWS_REGION_NAME).await?;
-                environment.region = read_text(secrets, AWS_REGION).await?;
+                environment.region_name =
+                    read_text(secrets, AWS_REGION_NAME, Kept::AnyText).await?;
+                environment.region = read_text(secrets, AWS_REGION, Kept::AnyText).await?;
             }
             // get_secret_str followed by `token or None`, so an empty text and a boolean are both unset
             AwsRead::BearerToken => {
@@ -62,11 +63,12 @@ pub async fn read_environment(
             }
             AwsRead::RuntimeEndpoint => {
                 environment.runtime_endpoint =
-                    read_text(secrets, AWS_BEDROCK_RUNTIME_ENDPOINT).await?;
+                    read_text(secrets, AWS_BEDROCK_RUNTIME_ENDPOINT, Kept::AnyText).await?;
             }
             AwsRead::MantleRegion => read_mantle_region(secrets, &mut environment).await?,
             AwsRead::MantleApiBase => {
-                environment.mantle_api_base = read_str(secrets, BEDROCK_MANTLE_API_BASE).await?;
+                environment.mantle_api_base =
+                    read_text(secrets, BEDROCK_MANTLE_API_BASE, Kept::NonEmpty).await?;
             }
             AwsRead::MantleBearer => read_mantle_bearer(secrets, &mut environment).await?,
         }
@@ -79,15 +81,15 @@ async fn read_mantle_region(
     secrets: &LiveSecrets,
     environment: &mut AwsEnvironment,
 ) -> Result<(), AwsReadError> {
-    environment.mantle_region = read_str(secrets, BEDROCK_MANTLE_REGION).await?;
+    environment.mantle_region = read_text(secrets, BEDROCK_MANTLE_REGION, Kept::NonEmpty).await?;
     if environment.mantle_region.is_some() {
         return Ok(());
     }
-    environment.region_name = read_str(secrets, AWS_REGION_NAME).await?;
+    environment.region_name = read_text(secrets, AWS_REGION_NAME, Kept::NonEmpty).await?;
     if environment.region_name.is_some() {
         return Ok(());
     }
-    environment.region = read_str(secrets, AWS_REGION).await?;
+    environment.region = read_text(secrets, AWS_REGION, Kept::NonEmpty).await?;
     Ok(())
 }
 
@@ -103,15 +105,28 @@ async fn read_mantle_bearer(
     Ok(())
 }
 
-// LiteLLM keeps the answer only when isinstance(..., str), so an empty text stays and a boolean is dropped
+// what LiteLLM keeps of one get_secret answer it reads as plain text
+#[derive(Debug, Clone, Copy)]
+enum Kept {
+    // isinstance(..., str): an empty text stays and a boolean is dropped
+    AnyText,
+    // get_secret_str for a region or a base, which is no credential: an empty text and a boolean both read as unset
+    NonEmpty,
+}
+
 async fn read_text(
     secrets: &LiveSecrets,
     name: &'static str,
+    kept: Kept,
 ) -> Result<Option<String>, AwsReadError> {
-    secrets
-        .secret_if_text(name)
-        .await
-        .map_err(|source| AwsReadError { name, source })
+    let answer = match kept {
+        Kept::AnyText => secrets.secret_if_text(name).await,
+        Kept::NonEmpty => secrets
+            .secret_str(name)
+            .await
+            .map(|secret| secret.map(|text| text.expose_secret().to_owned())),
+    };
+    answer.map_err(|source| AwsReadError { name, source })
 }
 
 // get_secret_str, so an empty text and a boolean both read as unset
@@ -123,14 +138,4 @@ async fn read_secret(
         .secret_str(name)
         .await
         .map_err(|source| AwsReadError { name, source })
-}
-
-// get_secret_str for a region or a base, which is no credential, so it is kept as plain text
-async fn read_str(
-    secrets: &LiveSecrets,
-    name: &'static str,
-) -> Result<Option<String>, AwsReadError> {
-    read_secret(secrets, name)
-        .await
-        .map(|secret| secret.map(|text| text.expose_secret().to_owned()))
 }

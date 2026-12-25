@@ -138,6 +138,8 @@ where
         let named = dumps(&Json::Text(model.to_owned()));
         tracing::debug!(subject = "processing", value = %named, "Processing CountTokens request for resolved model: {model}");
         let (region, mut environment) = self.region(request).await?;
+        let located = dumps(&Json::Text(region.clone()));
+        tracing::debug!(subject = "region", value = %located, "Retrieved AWS region: {region}");
         let body = transformed_body(request)?;
         let api_key =
             read_field::<String>(request.litellm_params, "api_key")?.map(SecretString::from);
@@ -180,8 +182,6 @@ where
             environment_region: environment.region.as_deref(),
             session_region: self.session_region.as_deref(),
         })?;
-        let located = dumps(&Json::Text(region.clone()));
-        tracing::debug!(subject = "region", value = %located, "Retrieved AWS region: {region}");
         Ok((region, environment))
     }
 

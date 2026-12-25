@@ -73,17 +73,14 @@ fn mantle_reads(aws: &AwsSettings, deployment: &Deployment) -> Vec<AwsRead> {
         .is_some_and(|region| !region.is_empty());
     let (prefixed, _) = split_region_prefix(&deployment.model);
     let passed = Passed::from(deployment);
-    let mut reads = Vec::new();
-    if !named && prefixed.is_none() {
-        reads.push(AwsRead::MantleRegion);
-    }
-    if passed.api_base.is_none() {
-        reads.push(AwsRead::MantleApiBase);
-    }
-    if passed.api_key.is_none() {
-        reads.push(AwsRead::MantleBearer);
-    }
-    reads
+    [
+        (!named && prefixed.is_none(), AwsRead::MantleRegion),
+        (passed.api_base.is_none(), AwsRead::MantleApiBase),
+        (passed.api_key.is_none(), AwsRead::MantleBearer),
+    ]
+    .into_iter()
+    .filter_map(|(unset, read)| unset.then_some(read))
+    .collect()
 }
 
 // the sources main.py's amazon_nova arm tries before each variable, cloned out of the deployment
