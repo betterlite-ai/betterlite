@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use super::support::{
     Fixture, MODEL_GROUP, caller_metadata, caller_session_metadata, deployment, fixture, grouped,
     groups, hook_kwargs, hook_request, litellm_hook, litellm_metadata, marked_session_metadata,
@@ -111,6 +113,25 @@ pub(super) async fn group_flags_enable() {
     let fixture = grouped(&[], &[(MODEL_GROUP, &["deployment_affinity"])]);
     fixture.seed(&user_pin("key"), &pin("a"), 600);
     let kwargs = caller_metadata("key");
+    assert_eq!(fixture.selected(&kwargs).await, ["a"]);
+}
+
+// add_optional_pre_call_checks ORs a later list's flags into the registered check, and a list without one keeps it on
+pub(super) async fn added_flags_only_turn_on() {
+    let fixture = Fixture::new(settings(&[]), &[]);
+    fixture.seed(&user_pin("key"), &pin("a"), 600);
+    let kwargs = caller_metadata("key");
+    assert_eq!(fixture.selected(&kwargs).await, ["a", "b"]);
+    fixture
+        .service
+        .add_flags(&BTreeSet::from([AffinityFlag::Deployment]));
+    assert_eq!(fixture.selected(&kwargs).await, ["a"]);
+    fixture
+        .service
+        .add_flags(&BTreeSet::from([AffinityFlag::Session]));
+    let flags = fixture.service.flags_for(MODEL_GROUP);
+    assert!(flags.contains(&AffinityFlag::Deployment));
+    assert!(flags.contains(&AffinityFlag::Session));
     assert_eq!(fixture.selected(&kwargs).await, ["a"]);
 }
 

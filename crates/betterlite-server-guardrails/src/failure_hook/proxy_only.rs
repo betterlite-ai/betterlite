@@ -59,7 +59,9 @@ pub fn is_proxy_only_error(
 }
 
 pub(crate) async fn handle_proxy_only_error(hook: &FailureHook, input: &mut FailureHookInput<'_>) {
-    let logging = ensure_logging(hook, input);
+    let Some(logging) = ensure_logging(hook, input) else {
+        return;
+    };
     let (picked, call_type) = update_logging_request(hook, input, &logging);
     if call_type.as_deref() == Some(PASS_THROUGH_CALL_TYPE) {
         return;
@@ -130,9 +132,12 @@ fn resolve_call_type(
     call_type
 }
 
-fn ensure_logging(hook: &FailureHook, input: &mut FailureHookInput<'_>) -> Arc<dyn FailureLogging> {
+fn ensure_logging(
+    hook: &FailureHook,
+    input: &mut FailureHookInput<'_>,
+) -> Option<Arc<dyn FailureLogging>> {
     if let Some(logging) = &input.logging {
-        return Arc::clone(logging);
+        return Some(Arc::clone(logging));
     }
     if !input.request_data.contains_key("litellm_call_id") {
         input.request_data.insert(
@@ -146,14 +151,21 @@ fn ensure_logging(hook: &FailureHook, input: &mut FailureHookInput<'_>) -> Arc<d
         .and_then(JsonValue::as_str)
         .unwrap_or_default()
         .to_owned();
-    let logging = hook.logging_factory.create_logging(
+    let created = hook.logging_factory.create_logging(
         input.route.unwrap_or("IGNORE_THIS"),
         &call_id,
         input.request_data,
     );
+    let logging = match created {
+        Ok(logging) => logging,
+        Err(error) => {
+            tracing::error!(%error, "the proxy-only failure is not logged: its logging object could not be built");
+            return None;
+        }
+    };
     apply_key_metadata(input.request_data, &input.key.logged_key_metadata);
     input.logging = Some(Arc::clone(&logging));
-    logging
+    Some(logging)
 }
 
 fn apply_key_metadata(request_data: &mut JsonMap, metadata: &JsonMap) {

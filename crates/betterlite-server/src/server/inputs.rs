@@ -11,7 +11,7 @@ pub mod model_sync_offline;
 pub mod offline;
 mod tests;
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::auth_cache::AuthCache;
@@ -27,6 +27,7 @@ use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailR
 use betterlite_guardrails::guardrail_startup::router_list::RouterGuardrail;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
+use betterlite_logging::registry::CallbackRegistry;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
@@ -83,6 +84,7 @@ pub struct StartupOutputs {
     pub plugins: Arc<PluginRegistry>,
     pub jwt_signer: Arc<JwtSignerSlot>,
     pub proxy_logging: Arc<ProxyLogging>,
+    pub callbacks: Arc<RwLock<CallbackRegistry>>,
     pub guardrail_runtime: Arc<GuardrailRuntime<DatabaseGuardrailRows>>,
     pub router_guardrails: Arc<Vec<RouterGuardrail>>,
     pub guardrail_classes: Arc<GuardrailClasses<DatabaseGuardrailRows>>,
