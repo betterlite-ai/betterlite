@@ -15,12 +15,12 @@ const INPUT: &str = "input_file_id";
 const OUTPUT: &str = "output_file_id";
 const ERROR: &str = "error_file_id";
 
-// the batch routes start no scheduler, so the batch cost poller never runs here
-enum NoJobs {}
+// the batch routes register no scheduled job, so the batch cost poller never runs here
+struct NoJobs;
 
 impl ScheduledJobs for NoJobs {
     fn scheduled_job(&self, _name: &str) -> Option<ScheduledJob<'_>> {
-        match *self {}
+        None
     }
 }
 
@@ -77,7 +77,7 @@ fn managed_records<'db>(
     );
     BatchManagedRecords {
         files: Some(ManagedFileRows { repository }),
-        scheduler: None,
-        settings: server.config.sections.batch_managed_records.clone(),
+        scheduler: Some(NoJobs),
+        settings: server.config.sections.batch_managed_records,
     }
 }

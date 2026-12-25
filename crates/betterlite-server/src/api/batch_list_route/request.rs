@@ -19,8 +19,8 @@ pub(crate) async fn request_body(
     let decoded =
         decode_request_body(&bytes, limits).map_err(|error| Box::new(body_failure(&error)))?;
     match decoded {
-        DecodedJson::Parsed { body, .. } => {
-            let json = serde_json::to_string(&body)
+        DecodedJson::Parsed { body: parsed, .. } => {
+            let json = serde_json::to_string(&parsed)
                 .map_err(|_error| Box::new(body_failure(&RequestBodyError::InvalidJson)))?;
             serde_json::from_str::<JsonObject>(&json)
                 .map_err(|_error| Box::new(body_failure(&RequestBodyError::InvalidJson)))

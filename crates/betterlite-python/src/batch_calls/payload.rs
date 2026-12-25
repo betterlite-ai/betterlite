@@ -1,6 +1,4 @@
 use betterlite_core::api::batch_provider_create::error::BatchProviderCreateError;
-use betterlite_core::api::batch_provider_read::error::BatchProviderReadError;
-use betterlite_core::api::batch_provider_read::http::DispatchFailure;
 use serde::Serialize;
 
 // What _completion/errors.py builds a LiteLLM exception from: the class name, the message and the status.
