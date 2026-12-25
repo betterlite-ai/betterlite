@@ -52,7 +52,8 @@ impl SpendLoggerFactory<NativeReceiver> for NativeReceivers {
         &self,
         storage: Arc<NativeReceiver>,
     ) -> Result<ClickHouseSpendLogger<SharedStorage<NativeReceiver>>, NativeStoreMissing> {
-        match *storage {}
+        let &never = storage.as_ref();
+        match never {}
     }
 
     fn lens(&self) -> LensAnalysis {
@@ -66,7 +67,8 @@ impl ReceiverHandle for NativeReceiver {
 
     #[cfg_attr(test, mutants::skip)]
     fn storage(&self) -> Arc<Self> {
-        match *self {}
+        let &never = self;
+        match never {}
     }
 
     #[cfg_attr(test, mutants::skip)]
@@ -107,7 +109,8 @@ impl TraceRuntime for NativeReceiver {
         _content_encoding: Option<&str>,
         _tenant: &Tenant,
     ) -> Result<usize, IngestError> {
-        match *self {}
+        let &never = self;
+        match never {}
     }
 
     #[cfg_attr(test, mutants::skip)]
@@ -117,7 +120,8 @@ impl TraceRuntime for NativeReceiver {
         _window: (i64, i64),
         _cursor: Option<&str>,
     ) -> Result<TracePage, TraceReadError> {
-        match *self {}
+        let &never = self;
+        match never {}
     }
 
     #[cfg_attr(test, mutants::skip)]
@@ -127,7 +131,8 @@ impl TraceRuntime for NativeReceiver {
         _scope: &TraceScope,
         _trace_ref: &str,
     ) -> Result<Option<Trace>, TraceReadError> {
-        match *self {}
+        let &never = self;
+        match never {}
     }
 
     #[cfg_attr(test, mutants::skip)]
@@ -138,7 +143,8 @@ impl TraceRuntime for NativeReceiver {
         _scope: &TraceScope,
         _trace_ref: &str,
     ) -> Result<Option<SpanDetail>, TraceReadError> {
-        match *self {}
+        let &never = self;
+        match never {}
     }
 
     #[cfg_attr(test, mutants::skip)]
@@ -148,11 +154,13 @@ impl TraceRuntime for NativeReceiver {
         _scope: &TraceScope,
         _cursor: Option<&str>,
     ) -> Result<Option<SpanErrorPage>, TraceReadError> {
-        match *self {}
+        let &never = self;
+        match never {}
     }
 
     #[cfg_attr(test, mutants::skip)]
     fn query_store(&self) -> Arc<dyn TraceQueryStore> {
-        match *self {}
+        let &never = self;
+        match never {}
     }
 }

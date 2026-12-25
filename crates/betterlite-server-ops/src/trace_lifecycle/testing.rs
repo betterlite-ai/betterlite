@@ -2,7 +2,7 @@
 
 use std::convert::Infallible;
 use std::future::{Future, ready};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::body::Body;
@@ -20,6 +20,9 @@ use crate::tracing_routes::query::{QueryRunError, QueryScope, TraceQueryStore};
 use crate::tracing_routes::receiver::{IngestError, TraceReadError, TraceRuntime};
 
 const NO_ROWS: &str = r#"{"rows":[]}"#;
+
+// every read finds nothing, since this receiver stores no trace
+type Found<Item> = Result<Option<Item>, TraceReadError>;
 
 // rows the spend logger flushes go nowhere, so a lifespan test needs no ClickHouse
 #[derive(Default)]
@@ -59,8 +62,6 @@ impl ReceiverFailure for EmptyReceiverFailure {
 #[derive(Default)]
 pub struct EmptyReceiver {
     storage: Arc<DiscardedRows>,
-    // the trace ids the routes asked for, so a test sees a read reach the receiver it handed over
-    pub asked: Mutex<Vec<String>>,
 }
 
 pub struct EmptyReceivers;
@@ -111,27 +112,12 @@ impl TraceRuntime for EmptyReceiver {
         })
     }
 
-    async fn get_trace(
-        &self,
-        trace_id: &str,
-        _scope: &TraceScope,
-        _trace_ref: &str,
-    ) -> Result<Option<Trace>, TraceReadError> {
-        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
-        asked.push(trace_id.to_owned());
+    async fn get_trace(&self, _: &str, _: &TraceScope, _: &str) -> Found<Trace> {
         Ok(None)
     }
 
-    // a span lives in a trace, and this receiver keeps none, so the read answers through the trace lookup
-    async fn get_span(
-        &self,
-        trace_id: &str,
-        _span_id: &str,
-        scope: &TraceScope,
-        trace_ref: &str,
-    ) -> Result<Option<SpanDetail>, TraceReadError> {
-        let trace = self.get_trace(trace_id, scope, trace_ref).await?;
-        Ok(trace.and(None))
+    async fn get_span(&self, _: &str, _: &str, _: &TraceScope, _: &str) -> Found<SpanDetail> {
+        Ok(None)
     }
 
     async fn get_span_error(
@@ -139,7 +125,7 @@ impl TraceRuntime for EmptyReceiver {
         _target: SpanErrorTarget<'_>,
         _scope: &TraceScope,
         _cursor: Option<&str>,
-    ) -> Result<Option<SpanErrorPage>, TraceReadError> {
+    ) -> Found<SpanErrorPage> {
         Ok(None)
     }
 
