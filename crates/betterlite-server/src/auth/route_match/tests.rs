@@ -40,7 +40,7 @@ fn production_router(calls: Arc<AtomicUsize>) -> Router {
         .route("/v1/a2a/{agent_id}/message/send", get(downstream))
         .with_state(calls);
     let config = empty_config();
-    routes::router(state_for(&config), chat, Router::new())
+    routes::tests::router(state_for(&config), chat, Router::new())
 }
 
 fn request_to(path: &str) -> Request<Body> {
@@ -87,7 +87,7 @@ async fn access_groups_require_auth_and_reach_the_database_guard(
 ) {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from("sk-access-admin"));
-    let router = routes::router(state_for(&config), Router::new(), Router::new());
+    let router = routes::tests::router(state_for(&config), Router::new(), Router::new());
     let request = Request::builder().method(method).uri(path);
     let anonymous = request.body(Body::empty()).unwrap();
     let denied = router.clone().oneshot(anonymous).await.unwrap();
@@ -118,7 +118,7 @@ async fn access_groups_require_auth_and_reach_the_database_guard(
 async fn unmatched_dashboard_paths_answer_before_auth(#[case] method: &str, #[case] path: &str) {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from("sk-access-admin"));
-    let router = routes::router(state_for(&config), Router::new(), Router::new());
+    let router = routes::tests::router(state_for(&config), Router::new(), Router::new());
     let request = Request::builder()
         .method(method)
         .uri(path)
@@ -138,7 +138,7 @@ async fn mounted_project_path_still_requires_auth() {
     let mounted = Router::new()
         .route("/project/list", get(downstream))
         .with_state(Arc::clone(&calls));
-    let router = routes::router(state_for(&config), mounted, Router::new());
+    let router = routes::tests::router(state_for(&config), mounted, Router::new());
     let response = router.oneshot(request_to("/project/list")).await.unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(calls.load(Ordering::Relaxed), 0);
@@ -231,7 +231,7 @@ model_list:
             .install_from_config(&config, false, RouterConstruction::default());
     assert!(installed.unwrap());
     let client = state.shared.client.clone();
-    let app = routes::router(state, Router::new(), Router::new());
+    let app = routes::tests::router(state, Router::new(), Router::new());
     let address = listen(servers, app).await;
     (client, format!("http://{address}{path}"))
 }
@@ -282,7 +282,7 @@ fn credential_migration_routes_are_admitted(#[case] path: &str, #[case] method: 
 async fn credential_list_requires_auth() {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from("sk-credential-admin"));
-    let app = routes::router(state_for(&config), Router::new(), Router::new());
+    let app = routes::tests::router(state_for(&config), Router::new(), Router::new());
     let denied = app
         .clone()
         .oneshot(request_to("/credentials"))
@@ -476,7 +476,7 @@ fn team_filter_ui_route_admission(#[case] path: &str, #[case] expected: bool) {
 async fn team_filter_ui_passes_the_route_match_stage() {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from("sk-b813-route-admission"));
-    let router = routes::router(state_for(&config), Router::new(), Router::new());
+    let router = routes::tests::router(state_for(&config), Router::new(), Router::new());
     let request = Request::builder()
         .uri("/team/filter/ui")
         .header(header::AUTHORIZATION, "Bearer sk-b813-route-admission")
