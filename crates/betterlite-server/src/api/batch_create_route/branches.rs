@@ -102,13 +102,13 @@ async fn managed(
 ) -> Result<BatchObject, TuningError> {
     let route = call.route;
     let access = &route.access;
-    let catalog = access.catalog.current();
-    authorize_model_for_key(catalog.as_deref(), &access.grants, model, call.principal)
+    let installed = access.catalog.current();
+    authorize_model_for_key(installed.as_deref(), &access.grants, model, call.principal)
         .await
         .map_err(|exception| TuningError::Proxy(Box::new(exception)))?;
     data.insert("model".to_owned(), Json::Text(model.to_owned()));
     let routed = route.router.is_some() && !route.server.executor.deployments.is_empty();
-    let Some(catalog) = catalog.filter(|_installed| routed) else {
+    let Some(catalog) = installed.filter(|_catalog| routed) else {
         return Err(detail_error(500, &RouterCreateError::Missing));
     };
     let context = route.provider.tables.context();
