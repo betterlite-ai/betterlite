@@ -19,6 +19,7 @@ use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::updates::{self, CallUpdate};
 use betterlite_models::decisions::Json;
+use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::api::image_contracts::records::{ImageFile, ImageParams, ImageResponse};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::image_edits::family::SUPPORTED_OPENAI_PARAMS;
@@ -29,6 +30,7 @@ use secrecy::ExposeSecret as _;
 use serde::de::DeserializeOwned;
 
 use self::azure::AzureEdits;
+use self::bedrock::BedrockEdits;
 use self::openai::OpenAiEdits;
 use self::stability::StabilityEdits;
 use super::operations::answer::generated;
@@ -36,6 +38,7 @@ use super::operations::{count, text};
 use super::{ImageCalls, error};
 
 mod azure;
+mod bedrock;
 mod handler;
 mod openai;
 mod stability;
@@ -46,6 +49,7 @@ struct RouteEditProviders<'call> {
     openai: OpenAiEdits<'call>,
     azure: AzureEdits<'call>,
     stability: StabilityEdits<'call>,
+    bedrock: BedrockEdits<'call>,
 }
 
 impl<'call> RouteEditProviders<'call> {
@@ -53,6 +57,7 @@ impl<'call> RouteEditProviders<'call> {
         calls: &'call ImageCalls,
         deployment: &'call ChatDeployment,
         azure: Option<&'call AzureCredentials>,
+        resolution: &'call ResolutionContext<'call>,
         kept: &'call Mutex<Option<ImageEditResult>>,
     ) -> Self {
         Self {
@@ -67,6 +72,7 @@ impl<'call> RouteEditProviders<'call> {
                 kept,
             },
             stability: StabilityEdits { calls },
+            bedrock: BedrockEdits { calls, resolution },
         }
     }
 }
@@ -77,6 +83,7 @@ impl ImageEditProviderSource for RouteEditProviders<'_> {
             ImageEditConfigTag::OpenAi(_model) => Some(&self.openai),
             ImageEditConfigTag::Azure => Some(&self.azure),
             ImageEditConfigTag::Stability(_model) => Some(&self.stability),
+            ImageEditConfigTag::Bedrock(_model) => Some(&self.bedrock),
             // B046 adds the hosted vLLM, Recraft, Black Forest Labs and fal.ai edits; the studio and Vertex ports serve theirs
             ImageEditConfigTag::HostedVllm(_)
             | ImageEditConfigTag::Recraft
@@ -86,7 +93,6 @@ impl ImageEditProviderSource for RouteEditProviders<'_> {
             | ImageEditConfigTag::Gemini(_)
             | ImageEditConfigTag::LiteLlmProxy
             | ImageEditConfigTag::VertexAi(_)
-            | ImageEditConfigTag::Bedrock(_)
             | ImageEditConfigTag::OpenRouter(_) => None,
         }
     }
@@ -164,7 +170,7 @@ pub(super) async fn edit(
     let call = edit_call(deployment, prompt, &files, options, entry)?;
     let context = setup.context(calls.executor.bundled_catalog.as_ref());
     let kept = Mutex::new(None);
-    let providers = RouteEditProviders::new(calls, deployment, azure, &kept);
+    let providers = RouteEditProviders::new(calls, deployment, azure, &context, &kept);
     let edits = ImageEdits {
         settings: &setup.edit_settings,
         resolution: &context,
@@ -236,7 +242,7 @@ fn edit_call(
     })
 }
 
-// a declared option with a closed set of values: one outside it is the 400 that names the field
+// a declared option image_edit types as str: a known value takes its variant and any other text reaches the provider as given
 fn chosen<Choice>(kwargs: &mut ImageParams, name: &str) -> Result<Option<Choice>, ImageRouteFailure>
 where
     Choice: DeserializeOwned,

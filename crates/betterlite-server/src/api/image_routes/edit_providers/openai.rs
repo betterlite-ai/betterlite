@@ -160,7 +160,7 @@ fn nameless(file: &ImageFile) -> ImageEditFile {
 }
 
 // what the SDK raised, with the status it carried; image_edit's exception_type classifies it by that status
-fn upstream(status_code: u16, message: String) -> ImageEditError {
+pub(super) fn upstream(status_code: u16, message: String) -> ImageEditError {
     ImageEditError::Provider(ProviderFailure {
         status_code,
         message,

@@ -53,9 +53,10 @@ impl ImageEditProvider for StabilityEdits<'_> {
 
     // the secret reads are awaited, so the pending edit owns the call and borrows only the route
     fn send(&self, request: ImageEditSendRequest<'_>) -> Result<ImageEditStep<'_>, ImageEditError> {
-        let edit = OwnedEdit::new(&request)?;
+        let edit = OwnedEdit::new(&request, request.images.first().cloned());
+        let mask = request.mask.cloned();
         Ok(ImageEditStep::Pending(Box::pin(async move {
-            let config = self.config(&edit).await?;
+            let config = self.config(&edit, mask).await?;
             handled(self.calls, &config, &edit).await
         })))
     }
@@ -63,7 +64,11 @@ impl ImageEditProvider for StabilityEdits<'_> {
 
 impl StabilityEdits<'_> {
     // the handler's validate_environment reads STABILITY_API_KEY without a key of the call's own and raises without one; get_complete_url then reads STABILITY_API_BASE without a base
-    async fn config(&self, edit: &OwnedEdit) -> Result<StabilityEdit<'_>, ImageEditError> {
+    async fn config(
+        &self,
+        edit: &OwnedEdit,
+        mask: Option<ImageFile>,
+    ) -> Result<StabilityEdit<'_>, ImageEditError> {
         let secrets = &self.calls.generation.secrets;
         let own_key = edit
             .api_key
@@ -93,7 +98,7 @@ impl StabilityEdits<'_> {
         Ok(StabilityEdit {
             config,
             auth,
-            mask: edit.mask.clone(),
+            mask,
             prices: CatalogPrices {
                 catalog: &self.calls.executor.bundled_catalog,
             },
@@ -211,7 +216,7 @@ impl BaseImageEditConfig for StabilityEdit<'_> {
         Ok((built.data, built.files))
     }
 
-    // the price header rides on the reply's hidden params, which B2451's ImageResponse has no room for
+    // the price header rides on the reply's hidden params, which the route's answer has no place for yet, see docs/deviations/B10534.yaml
     fn transform_image_edit_response(
         &self,
         reply: ImageEditReply<'_>,

@@ -21,8 +21,6 @@ use super::super::success::now_seconds;
 use super::seam::{RouteImageOperations, looked_up};
 use crate::api::responses_read_routes::processor::ServerProcessor;
 
-const BEARER_TOKEN_NAME: &str = "AWS_BEARER_TOKEN_BEDROCK";
-
 // bedrock_image_generation.image_generation: B634's generation leaf, signed with the process's AWS credential chain
 pub(super) async fn send(
     operations: &RouteImageOperations<'_>,
@@ -35,13 +33,8 @@ pub(super) async fn send(
     let optional_params: BedrockParams = serde_json::to_value(request.optional_params)
         .and_then(serde_json::from_value)
         .map_err(|error| raised(500, &error.to_string(), model))?;
-    // bedrock_bearer_token: the call's own key first, then the secret named AWS_BEARER_TOKEN_BEDROCK
-    let bearer = if request.api_key.is_some() {
-        None
-    } else {
-        let answer = setup.secrets.secret_str(BEARER_TOKEN_NAME).await;
-        looked_up(answer, request.model, "bedrock")?
-    };
+    let answer = setup.bedrock_bearer(request.api_key).await;
+    let bearer = looked_up(answer, request.model, "bedrock")?;
     let endpoints = &setup.bedrock_endpoints;
     let operation = GenerateOperation {
         model: request.model,

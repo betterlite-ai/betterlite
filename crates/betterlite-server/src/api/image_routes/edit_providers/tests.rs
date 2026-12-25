@@ -17,6 +17,7 @@ use crate::routing::simple_shuffle::pick_deployment;
 
 const OPENAI_REPLY: &str =
     r#"{"created":7,"data":[{"b64_json":"aGVsbG8="}],"usage":{"total_tokens":3}}"#;
+const BEDROCK_REPLY: &str = r#"{"images": ["c3RhYg=="]}"#;
 
 async fn edited(
     calls: &ImageCalls,
@@ -45,14 +46,16 @@ fn field(name: &str, value: &str) -> String {
     format!("name=\"{name}\"\r\n\r\n{value}\r\n")
 }
 
-// the OpenAI SDK's multipart edit still goes to the deployment's base with its key, and the route answers the raw body
+// the OpenAI SDK's multipart edit still goes to the deployment's base with its key, a quality outside OpenAI's names included, and the route answers the raw body
 #[tokio::test]
 async fn edit_route_openai_edit_sends_the_sdk_multipart_request() {
     let serving = answering(OPENAI_REPLY);
     let base = format!("http://{}/v1", serving.address);
     let config = loaded("openai/gpt-image-1", Some(&base), Some("sk-openai"));
     let (route, reader) = recorded(&config, &[]);
-    let answer = edited(&route, &one_image()).await.expect("the edit");
+    let mut options = one_image();
+    options.insert(String::from("quality"), Json::Text(String::from("hd")));
+    let answer = edited(&route, &options).await.expect("the edit");
     assert!(reads(&reader).is_empty());
     assert_eq!(answer.body, body(OPENAI_REPLY));
     let sent = serving.finish().expect("the request");
@@ -63,6 +66,7 @@ async fn edit_route_openai_edit_sends_the_sdk_multipart_request() {
     assert!(sent.body.contains(&field("model", "gpt-image-1")));
     assert!(sent.body.contains(&field("prompt", "repaint the door")));
     assert!(sent.body.contains(&field("n", "1")));
+    assert!(sent.body.contains(&field("quality", "hd")), "{}", sent.body);
     assert!(
         sent.body
             .contains("name=\"image[]\"; filename=\"image.png\"")
@@ -131,6 +135,36 @@ async fn edit_route_stability_edit_without_a_key_raises_before_the_base_read() {
         failure.message
     );
     assert_eq!(reads(&reader), ["STABILITY_API_KEY"]);
+}
+
+// a Bedrock Stability edit invokes the model at the deployment's base with its bearer key and the first upload as base64
+#[tokio::test]
+async fn edit_route_bedrock_edit_reaches_the_invoke_path() {
+    let serving = answering(BEDROCK_REPLY);
+    let base = format!("http://{}", serving.address);
+    let config = loaded(
+        "bedrock/stability.stable-image-inpaint-v1:0",
+        Some(&base),
+        Some("bedrock-key"),
+    );
+    let (route, reader) = recorded(&config, &[]);
+    let answer = edited(&route, &one_image()).await.expect("the edit");
+    assert_eq!(answer.reply.data[0].b64_json.as_deref(), Some("c3RhYg=="));
+    let sent = serving.finish().expect("the request");
+    assert!(
+        sent.line
+            .starts_with("POST /model/stability.stable-image-inpaint-v1"),
+        "{}",
+        sent.line
+    );
+    assert!(sent.line.ends_with("/invoke HTTP/1.1"), "{}", sent.line);
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("authorization: bearer bedrock-key"), "{head}");
+    assert_eq!(
+        body(&sent.body),
+        body(r#"{"output_format": "png", "prompt": "repaint the door", "image": "YWJj"}"#)
+    );
+    assert!(reads(&reader).is_empty());
 }
 
 // a tag the route has no provider for answers B999's missing-config error before any send

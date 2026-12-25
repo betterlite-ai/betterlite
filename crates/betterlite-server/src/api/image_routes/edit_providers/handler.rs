@@ -3,6 +3,7 @@ use std::time::Duration;
 use betterlite_core::api::image_edit_call::error::{ImageEditError, ProviderFailure};
 use betterlite_core::api::image_edit_call::send::ImageEditSendRequest;
 use betterlite_logging::logging_pre_post::context::LogContext;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::api::image_contracts::records::{
     ImageFile, ImageHeaders, ImageParams, ImageResponse,
 };
@@ -22,37 +23,51 @@ use crate::api::responses_read_routes::processor::{ProxiedSource, ServerProcesso
 pub(super) struct OwnedEdit {
     pub(super) model: String,
     pub(super) prompt: Option<String>,
-    pub(super) images: Vec<ImageFile>,
-    pub(super) mask: Option<ImageFile>,
+    // the one image the handler's transform reads; a config that sends the whole list builds its form before the send
+    pub(super) image: Option<ImageFile>,
     pub(super) optional_params: ImageParams,
     pub(super) litellm_params: ImageParams,
     pub(super) extra_headers: Option<ImageHeaders>,
     pub(super) api_key: Option<SecretString>,
     pub(super) api_base: Option<String>,
-    pub(super) timeout: Duration,
+    // seconds: bedrock's caller value unchanged, every other branch's timeout or REQUEST_TIMEOUT
+    pub(super) timeout: Option<f64>,
 }
 
 impl OwnedEdit {
-    // every branch but bedrock gets the call's timeout or REQUEST_TIMEOUT from B999, so a missing one is a bug upstream of the send
-    pub(super) fn new(request: &ImageEditSendRequest<'_>) -> Result<Self, ImageEditError> {
-        let seconds = request.timeout.ok_or_else(|| {
-            ImageEditError::Invalid(String::from("the image edit handler needs a timeout"))
-        })?;
-        let timeout = Duration::try_from_secs_f64(seconds)
-            .map_err(|_invalid| ImageEditError::InvalidTimeout { seconds })?;
-        Ok(Self {
+    // the caller picks the upload the send reads, so no other upload is copied
+    pub(super) fn new(request: &ImageEditSendRequest<'_>, image: Option<ImageFile>) -> Self {
+        Self {
             model: request.model.to_owned(),
             prompt: request.prompt.map(str::to_owned),
-            images: request.images.to_vec(),
-            mask: request.mask.cloned(),
+            image,
             optional_params: request.optional_params.clone(),
             litellm_params: request.litellm_params.clone(),
             extra_headers: request.extra_headers.cloned(),
             api_key: request.api_key.map(SecretString::from),
             api_base: request.api_base.map(str::to_owned),
-            timeout,
-        })
+            timeout: request.timeout,
+        }
     }
+
+    // Logging's state for the provider call, as image_edit hands its logging object to the handler
+    pub(super) fn logging(&self, calls: &ImageCalls) -> Result<LoggingState, ImageEditError> {
+        let redactor = &calls.executor.redactor;
+        logging_state(
+            redactor,
+            "aimage_edit",
+            &self.model,
+            "",
+            &self.litellm_params,
+        )
+        .map_err(|source| ImageEditError::Raised(source.to_string()))
+    }
+}
+
+// a timeout B999 checked as finite and not negative, as the transport's Duration
+pub(super) fn duration(seconds: f64) -> Result<Duration, ImageEditError> {
+    Duration::try_from_secs_f64(seconds)
+        .map_err(|_invalid| ImageEditError::InvalidTimeout { seconds })
 }
 
 // llm_http_handler.async_image_edit_handler with the provider's config, over the route's pooled client
@@ -65,16 +80,13 @@ where
     Config: BaseImageEditConfig,
     ImageEditError: From<Config::Error>,
 {
-    let redactor = &calls.executor.redactor;
-    let mut state = logging_state(
-        redactor,
-        "aimage_edit",
-        &edit.model,
-        "",
-        &edit.litellm_params,
-    )
-    .map_err(|source| ImageEditError::Raised(source.to_string()))?;
-    let env = ServerProcessor::env(redactor);
+    // every branch but bedrock gets the call's timeout or REQUEST_TIMEOUT from B999, so a missing one is a bug upstream of the send
+    let seconds = edit.timeout.ok_or_else(|| {
+        ImageEditError::Invalid(String::from("the image edit handler needs a timeout"))
+    })?;
+    let timeout = duration(seconds)?;
+    let mut state = edit.logging(calls)?;
+    let env = ServerProcessor::env(&calls.executor.redactor);
     let mut log = LogContext {
         state: &mut state,
         env: &env,
@@ -90,11 +102,11 @@ where
     let call = HandlerCall {
         model: &edit.model,
         prompt: edit.prompt.as_deref(),
-        image: edit.images.first(),
+        image: edit.image.as_ref(),
         optional_params: &edit.optional_params,
         litellm_params: &edit.litellm_params,
         extra_headers: edit.extra_headers.as_ref(),
-        timeout: edit.timeout,
+        timeout,
     };
     let outcome = async_image_edit_handler(&deps, &call, &mut log).await;
     outcome.map(|answer| answer.response).map_err(raised)

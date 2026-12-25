@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use betterlite_azure::azure_urls::AzureUrlError;
 use betterlite_azure::images::edit::{
@@ -61,12 +61,12 @@ impl ImageEditProvider for AzureEdits<'_> {
         optional_params_image_edit(&OpenAiOptions, model, options, policy)
     }
 
-    // the form and the auth headers are built before the send, so the pending edit borrows only the route
+    // the form and the auth headers are built before the send, so the pending edit borrows only the route and holds no upload of its own
     fn send(&self, request: ImageEditSendRequest<'_>) -> Result<ImageEditStep<'_>, ImageEditError> {
-        let edit = OwnedEdit::new(&request)?;
+        let edit = OwnedEdit::new(&request, None);
         let credentials = self.credentials.cloned().unwrap_or_default();
         let config = AzureEdit {
-            form: sdk_form(ImageEditFamily::OpenAi, &request)?,
+            form: Mutex::new(Some(sdk_form(ImageEditFamily::OpenAi, &request)?)),
             auth: self.auth(request.litellm_params, &credentials)?,
             credentials,
             default_api_version: &self
@@ -119,6 +119,8 @@ pub(super) enum AzureCallError {
     Url(#[from] AzureUrlError),
     #[error(transparent)]
     Edit(#[from] ImageEditError),
+    #[error("the Azure image edit form was already handed to the request")]
+    FormSent,
 }
 
 // get_complete_url raises a ValueError; the reply keeps what OpenAI's transform raised
@@ -126,7 +128,7 @@ impl From<AzureCallError> for ImageEditError {
     fn from(failure: AzureCallError) -> Self {
         match failure {
             AzureCallError::Edit(edit) => edit,
-            AzureCallError::Contract(_) | AzureCallError::Url(_) => {
+            AzureCallError::Contract(_) | AzureCallError::Url(_) | AzureCallError::FormSent => {
                 Self::Raised(failure.to_string())
             }
         }
@@ -135,7 +137,8 @@ impl From<AzureCallError> for ImageEditError {
 
 // AzureImageEditConfig's overrides of OpenAIImageEditConfig, with the form and auth headers built before the handler ran
 struct AzureEdit<'call> {
-    form: ImageEditForm,
+    // taken once by the request transform, so the uploads move into the request instead of being copied
+    form: Mutex<Option<ImageEditForm>>,
     auth: ImageHeaders,
     credentials: AzureCredentials,
     default_api_version: &'call str,
@@ -163,7 +166,13 @@ impl BaseImageEditConfig for AzureEdit<'_> {
         &self,
         _request: ImageEditRequest<'_>,
     ) -> Result<(ImageParams, ImageFiles), AzureCallError> {
-        Ok((self.form.data.clone(), self.form.files.clone()))
+        let taken = self
+            .form
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let form = taken.ok_or(AzureCallError::FormSent)?;
+        Ok((form.data, form.files))
     }
 
     fn transform_image_edit_response(
