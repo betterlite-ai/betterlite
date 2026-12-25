@@ -1,0 +1,31 @@
+name: passthrough-vgw-routes-watsonx-stream-flag
+# A POST body with stream true makes the call streaming, so the upstream events come back as they were sent.
+config: |
+  general_settings:
+    master_key: oracle-vgw-master
+env:
+  WATSONX_API_BASE: "{{upstream}}"
+  WATSONX_TOKEN: oracle-vgw-watsonx-token
+request:
+  method: POST
+  path: /watsonx/ml/v1/text/generation_stream
+  headers:
+    authorization: Bearer oracle-vgw-master
+    content-type: application/json
+  body:
+    model_id: ibm/granite-13b-instruct-v2
+    project_id: oracle-vgw-project
+    input: Say hello.
+    stream: true
+upstream:
+  - status: 200
+    headers:
+      content-type: text/event-stream
+    events:
+      - '{"model_id":"ibm/granite-13b-instruct-v2","created_at":"2024-01-01T00:00:00.000Z","results":[{"generated_text":"Hello","generated_token_count":1,"input_token_count":3,"stop_reason":"not_finished"}]}'
+      - '{"model_id":"ibm/granite-13b-instruct-v2","created_at":"2024-01-01T00:00:00.000Z","results":[{"generated_text":"!","generated_token_count":2,"input_token_count":3,"stop_reason":"eos_token"}]}'
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore: []

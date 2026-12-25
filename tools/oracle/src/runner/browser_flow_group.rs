@@ -71,7 +71,8 @@ pub(crate) fn compare_steps(
         };
         let left = first.get(index).ok_or_else(missing)?;
         let right = second.get(index).ok_or_else(missing)?;
-        compare::compare(left, right, &[], &[], &step.compare).map_err(|difference| {
+        // a step's /upstream/ selectors count the requests of the whole case, so compare_transcript applies them
+        compare::compare_responses(left, right, &step.compare).map_err(|difference| {
             Difference {
                 message: difference.message,
                 pointer: format!("/steps/{index}{}", difference.pointer),
@@ -81,7 +82,7 @@ pub(crate) fn compare_steps(
     Ok(())
 }
 
-fn compare_transcript(
+pub(crate) fn compare_transcript(
     steps: &[Step],
     first_requests: &[ProviderRequest],
     second_requests: &[ProviderRequest],
@@ -92,6 +93,12 @@ fn compare_transcript(
         .collect::<Vec<_>>();
     upstream_headers.sort();
     upstream_headers.dedup();
+    let selectors = steps
+        .iter()
+        .flat_map(|step| &step.compare.ignore)
+        .filter(|ignored| ignored.pointer.starts_with("/upstream/"))
+        .cloned()
+        .collect::<Vec<_>>();
     let sentinel = Response {
         status: 0,
         headers: BTreeMap::new(),
@@ -101,7 +108,7 @@ fn compare_transcript(
         headers: Vec::new(),
         headers_present: Vec::new(),
         upstream_headers,
-        ignore: Vec::new(),
+        ignore: selectors,
         contracts: None,
     };
     compare::compare(
