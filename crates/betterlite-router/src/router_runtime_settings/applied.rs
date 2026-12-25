@@ -58,6 +58,7 @@ impl AppliedSettings {
                     message: error.to_string(),
                 })?;
         }
+        applied.apply_lookups(values)?;
         Ok(applied)
     }
 
@@ -95,34 +96,32 @@ impl AppliedSettings {
                 self.context_window_fallbacks = Some(chain_entries(value)?);
             }
             "optional_pre_call_checks" => self.optional_pre_call_checks = pre_call_checks(value)?,
-            // the strategy and routing group keys rebuild router structures their own tasks own, and nothing reads max_retries
-            _ => self.apply_lookup_key(key, value)?,
+            // the strategy and routing group keys rebuild router structures their own tasks own, apply_lookups reads the alias and tag keys, and nothing reads max_retries
+            _ => {}
         }
         Ok(())
     }
 
     // the alias, weighted failover and tag filter keys, each parsed by the section the config load reads it with
-    fn apply_lookup_key(&mut self, key: &str, value: &JsonValue) -> Result<(), AppliedValueError> {
-        match key {
-            "model_group_alias" => {
-                let aliases = section::<deployment_catalog::Raw>(key, value)?.model_group_alias;
-                self.model_group_alias = Some(aliases);
-            }
-            "enable_weighted_failover" => {
-                let failover = section::<weighted_failover::Raw>(key, value)?;
-                self.enable_weighted_failover = Some(failover.enabled);
-            }
-            // setattr(None) leaves the flag falsy, and the filter runs only for a literal True
-            "enable_tag_filtering" => {
-                let flag = section::<tag_routing::Raw>(key, value)?.enable_tag_filtering;
-                self.enable_tag_filtering = Some(flag == Some(true));
-            }
-            // the filter strips tag_routing_prefix or "", so a null prefix strips nothing
-            "tag_routing_prefix" => {
-                let prefix = section::<tag_routing::Raw>(key, value)?.tag_routing_prefix;
-                self.tag_routing_prefix = Some(prefix.unwrap_or_default());
-            }
-            _ => {}
+    fn apply_lookups(
+        &mut self,
+        values: &BTreeMap<String, JsonValue>,
+    ) -> Result<(), RouterSettingsError> {
+        if let Some(aliases) = section::<deployment_catalog::Raw>(values, "model_group_alias")? {
+            self.model_group_alias = Some(aliases.model_group_alias);
+        }
+        if let Some(failover) =
+            section::<weighted_failover::Raw>(values, "enable_weighted_failover")?
+        {
+            self.enable_weighted_failover = Some(failover.enabled);
+        }
+        // setattr(None) leaves the flag falsy, and the filter runs only for a literal True
+        if let Some(tags) = section::<tag_routing::Raw>(values, "enable_tag_filtering")? {
+            self.enable_tag_filtering = Some(tags.enable_tag_filtering == Some(true));
+        }
+        // the filter strips tag_routing_prefix or "", so a null prefix strips nothing
+        if let Some(tags) = section::<tag_routing::Raw>(values, "tag_routing_prefix")? {
+            self.tag_routing_prefix = Some(tags.tag_routing_prefix.unwrap_or_default());
         }
         Ok(())
     }
@@ -221,10 +220,26 @@ fn pre_call_checks(
 }
 
 // one stored value through its section's router_settings view, so an update parses it as the config load does
-fn section<R: Section>(key: &str, value: &JsonValue) -> Result<R::Settings, AppliedValueError> {
+fn section<R>(
+    values: &BTreeMap<String, JsonValue>,
+    key: &str,
+) -> Result<Option<R::Settings>, RouterSettingsError>
+where
+    R: Section,
+{
+    let Some(value) = values.get(key) else {
+        return Ok(None);
+    };
     let router = iter::once((key.to_owned(), value.clone())).collect();
     let view = iter::once((String::from("router_settings"), JsonValue::Object(router))).collect();
-    let raw = serde_json::from_value::<R>(JsonValue::Object(view))?;
     let environment = BTreeMap::<String, String>::new();
-    Ok(raw.convert(&environment)?)
+    let settings = serde_json::from_value::<R>(JsonValue::Object(view))
+        .map_err(AppliedValueError::Shape)
+        .and_then(|raw| raw.convert(&environment).map_err(AppliedValueError::Config));
+    settings
+        .map(Some)
+        .map_err(|error| RouterSettingsError::Target {
+            name: key.to_owned(),
+            message: error.to_string(),
+        })
 }

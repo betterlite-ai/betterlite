@@ -78,13 +78,10 @@ impl MessagesRouting for RouterRouting {
     }
 
     fn is_recognized_model(&self, model: &str) -> bool {
-        self.views.handle.get().is_some_and(|router| {
-            let snapshot = router.catalog_snapshot();
-            let indexes = router.indexes_snapshot();
-            router
-                .catalog_queries(&snapshot, &indexes)
-                .is_recognized_model(model)
-        })
+        self.views
+            .handle
+            .get()
+            .is_some_and(|router| router.is_recognized_model(model))
     }
 
     fn model_names_has(&self, model: &str) -> bool {

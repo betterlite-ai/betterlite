@@ -202,6 +202,15 @@ impl ProxyRouter {
         }
     }
 
+    // is_recognized_model over one catalog snapshot and the index pair taken with it
+    #[must_use]
+    pub fn is_recognized_model(&self, model: &str) -> bool {
+        let snapshot = self.catalog_snapshot();
+        let indexes = self.indexes_snapshot();
+        self.catalog_queries(&snapshot, &indexes)
+            .is_recognized_model(model)
+    }
+
     // Router.model_group_alias as the policy engine reads it: each alias with the group it resolves to.
     #[must_use]
     pub fn model_group_aliases(&self) -> Vec<(String, String)> {

@@ -29,22 +29,26 @@ fn fal_deployment(api_base: &str, api_key: Option<&str>) -> Deployment {
     deployment
 }
 
+fn operation_request(body: &str, streamed: bool) -> OperationRequest {
+    let chat = Box::new(ChatOperation {
+        model: String::from("fal-vision"),
+        request: ChatRequest::parse(body.as_bytes()).unwrap(),
+        control: ControlOptions::default(),
+    });
+    if streamed {
+        OperationRequest::Stream(chat)
+    } else {
+        OperationRequest::Chat(chat)
+    }
+}
+
 fn fal_prepare(
     member: MediaProviders,
     body: &str,
     deployment: &Deployment,
     streamed: bool,
 ) -> Result<PreparedRequest, OperationError> {
-    let chat = Box::new(ChatOperation {
-        model: String::from("fal-vision"),
-        request: ChatRequest::parse(body.as_bytes()).unwrap(),
-        control: ControlOptions::default(),
-    });
-    let request = if streamed {
-        OperationRequest::Stream(chat)
-    } else {
-        OperationRequest::Chat(chat)
-    };
+    let request = operation_request(body, streamed);
     let catalog = CatalogCapabilities {
         chat_models: BTreeSet::new(),
         text_models: BTreeSet::new(),
