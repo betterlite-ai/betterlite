@@ -53,7 +53,7 @@ async fn booted_status(method: &str, path: &str, body: &'static str) -> StatusCo
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(body))
         .unwrap();
-    let answer = routes::router(state_for(&config), Router::new(), Router::new())
+    let answer = routes::tests::router(state_for(&config), Router::new(), Router::new())
         .oneshot(request)
         .await
         .unwrap();

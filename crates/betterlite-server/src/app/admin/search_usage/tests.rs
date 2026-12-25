@@ -53,7 +53,7 @@ fn config() -> Config {
 
 // the booted proxy router, so every call passes the route match and key checks first
 fn booted() -> Router {
-    routes::router(state_for(&config()), Router::new(), Router::new())
+    routes::tests::router(state_for(&config()), Router::new(), Router::new())
 }
 
 async fn call(method: &str, path: &str, body: &'static str, key: bool) -> (StatusCode, Bytes) {
