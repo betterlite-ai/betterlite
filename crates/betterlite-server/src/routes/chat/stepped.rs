@@ -115,7 +115,7 @@ fn stepped_prepared(
     let parsed = parsed_request(&encoded, call)?;
     let view = intake_view(&hooked.data).map_err(|error| internal(&error, call))?;
     let mut replayed =
-        replay(&view, &parsed).map_err(|failure| Box::new(intake_failure(&failure, call)))?;
+        replay(&view, &parsed).map_err(|rejected| Box::new(intake_failure(&rejected, call)))?;
     // _override_openai_response_model stamps the model the client asked for, not the alias the step routed on
     replayed.model.clone_from(&client_model);
     let exit = SuccessExit::for_server(&server).map_err(|error| internal(&error, call))?;

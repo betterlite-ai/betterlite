@@ -82,7 +82,6 @@ pub struct StartupOutputs {
     pub proxy_logging: Arc<ProxyLogging>,
     pub callbacks: Arc<RwLock<CallbackRegistry>>,
     pub guardrails: SharedGuardrails,
-    pub callbacks: Arc<RwLock<CallbackRegistry>>,
     pub policy_registry: Arc<Mutex<PolicyRegistry>>,
     pub attachment_registry: Arc<Mutex<AttachmentRegistry>>,
     pub policies: Arc<PolicyRuntime>,

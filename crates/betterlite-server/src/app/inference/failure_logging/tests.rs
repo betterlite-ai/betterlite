@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::cost::recording::PortFailure;
 use betterlite_logging::logging_failure::FailureReport;
 use betterlite_logging::logging_metadata::exception::failure_facts;
@@ -11,7 +12,6 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::Utc;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
-use serde_json::json;
 
 use super::{FailureExit, HookStep};
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
@@ -166,8 +166,11 @@ async fn failure_log_stream_step_writes_the_partial_usage_and_its_cost() {
     let mut exit = exit(&server, &test);
     exit.costs = Some(Arc::new(FixedCost));
     let state = request_state(&exit);
-    let usage = json!({"prompt_tokens": 3_i64, "completion_tokens": 2_i64, "total_tokens": 5_i64});
-    let partial: Json = serde_json::from_value(json!({ "usage": usage })).unwrap();
+    let wire: JsonValue = serde_json::from_str(
+        r#"{"usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}}"#,
+    )
+    .unwrap();
+    let partial: Json = serde_json::from_value(wire).unwrap();
     let failure = StreamFailure {
         message: "boom".to_owned(),
         error_type: FailureType::Null,
