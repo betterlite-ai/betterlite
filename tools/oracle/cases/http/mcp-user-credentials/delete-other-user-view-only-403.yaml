@@ -1,4 +1,4 @@
-# B4723 through B8700's mount: a read-only admin (proxy_admin_viewer) is not a full admin, so naming another user_id on the BYOK delete is the same 403 a regular user gets
+# B4723 through B8700's mount: a read-only admin (proxy_admin_viewer) sending DELETE never reaches the handler; the auth route check refuses it first (RouteChecks._check_proxy_admin_viewer_access: an unsafe method on a route outside admin_viewer_routes), so the 403 reads "user not allowed to access this route, role= proxy_admin_viewer. Trying to access: ..."
 name: mcp-user-credentials-delete-other-user-view-only-403
 config: |
   model_list: []
