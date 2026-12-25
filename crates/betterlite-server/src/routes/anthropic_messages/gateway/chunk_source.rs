@@ -1,7 +1,9 @@
 use std::sync::PoisonError;
 
 use async_trait::async_trait;
-use betterlite_core::api::messages_stream_split::errors::StreamFailure;
+use betterlite_core::api::messages_stream_split::errors::{
+    StreamFailure, error_status_and_message,
+};
 use betterlite_core::api::messages_stream_split::{AsyncChunkSource, ChunkSource};
 use betterlite_http::error::HttpError;
 use betterlite_models::model_registration::JsonObject as LoggedChunk;
@@ -19,7 +21,10 @@ use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 use uuid::Uuid;
 
-use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, finish_stream};
+use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, fail_stream, finish_stream};
+use crate::sse_data_generator::types::{
+    FailureKind, FailureParam, FailureType, StreamFailure as LoggedFailure,
+};
 
 const DEFAULT_PROVIDER: &str = "openai";
 const REPEATED_CHUNK_LIMIT: usize = 100;
@@ -27,7 +32,7 @@ const REPEATED_CHUNK_LIMIT: usize = 100;
 pub(crate) struct GatewayChunkSource {
     chunks: ProviderStream<StreamFailure>,
     ended: bool,
-    // the request's end-of-stream log; an upstream error drops it, so a failed stream logs no success
+    // the request's end-of-stream log; an upstream error logs the failure on it instead of a success
     end: Option<StreamEnd>,
 }
 impl GatewayChunkSource {
@@ -115,10 +120,27 @@ impl AsyncChunkSource for GatewayChunkSource {
                 Ok(Some(chunk))
             }
             Err(failure) => {
-                self.end = None;
+                // CustomStreamWrapper logs the broken stream with its chunks' usage before the error reaches the route
+                if let Some(end) = self.end.take() {
+                    Box::pin(fail_stream(&end, &logged_failure(&failure))).await;
+                }
                 Err(failure)
             }
         }
+    }
+}
+
+// the broken stream as the failure exit reads it: the status and text the route's error frame carries
+fn logged_failure(failure: &StreamFailure) -> LoggedFailure {
+    let (status_code, message) = error_status_and_message(failure);
+    LoggedFailure {
+        message,
+        error_type: FailureType::Missing,
+        param: FailureParam::Missing,
+        status_code: Some(status_code),
+        code: None,
+        body: None,
+        kind: FailureKind::Other,
     }
 }
 

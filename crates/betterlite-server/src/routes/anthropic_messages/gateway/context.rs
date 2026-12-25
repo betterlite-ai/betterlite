@@ -4,6 +4,7 @@ use std::sync::Arc;
 use super::GatewaySetupError;
 use super::standins::GatewayStandins;
 use super::summary_call::GatewayCompletion;
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::state::ServerState;
 use async_trait::async_trait;
@@ -69,6 +70,7 @@ impl GatewayPolyfill {
     pub(super) fn new(
         state: &ServerState,
         exit: Option<SuccessExit>,
+        failure: Option<Arc<FailureExit>>,
     ) -> Result<Self, GatewaySetupError> {
         let config = &state.config;
         let executor = &state.executor;
@@ -87,6 +89,7 @@ impl GatewayPolyfill {
                 executor: Arc::clone(executor),
                 summary_model: read_summary_settings(Some(&config.sections.summary_model_access)).0,
                 exit,
+                failure,
                 loggers: state.callback_loggers.resolver(),
                 redactor: Arc::clone(&state.redactor),
             },

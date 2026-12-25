@@ -54,6 +54,7 @@ pub(super) async fn chat_entry(
             api_key: call.api_key.clone(),
             logging: logging.clone(),
             exit: parts.success.clone(),
+            failure: parts.failure.clone(),
             answered: Mutex::new(None),
         }),
     };

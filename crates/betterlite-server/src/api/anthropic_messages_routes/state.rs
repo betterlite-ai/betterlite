@@ -15,6 +15,7 @@ use crate::api::anthropic_messages_routes::errors::diagnostics::MessagesDiagnost
 use crate::api::anthropic_messages_routes::hooks::MessagesHooks;
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::pipeline::MessagesPipeline;
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::messages_call::MessagesCallParts;
 use crate::pre_call::step_port::PreCall;
@@ -105,6 +106,8 @@ pub(crate) struct MessagesRouteParts {
     pub(crate) router_slot: Option<Arc<RouterViews>>,
     pub(crate) hooks: Arc<dyn MessagesHooks>,
     pub(crate) success: Result<SuccessExit, ServerError>,
+    // the wrapper's failure exit over the one callback registry; None when its runtime did not build
+    pub(crate) failure: Option<Arc<FailureExit>>,
 }
 
 impl MessagesRouteServices {
@@ -119,6 +122,7 @@ impl MessagesRouteServices {
             hooks: parts.hooks,
             settings: Arc::clone(&shared_settings),
             success: parts.success,
+            failure: parts.failure,
         });
         Self {
             pipeline,

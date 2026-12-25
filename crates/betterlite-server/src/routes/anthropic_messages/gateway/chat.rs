@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::chunk_source::GatewayChunkSource;
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::success_logging::{FullReply, SuccessExit};
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::router_weights::strip_untrusted_root_controls;
@@ -77,6 +78,8 @@ pub(super) struct ChatCallContext {
     // the /v1/messages pre-call state, which an xAI failure posts on and the inner reply logs on
     pub(super) logging: Option<Arc<Mutex<LoggingState>>>,
     pub(super) exit: Option<SuccessExit>,
+    // the wrapper's failure exit a broken bridged stream logs through
+    pub(super) failure: Option<Arc<FailureExit>>,
     // the full reply complete() answered, logged once the handler returned
     pub(super) answered: Mutex<Option<FullReply>>,
 }

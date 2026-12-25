@@ -21,6 +21,7 @@ use crate::api::anthropic_messages_routes::handler;
 use crate::api::anthropic_messages_routes::state::{
     MessagesRouteParts, MessagesRouteServices, MessagesSettings,
 };
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::success_logging::SuccessExit;
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 
@@ -32,7 +33,6 @@ use crate::app::inference::router_routing::router_routing;
 use crate::app::inference::shared_stream_ports::ProxyMessagesStreams;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use crate::messages_call::{MessagesCallError, MessagesCallParts};
-use crate::proxy_logging::failure_ports::runtime::{FailureRuntime, failure_runtime};
 use crate::state::ServerState;
 use crate::state::user_url_policy::live_policy;
 
@@ -44,6 +44,7 @@ mod tests;
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let config = &state.config;
     let (dispatch, routing) = dispatch_and_routing(state);
+    let failure = request_failures(state);
     let calls = MessagesCallParts {
         dispatch,
         routing,
@@ -62,9 +63,10 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         hooks: Arc::new(ProxyMessagesHooks {
             logging: Arc::clone(&state.shared.proxy_logging),
             tasks: state.shared.http.tracker.clone(),
-            failures: request_failures(state),
+            failures: failure.clone(),
         }),
         success: SuccessExit::for_server(state),
+        failure,
     };
     let route_services = MessagesRouteServices::new(
         parts,
@@ -73,10 +75,10 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     handler::router(Arc::new(route_services))
 }
 
-// the failure hook logs on the request's own state through this runtime; without it the hook logs on a fresh object
-fn request_failures(state: &ServerState) -> Option<Arc<FailureRuntime>> {
-    match failure_runtime(state) {
-        Ok(runtime) => Some(Arc::new(runtime)),
+// the wrapper's failure exit and the failure hook's logging object over one runtime; without it a failure logs on a fresh object
+fn request_failures(state: &ServerState) -> Option<Arc<FailureExit>> {
+    match FailureExit::for_server(state) {
+        Ok(exit) => Some(Arc::new(exit)),
         Err(error) => {
             tracing::warn!(%error, "the failure runtime did not build, so /v1/messages failures log on a fresh object");
             None

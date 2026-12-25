@@ -15,6 +15,7 @@ use crate::api::anthropic_messages_routes::errors::{
 use crate::api::anthropic_messages_routes::hooks::{DuringCall, MessagesHooks};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{MessagesSettings, MessagesStreams};
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
@@ -31,7 +32,7 @@ mod answers;
 pub(crate) mod failures;
 
 use answers::{message_answer, stream_answer};
-use failures::fail;
+use failures::{CallFailed, call_failed, call_failure, fail};
 
 const ROUTE_TYPE: &str = "anthropic_messages";
 const MEDIA_TYPE: &str = "text/event-stream";
@@ -48,6 +49,8 @@ pub(crate) struct MessagesPipeline {
     pub(crate) settings: Arc<MessagesSettings>,
     // built once with the route; a logging wiring that failed to start fails each request before its call
     pub(crate) success: Result<SuccessExit, ServerError>,
+    // the wrapper's failure exit and the failure hook's logging object; None when its runtime did not build
+    pub(crate) failure: Option<Arc<FailureExit>>,
 }
 
 // the request's own logging state, the exit its success reaches and the instant its call answered
@@ -55,12 +58,6 @@ struct RequestLog {
     exit: SuccessExit,
     state: Arc<Mutex<LoggingState>>,
     answered_at: DateTime<FixedOffset>,
-}
-
-// a failed call and the request's own logging state, None when it failed before the state existed
-struct CallFailed {
-    failure: MessagesFailure,
-    logging: Option<Arc<Mutex<LoggingState>>>,
 }
 
 // Everything a success tail reads once the call produced an outcome
@@ -142,8 +139,8 @@ impl MessagesPipeline {
             .await
         {
             Ok(answered) => answered,
-            Err(CallFailed { failure, logging }) => {
-                return Box::pin(fail(self, caller, failure, logging, request_parts)).await;
+            Err(failed) => {
+                return Box::pin(call_failed(self, caller, failed, request_parts)).await;
             }
         };
         self.hooks.update_request_status(&call_id, "success");
@@ -186,6 +183,7 @@ impl MessagesPipeline {
                 data: data.clone(),
             },
             logging: None,
+            failed_at: None,
         })?;
         let state = Arc::new(Mutex::new(logging));
         let streaming = data.get("stream") == Some(&JsonValue::Bool(true));
@@ -197,11 +195,7 @@ impl MessagesPipeline {
             data,
             Arc::clone(&state),
         )
-        .await
-        .map_err(|failure| CallFailed {
-            failure,
-            logging: Some(Arc::clone(&state)),
-        })?;
+        .await?;
         let log = RequestLog {
             exit: exit.clone(),
             state,
@@ -262,9 +256,10 @@ async fn run_call(
     key: MessagesKey,
     data: JsonMap,
     logging: Arc<Mutex<LoggingState>>,
-) -> Result<(MessagesOutcome, JsonMap), MessagesFailure> {
+) -> Result<(MessagesOutcome, JsonMap), CallFailed> {
     let is_proxy_admin = key.is_proxy_admin;
     let mut during_data = data.clone();
+    let hook_state = Arc::clone(&logging);
     let during = async move {
         let hooked = hooks
             .during_call_hook(DuringCall {
@@ -275,17 +270,21 @@ async fn run_call(
             .await;
         match hooked {
             Ok(()) => Ok(during_data),
-            Err(error) => Err(MessagesFailure {
-                kind: FailureKind::from(error),
-                data: during_data,
+            Err(error) => Err(CallFailed {
+                failure: MessagesFailure {
+                    kind: FailureKind::from(error),
+                    data: during_data,
+                },
+                logging: Some(hook_state),
+                failed_at: None,
             }),
         }
     };
     let call = async move {
-        calls
+        let called = calls
             .call(data.clone(), is_proxy_admin, Some(&logging))
-            .await
-            .map_err(|error| MessagesFailure::from_call(error, data))
+            .await;
+        called.map_err(|error| call_failure(error, data, logging))
     };
     let (hooked, outcome) = try_join(Box::pin(during), Box::pin(call)).await?;
     Ok((outcome, hooked))

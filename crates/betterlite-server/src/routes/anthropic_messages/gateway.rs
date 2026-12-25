@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
@@ -73,6 +74,8 @@ pub(super) struct GatewayParts {
     pub(super) success: Option<SuccessExit>,
     // what a native stream logs through; None when the logging wiring did not start
     pub(super) streams: Option<Arc<stream_logging::NativeStreams>>,
+    // the wrapper's failure exit a broken bridged stream and a failed summary call log through; None when its runtime did not build
+    pub(super) failure: Option<Arc<FailureExit>>,
 }
 impl GatewayMessagesDispatch {
     pub(crate) fn new(
@@ -104,19 +107,14 @@ impl GatewayMessagesDispatch {
                 |error| tracing::error!(%error, "the messages gateway logs no bridged success"),
             )
             .ok();
+        let failure = FailureExit::for_server(state).ok().map(Arc::new);
         Self {
             parts: Arc::new(GatewayParts {
                 settings: call_settings(config),
                 host,
                 selector: GatewaySelector::new(),
-                chat: state
-                    .chat_calls()
-                    .map(|calls| GatewayChatCompletion {
-                        calls,
-                        context: None,
-                    })
-                    .map_err(GatewaySetupError::Chat),
-                polyfill: context::GatewayPolyfill::new(state, success.clone()),
+                chat: shared_chat(state),
+                polyfill: context::GatewayPolyfill::new(state, success.clone(), failure.clone()),
                 cache: cache::GatewayCache::new(
                     config,
                     &state.shared.environment,
@@ -132,10 +130,22 @@ impl GatewayMessagesDispatch {
                     })
                 }),
                 success,
+                failure,
             }),
             interceptors,
         }
     }
+}
+
+// the server's chat calls without a request's context; each bridged call gets its own
+fn shared_chat(state: &ServerState) -> Result<GatewayChatCompletion, GatewaySetupError> {
+    state
+        .chat_calls()
+        .map(|calls| GatewayChatCompletion {
+            calls,
+            context: None,
+        })
+        .map_err(GatewaySetupError::Chat)
 }
 
 #[async_trait]

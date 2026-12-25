@@ -41,6 +41,7 @@ use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{
     MessagesRouteParts, MessagesRouteServices, MessagesSettings, MessagesStreams, StreamLog,
 };
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::auth::auth_key_lookup::tests::master_caller;
@@ -722,6 +723,7 @@ pub(crate) fn harness_with(
         router_slot: None,
         hooks: hooks_port,
         success: SuccessExit::for_server(&server),
+        failure: FailureExit::for_server(&server).ok().map(Arc::new),
     };
     let services = Arc::new(MessagesRouteServices::new(parts, route_settings));
     Harness {

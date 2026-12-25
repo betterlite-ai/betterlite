@@ -6,9 +6,11 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse as _;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_guardrails::guardrail_base::failure::ModifyResponseFailure;
+use betterlite_logging::logging_failure::FailureReport;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::StreamExt as _;
 use futures_util::stream;
 
@@ -24,8 +26,9 @@ use crate::api::anthropic_messages_routes::errors::convert::{
 use crate::api::anthropic_messages_routes::errors::{FailureKind, MessagesFailure};
 use crate::api::anthropic_messages_routes::hooks::FailureException;
 use crate::api::anthropic_messages_routes::key::MessagesKey;
+use crate::app::inference::failure_logging::call_exception;
 use crate::first_byte_sse::ProducedResponse;
-use crate::messages_call::Context;
+use crate::messages_call::{Context, MessagesCallError};
 use crate::messages_first_chunk::answer::first_chunk_answer;
 use crate::shared_stream::call::{SharedCall, SharedSource};
 use crate::sse_data_generator::types::{ItemStream, StreamFailure};
@@ -36,6 +39,72 @@ pub(crate) struct FailedRequest {
     pub(crate) key: MessagesKey,
     pub(crate) data: JsonMap,
     pub(crate) logging: Option<Arc<Mutex<LoggingState>>>,
+}
+
+// what ended the call step: the failure, the request's own state, and the moment the provider call raised it when it did
+pub(super) struct CallFailed {
+    pub(super) failure: MessagesFailure,
+    pub(super) logging: Option<Arc<Mutex<LoggingState>>>,
+    // None for a refusal before the call or a during-call hook failure, which the wrapper never sees
+    pub(super) failed_at: Option<DateTime<FixedOffset>>,
+}
+
+// the wrapper's except branch sees only what litellm.anthropic_messages raised; route_request's own refusals never reach it
+pub(super) fn call_failure(
+    error: MessagesCallError,
+    data: JsonMap,
+    logging: Arc<Mutex<LoggingState>>,
+) -> CallFailed {
+    let failed_at = match &error {
+        MessagesCallError::Call(_) | MessagesCallError::Context(_) => {
+            Some(Utc::now().fixed_offset())
+        }
+        MessagesCallError::Steps(_)
+        | MessagesCallError::Blocked
+        | MessagesCallError::MissingModel
+        | MessagesCallError::NotFound(_)
+        | MessagesCallError::UserConfig => None,
+    };
+    CallFailed {
+        failure: MessagesFailure::from_call(error, data),
+        logging: Some(logging),
+        failed_at,
+    }
+}
+
+// the wrapper logs the failed call on the request's state before the endpoint runs post_call_failure_hook
+pub(super) async fn call_failed(
+    pipeline: Arc<MessagesPipeline>,
+    key: MessagesKey,
+    failed: CallFailed,
+    parts: Parts,
+) -> ProducedResponse {
+    let CallFailed {
+        failure,
+        logging,
+        failed_at,
+    } = failed;
+    if let (Some(at), Some(state), Some(exit)) = (failed_at, &logging, &pipeline.failure) {
+        Box::pin(exit.log_call(state, call_report(&failure.kind, at))).await;
+    }
+    Box::pin(fail(pipeline, key, failure, logging, parts)).await
+}
+
+// the exception the call raised, classified by its status as the failure payload and the metrics read it
+fn call_report(kind: &FailureKind, failed_at: DateTime<FixedOffset>) -> FailureReport {
+    let status = match kind {
+        FailureKind::Ordinary(failure) => Some(failure.status),
+        FailureKind::Context(context) => Some(context.status),
+        FailureKind::Http { status, .. } => Some(*status),
+        FailureKind::Proxy(_) | FailureKind::Blocked(_) => None,
+    };
+    let (message, _disconnected) = failure_text(kind);
+    FailureReport {
+        exception: Arc::new(call_exception(&message, status, &[])),
+        traceback: String::new(),
+        start_time: None,
+        end_time: Some(failed_at),
+    }
 }
 
 pub(super) async fn fail(
