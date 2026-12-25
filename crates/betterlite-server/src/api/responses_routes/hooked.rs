@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use axum::http::HeaderMap;
 use axum::response::Response;
@@ -10,17 +10,20 @@ use chrono::{DateTime, FixedOffset, Utc};
 
 use super::answer::{CalledRequest, RequestLog};
 use super::blocked::hook_answer;
+use super::cached::{self, Lookup, StreamCache};
 use super::dispatch::Dispatched;
 use super::handler::Planned;
 use crate::api::responses_read_routes::error::{failure_response, internal};
 use crate::api::responses_read_routes::processor::ProviderFailure;
-use crate::pre_call_step::PreCallOutput;
+use crate::app::inference::response_cache::step::ResponseCacheStep;
+use crate::pre_call::step_port::PreCallOutput;
 use crate::routes::chat::call_hooks::{CallFailure, Hooked, RouteHooks};
 
 // _process_llm_request around one create: the deferral flag, during_call_hook beside the call, then the success status
 pub(super) async fn call(
     planned: Planned,
     mut prepared: PreCallOutput,
+    step: Option<&ResponseCacheStep>,
 ) -> Result<(ResponsesResult, CalledRequest), Box<Response>> {
     let Planned {
         create,
@@ -31,13 +34,18 @@ pub(super) async fn call(
     let streaming = create.stream == Some(true);
     let deferring = Mutex::new(prepared.logging);
     exit.defer_for_guardrails(&deferring, streaming).await;
-    let logging = deferring
-        .into_inner()
-        .unwrap_or_else(PoisonError::into_inner);
+    let lookup = Lookup {
+        step,
+        deployment: &provider.deployment,
+        data: &prepared.data,
+        streaming,
+    };
+    let (looked, logging) = cached::look_up(lookup, deferring).await?;
+    let stream_cache = looked.stream_cache();
     let call_id = logging.litellm_call_id.clone();
     let dispatched = Dispatched::new(provider, logging);
     let stamped = async {
-        let answer = dispatched.execute(create).await;
+        let answer = cached::create(looked, &dispatched, create).await;
         answer.map(|created| (created, Utc::now().fixed_offset()))
     };
     let result = hooks.during(&mut prepared.data, &call_id, stamped).await;
@@ -48,18 +56,19 @@ pub(super) async fn call(
         Err(CallFailure::Hook(error)) => return Err(Box::new(hook_answer(error, streaming))),
         Err(CallFailure::Call(error)) => return Err(Box::new(dispatch_failure(error, &call_id))),
     };
-    let called = served(log, hooks, prepared.data, answered_at)?;
+    let called = served(log, hooks, prepared.data, answered_at, stream_cache)?;
     Ok((created, called))
 }
 
-// a served call hands the answer its success log and the hooks over the request data
+// a served call hands the answer its success log with a stream miss's cache write, the hooks over the request data, and a cache hit's key
 fn served(
     kept_log: Option<RequestLog>,
     hooks: RouteHooks,
     data: Object,
     answered_at: DateTime<FixedOffset>,
+    stream_cache: StreamCache,
 ) -> Result<CalledRequest, Box<Response>> {
-    let Some(log) = kept_log else {
+    let Some(mut log) = kept_log else {
         let kept = internal("the Responses call kept its logging state");
         return Err(Box::new(kept));
     };
@@ -69,10 +78,12 @@ fn served(
         logging: Arc::clone(&log.state),
         answered_at,
     };
+    log.cache = stream_cache.write;
     Ok(CalledRequest {
         log,
         hooked,
         headers: HeaderMap::new(),
+        cache_key: stream_cache.key,
     })
 }
 

@@ -1,0 +1,9 @@
+task: B10438
+deviations:
+  - what: "A runtime router_settings update whose timeout is negative stops with the settings error naming timeout, and the running router keeps the values it last applied until an update replaces that timeout. LiteLLM's update_settings stores int(timeout) with setattr whatever its sign, and the call that falls back to self.timeout fails later at the transport."
+    why: "The router's timeout passes through the same finite, non-negative check every other timeout in betterlite does, and a working setup sends a number of seconds that passes it, so nothing that works today depends on where LiteLLM's transport fails instead."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12242-L12246
+  - what: "A runtime fallbacks, context_window_fallbacks or model_group_retry_policy value that does not parse the way the config section parses it stops the update with the settings error naming the key, and later updates leave the running router as it was until one replaces that key. LiteLLM's update_settings stores these three with setattr as given, and the bad value fails at the next fallback walk or retry, where RetryPolicy(**policy) or the chain lookup raises."
+    why: "The running router reads these values as typed chains and policies, so betterlite parses them when they arrive, as LiteLLM already does for retry_policy; the operator sees the bad key on the update instead of on a later request."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12257-L12280
+kept_bugs: []

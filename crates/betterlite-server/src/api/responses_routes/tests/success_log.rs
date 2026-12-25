@@ -6,10 +6,14 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
 use betterlite_core::api::response_id_codecs::response::decode_response_id;
+use betterlite_core::stream_log_assembly::LoggedStreamAssembler;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_logging::logging_streams::assembler::ChatStreamAssembler;
 use betterlite_models::decisions::Json;
+use betterlite_vertex::gemini_response::logging::transform;
 use indexmap::IndexMap;
 use rstest::rstest;
 use tower::ServiceExt as _;
@@ -20,8 +24,9 @@ use crate::app::inference::success_logging::tests::recording::{
     Logged, SeenSuccesses, record_successes,
 };
 use crate::routes::chat::call_hooks::tests::drain_tasks;
-use crate::routes::router;
-use crate::routes::tests::state_for;
+use crate::routes::tests::executor_and_shared;
+use crate::routes::tests::router;
+use crate::state::ServerState;
 
 const CALL_ID: &str = "call-logged";
 
@@ -34,6 +39,20 @@ const CHAT_STREAM: &str = concat!(
 );
 
 const UPSTREAM_ERROR: &str = r#"{"error":{"message":"boom","type":"server_error"}}"#;
+
+// the server's Shared assembles a Responses terminal event into the logged response; state_for's chat assembler leaves it a stream event
+fn assembling_state(config: &Config) -> Arc<ServerState> {
+    let (executor, mut shared) = executor_and_shared(config);
+    shared.stream_assembler = Arc::new(LoggedStreamAssembler {
+        chat: ChatStreamAssembler,
+        gemini: transform,
+    });
+    Arc::new(ServerState::new(
+        config,
+        Arc::new(executor),
+        Arc::new(shared),
+    ))
+}
 
 // one create through the booted router against a canned upstream, and every success the logger saw once the server drained
 async fn logged_exchange(
@@ -53,7 +72,7 @@ async fn logged_exchange(
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
         "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
     )).unwrap();
-    let state = state_for(&config);
+    let state = assembling_state(&config);
     let seen = Arc::new(SeenSuccesses::default());
     record_successes(&state, &seen);
     let app = router(Arc::clone(&state), Router::new(), Router::new());

@@ -1,0 +1,62 @@
+kind: http_scenario
+name: interception-code-interpreter-no-sandbox-keeps-model-call
+# With no sandbox tool the plan fails with "CodeInterpreterInterception: no sandbox available"; the loop logs it and the client gets the model's answer after one upstream request.
+config: |-
+  model_list:
+    - model_name: gpt-code
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  litellm_settings:
+    callbacks: ["code_interpreter_interception"]
+  general_settings:
+    master_key: oracle-master
+env: {}
+steps:
+  - name: code-call-without-a-sandbox
+    request:
+      method: POST
+      path: /v1/responses
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        model: gpt-code
+        input: Run print(1 + 1)
+        tools:
+          - type: code_interpreter
+            container:
+              type: auto
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: resp_code_call
+          object: response
+          created_at: 1741476542
+          status: completed
+          model: gpt-4o-mini
+          output:
+            - type: function_call
+              id: fc_code_call
+              call_id: call_code_call
+              name: litellm_code_execution
+              arguments: '{"code": "print(1 + 1)"}'
+              status: completed
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage:
+            input_tokens: 12
+            output_tokens: 9
+            total_tokens: 21
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - pointer: /id
+          why: both gateways encode the advertised response id with a fresh nonce
