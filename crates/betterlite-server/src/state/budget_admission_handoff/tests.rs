@@ -1,25 +1,30 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::str::FromStr as _;
 use std::sync::Arc;
 
 use betterlite_auth::auth_cache::WriteOptions;
 use betterlite_auth::reservation_counters::CounterInput;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_redis_fixture::server::RedisFixture;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
 use rust_decimal::Decimal;
+use serde_json::Number;
 use tokio_util::task::TaskTracker;
 
 use super::{RequestInputs, ReservationParts};
 use crate::auth::budget_admission_handoff::tests::token;
 use crate::auth::central_auth_checks::facts::{RequestFacts, ReserveTargets, reserve};
 use crate::budget_services::tests::support::{counter, redis_cache, services};
+use crate::proxy_router::router::ProxyRouter;
 use crate::proxy_router::tests::router_from_config;
 use crate::routes::tests::state_for;
 use crate::server::chat_setup::chat_executor;
@@ -45,11 +50,29 @@ fn config(source: &str) -> Config {
     .expect("the test config loads")
 }
 
-// a group over gpt-4o with its own prices: 100 input tokens at 0.001 and 10 of 50 output tokens at 0.002 make 0.12
-fn priced_config(group: &str) -> Config {
+fn group_config(group: &str) -> Config {
     config(&format!(
-        "{MASTER_SETTINGS}model_list:\n  - model_name: {group}\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      input_cost_per_token: 0.001\n      output_cost_per_token: 0.002\n      max_input_tokens: 100\n      max_output_tokens: 50\n"
+        "{MASTER_SETTINGS}model_list:\n  - model_name: {group}\n    litellm_params:\n      model: openai/gpt-4o\n"
     ))
+}
+
+// the config loader keeps no price or token limit model_info keys yet, so the router rows get them: 100 input tokens at 0.001 and 10 of 50 output tokens at 0.002 make 0.12
+fn priced_router(config: &Config) -> ProxyRouter {
+    let mut parts = RouterParts::from_config(config, false, RouterConstruction::default());
+    for entry in &mut parts.entries {
+        for (name, lexeme) in [
+            ("input_cost_per_token", "0.001"),
+            ("output_cost_per_token", "0.002"),
+            ("max_input_tokens", "100"),
+            ("max_output_tokens", "50"),
+        ] {
+            let number = Number::from_str(lexeme).expect("the price is a JSON number");
+            entry
+                .model_info
+                .insert(name.to_owned(), Json::Number(number));
+        }
+    }
+    ProxyRouter::build(parts).expect("the priced router builds")
 }
 
 // the routes' state over budget services whose settlement charges the shared spend counter cache
@@ -117,14 +140,9 @@ async fn key_spend(state: &ServerState, key: &str) -> Option<Decimal> {
 
 #[tokio::test]
 async fn reservation_router_group_prices_the_estimate() {
-    let config = priced_config("priced-group");
+    let config = group_config("priced-group");
     let state = reserving_state(&config);
-    assert!(
-        state
-            .shared
-            .router
-            .install(router_from_config(&config, false))
-    );
+    assert!(state.shared.router.install(priced_router(&config)));
     reserve_for(
         &state,
         FIRST_KEY,
@@ -166,7 +184,7 @@ async fn reservation_router_installed_later_prices_the_next_request() {
         key_spend(&state, FIRST_KEY).await,
         Some(Decimal::new(3201, 4))
     );
-    let later = router_from_config(&priced_config("gpt-4o"), false);
+    let later = priced_router(&group_config("gpt-4o"));
     assert!(state.shared.router.install(later));
     reserve_for(&state, SECOND_KEY, GPT_4O_BODY).await;
     assert_eq!(

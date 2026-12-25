@@ -1,0 +1,25 @@
+name: duckduckgo
+# DuckDuckGo needs no key: a GET with format=json and _max_results projects the abstract and a nested topic.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: parity-duckduckgo, litellm_params: {search_provider: duckduckgo, api_base: "{{upstream}}"}}
+env: {}
+request:
+  method: POST
+  path: /v1/search/parity-duckduckgo
+  headers: {authorization: Bearer search-parity, content-type: application/json}
+  body: {query: rust language, max_results: 2}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      Heading: Rust (programming language)
+      AbstractURL: "https://duckduckgo.example.test/rust"
+      AbstractText: Rust is a general-purpose programming language.
+      RelatedTopics:
+        - Name: Tooling
+          Topics: [{FirstURL: "https://duckduckgo.example.test/cargo", Text: Cargo - The Rust package manager}]
+        - {FirstURL: "https://duckduckgo.example.test/clippy", Text: Clippy - Dropped past the limit}
+compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [content-type], ignore: []}

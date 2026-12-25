@@ -17,7 +17,7 @@ use self::support::{
     ANSWER, CHUNKS, KEY_FAILURE, ROUTER_BASES, Reply, SDK_BASES, SERVER_FAILURE, STREAM_TYPE,
     bare_state, json, json_reply, routed_state, upstream,
 };
-use super::judges::{judge_arguments, judge_sdk};
+use super::judges::judge_sdk;
 use super::router_shadow::shadow_arguments;
 use super::shadow_routers;
 use crate::app::inference::router_completion::tests::install_router;
@@ -236,7 +236,7 @@ fn shadow_routers_judge_arguments_send_fallbacks_only_when_held(
     #[case] fallbacks: Option<Vec<Json>>,
     #[case] expected: &[&str],
 ) {
-    let arguments = judge_arguments(judge_call("openai/gpt-4o", fallbacks)).unwrap();
+    let arguments = judge_call("openai/gpt-4o", fallbacks).arguments().unwrap();
     assert_eq!(names(&arguments), expected);
     assert_eq!(arguments["drop_params"], Json::Bool(true));
 }
@@ -246,8 +246,8 @@ fn shadow_routers_judge_arguments_refuse_a_repeated_keyword() {
     let mut call = judge_call("openai/gpt-4o", None);
     call.params
         .insert(String::from("drop_params"), Json::Bool(false));
-    let error = judge_arguments(call).unwrap_err();
-    assert!(error.message.contains("'drop_params'"));
+    let error = call.arguments().unwrap_err();
+    assert_eq!(error.name, "drop_params");
 }
 
 #[tokio::test]

@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::controls::json_value::JsonValue;
-use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
@@ -105,10 +104,11 @@ fn sent_key(composition: &Composition, request: Request) -> Option<String> {
     api_key(&composed.http)
 }
 
+// ChatRequest::parse refuses a client's api_version, so the body deserializes as a request built past that parse
 fn chat_operation(body: &[u8]) -> OperationRequest {
     OperationRequest::Chat(Box::new(ChatOperation {
         model: String::from("gpt-live"),
-        request: ChatRequest::parse(body).expect("the chat request"),
+        request: serde_json::from_slice(body).expect("the chat request"),
         control: ControlOptions::default(),
     }))
 }
