@@ -24,7 +24,8 @@ use betterlite_server::server::filter::ComponentRoutes;
 use betterlite_server::server::inputs::StartupOutputs;
 use betterlite_server::server::{self, ServerError};
 use betterlite_server::shared_ports::cache::CacheAttachTargets;
-use betterlite_server::spend::{runtime::SpendRuntime, startup::SpendProducerHandle};
+use betterlite_server::spend::runtime::{SpendRuntime, SpendRuntimeSlot};
+use betterlite_server::spend::startup::SpendProducerHandle;
 use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use jiff::tz::TimeZoneDatabase;
@@ -169,6 +170,10 @@ pub trait StartupSteps: Send + Sync {
     }
     fn timezones(&self) -> TimeZoneDatabase {
         TimeZoneDatabase::bundled()
+    }
+    // the slot start installs the spend runtime into; production shares it with stop's spend ports
+    fn spend_runtime(&self) -> SpendRuntimeSlot {
+        SpendRuntimeSlot::default()
     }
     fn configure_runtime(&self, _tasks: TaskTracker, _health_cancel: CancellationToken) {}
     fn start_audit<'run>(

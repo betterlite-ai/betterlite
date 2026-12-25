@@ -92,6 +92,7 @@ use crate::router_views::RouterViews;
 use crate::routing::strategy_registration::LiveStrategies;
 use crate::shared_ports::agents::SharedAgents;
 use crate::shared_ports::cache::{ResponseCacheReinit, ResponseCacheSlot};
+use crate::spend::runtime::SpendRuntimeSlot;
 use crate::spend::startup::SpendProducerHandle;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
 
@@ -186,6 +187,8 @@ pub struct Shared {
     pub roi: Arc<RoiSlot>,
     // the served application the ROI estimator calls in process, installed by server launch
     pub roi_gateway: Arc<GatewayApp>,
+    // the lifespan start's one spend runtime slot, which stop drains
+    pub spend_runtime: SpendRuntimeSlot,
     pub failure_alerts: Arc<DbFailureAlerts>,
     pub spend_counter_cache: Arc<DualCache<LocalMemoryOps>>,
     pub proxy_config: Arc<ProxyConfigState>,

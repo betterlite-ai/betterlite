@@ -5,6 +5,7 @@ mod reload_config_store_rows;
 
 use std::sync::{Arc, PoisonError};
 
+use crate::db_config_overlay::tracebacks::TRACEBACKS_VARIABLE;
 use crate::db_object_sync::settings_reloads::DatabaseSettingsReloads;
 use crate::db_object_sync::settings_reloads::beta_headers::{
     BoundedBetaRows, config_client, statement,
@@ -110,6 +111,34 @@ async fn stored_sso_row_reaches_the_environment_overlay() {
     assert!(!settings.contains_key("ROLE_MAPPINGS"));
     assert!(!settings.contains_key("UI_ACCESS_MODE"));
     drop(settings);
+    harness.close().await;
+}
+
+// another writer already set the variable; the SSO publish re-reads the live map, so the spend readers follow it
+#[tokio::test]
+async fn publish_environment_follows_tracebacks() {
+    let harness = Harness::start(None).await;
+    let cipher = cipher();
+    let row = format!(
+        r#"{{"google_client_id":"{}"}}"#,
+        sealed(cipher.as_ref(), "google-id"),
+    );
+    harness.database().seed_sso(&row).await;
+    let mut live = harness.environment.lock().await;
+    live.insert(TRACEBACKS_VARIABLE.to_owned(), "true".to_owned());
+    drop(live);
+    let mut receiver = harness.tracebacks.subscribe();
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    reloads.reload_sso_settings().await;
+    assert!(receiver.has_changed().unwrap());
+    assert!(receiver.borrow_and_update().suppress);
+    let published = harness.environment.lock().await;
+    assert_eq!(
+        published.get("GOOGLE_CLIENT_ID").map(String::as_str),
+        Some("google-id")
+    );
+    drop(published);
     harness.close().await;
 }
 

@@ -150,7 +150,7 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         shutdown: shared.shutdown,
         in_flight: shared.in_flight,
         spend_producer: Arc::new(OnceLock::new()),
-        spend_runtime: Arc::new(OnceLock::new()),
+        spend_runtime: Arc::clone(&first.spend_runtime),
         cleanup_scheduler: Arc::clone(&booted.loaded.values.cleanup_scheduler),
         roi: shared.roi,
         stop: booted.stop,

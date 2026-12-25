@@ -20,7 +20,7 @@ use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::cache::CacheRuntime;
-use betterlite_server::spend::runtime::SpendRuntime;
+use betterlite_server::spend::runtime::{SpendRuntime, SpendRuntimeSlot};
 use betterlite_server::spend::startup::SpendProducerHandle;
 use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
@@ -245,6 +245,12 @@ impl StartupSteps for RecordingStartup {
     fn apply_verbose_levels(&self, plan: LevelPlan) {
         let package = plan.package;
         self.log.push(&format!("apply_verbose_levels {package:?}"));
+    }
+
+    fn spend_runtime(&self) -> SpendRuntimeSlot {
+        let slot = SpendRuntimeSlot::default();
+        self.point("spend_runtime", address(&slot));
+        slot
     }
 
     fn configure_runtime(&self, tasks: TaskTracker, health_cancel: CancellationToken) {

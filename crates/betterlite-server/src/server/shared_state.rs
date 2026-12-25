@@ -174,6 +174,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         spend_producer: values.startup.spend_producer,
         roi: values.startup.roi,
         roi_gateway: Arc::default(),
+        spend_runtime: values.startup.spend_runtime,
         failure_alerts: values.startup.failure_alerts,
         spend_counter_cache: values.startup.spend_counter_cache,
         proxy_config: values.startup.proxy_config,
