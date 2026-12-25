@@ -1,3 +1,4 @@
+mod cost;
 pub(crate) mod release;
 mod tests;
 
@@ -11,8 +12,10 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::Redactor;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
+use betterlite_tokenizer::count::Counter;
 use futures_util::stream::BoxStream;
 
+use self::cost::cost_injection;
 use self::release::ProxyReservationRelease;
 use super::chat_stream::logging::{ChatRequestLogging, disconnect_cleanup};
 use super::stream_generator::hooks::ProxyStreamHooks;
@@ -32,6 +35,7 @@ pub(crate) async fn shared_stream_generator(
     cleanup: Arc<dyn StreamCleanup<UserAPIKeyAuth>>,
     reservation: Option<ReservationHandle>,
     redactor: Option<Arc<Redactor>>,
+    counter: Option<&Arc<Counter>>,
 ) -> SharedStreamGenerator<UserAPIKeyAuth, ProxyStreamHooks> {
     let hooks = proxy_stream_hooks(state, None).await;
     let release = ProxyReservationRelease {
@@ -43,8 +47,7 @@ pub(crate) async fn shared_stream_generator(
         hooks: Arc::new(hooks),
         reservation: Arc::new(release),
         cleanup,
-        // B8930's injector prices through B1717's stream recorder, which no production runtime builds yet (B8640)
-        cost: None,
+        cost: cost_injection(state, counter),
         redactor,
         limits: DEFAULT_LIMITS,
         anthropic_ping: Some(state.config.sections.anthropic_sse_ping.interval.clone()),
@@ -78,8 +81,19 @@ impl MessagesStreams for ProxyMessagesStreams {
         let cleanup = disconnect_cleanup(&self.state, logging, call_id);
         let reservation = call.request.as_ref().and_then(stamped_reservation);
         let redactor = self.redactor.as_ref().map(Arc::clone);
-        let generator =
-            shared_stream_generator(&self.state, Arc::new(cleanup), reservation, redactor).await;
+        // the server layers ChatCalls' one counter onto every request
+        let counter = call
+            .request
+            .as_ref()
+            .and_then(|parts| parts.extensions.get::<Arc<Counter>>());
+        let generator = shared_stream_generator(
+            &self.state,
+            Arc::new(cleanup),
+            reservation,
+            redactor,
+            counter,
+        )
+        .await;
         generator.messages_stream(call, client_model)
     }
 }
