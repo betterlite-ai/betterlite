@@ -181,12 +181,12 @@ impl InsightsPeers {
             folder.join("betterlite.log"),
         )
         .map_err(ModelInsightsHttpError::Io)?;
-        for (name, text) in [
+        for (file, text) in [
             ("daily-model-usage.sql", DATASET),
             ("prompt-caching-requests.sql", HISTORY),
             ("principals.yaml", PRINCIPALS),
         ] {
-            fs::write(folder.join(name), text).map_err(ModelInsightsHttpError::Io)?;
+            fs::write(folder.join(file), text).map_err(ModelInsightsHttpError::Io)?;
         }
         Ok(folder)
     }

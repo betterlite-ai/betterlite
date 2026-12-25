@@ -17,8 +17,8 @@ enum Expected {
     MasterView,
     // a handler's HTTPException, which proves the caller's key passed authentication
     Refused(u16, &'static str),
-    // FastAPI's own validation answer, before the handler runs
-    Framework(u16),
+    // FastAPI's own 422 validation answer, before the handler runs
+    Framework,
 }
 
 #[rstest]
@@ -60,7 +60,7 @@ enum Expected {
     INSIGHTS_PATH,
     "start_date=2026-01-10&end_date=2026-01-11&metric=latency",
     MASTER_KEY,
-    Expected::Framework(422)
+    Expected::Framework
 )]
 #[case::insights_role_before_dates(
     INSIGHTS_PATH,
@@ -93,6 +93,6 @@ fn access_order_http(
             let refusal = (answered.status, &answered.body["detail"]);
             assert_eq!(refusal, (status, &Value::from(detail)));
         }
-        Expected::Framework(status) => assert_eq!(answered.status, status),
+        Expected::Framework => assert_eq!(answered.status, 422),
     }
 }

@@ -46,7 +46,7 @@ const ROWS: [(&str, bool, u64, u64, &str); 9] = [
 ];
 
 #[derive(Debug, Deserialize)]
-struct Page {
+struct HistoryPage {
     requests: Vec<Caching>,
     page_size: u64,
     has_more: bool,
@@ -84,7 +84,7 @@ enum History {
 }
 
 // every row reads back as the fixture seeds it, in the order of ids
-fn check_rows(page: &Page, ids: &[&str]) {
+fn check_rows(page: &HistoryPage, ids: &[&str]) {
     assert_eq!(page.requests.len(), ids.len());
     let seeded = ROWS.iter().filter(|seed| ids.contains(&seed.0));
     for (row, &(id, injected, reads, writes, spend)) in page.requests.iter().zip(seeded) {
@@ -95,7 +95,7 @@ fn check_rows(page: &Page, ids: &[&str]) {
     }
 }
 
-fn page_at(peers: &InsightsPeers, query: &str, evidence: &str) -> Page {
+fn page_at(peers: &InsightsPeers, query: &str, evidence: &str) -> HistoryPage {
     let exchange = compared(
         peers,
         &format!("{HISTORY_PATH}?{query}"),
@@ -127,8 +127,8 @@ fn filtered(peers: InsightsPeers, filter: &str, ids: &[&str]) {
 }
 
 // the bodies of both peers match on every page, so following one cursor follows each peer's own
-fn walked(peers: &InsightsPeers) -> Vec<Page> {
-    let mut pages: Vec<Page> = Vec::new();
+fn walked(peers: &InsightsPeers) -> Vec<HistoryPage> {
+    let mut pages: Vec<HistoryPage> = Vec::new();
     let mut cursor = String::new();
     loop {
         assert!(pages.len() < ALL.len());
