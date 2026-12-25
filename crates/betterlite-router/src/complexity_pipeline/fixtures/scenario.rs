@@ -127,7 +127,7 @@ fn catalog(scene: &Scenario) -> (TierSet, DeploymentCatalog) {
     (tiers, deployments)
 }
 
-fn claims() -> Result<AffinityClaims, TierPlacementError> {
+pub fn claims() -> Result<AffinityClaims, TierPlacementError> {
     let options = StoreSettings {
         max_size_in_memory: None,
         default_ttl_seconds: None,
