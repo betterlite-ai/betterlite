@@ -16,8 +16,8 @@ database:
     users: [{user_id: support-agent, user_email: agent@example.com}]
     keys: [{token: sk-support, user_id: support-agent, role: internal_user}]
 steps:
-  # the mapping form: one good entry, a second name that sanitizes to the same alias, an unsupported type and an
-  # entry with neither url nor command
+  # the mapping form: one good entry, a second name that sanitizes to the same alias and sorts after the first, so
+  # a sorted body still imports the entry with headers, an unsupported type and an entry with neither url nor command
   - request:
       method: POST
       path: /v1/mcp/server/import
@@ -25,7 +25,7 @@ steps:
       body:
         mcpServers:
           github-tools: {type: http, url: "http://127.0.0.1:9/github", headers: {Authorization: Bearer github-secret, X-Org: acme}}
-          github tools: {type: http, url: "http://127.0.0.1:9/github-copy"}
+          github.tools: {type: http, url: "http://127.0.0.1:9/github-copy"}
           chat-socket: {type: websocket, url: "ws://127.0.0.1:9/socket"}
           empty-entry: {}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
