@@ -39,7 +39,7 @@ impl Slot {
     }
 
     // Reads what the one install stored; a state built in a test starts its own over the shared registry, as audit_sink builds its parts.
-    pub(crate) fn wiring(state: &Arc<ServerState>) -> Result<Arc<LoggingWiring>, ServerError> {
+    pub(crate) fn wiring(state: &ServerState) -> Result<Arc<LoggingWiring>, ServerError> {
         let slot = &state.logging;
         let mut installed = slot
             .installed

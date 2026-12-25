@@ -51,9 +51,8 @@ pub(super) fn assemble(inputs: RuntimeInputs) -> super::PassThroughRuntime {
         service: Arc::clone(&inputs.cost_service),
         counter: Arc::clone(&inputs.billing_counter),
     });
-    let rates_prices = Arc::clone(&inputs.prices);
     let rates = Arc::new(CatalogSpeechRates {
-        prices: rates_prices,
+        prices: Arc::clone(&inputs.prices),
     });
     let tinyfish = Arc::new(tinyfish_billing(&inputs));
     let payload = passthrough_payload(&inputs, &costs);
@@ -65,10 +64,9 @@ pub(super) fn assemble(inputs: RuntimeInputs) -> super::PassThroughRuntime {
     )));
     let transcribe = transcribe_logger(&inputs, Arc::clone(&rates));
     let (early_exit, assembly_calls) = early_exits(&inputs, &logger, &transcribe, tinyfish);
-    let normalizer = Arc::clone(&dispatcher);
     let completion = Arc::new(PassThroughSuccessCompletion::new(
         Arc::clone(&logger),
-        normalizer,
+        Arc::clone(&dispatcher),
         early_exit,
     ));
     super::PassThroughRuntime {
@@ -82,6 +80,9 @@ pub(super) fn assemble(inputs: RuntimeInputs) -> super::PassThroughRuntime {
         logging_objects: stream.objects,
         assembly_calls,
         tasks: inputs.tasks,
+        worker: inputs.worker,
+        messages_worker: inputs.messages_worker,
+        clock: inputs.clock,
     }
 }
 

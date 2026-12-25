@@ -9,7 +9,6 @@ use betterlite_anthropic::credentials::{ANTHROPIC_VERSION, AnthropicSettings};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::anthropic_capability_catalog::Settings as Budgets;
 use betterlite_config::types::ProxyTrust;
-use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
 use betterlite_core::api::messages_dispatch::error::MessagesDispatchError;
 use betterlite_core::api::messages_native_call::error::{
@@ -28,11 +27,9 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::serve;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
-use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -44,6 +41,8 @@ use secrecy::SecretString;
 use super::failure::{FailureContext, MessagesFailure};
 use super::host::AnthropicMessagesHost;
 use super::request::{RequestError, deadline, forwarded_headers};
+use super::send::AnthropicTarget;
+use crate::live_catalog::LiveCatalog;
 
 const MESSAGES: &str = r#"[{"role":"user","content":"hi"}]"#;
 const ANSWER: &str = r#"{"type":"message"}"#;
@@ -78,23 +77,14 @@ fn raw_class(status: u16) -> ErrorClass {
     dispatch(&DispatchInput::Raw(Box::new(raw)), &redactor())
 }
 
-pub(super) fn host(base: &str) -> AnthropicMessagesHost {
+pub(super) fn host() -> AnthropicMessagesHost {
     let environment = BTreeMap::new();
     let policy =
         ProxyPolicy::resolve(&ProxyTrust::default(), &environment).expect("the proxy resolves");
     AnthropicMessagesHost {
-        settings: AnthropicSettings {
-            api_key: None,
-            auth_token: None,
-            api_base: base.to_owned(),
-            use_bearer_for_custom_base: false,
-            anthropic_version: ANTHROPIC_VERSION.to_owned(),
-        },
         client: ProxiedClient::outbound(&Arc::new(policy)).expect("the client builds"),
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the redactor builds"),
-        catalog: Arc::new(ModelCatalog::default()),
-        map: ModelCostMap::parse(b"{}").expect("the cost map parses"),
-        source: RawCatalog::new(),
+        catalogs: LiveCatalog::default(),
         patterns: CandidatePatterns::new().expect("the patterns build"),
         provider_catalog: Catalog::new(),
         environment,
@@ -107,6 +97,29 @@ pub(super) fn host(base: &str) -> AnthropicMessagesHost {
         },
         budgets: Budgets::default(),
     }
+}
+
+// Anthropic's own target over settings whose base is the fixture's, the settings a call with nothing to read live resolves to
+async fn sent(
+    api_base: &str,
+    call: NativeMessagesCall<()>,
+) -> Result<MessagesEntryResult, MessagesFailure> {
+    let settings = AnthropicSettings {
+        api_key: None,
+        auth_token: None,
+        api_base: api_base.to_owned(),
+        use_bearer_for_custom_base: false,
+        anthropic_version: ANTHROPIC_VERSION.to_owned(),
+    };
+    host()
+        .send_to(
+            call,
+            &AnthropicTarget {
+                settings: &settings,
+            },
+            None,
+        )
+        .await
 }
 
 pub(super) fn call(stream: bool) -> NativeMessagesCall<()> {
@@ -178,8 +191,8 @@ fn broken(parts: &[&[u8]]) -> Vec<u8> {
 #[tokio::test]
 async fn send_posts_the_transformed_request_with_the_anthropic_headers() {
     let serving = serve(reply("200 OK", &[], ANSWER), Duration::ZERO).expect("the fixture serves");
-    let host = host(&base(serving.address));
-    let Ok(MessagesEntryResult::Response(answer)) = host.send(call(false)).await else {
+    let api_base = &base(serving.address);
+    let Ok(MessagesEntryResult::Response(answer)) = sent(api_base, call(false)).await else {
         panic!("a non-stream send answers with its body");
     };
     let request = serving.finish().expect("the fixture reads the request");
@@ -206,7 +219,7 @@ async fn send_posts_the_transformed_request_with_the_anthropic_headers() {
 #[tokio::test]
 async fn send_drops_the_named_optional_params() {
     let serving = serve(reply("200 OK", &[], ANSWER), Duration::ZERO).expect("the fixture serves");
-    let host = host(&base(serving.address));
+    let api_base = &base(serving.address);
     let mut call = call(false);
     call.optional_request_params = serde_json::from_str(
         r#"{"max_tokens":16,"system":"be brief","tools":[{"name":"lookup","input_schema":{"type":"object"},"input_examples":[{"q":"x"}]}]}"#,
@@ -215,7 +228,7 @@ async fn send_drops_the_named_optional_params() {
     call.kwargs =
         serde_json::from_str(r#"{"additional_drop_params":["system","tools[*].input_examples"]}"#)
             .expect("the kwargs parse");
-    host.send(call).await.expect("the send succeeds");
+    sent(api_base, call).await.expect("the send succeeds");
     let request = serving.finish().expect("the fixture reads the request");
     let Json::Object(posted) = body(&request) else {
         panic!("the request body is an object");
@@ -227,11 +240,11 @@ async fn send_drops_the_named_optional_params() {
 
 #[tokio::test]
 async fn send_refuses_a_drop_list_that_is_not_names() {
-    let host = host("http://127.0.0.1:9");
+    let api_base = "http://127.0.0.1:9";
     let mut call = call(false);
     call.kwargs =
         serde_json::from_str(r#"{"additional_drop_params":"system"}"#).expect("the kwargs parse");
-    let Err(failure) = host.send(call).await else {
+    let Err(failure) = sent(api_base, call).await else {
         panic!("a string drop list is refused");
     };
     assert_eq!(failure.class, "Exception");
@@ -241,13 +254,13 @@ async fn send_refuses_a_drop_list_that_is_not_names() {
 #[tokio::test]
 async fn send_carries_the_caller_and_provider_scoped_headers() {
     let serving = serve(reply("200 OK", &[], "{}"), Duration::ZERO).expect("the fixture serves");
-    let host = host(&base(serving.address));
+    let api_base = &base(serving.address);
     let mut call = call(false);
     call.kwargs = serde_json::from_str(
         r#"{"headers":{"x-caller":"caller"},"extra_headers":{"x-extra":"extra"},"provider_specific_header":[{"custom_llm_provider":"openai","extra_headers":{"x-other":"other"}},{"custom_llm_provider":"anthropic","extra_headers":{"x-org":"1"}}]}"#,
     )
     .expect("the kwargs parse");
-    host.send(call).await.expect("the send succeeds");
+    sent(api_base, call).await.expect("the send succeeds");
     let request = serving.finish().expect("the fixture reads the request");
     assert_eq!(header(&request, "x-caller").as_deref(), Some("caller"));
     assert_eq!(header(&request, "x-extra").as_deref(), Some("extra"));
@@ -258,12 +271,14 @@ async fn send_carries_the_caller_and_provider_scoped_headers() {
 #[tokio::test]
 async fn send_accepts_a_caller_supplied_api_key_header() {
     let serving = serve(reply("200 OK", &[], "{}"), Duration::ZERO).expect("the fixture serves");
-    let host = host(&base(serving.address));
+    let api_base = &base(serving.address);
     let mut call = call(false);
     call.api_key = None;
     call.kwargs = serde_json::from_str(r#"{"headers":{"x-api-key":"from-header"}}"#)
         .expect("the kwargs parse");
-    host.send(call).await.expect("the caller header stands in");
+    sent(api_base, call)
+        .await
+        .expect("the caller header stands in");
     let request = serving.finish().expect("the fixture reads the request");
     assert_eq!(
         header(&request, "x-api-key").as_deref(),
@@ -273,10 +288,10 @@ async fn send_accepts_a_caller_supplied_api_key_header() {
 
 #[tokio::test]
 async fn send_refuses_a_call_without_any_anthropic_credential() {
-    let host = host("http://127.0.0.1:9");
+    let api_base = "http://127.0.0.1:9";
     let mut call = call(false);
     call.api_key = None;
-    let Err(failure) = host.send(call).await else {
+    let Err(failure) = sent(api_base, call).await else {
         panic!("a call without a credential is refused");
     };
     assert_eq!(failure.class, "AuthenticationError");
@@ -297,8 +312,8 @@ async fn send_maps_a_4xx_reply_to_its_class() {
         Duration::ZERO,
     )
     .expect("the fixture serves");
-    let host = host(&base(serving.address));
-    let Err(failure) = host.send(call(false)).await else {
+    let api_base = &base(serving.address);
+    let Err(failure) = sent(api_base, call(false)).await else {
         panic!("a 401 is a failure");
     };
     assert_eq!(failure.class, "AuthenticationError");
@@ -313,8 +328,8 @@ async fn send_maps_a_4xx_reply_to_its_class() {
 async fn send_maps_a_refused_connection_to_internal_server_error() {
     let refused = RefusedPort::bind().expect("a refused port");
     let address = refused.address;
-    let host = host(&format!("http://{address}"));
-    let Err(failure) = host.send(call(false)).await else {
+    let api_base = &format!("http://{address}");
+    let Err(failure) = sent(api_base, call(false)).await else {
         panic!("a refused connection is a failure");
     };
     assert_eq!(failure.class, "InternalServerError");
@@ -329,10 +344,10 @@ async fn send_does_not_retry_an_invalid_thinking_400() {
         Duration::ZERO,
     )
     .expect("the fixture serves");
-    let host = host(&base(serving.address));
+    let api_base = &base(serving.address);
     let mut call = call(false);
     call.kwargs = serde_json::from_str(r#"{"timeout":1}"#).expect("the kwargs parse");
-    let Err(failure) = host.send(call).await else {
+    let Err(failure) = sent(api_base, call).await else {
         panic!("a 400 is a failure");
     };
     assert_eq!(failure.class, "BadRequestError");
@@ -347,8 +362,8 @@ async fn send_maps_a_4xx_stream_to_its_class_before_any_chunk() {
         Duration::ZERO,
     )
     .expect("the fixture serves");
-    let host = host(&base(serving.address));
-    let Err(failure) = host.send(call(true)).await else {
+    let api_base = &base(serving.address);
+    let Err(failure) = sent(api_base, call(true)).await else {
         panic!("a 429 is a failure");
     };
     assert_eq!(failure.class, "RateLimitError");
@@ -361,8 +376,8 @@ async fn send_streams_the_upstream_bytes_in_order() {
     let first = b"event: message_start\ndata: {}\n\n";
     let second = b"event: message_stop\ndata: {}\n\n";
     let serving = serve(chunked(&[first, second]), Duration::ZERO).expect("the fixture serves");
-    let host = host(&base(serving.address));
-    let Ok(MessagesEntryResult::Stream(mut stream)) = host.send(call(true)).await else {
+    let api_base = &base(serving.address);
+    let Ok(MessagesEntryResult::Stream(mut stream)) = sent(api_base, call(true)).await else {
         panic!("a 200 stream answers with its bytes");
     };
     let mut chunks = Vec::new();
@@ -379,8 +394,8 @@ async fn send_streams_the_upstream_bytes_in_order() {
 async fn send_raises_a_mid_stream_body_failure_as_internal_server_error() {
     let first = b"event: message_start\ndata: {}\n\n";
     let serving = serve(broken(&[first]), Duration::ZERO).expect("the fixture serves");
-    let host = host(&base(serving.address));
-    let Ok(MessagesEntryResult::Stream(mut stream)) = host.send(call(true)).await else {
+    let api_base = &base(serving.address);
+    let Ok(MessagesEntryResult::Stream(mut stream)) = sent(api_base, call(true)).await else {
         panic!("a 200 stream answers with its bytes");
     };
     let mut chunks = Vec::new();

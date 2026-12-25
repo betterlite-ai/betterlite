@@ -172,7 +172,8 @@ impl SupportedParameterSource for GatewayParameters<'_> {
         model: &str,
         custom_llm_provider: Option<&str>,
     ) -> Result<Option<Vec<String>>, Infallible> {
-        let completion = CompletionCatalog::new(&self.host.anthropic.catalog);
+        let loaded = self.host.anthropic.catalogs.load();
+        let completion = CompletionCatalog::new(&loaded.snapshot.catalog);
         let catalog = CatalogCapabilities {
             chat_models: completion.chat_models,
             text_models: completion.text_models,
@@ -184,7 +185,7 @@ impl SupportedParameterSource for GatewayParameters<'_> {
             ModelFamily::Unknown => OpenAiConfigTag::UnknownModel,
         };
         let capabilities = BTreeSet::new();
-        let resolution = super::host::resolution(&self.host.anthropic);
+        let resolution = self.host.anthropic.resolution(&loaded);
         let source = ProviderParameterSource {
             resolution: &resolution,
             call_type: CallType::ChatCompletion,

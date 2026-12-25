@@ -345,7 +345,7 @@ async fn chunk_log_keeps_chunk_order() {
     let deployment = state.executor.deployments.first().unwrap();
     let data: JsonObject =
         serde_json::from_str(r#"{"messages":[{"role":"user","content":"hi"}]}"#).unwrap();
-    let log = chunk_log(&data, deployment);
+    let log = chunk_log(&data, &deployment.litellm_model);
     let after_done = sse(&[FIRST, LAST, DONE, FIRST]);
     let items: Vec<_> = items_over(&state, after_done, &log, &tracker)
         .collect()
@@ -371,7 +371,12 @@ async fn chunk_log_keeps_chunk_order() {
     let messages: Json = serde_json::from_str(r#"[{"role":"user","content":"hi"}]"#).unwrap();
     assert_eq!(collected.messages.map(Json::List), Some(messages));
     let unlisted: JsonObject = serde_json::from_str(r#"{"messages":"hi"}"#).unwrap();
-    assert_eq!(chunk_log(&unlisted, deployment).collected().messages, None);
+    assert_eq!(
+        chunk_log(&unlisted, &deployment.litellm_model)
+            .collected()
+            .messages,
+        None
+    );
 }
 
 // the generator writes this as its error event, so the message, type, param and status are what reaches the client

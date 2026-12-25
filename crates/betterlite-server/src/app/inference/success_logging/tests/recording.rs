@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use async_trait::async_trait;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
-use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
 use betterlite_logging::logging_service_events::wiring::LoggingWiring;
 use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
 use betterlite_logging::registry::identity::CallbackIdentity;
@@ -27,6 +27,10 @@ pub(crate) struct Logged {
     pub(crate) start_time: Decimal,
     pub(crate) end_time: Decimal,
     pub(crate) guardrails: Vec<String>,
+    // the url and status of the upstream exchange the call details carried, None when the state held no exchange
+    pub(crate) upstream: Option<(String, u16)>,
+    pub(crate) call_type: String,
+    pub(crate) key_hash: Option<String>,
 }
 
 #[derive(Default)]
@@ -41,15 +45,8 @@ impl SeenSuccesses {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
-}
 
-#[async_trait]
-impl CallbackLogger for SeenSuccesses {
-    fn callback_name(&self) -> &'static str {
-        "seen_successes"
-    }
-
-    async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+    fn record(&self, event: &LoggerEvent, upstream: Option<(String, u16)>) {
         let payload = &event.payload;
         self.events
             .lock()
@@ -65,7 +62,39 @@ impl CallbackLogger for SeenSuccesses {
                     .flatten()
                     .filter_map(|record| record.guardrail_name.clone().flatten())
                     .collect(),
+                upstream,
+                call_type: payload.call_type.clone(),
+                key_hash: payload.metadata.user_api_key_hash.clone(),
             });
+    }
+}
+
+#[async_trait]
+impl CallbackLogger for SeenSuccesses {
+    fn callback_name(&self) -> &'static str {
+        "seen_successes"
+    }
+
+    async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        self.record(&event, None);
+        Ok(())
+    }
+
+    // reading the call details is what hands this logger the SuccessCall, and with it the upstream exchange
+    fn reads_call_details(&self) -> bool {
+        true
+    }
+
+    async fn async_log_success_call(
+        &self,
+        event: Arc<LoggerEvent>,
+        call: Arc<SuccessCall>,
+    ) -> Result<(), LoggerError> {
+        let upstream = call
+            .upstream
+            .as_ref()
+            .map(|exchange| (exchange.request.url.to_string(), exchange.status_code));
+        self.record(&event, upstream);
         Ok(())
     }
 }

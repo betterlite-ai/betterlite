@@ -6,13 +6,6 @@ use crate::api::anthropic_messages_routes::handler::{GATEWAY_PATH, MESSAGES_PATH
 use crate::routes::tests::router as application;
 use crate::routes::tests::state_for;
 
-fn normal_reply() -> DispatchReply {
-    DispatchReply::Message {
-        body: message_body("gpt-4o"),
-        hidden: hidden(),
-    }
-}
-
 async fn method_not_allowed(router: &Router, path: &str, harness: &Harness) -> Answer {
     let answer = send(router, request(Method::GET, path, None, true)).await;
     assert_eq!(answer.status, StatusCode::METHOD_NOT_ALLOWED);
@@ -25,7 +18,7 @@ async fn method_not_allowed(router: &Router, path: &str, harness: &Harness) -> A
 
 #[tokio::test]
 async fn methods_and_paths() {
-    let harness = harness(normal_reply());
+    let harness = harness(message_reply("gpt-4o"));
     let router = harness.router();
     method_not_allowed(&router, MESSAGES_PATH, &harness).await;
     method_not_allowed(&router, GATEWAY_PATH, &harness).await;
@@ -64,7 +57,7 @@ async fn methods_and_paths() {
 
 #[tokio::test]
 async fn query_parameters_are_not_read() {
-    let harness = harness(normal_reply());
+    let harness = harness(message_reply("gpt-4o"));
     let router = harness.router();
     let plain = send(
         &router,
@@ -105,4 +98,19 @@ async fn messages_is_not_an_alias() {
     .await;
     assert_eq!(answer.status, StatusCode::NOT_FOUND);
     assert_eq!(answer.json()["detail"], "Not Found");
+}
+
+// the call gets the pre-call step's own state, the one _complete_xai's failure post lands on
+#[tokio::test]
+async fn messages_route_hands_its_state_to_the_dispatch() {
+    let harness = harness(message_reply("gpt-4o"));
+    let router = harness.router();
+    let body = messages_body(None);
+    let answer = send(
+        &router,
+        request(Method::POST, MESSAGES_PATH, Some(&body), true),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(harness.dispatch.states(), vec![Some(CALL_ID.to_owned())]);
 }

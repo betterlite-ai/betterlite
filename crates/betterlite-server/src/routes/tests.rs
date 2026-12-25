@@ -28,6 +28,8 @@ use std::sync::atomic::Ordering;
 use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 
+pub(crate) mod xai_failure;
+
 #[must_use]
 pub(crate) fn empty_config() -> Config {
     ConfigLoader {
@@ -65,7 +67,7 @@ pub(crate) fn state_over(config: &Config, routed_db: Option<RoutedStores>) -> Ar
 pub(crate) fn executor_and_shared(config: &Config) -> (ChatExecutor, Shared) {
     let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let values = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )
@@ -250,4 +252,17 @@ async fn health_area_unknown_path_answers_not_found() {
     assert_eq!(health.status(), StatusCode::NOT_FOUND);
     let body = to_bytes(health.into_body(), usize::MAX).await.unwrap();
     assert_eq!(&*body, br#"{"detail":"Not Found"}"#);
+}
+
+#[tokio::test]
+async fn the_state_builds_its_chat_calls_once() {
+    let state = state_for(&empty_config());
+    let first = state.chat_calls().unwrap();
+    let second = state.chat_calls().unwrap();
+    assert!(Arc::ptr_eq(&first, &second));
+    assert!(Arc::ptr_eq(&first.executor, &state.executor));
+    assert!(Arc::ptr_eq(
+        &first.subscription,
+        &state.subscription_runtime
+    ));
 }

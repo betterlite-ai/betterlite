@@ -8,7 +8,7 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::call_params::DropParams;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::controls::json_value::JsonValue;
@@ -18,6 +18,7 @@ use betterlite_models::params::ParameterError;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::embedding::EmbeddingRequest;
@@ -109,7 +110,14 @@ fn runtime_with_lookup(lookup: BTreeMap<String, String>) -> Arc<RegionalRuntime>
         environment: Arc::new(AsyncMutex::new(lookup)),
     };
     Arc::new(
-        RegionalRuntime::new(&config, &client, Arc::new(ModelCatalog::default()), secrets).unwrap(),
+        RegionalRuntime::new(
+            &config,
+            &client,
+            Arc::default(),
+            Arc::new(config.sections.user_url_policy.clone()),
+            secrets,
+        )
+        .unwrap(),
     )
 }
 
@@ -952,7 +960,7 @@ fn a_fireworks_model_without_function_calling_refuses_tools() {
     Arc::get_mut(entry.regional.as_mut().unwrap())
         .unwrap()
         .hosted
-        .catalog = BundledCatalog::default().get();
+        .model_cost = Arc::new(CatalogStore::bundled());
     let error = Provider::HostedPlatform(HostedPlatform::FireworksAi)
         .prepare(
             &chat(

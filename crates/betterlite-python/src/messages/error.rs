@@ -1,7 +1,5 @@
 use betterlite_config::loader::ConfigError;
 use betterlite_context::anthropic_catalog_lookup::error::CatalogLookupError;
-use betterlite_models::catalog::CatalogError;
-use betterlite_models::model_metadata_resolution::names::ModelCostMapError;
 use betterlite_redact::error::RedactionError;
 use pyo3::PyErr;
 use pyo3::create_exception;
@@ -24,12 +22,6 @@ pub(crate) enum SessionError {
     Client(#[from] CompletionSessionError),
     #[error("the anthropic credentials could not be read: {0}")]
     Credentials(#[from] ConfigError),
-    #[error("the model cost map could not be read: {0}")]
-    CostMap(#[from] ModelCostMapError),
-    #[error("the bundled catalog could not be read: {0}")]
-    Catalog(#[from] CatalogError),
-    #[error("the bundled catalog is not JSON: {0}")]
-    CatalogJson(serde_json::Error),
     #[error("the anthropic candidate patterns could not be read: {0}")]
     Patterns(#[from] CatalogLookupError),
     #[error("the redactor could not be built: {0}")]
@@ -43,9 +35,6 @@ impl From<SessionError> for PyErr {
             SessionError::Json(_) => PyValueError::new_err(error.to_string()),
             SessionError::Client(_)
             | SessionError::Credentials(_)
-            | SessionError::CostMap(_)
-            | SessionError::Catalog(_)
-            | SessionError::CatalogJson(_)
             | SessionError::Patterns(_)
             | SessionError::Redaction(_) => PyRuntimeError::new_err(error.to_string()),
         }

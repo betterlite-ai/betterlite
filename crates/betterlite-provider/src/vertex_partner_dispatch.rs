@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use betterlite_core::api::response_chat_dispatch::port::BridgeStream;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatMessage;
 use betterlite_openai::chat::response::ChatResponse;
@@ -23,6 +22,7 @@ use self::error::{VertexPartnerCompletionError, VertexPartnerPrepareError};
 use self::selection::{
     bearer_headers, select, stream_flag, strip_version, vertex_url, write_flags,
 };
+use crate::live_catalog::LoadedCatalog;
 use crate::operation::{ChatOperation, OperationError, OperationRequest, RequestKind};
 
 mod claude;
@@ -41,7 +41,7 @@ use entry::execute;
 
 pub async fn completion(
     input: VertexPartnerInput,
-    catalog: &ModelCatalog,
+    catalog: &LoadedCatalog,
     handlers: &ProductionHandlers,
     client: &ProxiedClient,
 ) -> Result<VertexPartnerResult, VertexPartnerCompletionError> {
@@ -113,6 +113,8 @@ pub struct HandlerCall {
     pub access_token: SecretString,
     pub headers: BTreeMap<String, String>,
     pub timeout: Option<Duration>,
+    // the cost map the call loaded, so the Claude handler prepares its body from the same snapshot as the URL
+    pub catalog: LoadedCatalog,
 }
 
 impl fmt::Debug for HandlerCall {
@@ -158,7 +160,7 @@ pub struct ProductionHandlers {
 fn prepare_with_token(
     input: VertexPartnerInput,
     access_token: AccessToken,
-    catalog: &ModelCatalog,
+    catalog: &LoadedCatalog,
 ) -> Result<VertexPartnerPrepared, VertexPartnerPrepareError> {
     match input.route {
         VertexPartnerRoute::Partner => partner(input, access_token, catalog),
@@ -193,7 +195,7 @@ pub fn chat_operation(operation: &OperationRequest) -> Result<&ChatOperation, Op
 fn partner(
     mut input: VertexPartnerInput,
     access_token: AccessToken,
-    catalog: &ModelCatalog,
+    catalog: &LoadedCatalog,
 ) -> Result<VertexPartnerPrepared, VertexPartnerPrepareError> {
     let stream =
         stream_flag(&mut input.optional_params).map_err(VertexPartnerPrepareError::Flag)?;
@@ -222,6 +224,7 @@ fn partner(
         access_token: access_token.token,
         headers,
         timeout: input.timeout,
+        catalog: catalog.clone(),
     });
     if fim {
         return Ok(VertexPartnerPrepared::CodestralFim(call));

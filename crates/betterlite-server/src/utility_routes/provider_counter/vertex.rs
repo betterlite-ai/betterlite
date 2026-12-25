@@ -5,14 +5,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
-use betterlite_config::tls::Verification;
 use betterlite_config::types::ModelDeployment;
-use betterlite_http::user_url::fetch::UserUrlFetcher;
-use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
+use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_prompts::media_fetch::fetcher::Fetcher;
 use betterlite_prompts::message_content::Message as PromptMessage;
+use betterlite_provider::bedrock_dispatch::runtime::media_fetcher;
 use betterlite_vertex::credential_sources::getters::VertexParams;
 use betterlite_vertex::credential_sources::sdk::{
     CredentialClock, GoogleAuth, HttpPolicy, SystemClock,
@@ -34,8 +33,8 @@ use super::super::decode;
 use super::super::internal;
 use super::count::list_json;
 use super::gemini::gemini_response;
-use crate::server::chat_setup::vertex_embedding::media_clock;
 use crate::state::ServerState;
+use crate::state::user_url_policy::live_policy;
 
 // the vertex_ai arm of the provider counter: LiteLLM's VertexAITokenCounter over the deployment's pinned project, location and credentials
 pub(crate) struct VertexCounter {
@@ -142,10 +141,11 @@ pub(super) async fn vertex_count(
     let lists = request_lists(request)?;
     let call = count_call(counter, deployment, model_to_use, request, &lists);
     let (cache, refresh, fetcher) = route_runtime(state)?;
+    let snapshot = state.shared.model_cost.load();
     let runtime = CountRuntime {
         transport: &state.shared.client,
         refresh: &refresh,
-        catalog: state.shared.bundled_catalog.as_ref(),
+        catalog: snapshot.catalog.as_ref(),
         mint: cache.as_ref(),
         fetcher: &fetcher,
     };
@@ -227,28 +227,8 @@ fn route_runtime(
     });
     let cache = Arc::new(CredentialCache::new(clock, executor));
     let refresh = CredentialRefresh::new(Arc::clone(&cache), TaskTracker::new());
-    Ok((cache, refresh, media_fetcher(state)?))
-}
-
-fn media_fetcher(state: &ServerState) -> Result<Fetcher<SystemResolver>, UtilityRouteError> {
-    let policy = &state.config.sections.user_url_policy;
-    let validator = UrlValidator::new(
-        SystemResolver,
-        &policy.user_url_allowed_hosts,
-        &Verification::Enabled,
-    );
-    Fetcher::new(
-        state.shared.client.clone(),
-        UserUrlFetcher {
-            validator,
-            validation: policy.user_url_validation,
-        },
-        state
-            .config
-            .sections
-            .image_url_download
-            .max_download_size_mb,
-        media_clock(),
-    )
-    .map_err(|error| internal(&error))
+    let urls = live_policy(&state.shared, &state.config);
+    let fetcher = media_fetcher(&state.config, &state.shared.client, urls)
+        .map_err(|error| internal(&error))?;
+    Ok((cache, refresh, fetcher))
 }

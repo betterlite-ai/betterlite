@@ -6,22 +6,21 @@ use betterlite_core::mock::embedding::response as mock_embedding;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::pool::{ClientChoice, ClientPool};
-use betterlite_http::user_url::validate::SystemResolver;
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::deployment::{
     ChatDeployment, OpenAiDefaults, Provider as DeploymentProvider,
 };
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
-use betterlite_prompts::media_fetch::fetcher::Fetcher;
 use betterlite_provider::aiohttp_openai_dispatch::{DEFAULT_AIOHTTP_BASE, complete_url};
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicBases;
 use betterlite_provider::azure_dispatch::call::Composition;
-use betterlite_provider::bedrock_dispatch::runtime::{chat_deployment_id, user_urls};
+use betterlite_provider::bedrock_dispatch::runtime::chat_deployment_id;
 use betterlite_provider::legacy_dispatch::Legacy;
 use betterlite_provider::provider::Provider;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -37,30 +36,44 @@ use anthropic_defaults::apply_anthropic_defaults;
 use mock::mock_settings;
 use uuid::Uuid;
 
-use self::vertex_embedding::VertexEmbeddingSetupError;
 use crate::routing::strategy_dispatch::strategy_from_config;
 use crate::state::azure_runtime;
 
 // the error lives in server/error.rs to keep this file under the line limit; the re-export keeps the name here
 pub(crate) use crate::server::error::ChatSetupError;
 
-// reads certificate files, so it runs before the async runtime starts
+// a private store no reload reaches, so only tests build an executor this way
 pub fn chat_executor(
     config: &Config,
     environment: &BTreeMap<String, String>,
     random: StdRng,
 ) -> Result<ChatExecutor, ChatSetupError> {
+    chat_executor_over(
+        config,
+        environment,
+        random,
+        Arc::new(CatalogStore::bundled()),
+    )
+}
+
+// reads certificate files, so it runs before the async runtime starts; the executor reads the live store it is given
+pub fn chat_executor_over(
+    config: &Config,
+    environment: &BTreeMap<String, String>,
+    random: StdRng,
+    model_cost: Arc<CatalogStore>,
+) -> Result<ChatExecutor, ChatSetupError> {
     accepted(strategy_from_config(
         config.router_settings.routing_strategy,
     ))?;
     let defaults = openai_defaults(config);
-    // the bundled model cost map lets a deployment without a provider prefix resolve like LiteLLM's
-    let catalog = BundledCatalog::default().get();
+    // the model cost map lets a deployment without a provider prefix resolve like LiteLLM's, over one load of the store
+    let snapshot = model_cost.load();
     let known_names = BTreeSet::new();
     let custom_providers = BTreeSet::new();
     let resolution = resolution_context(
         GlobalCredentials::from(config),
-        &catalog,
+        &snapshot.catalog,
         environment,
         &known_names,
         &custom_providers,
@@ -86,7 +99,7 @@ pub fn chat_executor(
         mock_chat,
         mock_embedding,
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
-        bundled_catalog: catalog,
+        model_cost,
     })
 }
 
@@ -160,6 +173,10 @@ fn chat_deployments(
         if matches!(provider, Ok(Provider::AiohttpOpenAi(_))) {
             apply_aiohttp_defaults(&mut chat, deployment)?;
         }
+        if matches!(provider, Ok(Provider::XaiMistral(_))) {
+            let flags = &config.sections.xai_oauth_settings.deployments;
+            chat.use_xai_oauth = flags.get(index) == Some(&true);
+        }
         if matches!(provider, Ok(Provider::BedrockChat(_))) && deployment.model_info.id.is_none() {
             chat.model_id = chat_deployment_id(config, index, &chat);
         }
@@ -227,19 +244,6 @@ fn unix_seconds() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs())
-}
-
-fn chat_fetcher(
-    config: &Config,
-    client: &ProxiedClient,
-) -> Result<Fetcher<SystemResolver>, VertexEmbeddingSetupError> {
-    Fetcher::new(
-        client.clone(),
-        user_urls(config),
-        config.sections.image_url_download.max_download_size_mb,
-        vertex_embedding::media_clock(),
-    )
-    .map_err(|source| VertexEmbeddingSetupError::Fetch { source })
 }
 
 fn outbound_client(

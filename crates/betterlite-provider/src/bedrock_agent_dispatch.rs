@@ -102,12 +102,14 @@ pub async fn dispatch(
     let BedrockAgentPrepared(inner) = BedrockAgentRequest::prepare(chat, surface, deployment)?;
     let (shared, runtime, index) = deployment.bedrock()?;
     let call = &inner.completion;
+    let loaded = shared.catalogs.load();
     let inputs = Inputs {
         runtime,
         index,
         chat: &inner.chat,
         call,
         deployment,
+        loaded: &loaded,
     };
     let signed = wire::request(shared, &inputs).boxed().await?;
     let http = wire::http(signed.request, deployment.timeout)?.http;

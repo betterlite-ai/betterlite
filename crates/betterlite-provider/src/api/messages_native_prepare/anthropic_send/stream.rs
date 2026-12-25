@@ -1,4 +1,5 @@
 use std::str::from_utf8;
+use std::sync::Mutex;
 
 use async_trait::async_trait;
 use betterlite_core::api::messages_native_execute::entry::{
@@ -8,9 +9,11 @@ use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError,
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::StreamResponse;
 use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_logging::logging_state::LoggingState;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 
+use super::exchange::recorded_body_stream;
 use super::failure::{FailureContext, MessagesFailure};
 
 // The provider's server-sent event bytes as B1134 hands them to the caller.
@@ -44,6 +47,7 @@ pub async fn stream_answer(
     limits: &TransportLimits,
     response: StreamResponse,
     context: &FailureContext<'_>,
+    logging: Option<&Mutex<LoggingState>>,
 ) -> Result<MessagesEntryResult, MessagesFailure> {
     let status = response.response.status().as_u16();
     if status >= 400_u16 {
@@ -55,6 +59,6 @@ pub async fn stream_answer(
         return Err(context.status(status, text));
     }
     Ok(MessagesEntryResult::Stream(Box::new(SseStream {
-        inner: response.body_stream(),
+        inner: recorded_body_stream(logging, response),
     })))
 }

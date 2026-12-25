@@ -33,6 +33,8 @@ pub enum AdvisorUrlError {
 #[async_trait]
 pub trait AdvisorUrlValidation: Send + Sync {
     async fn check(&self, url: &str) -> Result<(), AdvisorUrlError>;
+    // litellm.user_url_validation as this call sees it, a stored row first when the validator reads the override store
+    fn enabled(&self, fixed: bool) -> bool;
 }
 
 #[async_trait]
@@ -45,6 +47,10 @@ where
             .await
             .map(|_validated| ())
             .map_err(AdvisorUrlError::from)
+    }
+
+    fn enabled(&self, fixed: bool) -> bool {
+        self.validation_on(fixed)
     }
 }
 
@@ -93,7 +99,7 @@ pub async fn resolve(
     if settings.tls_verification_disabled.0 {
         return Err(raised("ValueError", TLS_DISABLED.to_owned()));
     }
-    if settings.user_url_validation
+    if validation.enabled(settings.user_url_validation)
         && let Err(error) = validation.check(&base).await
     {
         return Err(raised("SSRFError", error.to_string()));

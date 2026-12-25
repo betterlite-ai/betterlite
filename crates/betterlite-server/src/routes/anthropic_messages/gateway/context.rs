@@ -2,10 +2,12 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use super::GatewaySetupError;
-use super::standins::{GatewayCompletion, GatewayStandins};
+use super::standins::GatewayStandins;
+use super::summary_call::GatewayCompletion;
+use crate::app::inference::success_logging::SuccessExit;
+use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_config::sections::summary_model_access::Settings;
-use betterlite_config::types::Config;
 use betterlite_core::api::messages_chat_prepare::prepare::{DispatchFailure, PolyfillDispatch};
 use betterlite_core::api::messages_compaction::convert::{
     SystemShapeError, prompt_json, system_prompt,
@@ -31,9 +33,7 @@ use betterlite_core::api::summary_execution::editor::{
 use betterlite_core::api::summary_execution::error::SummaryExecutionError;
 use betterlite_core::api::summary_history::count::TokenizerHistoryCounter;
 use betterlite_core::api::summary_model_access::settings::read_summary_settings;
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json as DecisionJson;
-use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prompts::arguments::json::Json as PromptJson;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::runtime::runtime_counter;
@@ -46,7 +46,8 @@ pub(crate) struct GatewayPolyfill {
     counter: Arc<Counter>,
     settings: Settings,
     history: TokenizerHistoryCounter,
-    completion: GatewayCompletion,
+    // the summary call both entry points share: the editor's direct one here, the router one through the bridge
+    pub(super) completion: GatewayCompletion,
 }
 #[derive(Debug, Error)]
 pub(crate) enum GatewayEditorFailure {
@@ -66,12 +67,14 @@ pub(crate) enum GatewayEditorFailure {
 
 impl GatewayPolyfill {
     pub(super) fn new(
-        config: &Config,
-        executor: &Arc<ChatExecutor>,
+        state: &ServerState,
+        exit: Option<SuccessExit>,
     ) -> Result<Self, GatewaySetupError> {
+        let config = &state.config;
+        let executor = &state.executor;
         let client = Arc::new(executor.client.clone());
         let counter = Arc::new(
-            runtime_counter(config, &client, &BundledCatalog::default().get())
+            runtime_counter(config, &client, &executor.model_cost.load().catalog)
                 .map_err(GatewaySetupError::Counter)?,
         );
         Ok(Self {
@@ -83,6 +86,9 @@ impl GatewayPolyfill {
             completion: GatewayCompletion {
                 executor: Arc::clone(executor),
                 summary_model: read_summary_settings(Some(&config.sections.summary_model_access)).0,
+                exit,
+                loggers: state.callback_loggers.resolver(),
+                redactor: Arc::clone(&state.redactor),
             },
         })
     }

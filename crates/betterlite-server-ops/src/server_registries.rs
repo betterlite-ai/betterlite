@@ -15,6 +15,8 @@ use betterlite_server_passthrough::passthrough::route_registration::{
 };
 
 pub mod mcp;
+#[cfg(any(test, feature = "testing"))]
+pub mod offline;
 pub mod vectors;
 
 mod tests;

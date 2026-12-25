@@ -7,9 +7,12 @@ use betterlite_config::sections::{
 };
 use betterlite_config::tls::Verification;
 use betterlite_config::types::Config;
+use betterlite_context::local_ttl_cache::CacheError;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::fetch::UserUrlFetcher;
-use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
+use betterlite_http::user_url::validate::{SystemResolver, UrlValidator, UserUrlPolicySource};
 use betterlite_prompts::bedrock_images::remote::RemoteImage;
+use betterlite_prompts::media_fetch::fetcher::Fetcher;
 
 use super::{Completion, Globals, gateway::rejected};
 use crate::operation::OperationError;
@@ -27,7 +30,8 @@ use secrecy::ExposeSecret;
 use serde_json::value::to_raw_value;
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
-use std::time::SystemTime;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 #[derive(Clone, Copy)]
@@ -126,6 +130,27 @@ pub fn user_urls(config: &Config) -> UserUrlFetcher<SystemResolver> {
         validator,
         validation: policy.user_url_validation,
     }
+}
+
+// the image fetcher the Anthropic, self-hosted and Vertex chat runtimes share; it reads the user url policy on every fetch
+pub fn media_fetcher(
+    config: &Config,
+    client: &ProxiedClient,
+    urls: Arc<dyn UserUrlPolicySource>,
+) -> Result<Fetcher<SystemResolver>, CacheError> {
+    Fetcher::new(
+        client.clone(),
+        UserUrlFetcher {
+            validator: UrlValidator::live(SystemResolver, urls, &Verification::Enabled),
+            validation: config.sections.user_url_policy.user_url_validation,
+        },
+        config.sections.image_url_download.max_download_size_mb,
+        Arc::new(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
+        }),
+    )
 }
 
 #[rustfmt::skip]

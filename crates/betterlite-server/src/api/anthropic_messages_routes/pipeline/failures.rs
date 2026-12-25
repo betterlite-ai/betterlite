@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::Json as AxumJson;
 use axum::http::request::Parts;
@@ -6,6 +6,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse as _;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_guardrails::guardrail_base::failure::ModifyResponseFailure;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::StreamExt as _;
@@ -30,28 +31,37 @@ use crate::shared_stream::call::{SharedCall, SharedSource};
 use crate::sse_data_generator::types::{ItemStream, StreamFailure};
 use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
 
+// the caller, the request data and the request's own state, None when the failure came before the call made one
+pub(crate) struct FailedRequest {
+    pub(crate) key: MessagesKey,
+    pub(crate) data: JsonMap,
+    pub(crate) logging: Option<Arc<Mutex<LoggingState>>>,
+}
+
 pub(super) async fn fail(
     pipeline: Arc<MessagesPipeline>,
     key: MessagesKey,
     failure: MessagesFailure,
+    logging: Option<Arc<Mutex<LoggingState>>>,
     parts: Parts,
 ) -> ProducedResponse {
     let MessagesFailure { kind, data } = failure;
+    let request = FailedRequest { key, data, logging };
     match kind {
-        FailureKind::Blocked(block) => blocked(pipeline, key, data, block).await,
-        FailureKind::Context(context) => context_error(pipeline, key, data, context, parts).await,
+        FailureKind::Blocked(block) => blocked(pipeline, request, block).await,
+        FailureKind::Context(context) => context_error(pipeline, request, context, parts).await,
         other @ (FailureKind::Proxy(_) | FailureKind::Http { .. } | FailureKind::Ordinary(_)) => {
-            generic_error(pipeline, key, data, other, parts).await
+            generic_error(pipeline, request, other, parts).await
         }
     }
 }
 
 async fn blocked(
     pipeline: Arc<MessagesPipeline>,
-    key: MessagesKey,
-    data: JsonMap,
+    request: FailedRequest,
     block: Box<ModifyResponseFailure>,
 ) -> ProducedResponse {
+    let FailedRequest { key, data, logging } = request;
     let request_data = guardrail_map(&block.request_data);
     if let Err(error) = pipeline
         .hooks
@@ -59,6 +69,7 @@ async fn blocked(
             &key,
             &request_data,
             FailureException::ModifyResponse(&block),
+            logging,
         )
         .await
     {
@@ -75,7 +86,7 @@ async fn blocked(
             request_data: guardrail_object(&block.request_data),
             request: None,
         };
-        let body = pipeline.streams.serve(call, None).await;
+        let body = pipeline.streams.serve(call, None, None).await;
         return first_chunk_answer(body, HeaderMap::new(), None, false).await;
     }
     ProducedResponse::Plain((StatusCode::OK, AxumJson(blocked_message(&block))).into_response())
@@ -83,11 +94,11 @@ async fn blocked(
 
 async fn context_error(
     pipeline: Arc<MessagesPipeline>,
-    key: MessagesKey,
-    data: JsonMap,
+    request: FailedRequest,
     context: Context,
     parts: Parts,
 ) -> ProducedResponse {
+    let FailedRequest { key, data, logging } = request;
     if context.status >= 500
         && pipeline
             .hooks
@@ -97,6 +108,7 @@ async fn context_error(
                 FailureException::Other {
                     message: &context.message,
                 },
+                logging,
             )
             .await
             .is_err()
@@ -119,14 +131,14 @@ async fn context_error(
 
 pub(crate) async fn generic_error(
     pipeline: Arc<MessagesPipeline>,
-    key: MessagesKey,
-    data: JsonMap,
+    request: FailedRequest,
     kind: FailureKind,
     parts: Parts,
 ) -> ProducedResponse {
+    let FailedRequest { key, data, logging } = request;
     if let Err(error) = pipeline
         .hooks
-        .post_call_failure_hook(&key, &data, failure_exception(&kind))
+        .post_call_failure_hook(&key, &data, failure_exception(&kind), logging)
         .await
     {
         tracing::error!(%error, "the failure hook failed while reporting an error");

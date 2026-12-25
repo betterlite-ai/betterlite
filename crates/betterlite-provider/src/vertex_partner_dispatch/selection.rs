@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_vertex::endpoint_target::error::EndpointTargetError;
 use betterlite_vertex::endpoint_target::partner::Partner;
@@ -9,6 +8,8 @@ use betterlite_vertex::model_policy::error::VertexAiError;
 use betterlite_vertex::model_policy::partners::should_use_openai_handler;
 use betterlite_vertex::token_cache::probe::AccessToken;
 use secrecy::{ExposeSecret as _, SecretString};
+
+use crate::live_catalog::LoadedCatalog;
 
 use super::{ANTHROPIC_VERSION, MODEL, STREAM, VERTEX_REQUEST, VERTEX_VERSION, VertexPartnerInput};
 
@@ -50,14 +51,14 @@ pub(super) fn select(model: &str) -> Result<Partner, VertexAiError> {
 
 // The partner URL keeps the versioned model; only the handler's body model loses the @ suffix
 pub(super) fn vertex_url(
-    catalog: &ModelCatalog,
+    catalog: &LoadedCatalog,
     input: &VertexPartnerInput,
     access_token: &AccessToken,
     partner: Partner,
     stream: bool,
 ) -> Result<String, VertexAiError> {
     get_complete_vertex_url(
-        catalog,
+        &catalog.snapshot.catalog,
         &PartnerRequest {
             custom_api_base: input.api_base.as_deref(),
             location: input.vertex_location.as_deref(),

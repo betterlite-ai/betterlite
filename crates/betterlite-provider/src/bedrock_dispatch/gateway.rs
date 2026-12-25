@@ -194,7 +194,8 @@ impl Adapter for BedrockChat {
         let PreparedRequest::BedrockChat(BedrockChatPrepared(inner)) = prepared else { return Err(unsupported()); };
         let (shared, runtime, index) = deployment.bedrock()?;
         if inner.index != index || !ptr::addr_eq(shared, inner.shared.as_ref()) { return Err(unavailable()); }
-        let inputs = Inputs { runtime, index, chat: &inner.chat, call: &inner.completion, deployment };
+        let loaded = shared.catalogs.load();
+        let inputs = Inputs { runtime, index, chat: &inner.chat, call: &inner.completion, deployment, loaded: &loaded };
         let signed = wire::request(shared, &inputs).await?;
         let request = wire::http(signed.request, deployment.timeout)?;
         let mut state = Carried { plan: signed.plan, json_mode: signed.json_mode, fake: None };

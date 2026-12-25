@@ -298,7 +298,7 @@ fn configured(gemini: &Serving, extra: &str) -> Arc<ServerState> {
     .unwrap();
     let executor = chat_executor(&config, &variables, StdRng::seed_from_u64(5)).unwrap();
     let memory = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         variables,
     )
@@ -883,7 +883,8 @@ async fn a_dispatch_finds_no_logging_state_once_it_is_lent_out() {
         entry: Entry::Await,
         logging: Arc::new(Mutex::new(None)),
     };
-    let Err(MessagesCallError::Context(context)) = direct.dispatch(JsonMap::new()).await else {
+    let Err(MessagesCallError::Context(context)) = direct.dispatch(JsonMap::new(), None).await
+    else {
         panic!("a dispatch without its logging state did not fail");
     };
     assert_eq!(context.status, 500);
@@ -905,7 +906,7 @@ async fn a_dispatch_hands_the_logging_state_back_after_the_call() {
         "model".to_owned(),
         JsonValue::from("gemini/gemini-2.0-flash"),
     );
-    let outcome = direct.dispatch(data).await.unwrap();
+    let outcome = direct.dispatch(data, None).await.unwrap();
     assert!(matches!(outcome, MessagesOutcome::Message { .. }));
     assert!(
         logging

@@ -7,7 +7,6 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::ExposeSecret as _;
@@ -24,7 +23,8 @@ async fn runtime_carries_loaded_settings() {
     let runtime = RegionalRuntime::new(
         &config,
         &client,
-        Arc::new(ModelCatalog::default()),
+        Arc::default(),
+        Arc::new(config.sections.user_url_policy.clone()),
         LiveSecrets {
             lookup: Arc::new(SecretLookup::environment_only()),
             environment: Arc::default(),

@@ -581,9 +581,7 @@ fn job_handles() -> BackgroundJobHandles {
         update_daily_tag_spend: Arc::clone(&tick),
         spend_logs_monitor: None,
         periodic_reload: Arc::clone(&tick),
-        fallback_stats: Arc::clone(&factory),
-        key_rotation: Arc::clone(&factory),
-        ui_session_cleanup: factory,
+        fallback_stats: factory,
         cleanup: tick,
     }
 }

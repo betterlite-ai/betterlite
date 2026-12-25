@@ -1,15 +1,9 @@
 use std::convert::Infallible;
 use std::future::{Future, ready};
-use std::sync::Arc;
 
-use async_trait::async_trait;
 use betterlite_auth::auth_model_patterns::view::ModelAccessView;
 use betterlite_auth::model_budget_limiter::enforcement::BudgetSubject;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_core::api::summary_execution::completion::{
-    ExecutorCompletion, SummaryCall, SummaryCallFailure, SummaryCompletion,
-};
-use betterlite_core::api::summary_execution::extract::CompletionAnswer;
 use betterlite_core::api::summary_model_access::checks::{ObjectCall, SummaryModelChecks};
 use betterlite_core::api::summary_model_access::error::PolicyFailure;
 use betterlite_core::api::summary_model_access::repositories::SummaryAccessRepositories;
@@ -24,42 +18,9 @@ use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::resource_rows::project::ProjectTable;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use betterlite_error::error::ErrorClass;
-use betterlite_openai::chat::execution::ChatExecutor;
 
 // access, budget and rate seams answer allow: this route has no principal or database rows to read
 pub(super) struct GatewayStandins;
-
-// the editor's fallback completion, over the deployment the summary model names in this executor
-pub(super) struct GatewayCompletion {
-    pub(super) executor: Arc<ChatExecutor>,
-    pub(super) summary_model: Option<String>,
-}
-#[async_trait]
-impl SummaryCompletion for GatewayCompletion {
-    async fn complete(
-        &self,
-        call: SummaryCall<'_>,
-    ) -> Result<CompletionAnswer, SummaryCallFailure> {
-        let Some(group) = self.summary_model.as_deref() else {
-            return Err(SummaryCallFailure {
-                message: String::from("no summary model is configured"),
-            });
-        };
-        let Some(deployment) = self.executor.deployments.iter().find(|deployment| {
-            deployment.model_group == group || deployment.litellm_model == group
-        }) else {
-            return Err(SummaryCallFailure {
-                message: format!("no model_list entry serves the summary model {group}"),
-            });
-        };
-        ExecutorCompletion {
-            executor: self.executor.as_ref(),
-            deployment,
-        }
-        .complete(call)
-        .await
-    }
-}
 
 type Access<'router> = Option<&'router dyn ModelAccessView>;
 type UserRow<'row> = &'row LiteLLMUserTable;

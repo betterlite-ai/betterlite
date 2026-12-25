@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use crate::live_catalog::tests::store_over;
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::from_utf8;
 use std::sync::Arc;
@@ -55,7 +56,8 @@ fn runtime(catalog: ModelCatalog) -> Arc<RegionalRuntime> {
         RegionalRuntime::new(
             &config(),
             &client(),
-            Arc::new(catalog),
+            store_over(Arc::new(catalog)),
+            Arc::new(config().sections.user_url_policy.clone()),
             LiveSecrets {
                 lookup: Arc::new(SecretLookup::environment_only()),
                 environment: Arc::default(),

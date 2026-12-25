@@ -89,12 +89,14 @@ async fn invoke_reply(model: &str, body: &[u8]) -> Result<Vec<u8>, OperationErro
         return Err(unavailable());
     };
     let (shared, runtime, index) = target.bedrock()?;
+    let loaded = shared.catalogs.load();
     let inputs = Inputs {
         runtime,
         index,
         chat: &inner.chat,
         call: &inner.completion,
         deployment: &target,
+        loaded: &loaded,
     };
     let raw = UpstreamResponse {
         status: 200,

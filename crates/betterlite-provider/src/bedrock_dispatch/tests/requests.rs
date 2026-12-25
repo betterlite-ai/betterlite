@@ -4,7 +4,7 @@ use super::super::gateway::service_failure;
 use super::super::runtime;
 use super::super::{BedrockChat, BedrockChatPrepared, transform::Inputs, wire};
 use super::catalog;
-use super::execution::{deployment, prepare, signed_call};
+use super::execution::{add_cost_entry, deployment, prepare, signed_call};
 use crate::operation::{ChatOperation, OperationError, OperationRequest};
 use crate::prepared::{PreparedRequest, deployment::Deployment};
 use crate::provider::Adapter as _;
@@ -157,10 +157,10 @@ async fn mantle_catalog() {
     let mut inputs = deployment();
     inputs.model = "us-west-2/google.gemma-4-31b".to_owned();
     inputs.api_base.clear();
-    let shared = Arc::get_mut(inputs.anthropic.as_mut().unwrap()).unwrap();
-    shared.map.entries.insert(
-        "bedrock_mantle/google.gemma-4-31b".to_owned(),
-        serde_json::from_str(r#"{"use_openai_responses_path":true}"#).unwrap(),
+    add_cost_entry(
+        &inputs,
+        "bedrock_mantle/google.gemma-4-31b",
+        r#"{"use_openai_responses_path":true}"#,
     );
     let prepared = with_params(&inputs, r#""max_tokens":5"#, BedrockChat::Mantle, false);
     let (url, _, _) = signed_call(&inputs, prepared).await;
@@ -525,12 +525,14 @@ async fn agentcore_arn_is_not_faked() {
         panic!("missing AgentCore request")
     };
     let (shared, runtime, index) = inputs.bedrock().unwrap();
+    let loaded = shared.catalogs.load();
     let request = Inputs {
         runtime,
         index,
         chat: &inner.chat,
         call: &inner.completion,
         deployment: &inputs,
+        loaded: &loaded,
     };
     let signed = wire::request(shared, &request).await.unwrap();
     assert!(
@@ -635,12 +637,14 @@ async fn assert_unsupported(inputs: &Deployment, fields: &str, name: &str) {
         panic!("missing runtime request")
     };
     let (shared, runtime, index) = inputs.bedrock().unwrap();
+    let loaded = shared.catalogs.load();
     let mapping = Inputs {
         runtime,
         index,
         chat: &inner.chat,
         call: &inner.completion,
         deployment: inputs,
+        loaded: &loaded,
     };
     let Err(OperationError::Parameters {
         source: ParameterError::Unsupported { names, .. },

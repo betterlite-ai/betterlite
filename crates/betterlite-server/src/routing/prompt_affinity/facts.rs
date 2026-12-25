@@ -27,7 +27,7 @@ pub enum CatalogFactsError {
 
 // the cost map facts the router's prompt caching check and the anthropic messages gateway both read
 pub struct CatalogCacheFacts {
-    map: Arc<ModelCostMap>,
+    pub(crate) map: Arc<ModelCostMap>,
 }
 
 impl CatalogCacheFacts {

@@ -40,7 +40,7 @@ pub(super) fn state(config: &Config) -> Result<Arc<ServerState>, OracleError> {
         .map_err(|cause| OracleError::Setup(Box::new(cause)))?;
     let shared = Arc::new(
         shared(
-            Arc::clone(&executor.bundled_catalog),
+            Arc::clone(&executor.model_cost),
             executor.client.clone(),
             BTreeMap::new(),
         )

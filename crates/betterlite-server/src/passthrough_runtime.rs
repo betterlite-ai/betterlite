@@ -5,7 +5,7 @@ mod live;
 pub mod media;
 pub mod rates;
 pub mod streams;
-mod tests;
+pub(crate) mod tests;
 use self::assembly::AssemblyCallRegistry;
 use self::rates::{CatalogSpeechRates, SharedPrices};
 use self::streams::LoggingObjects;
@@ -22,6 +22,7 @@ use betterlite_auth::reservation_state::RequestReservationBinder;
 use betterlite_bedrock::aws_endpoints::sts::StsClientKwargs;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::sections::request_headers::Settings;
+use betterlite_core::api::messages_stream_logging::seams::LoggingJob;
 use betterlite_core::cost::prepare::BillingTokenCounter;
 use betterlite_core::openai_streaming_assembly::RelayTokenCounter;
 use betterlite_http::proxy::ProxiedClient;
@@ -62,6 +63,8 @@ pub struct RuntimeInputs {
     pub success: Arc<OwnedSuccessHandler>,
     pub stream_assembler: Arc<dyn StreamAssembler>,
     pub worker: Arc<LoggingWorker<StreamLoggingJob>>,
+    // a worker takes one job type, so the /v1/messages stream logs get their own, started with the same settings
+    pub messages_worker: Arc<LoggingWorker<LoggingJob>>,
     pub tasks: TaskTracker,
     pub http: ProxiedClient,
     pub clock: Arc<dyn SuccessClock>,
@@ -108,6 +111,9 @@ pub struct PassThroughRuntime {
     pub logging_objects: Arc<LoggingObjects>,
     pub assembly_calls: Arc<AssemblyCallRegistry>,
     pub tasks: TaskTracker,
+    pub worker: Arc<LoggingWorker<StreamLoggingJob>>,
+    pub messages_worker: Arc<LoggingWorker<LoggingJob>>,
+    pub clock: Arc<dyn SuccessClock>,
 }
 impl PassThroughRuntime {
     #[must_use]
@@ -120,5 +126,11 @@ impl PassThroughRuntime {
     // ast-grep-ignore: no-one-line-functions - B8931 exposes one binder per request
     pub fn binder(&self, reservation: Option<ReservationHandle>) -> Arc<dyn ReservationBinder> {
         Arc::new(RequestReservationBinder { reservation })
+    }
+    // LiteLLM's one logging worker flushes its queue at exit; each worker here runs its queued jobs before it closes
+    pub async fn stop_workers(&self) {
+        let messages = self.messages_worker.stop().await;
+        let streams = self.worker.stop().await;
+        tracing::info!(?messages, ?streams, "the stream workers stopped");
     }
 }

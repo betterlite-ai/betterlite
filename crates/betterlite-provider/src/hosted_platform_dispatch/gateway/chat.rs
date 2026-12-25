@@ -169,12 +169,14 @@ fn resolve_call(
     stream: bool,
 ) -> Result<CompletionCall, OperationError> {
     let runtime = runtime_for(platform, deployment)?;
+    let snapshot = runtime.hosted.model_cost.load();
     let optional = params::optional_params(
         platform,
         &operation.request,
         params::Context {
             catalog,
             hosted: &runtime.hosted,
+            capabilities: &snapshot.catalog,
             deployment,
         },
     )?;

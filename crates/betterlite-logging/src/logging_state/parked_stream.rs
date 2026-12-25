@@ -1,8 +1,10 @@
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use betterlite_models::decisions::Json;
 
-use crate::passthrough_stream_lifecycle::ports::{StreamLoggingJob, StreamWork};
+use crate::passthrough_stream_lifecycle::ports::{
+    DeferredStreamLogging, StreamLoggingJob, StreamWork,
+};
 
 mod tests;
 
@@ -28,4 +30,6 @@ pub trait StreamCompletion: Send + Sync {
 pub struct ParkedStream {
     pub on_complete: Option<Arc<dyn StreamCompletion>>,
     pub assembled: Option<ParkedAssembled>,
+    // a weak handle to that slot, set by the arming; a native iterator parks its Job there as LiteLLM sets _deferred_stream_complete_args
+    pub job_slot: Option<Weak<dyn DeferredStreamLogging>>,
 }

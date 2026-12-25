@@ -1,3 +1,5 @@
+use std::sync::Mutex;
+
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
@@ -80,7 +82,8 @@ pub struct MessagesChatCall<'call> {
     pub is_async: bool,
     pub router: Option<&'call dyn SummaryCompletion>,
     pub principal: Option<&'call UserAPIKeyAuth>,
-    pub logging: Option<&'call mut LoggingState>,
+    // a lock, not a borrow: the inner chat call posts on the same state while the handler runs
+    pub logging: Option<&'call Mutex<LoggingState>>,
     pub output: OutputTranslation,
 }
 

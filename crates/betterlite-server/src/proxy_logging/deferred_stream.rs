@@ -154,6 +154,7 @@ impl Drop for RequestParking {
     fn drop(&mut self) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.parked.on_complete = None;
+        state.parked.job_slot = None;
     }
 }
 

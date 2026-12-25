@@ -14,7 +14,7 @@ use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, OpenA
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::stream::SseError;
 use betterlite_redact::error::RedactionError;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
@@ -42,8 +42,6 @@ pub(crate) enum SetupError {
     Transport(#[from] Box<ChatCallsError>),
     #[error("could not initialize the random source")]
     Random(#[from] SysError),
-    #[error("could not initialize redaction")]
-    Redaction(#[from] RedactionError),
 }
 
 #[derive(Debug, Error)]
@@ -123,13 +121,13 @@ impl Client {
         Ok(Self {
             calls: Arc::new(calls),
             metadata,
-            tables: CatalogTables::new(Arc::clone(&state.shared.bundled_catalog)),
+            tables: CatalogTables::new(Arc::clone(&state.shared.model_cost.load().catalog)),
             credentials,
             defaults,
             runtime: Arc::new(Runtime {
                 start: Instant::now(),
             }),
-            redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
+            redactor: Redactor::clone(&state.redactor),
         })
     }
 
@@ -239,11 +237,11 @@ fn direct_executor(server: &ChatExecutor) -> Result<ChatExecutor, SetupError> {
         mock_embedding: server.mock_embedding,
         vertex_dispatch_settings: server.vertex_dispatch_settings.clone(),
         vertex_chat: server.vertex_chat.as_ref().map(Arc::clone),
-        bundled_catalog: Arc::clone(&server.bundled_catalog),
+        model_cost: Arc::clone(&server.model_cost),
         catalog: server.catalog.clone(),
         random: Mutex::new(StdRng::try_from_rng(&mut SysRng)?),
         clock: server.clock,
         next_id: server.next_id,
-        redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
+        redactor: Redactor::clone(&server.redactor),
     })
 }

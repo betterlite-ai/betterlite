@@ -2,11 +2,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::live_catalog::LiveCatalog;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use secrecy::SecretString;
@@ -156,8 +156,9 @@ fn runtime(client: &ProxiedClient) -> Arc<AnthropicRuntime> {
         AnthropicRuntime::new(
             &config,
             client,
-            Arc::new(ModelCatalog::default()),
+            LiveCatalog::bundled_map(Arc::default()),
             Arc::new(beta_config(&config, client)),
+            Arc::new(config.sections.user_url_policy.clone()),
         )
         .expect("the anthropic runtime"),
     )

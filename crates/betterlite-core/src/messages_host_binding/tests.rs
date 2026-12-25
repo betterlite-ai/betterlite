@@ -10,9 +10,7 @@ use betterlite_anthropic::anthropic_capability_catalog::thinking::ThinkingError;
 use betterlite_anthropic::capabilities::reasoning::ReasoningEffortError;
 use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_anthropic::request::BillingHeader;
-use betterlite_config::sections::native_messages_hosts_settings::{
-    HostEnvironment, Settings as HostSettings,
-};
+use betterlite_config::sections::native_messages_hosts_settings::Settings as HostSettings;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
@@ -26,6 +24,7 @@ use secrecy::ExposeSecret as _;
 use secrecy::SecretString;
 use serde_json::Number;
 
+use super::live::HostEnvironment;
 use super::{
     MessagesHostCall, MessagesHostConfig, MessagesHostReply, MessagesHostSelector,
     MessagesHostSources, MessagesHostStream, select_messages_host,
@@ -101,6 +100,7 @@ impl ThinkingCapabilities for NoCapabilities {
 struct Fixture {
     environment: BTreeMap<String, String>,
     hosts: HostSettings,
+    host: HostEnvironment,
     anthropic: AnthropicSettings,
     eden: EdenAiEnv,
     model: String,
@@ -120,6 +120,7 @@ impl Fixture {
             api_key: self.api_key.as_ref(),
             sources: MessagesHostSources {
                 hosts: &self.hosts,
+                host: &self.host,
                 anthropic: &self.anthropic,
                 eden: &self.eden,
                 lookup: &self.environment,
@@ -130,7 +131,8 @@ impl Fixture {
 
 fn fixture(environment: BTreeMap<String, String>) -> Fixture {
     Fixture {
-        hosts: HostSettings::resolve_environment(&environment),
+        hosts: HostSettings::default(),
+        host: HostEnvironment::default(),
         eden: EdenAiEnv {
             api_key: environment
                 .get("EDENAI_API_KEY")
@@ -252,16 +254,29 @@ fn logging_state() -> LoggingState {
     .unwrap()
 }
 
-fn host_environment<'call>(
-    fixture: &'call mut Fixture,
-    provider: &str,
-) -> &'call mut HostEnvironment {
-    match provider {
-        "deepseek" => &mut fixture.hosts.deepseek,
-        "tencent" => &mut fixture.hosts.tencent,
-        "minimax" => &mut fixture.hosts.minimax,
-        other => panic!("{other} has no host environment"),
+// the host values read_sources hands the steps, set directly since the binding reads nothing itself
+fn with_host_key(key: &str) -> Fixture {
+    let mut hosted = fixture(BTreeMap::new());
+    hosted.host.api_key = Some(secret_key(key));
+    hosted
+}
+
+// where a base the call does not name comes from: the host's base answer, its fallback answer, or Eden's lookup
+#[derive(Clone, Copy)]
+enum BaseSlot {
+    Base,
+    Fallback,
+    Lookup(&'static str),
+}
+
+fn with_base(slot: BaseSlot, base: &str) -> Fixture {
+    let mut based = fixture(BTreeMap::new());
+    match slot {
+        BaseSlot::Base => based.host.api_base = Some(base.to_owned()),
+        BaseSlot::Fallback => based.host.fallback_api_base = Some(base.to_owned()),
+        BaseSlot::Lookup(name) => based.environment = environment_of(&[(name, base)]),
     }
+    based
 }
 
 #[rstest]
@@ -340,14 +355,11 @@ fn the_config_names_its_class_and_beta_filtering(
 }
 
 #[rstest]
-#[case::deepseek("deepseek", "DEEPSEEK_API_KEY")]
-#[case::tencent("tencent", "TENCENT_API_KEY")]
-#[case::minimax("minimax", "MINIMAX_API_KEY")]
-fn each_native_host_reads_its_own_environment_variable(
-    #[case] provider: &str,
-    #[case] variable: &str,
-) {
-    let fixture = fixture(environment_of(&[(variable, "from-environment")]));
+#[case::deepseek("deepseek")]
+#[case::tencent("tencent")]
+#[case::minimax("minimax")]
+fn each_native_host_reads_its_own_per_call_key(#[case] provider: &str) {
+    let fixture = with_host_key("from-environment");
     let config = select_messages_host(provider).unwrap();
     let resolved = config.api_key(&fixture.call()).unwrap();
     assert_eq!(
@@ -382,7 +394,7 @@ fn the_native_hosts_resolve_the_key_explicit_environment_global(
     let mut fixture = fixture(BTreeMap::new());
     fixture.api_key = explicit.map(secret_key);
     fixture.hosts.global_api_key = global.map(secret_key);
-    host_environment(&mut fixture, provider).api_key = environment_key.map(secret_key);
+    fixture.host.api_key = environment_key.map(secret_key);
     let config = select_messages_host(provider).unwrap();
     let resolved = config.api_key(&fixture.call()).unwrap();
     assert_eq!(
@@ -427,7 +439,7 @@ fn eden_without_a_key_is_the_missing_key_authentication_error() {
 
 #[test]
 fn deepseek_validate_adds_the_key_and_the_anthropic_headers() {
-    let fixture = fixture(environment_of(&[("DEEPSEEK_API_KEY", "ds-key")]));
+    let fixture = with_host_key("ds-key");
     let config = select_messages_host("deepseek").unwrap();
     let prepared = config
         .validate_environment(&fixture.call(), Headers::new())
@@ -461,7 +473,7 @@ fn deepseek_without_a_key_still_prepares_the_request() {
 
 #[test]
 fn deepseek_reads_a_caller_credential_case_sensitively() {
-    let fixture = fixture(environment_of(&[("DEEPSEEK_API_KEY", "ds-key")]));
+    let fixture = with_host_key("ds-key");
     let config = select_messages_host("deepseek").unwrap();
     let prepared = config
         .validate_environment(
@@ -484,13 +496,10 @@ fn deepseek_reads_a_caller_credential_case_sensitively() {
 }
 
 #[rstest]
-#[case::tencent("tencent", "TENCENT_API_KEY")]
-#[case::minimax("minimax", "MINIMAX_API_KEY")]
-fn tencent_and_minimax_validate_inherit_the_parent_headers(
-    #[case] provider: &str,
-    #[case] variable: &str,
-) {
-    let fixture = fixture(environment_of(&[(variable, "host-key")]));
+#[case::tencent("tencent")]
+#[case::minimax("minimax")]
+fn tencent_and_minimax_validate_inherit_the_parent_headers(#[case] provider: &str) {
+    let fixture = with_host_key("host-key");
     let config = select_messages_host(provider).unwrap();
     let prepared = config
         .validate_environment(&fixture.call(), Headers::new())
@@ -653,53 +662,53 @@ fn a_caller_base_is_rewritten_into_the_messages_path(
 #[rstest]
 #[case::deepseek_plain(
     "deepseek",
-    "DEEPSEEK_API_BASE",
+    BaseSlot::Fallback,
     "https://deepseek.example",
     "https://deepseek.example/anthropic/v1/messages"
 )]
 #[case::deepseek_anthropic(
     "deepseek",
-    "DEEPSEEK_ANTHROPIC_API_BASE",
+    BaseSlot::Base,
     "https://primary.example",
     "https://primary.example/anthropic/v1/messages"
 )]
 #[case::tencent_fallback(
     "tencent",
-    "TENCENT_API_BASE",
+    BaseSlot::Fallback,
     "https://tencent.example",
     "https://tencent.example/v1/messages"
 )]
 #[case::minimax(
     "minimax",
-    "MINIMAX_API_BASE",
+    BaseSlot::Base,
     "https://minimax.example",
     "https://minimax.example/v1/messages"
 )]
 #[case::edenai(
     "edenai",
-    "EDENAI_API_BASE",
+    BaseSlot::Lookup("EDENAI_API_BASE"),
     "https://eden.example/v3",
     "https://eden.example/v3/v1/messages"
 )]
 fn the_environment_base_feeds_the_url_when_the_caller_names_none(
     #[case] provider: &str,
-    #[case] variable: &str,
+    #[case] slot: BaseSlot,
     #[case] base: &str,
     #[case] expected: &str,
 ) {
-    let fixture = fixture(environment_of(&[(variable, base)]));
+    let fixture = with_base(slot, base);
     let config = select_messages_host(provider).unwrap();
     let url = config.complete_url(&fixture.call(), None).unwrap();
     assert_eq!(url, expected);
 }
 
 #[rstest]
-#[case::deepseek("deepseek", "DEEPSEEK_API_BASE")]
-#[case::tencent("tencent", "TENCENT_API_BASE")]
-#[case::minimax("minimax", "MINIMAX_API_BASE")]
-#[case::edenai("edenai", "EDENAI_API_BASE")]
-fn a_caller_base_wins_over_the_environment_base(#[case] provider: &str, #[case] variable: &str) {
-    let fixture = fixture(environment_of(&[(variable, "https://env.example")]));
+#[case::deepseek("deepseek", BaseSlot::Fallback)]
+#[case::tencent("tencent", BaseSlot::Fallback)]
+#[case::minimax("minimax", BaseSlot::Base)]
+#[case::edenai("edenai", BaseSlot::Lookup("EDENAI_API_BASE"))]
+fn a_caller_base_wins_over_the_environment_base(#[case] provider: &str, #[case] slot: BaseSlot) {
+    let fixture = with_base(slot, "https://env.example");
     let config = select_messages_host(provider).unwrap();
     let url = config
         .complete_url(&fixture.call(), Some("https://caller.example"))
@@ -708,17 +717,11 @@ fn a_caller_base_wins_over_the_environment_base(#[case] provider: &str, #[case] 
 }
 
 #[rstest]
-#[case::deepseek("deepseek", "DEEPSEEK_ANTHROPIC_API_BASE", "DEEPSEEK_API_BASE")]
-#[case::tencent("tencent", "TENCENT_ANTHROPIC_API_BASE", "TENCENT_API_BASE")]
-fn the_specific_base_variable_beats_the_fallback_one(
-    #[case] provider: &str,
-    #[case] variable: &str,
-    #[case] fallback: &str,
-) {
-    let fixture = fixture(environment_of(&[
-        (variable, "https://primary.example"),
-        (fallback, "https://fallback.example"),
-    ]));
+#[case::deepseek("deepseek")]
+#[case::tencent("tencent")]
+fn the_specific_base_variable_beats_the_fallback_one(#[case] provider: &str) {
+    let mut fixture = with_base(BaseSlot::Fallback, "https://fallback.example");
+    fixture.host.api_base = Some(String::from("https://primary.example"));
     let config = select_messages_host(provider).unwrap();
     let url = config.complete_url(&fixture.call(), None).unwrap();
     assert!(url.starts_with("https://primary.example/"));

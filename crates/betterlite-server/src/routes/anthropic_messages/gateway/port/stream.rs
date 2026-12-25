@@ -1,4 +1,5 @@
 use std::str::from_utf8;
+use std::sync::Mutex;
 
 use super::PortResult;
 
@@ -10,12 +11,14 @@ use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError,
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::StreamResponse;
 use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_provider::api::messages_native_prepare::anthropic_send::exchange::recorded_body_stream;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 
-pub(super) struct HostSseStream {
-    pub(super) inner: BoxStream<'static, Result<Vec<u8>, HttpError>>,
+struct HostSseStream {
+    inner: BoxStream<'static, Result<Vec<u8>, HttpError>>,
 }
 
 #[async_trait]
@@ -40,6 +43,7 @@ pub(super) async fn answer<F>(
     response: StreamResponse,
     limits: &TransportLimits,
     context: &FailureContext<'_>,
+    logging: Option<&Mutex<LoggingState>>,
     classify: F,
 ) -> PortResult<MessagesEntryResult>
 where
@@ -57,6 +61,6 @@ where
         )));
     }
     Ok(MessagesEntryResult::Stream(Box::new(HostSseStream {
-        inner: response.body_stream(),
+        inner: recorded_body_stream(logging, response),
     })))
 }

@@ -7,6 +7,8 @@
 pub mod memory;
 #[cfg(any(test, feature = "testing"))]
 pub mod model_sync_offline;
+#[cfg(any(test, feature = "testing"))]
+pub mod offline;
 mod tests;
 
 use std::sync::{Arc, OnceLock, RwLock};
@@ -49,7 +51,9 @@ use crate::shared_ports::cache::{ResponseCacheReinit, ResponseCacheSlot};
 use crate::spend::runtime::SpendRuntimeSlot;
 use crate::spend::startup::SpendProducerHandle;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
-use crate::state::shared::{SharedCli, SharedGuardrails, SharedModelSync, SharedRedis};
+use crate::state::shared::{
+    SharedCli, SharedConfigSync, SharedGuardrails, SharedModelSync, SharedRedis,
+};
 
 impl Clone for SharedRedis {
     fn clone(&self) -> Self {
@@ -68,6 +72,7 @@ pub struct StartupOutputs {
     pub routed_db: Option<RoutedStores>,
     pub redis: SharedRedis,
     pub model_sync: SharedModelSync,
+    pub config_sync: SharedConfigSync,
     pub cli: SharedCli,
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     pub response_cache: Arc<ResponseCacheSlot>,

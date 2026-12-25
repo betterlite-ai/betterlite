@@ -6,6 +6,7 @@ use betterlite_provider::self_hosted_dispatch::runtime::{
 };
 
 use crate::state::shared::Shared;
+use crate::state::user_url_policy::live_policy;
 
 // the one self-hosted runtime a server builds; a configuration it cannot load fails here, at startup
 pub struct Slot {
@@ -19,7 +20,8 @@ impl Slot {
             config,
             shared.environment.clone(),
             &Arc::new(shared.client.clone()),
-            &shared.bundled_catalog,
+            &shared.model_cost.load().catalog,
+            live_policy(shared, config),
         )
         .map(Arc::new)
         .map_err(Arc::new);

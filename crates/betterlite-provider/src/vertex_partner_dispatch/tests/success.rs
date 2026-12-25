@@ -1,6 +1,7 @@
 #![cfg(test)]
 
-use betterlite_models::catalog::ModelCatalog;
+use std::sync::Arc;
+
 use betterlite_openai::chat::ChatMessage;
 use betterlite_vertex::model_policy::error::VertexAiError;
 use rstest::rstest;
@@ -12,6 +13,7 @@ use tokio::time::timeout;
 use super::{
     EXCHANGE_TIMEOUT, client, input, production_handlers, request_complete, seed_credentials,
 };
+use crate::live_catalog::LiveCatalog;
 use crate::vertex_partner_dispatch::completion;
 use crate::vertex_partner_dispatch::error::VertexPartnerCompletionError;
 use crate::vertex_partner_dispatch::{VertexPartnerInput, VertexPartnerResult, VertexPartnerRoute};
@@ -101,7 +103,7 @@ pub(super) async fn invoke(
         EXCHANGE_TIMEOUT,
         Box::pin(completion(
             request,
-            &ModelCatalog::default(),
+            &LiveCatalog::bundled_map(Arc::default()).load(),
             &handlers,
             &client(),
         )),
@@ -179,7 +181,7 @@ async fn openai_error_preserves_status_and_headers() {
         EXCHANGE_TIMEOUT,
         Box::pin(completion(
             request,
-            &ModelCatalog::default(),
+            &LiveCatalog::bundled_map(Arc::default()).load(),
             &handlers,
             &client(),
         )),
@@ -214,7 +216,7 @@ async fn claude_remote_media_uses_url_policy() {
         EXCHANGE_TIMEOUT,
         Box::pin(completion(
             request,
-            &ModelCatalog::default(),
+            &LiveCatalog::bundled_map(Arc::default()).load(),
             &handlers,
             &client(),
         )),

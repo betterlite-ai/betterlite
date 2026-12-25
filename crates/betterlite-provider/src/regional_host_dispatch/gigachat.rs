@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_config::sections::regional_host_keys::Settings as RegionalKeys;
-use betterlite_config::sections::user_url_policy::Settings as UserUrlPolicy;
 use betterlite_config::tls::Verification;
 use betterlite_http::gigachat_tokens::authenticator::{API_KEY_VARIABLE, CREDENTIALS_VARIABLE};
 use betterlite_http::gigachat_tokens::error::GigachatAuthError;
@@ -13,7 +12,7 @@ use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::user_url::fetch::UserUrlFetcher;
-use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
+use betterlite_http::user_url::validate::{SystemResolver, UrlValidator, UserUrlPolicySource};
 use betterlite_openai::gigachat_chat::config::{
     GigachatBearer, GigachatChatConfig, GigachatImageUploader,
 };
@@ -131,7 +130,7 @@ pub struct GigachatFilesSettings<'settings> {
 // the dependencies the uploader is built from, each injected by the caller that keeps the uploader alive
 pub struct GigachatUploadDeps<'deps> {
     pub client: &'deps ProxiedClient,
-    pub policy: &'deps UserUrlPolicy,
+    pub urls: &'deps Arc<dyn UserUrlPolicySource>,
     pub bearer: Arc<dyn GigachatBearer>,
     pub ids: Arc<dyn IdSource>,
 }
@@ -148,7 +147,7 @@ pub fn uploader(
         credentials: settings.credentials.cloned(),
         api_base: settings.api_base.map(str::to_owned),
         api_base_env: settings.api_base_env.map(str::to_owned),
-        downloader: image_downloader(deps.client, deps.policy),
+        downloader: image_downloader(deps.client, deps.urls),
     };
     GigachatFileUploader::new(
         ProxiedGigachatTransport(deps.client.clone()),
@@ -157,20 +156,16 @@ pub fn uploader(
     )
 }
 
-// the downloader fetches an image url under the user url policy and the outbound client's body limit
+// the downloader fetches an image url under the user url policy, read on every download, and the outbound client's body limit
 #[must_use]
 pub fn image_downloader(
     client: &ProxiedClient,
-    policy: &UserUrlPolicy,
+    urls: &Arc<dyn UserUrlPolicySource>,
 ) -> ImageDownloader<SystemResolver> {
     ImageDownloader {
         urls: UserUrlFetcher {
-            validator: UrlValidator::new(
-                SystemResolver,
-                &policy.user_url_allowed_hosts,
-                &Verification::Enabled,
-            ),
-            validation: policy.user_url_validation,
+            validator: UrlValidator::live(SystemResolver, Arc::clone(urls), &Verification::Enabled),
+            validation: urls.current().user_url_validation,
         },
         client: client.clone(),
     }

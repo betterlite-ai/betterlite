@@ -55,7 +55,9 @@ use crate::messages_call::{CallFailure, Context, MessagesCallError};
 use crate::proxy_logging::ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall};
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::proxy_logging::testing::RecordingProxyHooks;
-use crate::routes::anthropic_messages::gateway::{GatewayRouterMessages, chat_failure};
+use crate::routes::anthropic_messages::gateway::router_messages::{
+    GatewayRouterMessages, chat_failure,
+};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -88,7 +90,7 @@ fn state_from(source: &str) -> Arc<ServerState> {
     .unwrap();
     let executor = chat_executor(&config, &variables, StdRng::seed_from_u64(5)).unwrap();
     let memory = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         variables,
     )

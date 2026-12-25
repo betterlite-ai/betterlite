@@ -31,6 +31,7 @@ use uuid::Uuid;
 use super::{ChatError, ChatExecutor};
 use crate::chat::deployment::request_params::merged_request;
 use crate::chat::deployment::{ChatDeployment, OpenAiDefaults};
+use crate::chat::provider_error::ErrorBodyKind;
 use crate::chat::response::{ChatResponse, ChatUsage};
 use crate::chat::{ChatRequest, MockSettings};
 use crate::embedding::EmbeddingResponse;
@@ -152,7 +153,7 @@ fn executor(
         mock_chat: echo_mock,
         mock_embedding: unused_embedding,
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("redactor"),
-        bundled_catalog: Arc::default(),
+        model_cost: Arc::default(),
     }
 }
 
@@ -345,7 +346,12 @@ async fn reports_what_went_wrong_upstream(
     let error = answered.err().unwrap();
     assert!(error.to_string().contains(message), "{error}");
     if delay > Duration::ZERO {
-        assert_eq!(error.failure(&chat.redactor).status, 408);
+        assert_eq!(
+            error
+                .failure(&chat.redactor, ErrorBodyKind::Structured)
+                .status,
+            408
+        );
     }
 }
 
@@ -442,7 +448,10 @@ async fn stream_distinguishes_status(#[case] status: u16) {
         assert_eq!(response.status, status);
         assert_eq!(response.body, body.as_bytes());
     } else {
-        let failure = result.err().unwrap().failure(&chat.redactor);
+        let failure = result
+            .err()
+            .unwrap()
+            .failure(&chat.redactor, ErrorBodyKind::Structured);
         assert_eq!(failure.status, status);
         assert_eq!(failure.error_type, "throttling_error");
         assert_eq!(failure.param.as_deref(), Some("p"));
@@ -628,7 +637,7 @@ async fn mock_calls_behavior_tests_behavior(
         }
         Expected::Failure(status, error_type) => {
             let error = chat.send(deployment, &request).await.err().unwrap();
-            let failure = error.failure(&chat.redactor);
+            let failure = error.failure(&chat.redactor, ErrorBodyKind::Structured);
             assert_eq!(failure.status, status);
             assert_eq!(failure.error_type, error_type);
         }
@@ -665,7 +674,7 @@ async fn a_mock_timeout_deployment_waits_its_timeout_and_sends_nothing_upstream(
         .expect("the mock timeout fails the call");
     assert_eq!(started.elapsed(), wait);
     assert!(matches!(error, ChatError::Timeout));
-    let failure = error.failure(&chat.redactor);
+    let failure = error.failure(&chat.redactor, ErrorBodyKind::Structured);
     assert_eq!(failure.status, 408);
     assert_eq!(failure.error_type, "invalid_request_error");
     let connected = timeout(Duration::from_millis(200), listener.accept()).await;

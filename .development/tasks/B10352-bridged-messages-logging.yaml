@@ -17,9 +17,9 @@ description: >-
 
 
   The request's state. gateway/service.rs's dispatch_with gets the request's Arc from B10282; pass it on to
-  chat_entry. Take the state out of the Arc for core's messages_handler, hand it in as MessagesChatCall.logging, and
-  put it back when the handler returns, success or not, the way B10349's Pipeline::create does around
-  provider.invoke.
+  chat_entry, and hand core's messages_handler the Arc's Mutex as MessagesChatCall.logging (core's field becomes
+  Option<&Mutex<LoggingState>>). Taking the state out of the Arc the way B10349's Pipeline::create does would leave
+  the Arc empty while the handler runs, and B10282's xAI failure posts on that Arc from inside the inner chat call.
 
 
   Full replies. GatewayChatCompletion keeps the chat response its complete() answered. After messages_handler returns
@@ -62,6 +62,22 @@ scope:
     - crates/betterlite-server/src/routes/anthropic_messages/gateway/standins.rs
     - crates/betterlite-server/src/routes/anthropic_messages/gateway/tests.rs
     - crates/betterlite-server/src/routes/anthropic_messages/gateway/tests/**
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/router_messages.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/summary_call.rs
+    - crates/betterlite-core/src/api/messages_chat_call/handler.rs
+    - crates/betterlite-core/src/api/messages_chat_call/records.rs
+    - crates/betterlite-core/src/api/messages_chat_call/tests/logging.rs
+    - crates/betterlite-core/src/api/messages_chat_call/tests/streaming.rs
+    - crates/betterlite-core/src/api/summary_execution/completion.rs
+    - crates/betterlite-server-ops/src/pre_call_step.rs
+    - crates/betterlite-server-ops/src/pre_call_step/logging.rs
+    - crates/betterlite-server/src/app/inference/chat_stream.rs
+    - crates/betterlite-server/src/app/inference/chat_stream/tests.rs
+    - crates/betterlite-server/src/app/inference/router_calls/ports.rs
+    - crates/betterlite-server/src/app/inference/router_calls/tests.rs
+    - crates/betterlite-server/src/app/inference/success_logging.rs
+    - crates/betterlite-server/src/app/inference/success_logging/tests/recording.rs
+    - crates/betterlite-server/src/state/logging_wiring.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/adapters/handler.py#L571-L574

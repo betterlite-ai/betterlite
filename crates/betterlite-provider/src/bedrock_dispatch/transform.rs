@@ -7,6 +7,7 @@ use super::platform::platform;
 use super::runtime::BedrockRuntime;
 use super::wire::Signed;
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
+use crate::live_catalog::LoadedCatalog;
 use crate::operation::{ChatOperation, OperationError};
 use crate::prepared::body::convert;
 use crate::prepared::deployment::Deployment;
@@ -52,6 +53,8 @@ pub(crate) struct Inputs<'call> {
     pub chat: &'call ChatOperation,
     pub call: &'call Completion,
     pub deployment: &'call Deployment,
+    // the cost map snapshot this call loaded once, which every Claude and capability lookup below reads
+    pub loaded: &'call LoadedCatalog,
 }
 pub(crate) enum Payload {
     Signed(Signed),
@@ -66,15 +69,14 @@ pub(crate) struct Body {
     pub warnings: Vec<PlatformWarning>,
 }
 
-impl ModelInfoLookup for AnthropicRuntime {
+impl ModelInfoLookup for LoadedCatalog {
     type Error = ModelRecordError;
 #[rustfmt::skip]
     fn bedrock_model_info( &self, model: &str, ) -> impl Future<Output = Result<ModelInfo, Self::Error>> + Send {
-        let entry = self
-            .map
-            .entries
+        let entries = &self.snapshot.cost_map.entries;
+        let entry = entries
             .get(model)
-            .or_else(|| self.map.entries.get(&format!("bedrock/{model}")))
+            .or_else(|| entries.get(&format!("bedrock/{model}")))
             .map(Box::as_ref);
         let empty = IndexMap::new();
         ready(entry.map_or(Ok(ModelInfo { fields: empty }), ModelInfo::parse))
@@ -163,7 +165,7 @@ async fn openai( input: &Inputs<'_>, shared: &AnthropicRuntime, ) -> Result<Inde
     };
 
     if call.tag == Tag::Moonshot {
-        let catalog = moonshot::Catalog { openai: &input.runtime.catalog, models: &shared.catalog };
+        let catalog = moonshot::Catalog { openai: &input.runtime.catalog, models: &input.loaded.snapshot.catalog };
         let body = moonshot::transform_request(&catalog, &ready, Mode::AsyncSubclass)
             .map_err(rejected)?;
         return convert(body);
@@ -201,7 +203,7 @@ pub(super) fn claude<'call>( input: &'call Inputs<'_>, shared: &'call AnthropicR
             values: convert(&call.headers)?,
         },
         defaults: &shared.defaults,
-        catalog: &shared.catalog,
+        catalog: &input.loaded.snapshot.catalog,
         default_chat_max_tokens: shared.max_tokens,
         modify_params: shared.request_flags.modify_params,
         global_drop_params: input.deployment.global_drop_params,
@@ -221,7 +223,7 @@ async fn invoke<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, env: &mut 
     };
     #[rustfmt::skip]
     let mut sources = TransformSources { environment: env, catalogs, prompts: &prompts,
-        matrix: &matrix, lookup: shared, packaged: &shared.catalog };
+        matrix: &matrix, lookup: input.loaded, packaged: &input.loaded.snapshot.catalog };
     if input.call.tag == Tag::Mantle {
         return convert(
             request::transform_request(&template, &mut sources)

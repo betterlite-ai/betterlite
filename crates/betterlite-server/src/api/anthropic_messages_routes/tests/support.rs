@@ -39,8 +39,10 @@ use crate::api::anthropic_messages_routes::hooks::{
 };
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{
-    MessagesRouteParts, MessagesRouteServices, MessagesSettings, MessagesStreams,
+    MessagesRouteParts, MessagesRouteServices, MessagesSettings, MessagesStreams, StreamLog,
 };
+use crate::app::inference::success_logging::SuccessExit;
+use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::keepalive_interval::DeploymentLookup;
 use crate::management_effects::wrapper::default_management_auth;
@@ -49,11 +51,14 @@ use crate::messages_call::{CallFailure, Context, MessagesCallError, MessagesCall
 use crate::pre_call::failure::PreCallError;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
+use crate::routes::chat::call_hooks::tests::drain_tasks;
+use crate::routes::tests::state_for;
 use crate::shared_stream::call::{SharedCall, SharedSource, StreamAbort};
 use crate::shared_stream::generator::SharedStreamGenerator;
 use crate::shared_stream::passthrough::PassThroughHooks as StreamPassThroughHooks;
 use crate::shared_stream::sse::Emitted;
 use crate::sse_data_generator::types::{ItemStream, StreamFailure};
+use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
 
 pub(crate) const CALL_ID: &str = "call_fixed";
@@ -189,6 +194,13 @@ pub(crate) fn hidden() -> JsonMap {
     hidden
 }
 
+pub(crate) fn message_reply(model: &str) -> DispatchReply {
+    DispatchReply::Message {
+        body: message_body(model),
+        hidden: hidden(),
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum DispatchReply {
     Message {
@@ -219,6 +231,8 @@ pub(crate) struct FakeDispatch {
     reply: DispatchReply,
     events: Events,
     calls: Mutex<Vec<JsonMap>>,
+    // the litellm_call_id of the state each call was handed, None for a call that got no state
+    states: Mutex<Vec<Option<String>>>,
 }
 
 impl FakeDispatch {
@@ -227,11 +241,19 @@ impl FakeDispatch {
             reply,
             events,
             calls: Mutex::new(Vec::new()),
+            states: Mutex::new(Vec::new()),
         })
     }
 
     pub(crate) fn calls(&self) -> Vec<JsonMap> {
         self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn states(&self) -> Vec<Option<String>> {
+        self.states
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -264,8 +286,20 @@ fn delayed_source(item: StreamItem, delay: Duration) -> SharedSource {
 
 #[async_trait]
 impl MessagesDispatch for FakeDispatch {
-    async fn dispatch(&self, data: JsonMap) -> Result<MessagesOutcome, MessagesCallError> {
+    async fn dispatch(
+        &self,
+        data: JsonMap,
+        logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
         record(&self.events, "dispatch".to_owned());
+        let state = logging.map(|shared| {
+            let held = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            held.litellm_call_id.clone()
+        });
+        self.states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(state);
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -462,6 +496,7 @@ impl MessagesRouting for FakeRouting {
         &self,
         _data: JsonMap,
         _specific_deployment: bool,
+        _logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
         Err(MessagesCallError::MissingModel)
     }
@@ -502,6 +537,8 @@ pub(crate) struct FakeHooks {
     pub(crate) override_body: Mutex<Option<JsonMap>>,
     pub(crate) response_headers: Mutex<Option<HeaderMap>>,
     pub(crate) failures: Mutex<Vec<JsonMap>>,
+    // the litellm_call_id of the state each failure hook call was handed, None for a call handed no state
+    pub(crate) failure_states: Mutex<Vec<Option<String>>>,
     pub(crate) headers_body: Mutex<Option<bool>>,
 }
 
@@ -517,12 +554,20 @@ impl FakeHooks {
             override_body: Mutex::new(None),
             response_headers: Mutex::new(None),
             failures: Mutex::new(Vec::new()),
+            failure_states: Mutex::new(Vec::new()),
             headers_body: Mutex::new(None),
         })
     }
 
     pub(crate) fn failures(&self) -> Vec<JsonMap> {
         self.failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn failure_states(&self) -> Vec<Option<String>> {
+        self.failure_states
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -601,11 +646,23 @@ impl MessagesHooks for FakeHooks {
         _key: &MessagesKey,
         data: &JsonMap,
         exception: FailureException<'_>,
+        logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<(), HookError> {
         record(
             &self.events,
             format!("failure:{}", exception_name(&exception)),
         );
+        let call_id = logging.map(|state| {
+            state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .litellm_call_id
+                .clone()
+        });
+        self.failure_states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(call_id);
         self.failures
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -616,6 +673,8 @@ impl MessagesHooks for FakeHooks {
 
 pub(crate) struct Harness {
     pub(crate) services: Arc<MessagesRouteServices>,
+    pub(crate) server: Arc<ServerState>,
+    pub(crate) seen: Arc<SeenSuccesses>,
     pub(crate) dispatch: Arc<FakeDispatch>,
     pub(crate) pre_call: Arc<FakePreCall>,
     pub(crate) hooks: Arc<FakeHooks>,
@@ -629,6 +688,7 @@ impl MessagesStreams for SharedStreamGenerator<UserAPIKeyAuth, StreamPassThrough
         &self,
         call: SharedCall<UserAPIKeyAuth>,
         client_model: Option<&str>,
+        _log: Option<StreamLog>,
     ) -> BoxStream<'static, Result<Emitted, StreamAbort>> {
         self.messages_stream(call, client_model)
     }
@@ -647,6 +707,9 @@ pub(crate) fn harness_with(
     let dispatch_port = Arc::clone(&dispatch);
     let pre_call_port = Arc::clone(&pre_call);
     let hooks_port = Arc::clone(&hooks);
+    let server = state_for(&auth_config());
+    let seen = Arc::new(SeenSuccesses::default());
+    record_successes(&server, &seen);
     let calls = MessagesCallParts {
         dispatch: dispatch_port,
         routing,
@@ -663,10 +726,13 @@ pub(crate) fn harness_with(
         calls,
         router_slot: None,
         hooks: hooks_port,
+        success: SuccessExit::for_server(&server),
     };
     let services = Arc::new(MessagesRouteServices::new(parts, route_settings));
     Harness {
         services,
+        server,
+        seen,
         dispatch,
         pre_call,
         hooks,
@@ -740,6 +806,22 @@ pub(crate) async fn send(router: &Router, request: Request<Body>) -> Answer {
         headers,
         body: body.to_vec(),
     }
+}
+
+// posts the default body and waits for the logging the answer started, so a test reads what was logged
+pub(crate) async fn posted(harness: &Harness) -> StatusCode {
+    let answer = send(
+        &harness.router(),
+        request(
+            Method::POST,
+            handler::MESSAGES_PATH,
+            Some(&messages_body(None)),
+            true,
+        ),
+    )
+    .await;
+    drain_tasks(&harness.server).await;
+    answer.status
 }
 
 pub(crate) fn key() -> MessagesKey {

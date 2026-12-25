@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -26,7 +25,8 @@ fn runtime() -> Arc<RegionalRuntime> {
         RegionalRuntime::new(
             &config,
             &client(),
-            Arc::new(ModelCatalog::default()),
+            Arc::default(),
+            Arc::new(config.sections.user_url_policy.clone()),
             LiveSecrets {
                 lookup: Arc::new(SecretLookup::environment_only()),
                 environment: Arc::default(),

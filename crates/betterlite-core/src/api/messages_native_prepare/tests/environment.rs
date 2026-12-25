@@ -4,7 +4,7 @@ use rstest::rstest;
 
 use super::support::{headers, json, object, secret, settings};
 use crate::api::anthropic_beta_filter::native_injection::NativeRequest;
-use crate::api::messages_native_prepare::environment::validate_environment;
+use crate::api::messages_native_prepare::environment::{carries_credential, validate_environment};
 use crate::api::messages_native_prepare::error::MessagesPrepareError;
 
 fn validated(
@@ -196,4 +196,16 @@ fn environment_header_precedence_keeps_existing_beta_tokens() {
         result.get("anthropic-beta"),
         Some(&"context-management-2025-06-27".to_owned())
     );
+}
+
+#[rstest]
+#[case::api_key_in_any_case(&[("X-Api-Key", "caller")], true)]
+#[case::authorization(&[("AUTHORIZATION", "Bearer caller")], true)]
+#[case::another_header(&[("x-caller", "value")], false)]
+#[case::no_header(&[], false)]
+fn environment_credential_test_matches_the_lowered_names(
+    #[case] given: &[(&str, &str)],
+    #[case] expected: bool,
+) {
+    assert_eq!(carries_credential(&headers(given)), expected);
 }

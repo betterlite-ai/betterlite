@@ -1,10 +1,11 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use self::failure::chat_failure;
+use self::reply_log::log_inner_reply;
 use super::chat::{ChatCallContext, GatewayChatCompletion};
 use super::chunk_source::GatewayChunkSource;
 use super::context::GatewayPolyfill;
-use super::host::{self, GatewayHost};
+use super::host::GatewayHost;
 use super::policies::{
     GatewayBridge, GatewayBridgeCapabilities, GatewayMetadata, GatewayParameters,
 };
@@ -30,30 +31,39 @@ use betterlite_core::api::messages_native_execute::entry::{
 };
 use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_core::api::messages_reasoning_route::AutoSummary;
-use betterlite_core::api::summary_execution::completion::{ExecutorCompletion, SummaryCompletion};
+use betterlite_core::api::summary_execution::completion::SummaryCompletion;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
+use betterlite_provider::live_catalog::LoadedCatalog;
 
 mod failure;
+mod reply_log;
+// logging is the /v1/messages pre-call state; a router call that holds none passes None
 pub(super) async fn chat_entry(
     parts: &GatewayParts,
     host: &GatewayHost,
     call: MessagesForwardCall,
+    logging: Option<Arc<Mutex<LoggingState>>>,
 ) -> Result<MessagesEntryResult, MessagesCallError> {
     let (shared_chat, polyfill) = ports(parts)?;
     let chat = GatewayChatCompletion {
         calls: Arc::clone(&shared_chat.calls),
         context: Some(ChatCallContext {
             api_key: call.api_key.clone(),
+            logging: logging.clone(),
+            exit: parts.success.clone(),
+            answered: Mutex::new(None),
         }),
     };
-    let context = failure_context(parts, &call)?;
+    let context = failure_context(parts, &call);
     let metadata = call.metadata.as_ref().map(AnthropicMetadata::to_json);
-    let mut message_call = message_call(&call, metadata.as_ref());
+    let mut message_call = message_call(&call, metadata.as_ref(), logging.as_deref());
     let parameters = GatewayParameters { host };
+    let loaded = host.anthropic.catalogs.load();
     let model_metadata = GatewayMetadata {
-        cost: &host.anthropic.map,
+        cost: &loaded.snapshot.cost_map,
     };
     let bridge = GatewayBridge {
         capabilities: GatewayBridgeCapabilities {
@@ -61,28 +71,27 @@ pub(super) async fn chat_entry(
         },
     };
     let policies = policies(parts, host, &parameters, &model_metadata, &bridge);
-    let executor_completion = summary_completion(parts);
-    let proxy_router = executor_completion
-        .as_ref()
-        .map(|completion| -> &dyn SummaryCompletion { completion });
+    let summary: &dyn SummaryCompletion = &polyfill.completion;
+    let proxy_router = polyfill.completion.deployment().is_ok().then_some(summary);
     let deps = MessagesChatDeps {
         policies,
         dispatcher: polyfill,
         proxy_router,
         completion: &chat,
     };
-    dispatch_chat(host, &mut message_call, &deps, &context).await
+    dispatch_chat(host, &loaded, &mut message_call, &deps, &context).await
 }
 
 async fn dispatch_chat(
     host: &GatewayHost,
+    loaded: &LoadedCatalog,
     message_call: &mut MessagesChatCall<'_>,
     deps: &MessagesChatDeps<'_, GatewayChatCompletion, GatewayPolyfill>,
     context: &FailureContext<'_>,
 ) -> Result<MessagesEntryResult, MessagesCallError> {
     let mut keys = ModelCostKeys::default();
-    let resolution = host::resolution(&host.anthropic);
-    let mut environment = host::capabilities(&host.anthropic, &mut keys, &resolution);
+    let resolution = host.anthropic.resolution(loaded);
+    let mut environment = host.anthropic.capabilities(loaded, &mut keys, &resolution);
     let outcome = messages_handler(
         message_call,
         deps,
@@ -90,9 +99,10 @@ async fn dispatch_chat(
         &mut environment,
         UuidV4,
     )
-    .await
-    .map_err(|error| chat_failure(context, error))?;
-    outcome_entry(outcome)
+    .await;
+    // the inner acompletion's wrapper logs its reply when it returns, whatever the translation back then does
+    log_inner_reply(deps.completion);
+    outcome_entry(outcome.map_err(|error| chat_failure(context, error))?)
 }
 
 fn ports(
@@ -112,21 +122,18 @@ fn ports(
 fn failure_context<'call>(
     parts: &'call GatewayParts,
     call: &'call MessagesForwardCall,
-) -> Result<FailureContext<'call>, MessagesCallError> {
-    let redactor = parts
-        .redactor
-        .as_ref()
-        .map_err(|error| render::plain(error.to_string()))?;
-    Ok(FailureContext {
+) -> FailureContext<'call> {
+    FailureContext {
         model: &call.model,
         provider: Some(&call.custom_llm_provider),
-        redactor,
-    })
+        redactor: &parts.redactor,
+    }
 }
 
 fn message_call<'call>(
     call: &'call MessagesForwardCall,
     metadata: Option<&'call Json>,
+    logging: Option<&'call Mutex<LoggingState>>,
 ) -> MessagesChatCall<'call> {
     let arguments = MessagesChatArguments {
         max_tokens: call.max_tokens,
@@ -162,7 +169,7 @@ fn message_call<'call>(
         is_async: true,
         router: None,
         principal: None,
-        logging: None,
+        logging,
         output: OutputTranslation::Adapter,
     }
 }
@@ -193,18 +200,6 @@ fn policies<'seams>(
             bridge,
         },
     }
-}
-
-fn summary_completion(parts: &GatewayParts) -> Option<ExecutorCompletion<'_>> {
-    let group = parts.summary_model.as_deref()?;
-    let deployment =
-        parts.executor.deployments.iter().find(|deployment| {
-            deployment.model_group == group || deployment.litellm_model == group
-        })?;
-    Some(ExecutorCompletion {
-        executor: parts.executor.as_ref(),
-        deployment,
-    })
 }
 
 fn message_entry(message: &MessageResponse) -> Result<MessagesEntryResult, MessagesCallError> {

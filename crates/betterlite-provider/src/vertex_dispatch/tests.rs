@@ -54,6 +54,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio_util::task::TaskTracker;
 use url::Url;
 
+use crate::live_catalog::tests::{snapshot_from, store_over};
 use crate::operation::{OperationError, OperationRequest, OperationResult};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
@@ -815,12 +816,12 @@ fn model_catalog(source: &str) -> Arc<ModelCatalog> {
 #[test]
 fn the_catalog_lookup_asks_the_qualified_name_first() {
     let lookup = CatalogLookup {
-        catalog: model_catalog(
+        model_cost: store_over(model_catalog(
             r#"{
                 "vertex_ai/gemini-2.5-flash": {"supports_system_messages": true, "supports_response_schema": false},
                 "gemini-2.5-flash": {"supports_system_messages": false, "supports_response_schema": true}
             }"#,
-        ),
+        )),
     };
     let system = lookup
         .supports(
@@ -843,9 +844,9 @@ fn the_catalog_lookup_asks_the_qualified_name_first() {
 #[test]
 fn the_catalog_lookup_falls_back_to_the_bare_model_name() {
     let lookup = CatalogLookup {
-        catalog: model_catalog(
+        model_cost: store_over(model_catalog(
             r#"{"gemini-2.5-pro": {"supports_system_messages": true, "supports_response_schema": true}}"#,
-        ),
+        )),
     };
     let system = lookup
         .supports(
@@ -860,7 +861,7 @@ fn the_catalog_lookup_falls_back_to_the_bare_model_name() {
 #[test]
 fn the_catalog_lookup_reports_a_missing_model_by_its_qualified_name() {
     let lookup = CatalogLookup {
-        catalog: model_catalog("{}"),
+        model_cost: store_over(model_catalog("{}")),
     };
     let error = lookup
         .supports(CapabilityKind::SystemMessages, "missing-model", "vertex_ai")
@@ -869,4 +870,30 @@ fn the_catalog_lookup_reports_a_missing_model_by_its_qualified_name() {
         error.message,
         "the model catalog has no entry for vertex_ai/missing-model"
     );
+}
+
+// the lookup loads the store per call, so a reload's entry answers the next capability check
+#[test]
+fn catalog_lookup_follows_a_swapped_cost_map() {
+    let lookup = CatalogLookup {
+        model_cost: store_over(model_catalog("{}")),
+    };
+    lookup
+        .supports(
+            CapabilityKind::SystemMessages,
+            "gemini-2.5-flash",
+            "vertex_ai",
+        )
+        .expect_err("the empty map has no entry");
+    lookup.model_cost.store(snapshot_from(
+        r#"{"vertex_ai/gemini-2.5-flash": {"supports_system_messages": true}}"#,
+    ));
+    let system = lookup
+        .supports(
+            CapabilityKind::SystemMessages,
+            "gemini-2.5-flash",
+            "vertex_ai",
+        )
+        .expect("the reloaded entry answers");
+    assert!(system);
 }

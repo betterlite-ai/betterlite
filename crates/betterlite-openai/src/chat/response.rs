@@ -85,4 +85,15 @@ impl ChatResponse {
         }
         self
     }
+
+    // convert_to_model_response_object gives each Message the reasoning _extract_reasoning_content found; a choice without one keeps its own
+    #[must_use]
+    pub fn with_reasoning(mut self, reasoning: Vec<Option<String>>) -> Self {
+        for (choice, text) in self.choices.iter_mut().zip(reasoning) {
+            if text.is_some() {
+                choice.message.reasoning_content = text;
+            }
+        }
+        self
+    }
 }

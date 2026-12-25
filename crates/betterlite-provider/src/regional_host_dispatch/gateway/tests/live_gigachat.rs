@@ -3,7 +3,6 @@ use std::sync::{Arc, PoisonError};
 
 use betterlite_config::sections::regional_host_keys::{Environment, Settings as RegionalKeys};
 use betterlite_config::types::Config;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use rstest::rstest;
@@ -62,7 +61,8 @@ pub(crate) fn live_runtime(
         RegionalRuntime::new(
             config,
             &client(),
-            Arc::new(ModelCatalog::default()),
+            Arc::default(),
+            Arc::new(config.sections.user_url_policy.clone()),
             secrets,
         )
         .expect("the runtime"),

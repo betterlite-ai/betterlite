@@ -9,7 +9,6 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::nlp_cloud_chat::stream::StreamCleaner;
@@ -70,7 +69,8 @@ fn runtime() -> Arc<RegionalRuntime> {
         RegionalRuntime::new(
             &config(),
             &client(),
-            Arc::new(ModelCatalog::default()),
+            Arc::default(),
+            Arc::new(config().sections.user_url_policy.clone()),
             LiveSecrets {
                 lookup: Arc::new(SecretLookup::environment_only()),
                 environment: Arc::default(),

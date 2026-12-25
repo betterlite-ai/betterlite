@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use betterlite_auth::auth_request_models::sources::DispatchContext;
@@ -13,6 +13,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::pool::PoolError;
 use betterlite_logging::private_json::safe_json::{DEFAULT_MAX_RECURSE_DEPTH, safe_dumps};
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redact::secret::Redactor;
 use url::Url;
 use uuid::Uuid;
 
@@ -25,6 +26,7 @@ use super::logging::{
 };
 use super::steps::{logging_payload, strip_litellm_keys, to_request_data, upstream_client};
 use super::types::{IncomingRequest, PassThroughArgs, PreCallInput, PreparedRequest, ProxyHooks};
+use crate::config_overlay_port::runtime_overrides::url_policy::LiveProviderHosts;
 use betterlite_server_guardrails::failure_hook::lift::PASS_THROUGH_CALL_TYPE;
 use betterlite_server_passthrough::passthrough::callbacks::resolve_team_callback_wiring;
 use betterlite_server_passthrough::passthrough::request_context::{
@@ -37,6 +39,8 @@ pub struct PassThroughDeps {
     pub client_pool: Arc<dyn PassThroughClientPool>,
     pub config: Settings,
     pub logs: Arc<dyn LoggingObjectFactory>,
+    pub redactor: Arc<Redactor>,
+    pub destinations: LiveProviderHosts,
 }
 
 pub trait PassThroughClientPool: Send + Sync {
@@ -45,7 +49,7 @@ pub trait PassThroughClientPool: Send + Sync {
 
 pub struct RequestPrep {
     deps: PassThroughDeps,
-    callbacks: RequestSetupOptions<(), PlaintextDecryption, BTreeMap<String, String>>,
+    callbacks: RwLock<RequestSetupOptions<(), PlaintextDecryption, BTreeMap<String, String>>>,
     paths: BTreeSet<String>,
 }
 
@@ -66,7 +70,7 @@ impl RequestPrep {
         };
         Self {
             deps,
-            callbacks,
+            callbacks: RwLock::new(callbacks),
             paths: BTreeSet::new(),
         }
     }
@@ -90,7 +94,7 @@ impl RequestPrep {
             body,
         };
         let started = self.start_call(args, req, logged, &mut progress)?;
-        close_call(args, started, &mut progress)
+        close_call(args, started, &mut progress, &self.deps.redactor)
     }
 
     fn create_logging(
@@ -100,7 +104,7 @@ impl RequestPrep {
         progress: &mut Progress,
     ) -> Result<Arc<PassThroughLoggingObject>, PrepareFailure> {
         let team_callbacks = resolve_team_callback_wiring(
-            &self.callbacks,
+            &self.deps.destinations.refresh(&self.callbacks),
             &inputs.key.principal,
             PASS_THROUGH_CALL_TYPE,
         );

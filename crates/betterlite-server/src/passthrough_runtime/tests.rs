@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod cost_ports;
+mod stop;
 
 use std::collections::BTreeMap;
 use std::ptr::addr_eq;
@@ -95,6 +96,11 @@ use crate::router_views::RouterViews;
 use crate::stream_usage_cost::{StreamCostCalculator, StreamCostRecorder};
 
 const FIXED_SECOND: i64 = 1_700_000_000;
+// the runtime under test logs neither message content nor key info
+const NO_DECISION: Decision = Decision {
+    content: false,
+    key_info: false,
+};
 const STOP: &[u8] = b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
 const ERROR: &[u8] = b"event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n";
 const DELTA: &[u8] = b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\"}\n\n";
@@ -418,7 +424,8 @@ fn fixtures() -> Fixtures {
     }
 }
 
-fn base() -> RuntimeInputs {
+// the gateway's stream logging tests build the server's runtime from the same inputs
+pub(crate) fn base() -> RuntimeInputs {
     let fixtures = fixtures();
     RuntimeInputs {
         prices: Arc::new(SharedPrices { inner: no_prices() }),
@@ -430,6 +437,7 @@ fn base() -> RuntimeInputs {
         success: fixtures.success,
         stream_assembler: Arc::clone(&fixtures.assembler),
         worker: fixtures.worker,
+        messages_worker: Arc::new(LoggingWorker::start(WorkerSettings::default()).unwrap()),
         tasks: TaskTracker::new(),
         http: fixtures.client,
         clock: Arc::new(FixedClock),
@@ -447,10 +455,7 @@ fn base() -> RuntimeInputs {
         redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the redactor builds")),
         debug: DebugSettings::default(),
         globals: GlobalFlags::default(),
-        decision: Decision {
-            content: false,
-            key_info: false,
-        },
+        decision: NO_DECISION,
         identify: Uuid::new_v4,
         unix_now: fixed_unix_now,
         embedding_engine: fixtures.engine,

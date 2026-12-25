@@ -183,7 +183,7 @@ async fn the_generator_pings_at_the_configured_interval(
         now: SystemTime::now,
     });
     let cleanup = disconnect_cleanup(&state, logging, "");
-    let generator = shared_stream_generator(&state, Arc::new(cleanup), None, None).await;
+    let generator = shared_stream_generator(&state, Arc::new(cleanup), None, None, None).await;
     assert_eq!(generator.anthropic_ping, Some(expected));
     let limits = generator.limits;
     assert_eq!(

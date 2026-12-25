@@ -1,7 +1,6 @@
 use super::super::http::{convert, internal_error};
 use crate::anthropic_dispatch::gateway::files::{Files, prefetch};
 use betterlite_anthropic::request::PreparedRequest;
-use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_config::sections::image_url_download::Settings as ImageSettings;
 use betterlite_config::tls::Verification;
 use betterlite_http::proxy::ProxiedClient;
@@ -14,25 +13,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_anthropic::headers::AnthropicHeaders;
 use betterlite_anthropic::option_primitives::OptionDefaults;
 use betterlite_anthropic::params::DEFAULT_MAX_TOKENS;
 use betterlite_anthropic::request::{AnthropicRequest, BillingHeader};
-use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
-use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
 use betterlite_core::cost::completion::lookup::NoHfConfig;
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog, UnknownFields};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_capability_predicates::CapabilityEnvironment;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
-use betterlite_models::model_metadata_resolution::MetadataEnvironment;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
-use betterlite_models::model_metadata_resolution::names::{ModelCostMap, NameNormalizers};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
@@ -41,20 +35,17 @@ use betterlite_vertex::model_policy::error::VertexAiError;
 use uuid::Uuid;
 
 use super::super::HandlerCall;
+use crate::live_catalog::LoadedCatalog;
 
 pub(super) async fn prepare(
     client: &ProxiedClient,
     call: &HandlerCall,
 ) -> Result<PreparedRequest, VertexAiError> {
-    let runtime = Runtime::new()?;
+    let runtime = Runtime::new(&call.catalog)?;
     let mut keys = ModelCostKeys::default();
     let resolution = runtime.resolution();
     let mut capabilities = runtime.capabilities(&mut keys, &resolution);
-    let catalogs = CatalogSources {
-        patterns: &runtime.patterns,
-        runtime: &runtime.source,
-        packaged: &runtime.source,
-    };
+    let catalogs = call.catalog.sources(&runtime.patterns);
     let fetcher = fetcher(client)?;
     let messages: Vec<Json> = convert(&call.messages)?;
     let downloads = prefetch(&fetcher, &messages).await;
@@ -70,7 +61,7 @@ pub(super) async fn prepare(
         new_id: &new_id,
     };
     let defaults = OptionDefaults::default();
-    let request = request(call, &runtime.catalog, &defaults)?;
+    let request = request(call, &call.catalog.snapshot.catalog, &defaults)?;
     vertex_prepare(request, &mut capabilities, &catalogs, &prompts)
         .await
         .map_err(|error| VertexAiError {
@@ -80,21 +71,20 @@ pub(super) async fn prepare(
         })
 }
 
-struct Runtime {
-    catalog: ModelCatalog,
-    model_cost: ModelCostMap,
+// the call's loaded snapshot, so a reloaded cost map reaches the next Claude call
+struct Runtime<'call> {
+    loaded: &'call LoadedCatalog,
     patterns: CandidatePatterns,
-    source: RawCatalog,
     provider_catalog: Catalog,
     empty_names: BTreeSet<String>,
     empty_environment: BTreeMap<String, String>,
     hf: HfConfigClient<NoHfConfig>,
 }
 
-impl Runtime {
+impl<'call> Runtime<'call> {
     fn resolution(&self) -> ResolutionContext<'_> {
         ResolutionContext {
-            catalog: &self.catalog,
+            catalog: &self.loaded.snapshot.catalog,
             known_model_names: &self.empty_names,
             custom_providers: &self.empty_names,
             environment: &self.empty_environment,
@@ -110,17 +100,7 @@ impl Runtime {
         resolution: &'stack ResolutionContext<'stack>,
     ) -> CapabilityEnvironment<'stack, NoDynamicMetadata, NoHfConfig> {
         CapabilityEnvironment {
-            metadata: MetadataEnvironment {
-                model_cost: &self.model_cost.entries,
-                vertex: &self.model_cost.vertex,
-                generalizations: &self.catalog.generalizations,
-                resolution,
-                normalizers: NameNormalizers {
-                    bedrock_base_model: get_bedrock_base_model,
-                    bedrock_routing_prefix: strip_bedrock_routing_prefix,
-                    mantle_region_split: split_region_prefix,
-                },
-            },
+            metadata: self.loaded.metadata(resolution),
             keys,
             dynamic: &NoDynamicMetadata,
             hf: &self.hf,
@@ -129,13 +109,10 @@ impl Runtime {
         }
     }
 
-    fn new() -> Result<Self, VertexAiError> {
-        let bytes = (BundledCatalog::default().asset)().map_err(internal_error)?;
+    fn new(loaded: &'call LoadedCatalog) -> Result<Self, VertexAiError> {
         Ok(Self {
-            catalog: ModelCatalog::parse(&bytes, UnknownFields::Warn).map_err(internal_error)?,
-            model_cost: ModelCostMap::parse(&bytes).map_err(internal_error)?,
+            loaded,
             patterns: CandidatePatterns::new().map_err(internal_error)?,
-            source: serde_json::from_slice(&bytes).map_err(internal_error)?,
             provider_catalog: Catalog::new(),
             empty_names: BTreeSet::new(),
             empty_environment: BTreeMap::new(),

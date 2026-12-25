@@ -10,8 +10,8 @@ use betterlite_core::operation::embedding::{
 };
 use betterlite_core::vertex_embedding_dispatch::{Defaults, Pinned};
 use betterlite_http::proxy::UpstreamResponse;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::{Extra, Json};
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::embedding::{
     EmbeddingError, EmbeddingResponse, EmbeddingUsage, EncodingFormat,
 };
@@ -39,7 +39,8 @@ mod tests;
 const CLIENT_BARRED: [&str; 2] = ["vertex_credentials", "vertex_ai_credentials"];
 
 pub struct VertexEmbeddingCalls<Transport> {
-    pub catalog: Arc<ModelCatalog>,
+    // the live store, which each call loads once so a reloaded cost map reaches the next embedding
+    pub model_cost: Arc<CatalogStore>,
     pub cache: Arc<CredentialCache>,
     pub refresh: Arc<CredentialRefresh>,
     pub counter: Arc<dyn TextTokenCounter + Send + Sync>,
@@ -121,9 +122,10 @@ where
             vertex: &self.vertex,
             embedding: &self.embedding,
         };
-        let prepared = prepare(self.input(&call)?, defaults, &self.catalog)?;
+        let snapshot = self.model_cost.load();
+        let prepared = prepare(self.input(&call)?, defaults, &snapshot.catalog)?;
         let adapter = VertexEmbeddingAdapter {
-            catalog: &self.catalog,
+            catalog: &snapshot.catalog,
             cache: &self.cache,
             refresh: &self.refresh,
             counter: &*self.counter,

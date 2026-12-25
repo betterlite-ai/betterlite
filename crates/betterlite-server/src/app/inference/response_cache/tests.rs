@@ -28,6 +28,7 @@ use betterlite_openai::embedding::{
     EmbeddingRecord, EmbeddingResponse, EmbeddingUsage, EmbeddingVector,
 };
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_sdk::call_setup::RequestMap;
 use chrono::Utc;
 use rstest::rstest;
@@ -380,7 +381,11 @@ fn keyed(key: &str) -> EnvelopeRequest {
 
 #[tokio::test]
 async fn slot_facade_reads_back_what_it_wrote_through_the_held_cache() {
-    let facade = slot_facade(&memory_cache()).unwrap();
+    let facade = slot_facade(
+        &memory_cache(),
+        Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
+    )
+    .unwrap();
     let stored = chat_dict("cached");
     facade
         .async_add_cache(None, &mut keyed("slot-key"), &stored)
@@ -391,7 +396,11 @@ async fn slot_facade_reads_back_what_it_wrote_through_the_held_cache() {
 
 #[tokio::test]
 async fn slot_facade_misses_a_key_it_never_wrote() {
-    let facade = slot_facade(&memory_cache()).unwrap();
+    let facade = slot_facade(
+        &memory_cache(),
+        Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
+    )
+    .unwrap();
     assert_eq!(
         facade
             .async_get_cache(None, &mut keyed("never-written"))

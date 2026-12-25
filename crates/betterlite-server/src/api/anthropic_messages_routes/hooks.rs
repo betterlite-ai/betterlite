@@ -1,8 +1,11 @@
+use std::sync::{Arc, Mutex};
+
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_guardrails::guardrail_base::failure::ModifyResponseFailure;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::key::MessagesKey;
@@ -68,11 +71,13 @@ pub trait MessagesHooks: Send + Sync {
         request_headers: &HeaderMap,
     ) -> Result<Option<HeaderMap>, HookError>;
 
+    // logging is the request's own state, which LiteLLM's data still holds as litellm_logging_obj; None before the call made one
     async fn post_call_failure_hook(
         &self,
         key: &MessagesKey,
         data: &JsonMap,
         exception: FailureException<'_>,
+        logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<(), HookError>;
 }
 
@@ -107,6 +112,7 @@ impl MessagesHooks for PassThroughHooks {
         _key: &MessagesKey,
         _data: &JsonMap,
         _exception: FailureException<'_>,
+        _logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<(), HookError> {
         Ok(())
     }

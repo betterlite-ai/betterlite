@@ -15,6 +15,7 @@ use betterlite_config::sections::vertex_credential_sources::vertex_settings::Adc
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use betterlite_vertex::credential_sources::aws::AwsCredentialsSource;
@@ -38,7 +39,7 @@ use tokio_util::task::TaskTracker;
 use super::counter::RuntimeTextCounter;
 use super::executor::VertexCredentialExecutor;
 use super::vertex_credential_cache;
-use super::{VertexEmbeddingSetupError, vertex_embedding_calls};
+use super::{VertexEmbeddingSetupError, vertex_embedding_calls, vertex_mesh};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -198,12 +199,23 @@ fn a_vertex_deployment_builds_the_call() {
     assert!(calls.is_some());
 }
 
+// the mesh keeps the executor's live store, so the Vertex chat and embedding calls read a reloaded cost map
+#[test]
+fn vertex_mesh_follows_a_swapped_cost_map() {
+    let config = load_config(VERTEX);
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let mesh = vertex_mesh(&config, &chat, &TaskTracker::new(), &chain(&[])).unwrap();
+    let swapped = Arc::new(CatalogSnapshot::default());
+    chat.model_cost.store(Arc::clone(&swapped));
+    assert!(Arc::ptr_eq(&mesh.model_cost.load(), &swapped));
+}
+
 #[tokio::test]
 async fn vertex_credential_cache_uses_the_server_executor() {
     let config = load_config(VERTEX);
     let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(3)).unwrap();
     let shared = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )

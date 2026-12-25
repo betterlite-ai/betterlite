@@ -14,10 +14,19 @@ use crate::api::anthropic_messages_routes::errors::OrdinaryFailure;
 use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
 use crate::api::anthropic_messages_routes::errors::convert::converted;
 use crate::api::anthropic_messages_routes::handler::MESSAGES_PATH;
-use crate::api::anthropic_messages_routes::pipeline::failures::generic_error;
+use crate::api::anthropic_messages_routes::pipeline::failures::{FailedRequest, generic_error};
 use crate::api::anthropic_messages_routes::state::MessagesSettings;
 use crate::first_byte_sse::ProducedResponse;
 use crate::sse_error_frames::SseFailure;
+
+// a failure the test hands the failure path directly, before any call made a state
+fn failed_request() -> FailedRequest {
+    FailedRequest {
+        key: key(),
+        data: data_with_call_id(),
+        logging: None,
+    }
+}
 
 fn body_with_model_info() -> JsonMap {
     let mut model_info = JsonMap::new();
@@ -215,8 +224,7 @@ async fn proxy_errors_keep_headers_and_optional_details() {
     let harness = proxy_harness(&events, settings(&events));
     let produced = generic_error(
         Arc::clone(&harness.services.pipeline),
-        key(),
-        data_with_call_id(),
+        failed_request(),
         FailureKind::Proxy(Box::new(proxy_exception(
             ExceptionCode::Status(429),
             proxy_headers(),
@@ -251,8 +259,7 @@ async fn proxy_errors_add_the_body_call_id_only_on_request() {
     let harness = proxy_harness(&events, with_body_id);
     let produced = generic_error(
         Arc::clone(&harness.services.pipeline),
-        key(),
-        data_with_call_id(),
+        failed_request(),
         FailureKind::Proxy(Box::new(proxy_exception(
             ExceptionCode::Status(429),
             proxy_headers(),
@@ -275,8 +282,7 @@ async fn proxy_errors_omit_empty_body_call_id() {
     let harness = proxy_harness(&events, route_settings);
     let produced = generic_error(
         Arc::clone(&harness.services.pipeline),
-        key(),
-        data_with_call_id(),
+        failed_request(),
         FailureKind::Proxy(Box::new(proxy_exception(
             ExceptionCode::Status(429),
             empty_header,
@@ -301,8 +307,7 @@ async fn proxy_error_codes_that_are_not_statuses_answer_500(#[case] code: Except
     let harness = proxy_harness(&events, settings(&events));
     let produced = generic_error(
         Arc::clone(&harness.services.pipeline),
-        key(),
-        data_with_call_id(),
+        failed_request(),
         FailureKind::Proxy(Box::new(proxy_exception(
             code,
             BTreeMap::new(),
@@ -317,8 +322,7 @@ async fn proxy_error_codes_that_are_not_statuses_answer_500(#[case] code: Except
 
     let numeric_result = generic_error(
         Arc::clone(&harness.services.pipeline),
-        key(),
-        data_with_call_id(),
+        failed_request(),
         FailureKind::Proxy(Box::new(proxy_exception(
             ExceptionCode::Text("0400".to_owned()),
             BTreeMap::new(),

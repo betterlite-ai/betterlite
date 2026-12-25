@@ -8,7 +8,6 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::call_params::DropParams;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
@@ -55,7 +54,8 @@ fn runtime() -> Arc<RegionalRuntime> {
         RegionalRuntime::new(
             &config(),
             &client(),
-            Arc::new(ModelCatalog::default()),
+            Arc::default(),
+            Arc::new(config().sections.user_url_policy.clone()),
             LiveSecrets {
                 lookup: Arc::new(SecretLookup::environment_only()),
                 environment: Arc::default(),

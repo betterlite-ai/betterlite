@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use rstest::rstest;
 
 use crate::loader::ConfigLoader;
-use crate::sections::prompt_cache_accounting::{CacheTtl, Settings};
+use crate::sections::prompt_cache_accounting::{CacheTtl, Settings, ttl_from_setting};
 
 fn settings(source: &str, variables: &[(&str, &str)]) -> Settings {
     let lookup: BTreeMap<String, String> = variables
@@ -108,4 +108,51 @@ fn the_ttl_setting_is_no_longer_an_unsupported_key() {
 #[case::one_hour(CacheTtl::OneHour, "1h")]
 fn the_policy_renders_the_wire_spelling(#[case] ttl: CacheTtl, #[case] expected: &str) {
     assert_eq!(ttl.as_str(), expected);
+}
+
+#[rstest]
+#[case::yaml_true("true", true)]
+#[case::yaml_false("false", false)]
+#[case::quoted_true("'true'", false)]
+#[case::one("1", false)]
+#[case::null("null", false)]
+fn only_a_yaml_true_turns_prompt_caching_on(#[case] value: &str, #[case] expected: bool) {
+    let source = format!("litellm_settings:\n  enable_anthropic_prompt_caching: {value}");
+    let variables = [("LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING", "true")];
+    let loaded = settings(&source, &variables);
+    assert_eq!(loaded.enabled, expected);
+}
+
+#[rstest]
+#[case::lower_case("true", true)]
+#[case::upper_case("TRUE", true)]
+#[case::padded(" true", false)]
+#[case::one("1", false)]
+#[case::empty("", false)]
+fn an_absent_enable_flag_reads_the_environment_variable(
+    #[case] value: &str,
+    #[case] expected: bool,
+) {
+    let loaded = settings(
+        "litellm_settings: {}",
+        &[("LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING", value)],
+    );
+    assert_eq!(loaded.enabled, expected);
+}
+
+#[test]
+fn an_absent_enable_flag_without_the_variable_is_off() {
+    let loaded = settings("litellm_settings: {}", &[]);
+    assert!(!loaded.enabled);
+}
+
+#[rstest]
+#[case::five_minutes("5m", Some(CacheTtl::FiveMinutes))]
+#[case::one_hour("1h", Some(CacheTtl::OneHour))]
+#[case::other("2h", None)]
+fn a_stored_ttl_parses_as_the_config_value_does(
+    #[case] value: &str,
+    #[case] expected: Option<CacheTtl>,
+) {
+    assert_eq!(ttl_from_setting(value), expected);
 }

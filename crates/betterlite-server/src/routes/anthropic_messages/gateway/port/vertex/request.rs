@@ -43,7 +43,7 @@ pub(super) fn select(
             vertex: &host.vertex,
             embedding: &host.vertex_embedding,
         },
-        &host.anthropic.catalog,
+        &host.anthropic.catalogs.load().snapshot.catalog,
     )
     .map_err(|error| {
         MessagesFailure::with_status(400_u16, "BadRequestError", error.to_string()).into_native()
@@ -65,6 +65,7 @@ impl SelectedRequest {
         let values = forwarded_headers(kwargs, VERTEX_PROVIDER)
             .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
         let headers = AnthropicHeaders { values };
+        let loaded = host.anthropic.catalogs.load();
         let environment = EnvironmentRequest {
             headers: &headers,
             model: &self.model,
@@ -79,7 +80,7 @@ impl SelectedRequest {
                 ai_credentials: None,
             },
             settings: &host.vertex,
-            catalog: &host.anthropic.catalog,
+            catalog: &loaded.snapshot.catalog,
             api_base: self.resolution.api_base.as_deref(),
         };
         authenticate(host, &environment).await

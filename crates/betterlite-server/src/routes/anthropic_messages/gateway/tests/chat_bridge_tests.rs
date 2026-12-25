@@ -29,7 +29,7 @@ async fn routed_chat_bridge_preserves_url_userinfo_authentication() {
         r#", "api_base":"{projected_base}","api_key":"sk-routed","litellm_metadata":{{"model_info":{{"id":"{model_id}"}}}}"#
     ));
 
-    let body = answer_of(dispatch.dispatch(data).await.unwrap());
+    let body = answer_of(dispatch.dispatch(data, None).await.unwrap());
     assert_eq!(text_of(&body), Some("bridged"));
     let request = upstream.finish().unwrap();
     assert!(request.line.contains("/chat/completions"));
@@ -62,7 +62,7 @@ async fn routed_chat_bridge_sends_only_the_provider_completion_fields() {
         r#", "api_base":"{api_base}","api_key":"sk-upstream","litellm_call_id":"call-id-123","weights":{{}},"_router_weights":{{}},"router_settings_override":{{}},"proxy_server_request":{{"x":1}},"secret_fields":{{"forged":"x"}},"litellm_metadata":{{"model_info":{{"id":"{model_id}"}}}}"#
     ));
 
-    let body = answer_of(dispatch.dispatch(data).await.unwrap());
+    let body = answer_of(dispatch.dispatch(data, None).await.unwrap());
     assert_eq!(text_of(&body), Some("bridged"));
     let request = upstream.finish().unwrap();
     let provider_request: ProviderChatRequest =
@@ -78,4 +78,12 @@ async fn routed_chat_bridge_sends_only_the_provider_completion_fields() {
             max_tokens: 16_u32,
         }
     );
+}
+
+#[tokio::test]
+async fn the_gateway_takes_the_server_chat_calls() {
+    let state = state_for(&load(""));
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let chat = dispatch.parts.chat.as_ref().unwrap();
+    assert!(Arc::ptr_eq(&chat.calls, &state.chat_calls().unwrap()));
 }

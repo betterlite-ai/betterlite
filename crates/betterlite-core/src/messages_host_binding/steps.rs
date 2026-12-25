@@ -1,8 +1,5 @@
 use betterlite_anthropic::api::messages_errors::wire::ResponseRecord;
 use betterlite_anthropic::request::BillingHeader;
-use betterlite_config::sections::native_messages_hosts_settings::{
-    HostEnvironment, Settings as HostSettings,
-};
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_prompts::arguments::json::Object;
 use secrecy::SecretString;
@@ -17,6 +14,7 @@ use crate::native_messages_hosts::request::{
 use crate::native_messages_hosts::{deepseek, minimax, tencent};
 
 use super::error::MessagesHostError;
+use super::live::HostEnvironment;
 use super::{
     MessagesHostCall, MessagesHostConfig, MessagesHostException, MessagesHostPrepared,
     MessagesHostReply, MessagesHostStream, eden,
@@ -65,27 +63,15 @@ impl MessagesHostConfig {
         }
     }
 
-    // the three native configs read their own environment; Eden's key comes from its own settings
-    const fn native_host<'call>(
-        &self,
-        hosts: &'call HostSettings,
-    ) -> Option<&'call HostEnvironment> {
-        match self {
-            Self::DeepSeek => Some(&hosts.deepseek),
-            Self::Tencent => Some(&hosts.tencent),
-            Self::MiniMax => Some(&hosts.minimax),
-            Self::EdenAi(_) => None,
-        }
-    }
-
+    // the three native configs read the call's own host values; Eden's key comes from its own settings
     pub fn api_key(
         &self,
         call: &MessagesHostCall<'_>,
     ) -> Result<Option<SecretString>, MessagesHostError> {
-        let Some(host) = self.native_host(call.sources.hosts) else {
+        if matches!(self, Self::EdenAi(_)) {
             return eden::api_key(call);
-        };
-        Ok(resolve_key(key_sources(call, host)))
+        }
+        Ok(resolve_key(key_sources(call)))
     }
 
     pub fn complete_url(
@@ -93,15 +79,15 @@ impl MessagesHostConfig {
         call: &MessagesHostCall<'_>,
         api_base: Option<&str>,
     ) -> Result<String, MessagesHostError> {
-        let (complete, host): (fn(BaseSources<'_>) -> String, &HostEnvironment) = match self {
-            Self::DeepSeek => (deepseek::complete_url, &call.sources.hosts.deepseek),
-            Self::Tencent => (tencent::complete_url, &call.sources.hosts.tencent),
-            Self::MiniMax => (minimax::complete_url, &call.sources.hosts.minimax),
+        let complete: fn(BaseSources<'_>) -> String = match self {
+            Self::DeepSeek => deepseek::complete_url,
+            Self::Tencent => tencent::complete_url,
+            Self::MiniMax => minimax::complete_url,
             Self::EdenAi(policy) => {
                 return eden::complete_url(policy, call, api_base).map_err(MessagesHostError::from);
             }
         };
-        Ok(complete(base_sources(host, api_base)))
+        Ok(complete(base_sources(call.sources.host, api_base)))
     }
 
     // the environment step returns the headers to send and the base the URL step then reads
@@ -111,24 +97,8 @@ impl MessagesHostConfig {
         headers: Headers,
     ) -> Result<MessagesHostPrepared, MessagesHostError> {
         match self {
-            Self::DeepSeek => native_prepared(
-                call,
-                headers,
-                &call.sources.hosts.deepseek,
-                HostParent::Direct,
-            ),
-            Self::Tencent => native_prepared(
-                call,
-                headers,
-                &call.sources.hosts.tencent,
-                HostParent::Inherited,
-            ),
-            Self::MiniMax => native_prepared(
-                call,
-                headers,
-                &call.sources.hosts.minimax,
-                HostParent::Inherited,
-            ),
+            Self::DeepSeek => native_prepared(call, headers, HostParent::Direct),
+            Self::Tencent | Self::MiniMax => native_prepared(call, headers, HostParent::Inherited),
             Self::EdenAi(policy) => Ok(MessagesHostPrepared {
                 headers: eden::validate_environment(policy, call, headers)
                     .map_err(MessagesHostError::from)?,
@@ -208,13 +178,10 @@ enum HostParent {
     Inherited,
 }
 
-const fn key_sources<'call>(
-    call: &'call MessagesHostCall<'call>,
-    host: &'call HostEnvironment,
-) -> KeySources<'call> {
+const fn key_sources<'call>(call: &'call MessagesHostCall<'call>) -> KeySources<'call> {
     KeySources {
         explicit: call.api_key,
-        environment: host.api_key.as_ref(),
+        environment: call.sources.host.api_key.as_ref(),
         global: call.sources.hosts.global_api_key.as_ref(),
     }
 }
@@ -233,14 +200,13 @@ fn base_sources<'call>(
 fn native_prepared(
     call: &MessagesHostCall<'_>,
     headers: Headers,
-    host: &HostEnvironment,
     parent: HostParent,
 ) -> Result<MessagesHostPrepared, MessagesHostError> {
     let mut outgoing = headers;
     let request = EnvironmentRequest {
         headers: &mut outgoing,
         explicit_key: call.api_key,
-        environment_key: host.api_key.as_ref(),
+        environment_key: call.sources.host.api_key.as_ref(),
         global_key: call.sources.hosts.global_api_key.as_ref(),
         api_base: call.api_base,
         optional_params: call.optional_params,

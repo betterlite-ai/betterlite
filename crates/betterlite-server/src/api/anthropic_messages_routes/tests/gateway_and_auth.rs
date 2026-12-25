@@ -6,19 +6,12 @@ use rstest::rstest;
 use super::support::*;
 use crate::api::anthropic_messages_routes::handler::{GATEWAY_PATH, MESSAGES_PATH};
 
-fn normal_reply() -> DispatchReply {
-    DispatchReply::Message {
-        body: message_body("gpt-4o"),
-        hidden: hidden(),
-    }
-}
-
 #[rstest]
 #[case::messages_path(MESSAGES_PATH)]
 #[case::gateway_path(GATEWAY_PATH)]
 #[tokio::test]
 async fn gateway_and_auth_rejections(#[case] path: &str) {
-    let harness = harness(normal_reply());
+    let harness = harness(message_reply("gpt-4o"));
     let answer = send(
         &harness.router(),
         request(Method::POST, path, Some(&messages_body(None)), false),
@@ -42,7 +35,7 @@ async fn gateway_and_auth_rejections(#[case] path: &str) {
     );
     let hooks = FakeHooks::passthrough(Arc::clone(&events));
     let disabled = harness_with(
-        normal_reply(),
+        message_reply("gpt-4o"),
         hooks,
         disabled_settings,
         None,
@@ -85,7 +78,7 @@ async fn gateway_false_is_the_same_404() {
     );
     let hooks = FakeHooks::passthrough(Arc::clone(&events));
     let disabled = harness_with(
-        normal_reply(),
+        message_reply("gpt-4o"),
         hooks,
         disabled_settings,
         None,
