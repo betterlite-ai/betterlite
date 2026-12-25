@@ -86,12 +86,15 @@ pub(crate) fn model_routes(deployments: &[ModelDeployment]) -> Router {
 struct Options {
     team_id: Option<String>,
     expand: bool,
-    return_wildcard_routes: bool,
-    groups: AccessGroupScope,
     healthy_only: bool,
+    flags: ListingFlags,
 }
 
-fn options(query: Option<&str>, headers: &HeaderMap) -> Result<Options, ModelError> {
+fn options(
+    query: Option<&str>,
+    headers: &HeaderMap,
+    infer_model_from_keys: bool,
+) -> Result<Options, ModelError> {
     let (
         values,
         [
@@ -116,9 +119,12 @@ fn options(query: Option<&str>, headers: &HeaderMap) -> Result<Options, ModelErr
     Ok(Options {
         team_id: values.get("team_id").cloned(),
         expand: values.contains_key("scope"),
-        return_wildcard_routes,
-        groups: AccessGroupScope { include, only },
         healthy_only,
+        flags: ListingFlags {
+            infer_model_from_keys,
+            return_wildcard_routes,
+            groups: AccessGroupScope { include, only },
+        },
     })
 }
 
@@ -141,9 +147,9 @@ fn authorized_names(
         &team,
         proxy,
         groups,
-        query.groups,
+        query.flags.groups,
     );
-    let team_models = get_team_models(&team, proxy, groups, query.groups.include);
+    let team_models = get_team_models(&team, proxy, groups, query.flags.groups.include);
     let request = ListingRequest {
         key_models: &key_models,
         team_models: &team_models,
@@ -151,10 +157,9 @@ fn authorized_names(
         team_id: query.team_id.as_deref().or(fields.team_id.as_deref()),
         model_access_groups: groups,
         flags: ListingFlags {
-            infer_model_from_keys: !expanded
-                && state.config.sections.model_info_v1.infer_model_from_keys,
-            return_wildcard_routes: query.return_wildcard_routes,
-            groups: query.groups,
+            infer_model_from_keys: !expanded && query.flags.infer_model_from_keys,
+            return_wildcard_routes: query.flags.return_wildcard_routes,
+            groups: query.flags.groups,
         },
     };
     Ok(state.auth_model_lists.authorized_models(&request)?)
@@ -167,7 +172,8 @@ async fn list_models(
     request: Request,
 ) -> Result<Response, ModelError> {
     let (parts, _body) = request.into_parts();
-    let query = options(raw_query.as_deref(), &parts.headers)?;
+    let infer = state.config.sections.model_info_v1.infer_model_from_keys;
+    let query = options(raw_query.as_deref(), &parts.headers, infer)?;
     let source = parts.extensions.get::<UserAPIKeyAuth>().or_else(|| {
         parts
             .extensions

@@ -263,14 +263,14 @@ async fn send_unhealthy(settings: &str, uri: &str) -> (u16, String) {
             lookup: BTreeMap::<String, String>::new(),
         };
         let config = loader.load(&format!("{HEALTH}{settings}")).unwrap();
-        let loaded = state_for(&config);
+        let built = state_for(&config);
         let installed =
-            loaded
+            built
                 .shared
                 .router
                 .install_from_config(&config, false, RouterConstruction::default());
         assert!(installed.unwrap());
-        loaded
+        built
     };
     let failed = HealthState {
         is_healthy: false,
