@@ -25,7 +25,7 @@ use rstest::rstest;
 
 use super::names::HookName;
 use super::rate_limit::legacy;
-use super::{NamedHook, configured, hook_for};
+use super::{HookError, NamedHook, configured, hook_for};
 use crate::app::callbacks::start;
 use crate::app::inference::chat_stream::ProxySlotRelease;
 use crate::app::tests::started_state;
@@ -48,7 +48,7 @@ fn state_with(source: &str) -> Arc<ServerState> {
     state_for(&config)
 }
 
-fn configured_hooks(state: &ServerState) -> Result<Vec<NamedHook>, RegistryError> {
+fn configured_hooks(state: &ServerState) -> Result<Vec<NamedHook>, HookError> {
     configured(&state.config, &mut |name, args| hook_for(name, args, state))
 }
 
@@ -69,7 +69,9 @@ async fn the_vector_store_hook_still_stops_startup_naming_it() {
     let state = state_with(
         "litellm_settings:\n  callbacks: [prometheus, vector_store_pre_call_hook, dynamic_rate_limiter]\n",
     );
-    let Err(RegistryError::UnavailableAdapter { name }) = configured_hooks(&state) else {
+    let Err(HookError::Registry(RegistryError::UnavailableAdapter { name })) =
+        configured_hooks(&state)
+    else {
         panic!("the hook name has no built arm");
     };
     assert_eq!(name, "vector_store_pre_call_hook");
@@ -155,7 +157,9 @@ async fn hook_without_a_builder_stops_startup_naming_it(#[case] hook: &str) {
     let state = state_with(&format!(
         "litellm_settings:\n  callbacks: [prometheus, {hook}]\n"
     ));
-    let Err(RegistryError::UnavailableAdapter { name }) = configured_hooks(&state) else {
+    let Err(HookError::Registry(RegistryError::UnavailableAdapter { name })) =
+        configured_hooks(&state)
+    else {
         panic!("the hook name has no builder yet");
     };
     assert_eq!(name, hook);

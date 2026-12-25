@@ -23,6 +23,7 @@ use tracing::subscriber::set_default;
 use tracing_subscriber::fmt::MakeWriter;
 
 use super::{mount, mount_public, start, wrap};
+use crate::app::callbacks::hooks::HookError;
 use crate::proxy_logging::adapters::limiter::loggers::logger_identity;
 use crate::proxy_logging::startup::PROXY_HOOKS;
 use crate::proxy_logging::state::callbacks::{callbacks, get_proxy_hook};
@@ -181,7 +182,8 @@ async fn start_stops_on_a_configured_hook_name_naming_it() {
     ))
     .await;
     let error = start(&state).await.unwrap_err();
-    let ServerError::CallbackLoggers(RegistryError::UnavailableAdapter { name }) = error else {
+    let ServerError::Hooks(HookError::Registry(RegistryError::UnavailableAdapter { name })) = error
+    else {
         panic!("the hook name has no built arm: {error}");
     };
     assert_eq!(name, "vector_store_pre_call_hook");

@@ -1,9 +1,13 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_error::proxy_exception::{
+    ExceptionCode, ProxyException, ProxyExceptionInit, openai_error_type_for,
+};
 use betterlite_guardrails::azure_content_safety::error::AzureContentSafetyError;
 use betterlite_guardrails::azure_content_safety::legacy::{
     LegacyAzureContentSafety, LegacyAzureContentSafetyParams,
@@ -118,7 +122,17 @@ impl ProxyCallback for AzureContentSafetyCallback {
 // a violation is LiteLLM's HTTPException(400) with the hook's detail dict; an Azure failure leaves the hook as itself
 fn hook_error(error: &AzureContentSafetyError) -> ProxyHookError {
     let Some(detail) = error.detail() else {
-        return ProxyHookError::Other(error.to_string());
+        // _handle_llm_api_exception answers an Azure HttpResponseError with its status_code when it is 400 to 599, else 500
+        let status = error.status_code().as_u16();
+        return ProxyHookError::from(ProxyException::new(ProxyExceptionInit {
+            message: error.to_string(),
+            error_type: openai_error_type_for(status).to_owned(),
+            param: None,
+            code: ExceptionCode::Status(i64::from(status)),
+            headers: BTreeMap::new(),
+            openai_code: None,
+            provider_specific_fields: BTreeMap::new(),
+        }));
     };
     match serde_json::to_string(&detail) {
         Ok(text) => ProxyHookError::Http {

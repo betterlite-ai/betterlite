@@ -18,15 +18,24 @@ use names::HookName;
 // the args map named after the hook in its path, None when that path has none
 pub type HookArgs<'args> = Option<&'args BTreeMap<String, GuardrailValue>>;
 // None is a name that registers no proxy hook, such as the cache hook the prompt factory serves
-pub type HookBuilder<'build> = dyn FnMut(HookName, HookArgs<'_>) -> Result<Option<Arc<dyn ProxyCallback>>, RegistryError>
-    + 'build;
+pub type HookBuilder<'build> =
+    dyn FnMut(HookName, HookArgs<'_>) -> Result<Option<Arc<dyn ProxyCallback>>, HookError> + 'build;
 type NamedHook = (String, Arc<dyn ProxyCallback>);
+
+#[derive(Debug, thiserror::Error)]
+pub enum HookError {
+    #[error(transparent)]
+    Registry(#[from] RegistryError),
+    // its message already names azure_content_safety
+    #[error(transparent)]
+    AzureContentSafety(#[from] azure_content_safety::BuildError),
+}
 
 // the hooks of litellm_settings.callbacks, then those of the legacy guardrail plan, which LiteLLM appends after them
 pub fn configured(
     config: &Config,
     build: &mut HookBuilder<'_>,
-) -> Result<Vec<NamedHook>, RegistryError> {
+) -> Result<Vec<NamedHook>, HookError> {
     let sections = &config.sections;
     let callbacks = &sections.callback_settings.callbacks;
     let mut hooks = path_hooks(callbacks, &sections.hook_callback_args.args, build)?;
@@ -50,7 +59,7 @@ fn path_hooks(
     names: &[String],
     args: &CallbackArgs,
     build: &mut HookBuilder<'_>,
-) -> Result<Vec<NamedHook>, RegistryError> {
+) -> Result<Vec<NamedHook>, HookError> {
     let mut built: Vec<(HookName, Option<Arc<dyn ProxyCallback>>)> = Vec::new();
     let mut hooks = Vec::new();
     for name in names {
@@ -76,7 +85,7 @@ pub fn hook_for(
     name: HookName,
     _args: HookArgs<'_>,
     state: &ServerState,
-) -> Result<Option<Arc<dyn ProxyCallback>>, RegistryError> {
+) -> Result<Option<Arc<dyn ProxyCallback>>, HookError> {
     let limiters = &state.callback_loggers.limiters;
     match name {
         // a CustomPromptManagement with no proxy hook: B8747's prompt factory serves it
@@ -92,21 +101,15 @@ pub fn hook_for(
         }
         // the arm reads litellm_settings.azure_content_safety_params, never its HookArgs
         HookName::AzureContentSafety => {
-            let built = azure_content_safety::build(state).map_err(|source| {
-                RegistryError::AdapterBuild {
-                    name: name.into_str().to_owned(),
-                    source: Box::new(source),
-                }
-            })?;
-            let hook: Arc<dyn ProxyCallback> = built;
+            let hook: Arc<dyn ProxyCallback> = azure_content_safety::build(state)?;
             Ok(Some(hook))
         }
         HookName::VectorStorePreCallHook
         | HookName::DetectPromptInjection
         | HookName::LakeraPromptInjection
         | HookName::AporiaPromptInjection
-        | HookName::Presidio => Err(RegistryError::UnavailableAdapter {
+        | HookName::Presidio => Err(HookError::from(RegistryError::UnavailableAdapter {
             name: name.into_str().to_owned(),
-        }),
+        })),
     }
 }

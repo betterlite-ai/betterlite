@@ -12,6 +12,7 @@ use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use rstest::rstest;
 use secrecy::ExposeSecret as _;
 
 use super::{AzureContentSafetyCallback, BuildError, CLASS_NAME, build};
@@ -23,6 +24,7 @@ use crate::state::ServerState;
 const CLEAN: &str = r#"{"categoriesAnalysis":[{"category":"Hate","severity":2}]}"#;
 const HATEFUL: &str = r#"{"categoriesAnalysis":[{"category":"Hate","severity":4}]}"#;
 const SELF_HARM: &str = r#"{"categoriesAnalysis":[{"category":"SelfHarm","severity":6}]}"#;
+const AZURE_ERROR: &str = r#"{"error":{"code":"Denied","message":"Access denied"}}"#;
 // nothing listens on port 1, so the analysis request fails before any answer
 const UNREACHABLE: &str = "http://127.0.0.1:1";
 
@@ -149,8 +151,33 @@ async fn a_clean_output_passes_and_a_violating_one_is_a_400() {
 async fn a_transport_failure_passes_the_input_and_fails_the_output() {
     let hook = callback(UNREACHABLE);
     assert_eq!(pre_call(&hook).await.unwrap(), PreCallReturn::Unchanged);
-    let Err(ProxyHookError::Other(message)) = post_call(&hook).await else {
+    let Err(ProxyHookError::Proxy(exception)) = post_call(&hook).await else {
         panic!("the post-call hook lets the Azure failure through");
     };
-    assert_eq!(message, "the Azure Content Safety API could not be reached");
+    assert_eq!(
+        exception.message,
+        "the Azure Content Safety API could not be reached"
+    );
+    assert_eq!(exception.code, "500");
+    assert_eq!(exception.error_type, "internal_server_error");
+}
+
+#[rstest]
+#[case::unauthorized("401 Unauthorized", "401", "authentication_error")]
+#[case::rate_limited("429 Too Many Requests", "429", "rate_limit_error")]
+#[tokio::test]
+async fn an_azure_error_status_reaches_the_client_from_the_output_scan(
+    #[case] answer: &str,
+    #[case] code: &str,
+    #[case] error_type: &str,
+) {
+    let serving = serve(reply(answer, &[], AZURE_ERROR), Duration::ZERO).unwrap();
+    let hook = callback(&format!("http://{}", serving.address));
+    let Err(ProxyHookError::Proxy(exception)) = post_call(&hook).await else {
+        panic!("the post-call hook lets the Azure answer through");
+    };
+    assert_eq!(exception.code, code);
+    assert_eq!(exception.error_type, error_type);
+    assert!(exception.param.is_none());
+    assert!(serving.finish().unwrap().body.contains("hi there"));
 }
