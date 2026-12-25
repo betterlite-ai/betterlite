@@ -31,9 +31,10 @@ use serde::Serialize;
 use tokio_util::task::TaskTracker;
 
 use self::end_of_stream::StreamEnd;
-use self::logging::{ChatRequestLogging, LoggedRequest};
+use self::logging::{ChatRequestLogging, LoggedRequest, disconnect_cleanup};
 use self::parking::chat_parking;
-use self::snapshot::ChunkLog;
+use self::snapshot::chunk_log;
+use super::failure_logging::FailureExit;
 use super::response_cache::attempt::CacheAttempt;
 use super::stream_generator::stream_generator;
 use crate::api::proxy_endpoint_support::release_parallel_slot;
@@ -44,10 +45,9 @@ use crate::proxy_logging::deferred_stream::RequestParking;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::routes::chat::streaming::items::{UpstreamItems, upstream_items};
 use crate::server::ServerError;
-use crate::sse_data_generator::types::{CollectedStream, StreamSnapshot, StreamSource};
+use crate::sse_data_generator::types::{StreamSnapshot, StreamSource};
 use crate::state::ServerState;
 use crate::state::logging_wiring::Slot;
-use crate::stream_cleanup::cleanup::DisconnectCleanup;
 use crate::stream_cleanup::ports::{CleanupError, CleanupFuture, RequestLogging, SlotRelease};
 
 // Router._acompletion pops the flag before the provider call, so it never reaches the upstream body
@@ -83,6 +83,7 @@ pub(crate) struct StreamCaller {
     pub(crate) logging: Option<Arc<Mutex<LoggingState>>>,
     // a cache miss stores the assembled stream once it ends; a hit or an uncached route has none
     pub(crate) cache: Option<Box<CacheAttempt>>,
+    pub(crate) failure: Option<Arc<FailureExit>>,
 }
 
 pub(crate) struct ChatStreamInput<'input> {
@@ -147,6 +148,7 @@ pub(crate) fn stream_caller(
         parts,
         logging: None,
         cache: None,
+        failure: None,
     })
 }
 
@@ -169,15 +171,7 @@ pub(crate) async fn chat_stream(
         now: input.now,
     });
     let request_logging: Arc<dyn RequestLogging> = Arc::<ChatRequestLogging>::clone(&logging);
-    let cleanup = DisconnectCleanup {
-        logging: request_logging,
-        slots: Arc::new(ProxySlotRelease {
-            logging: Arc::clone(&server.shared.proxy_logging),
-            call_id: input.call_id.to_owned(),
-        }),
-        tracker: tracker.clone(),
-        disable_streaming_logging: server.config.sections.streaming_logging.disable,
-    };
+    let cleanup = disconnect_cleanup(&server, request_logging, input.call_id);
     let (source, parts) = stream_source(input, logging, tracker);
     let generator = stream_generator(&server, Arc::new(cleanup), parking).await;
     Ok(generator.generate(GeneratorInput {
@@ -233,6 +227,7 @@ fn stream_source(
             request_data: input.caller.data,
             tracker,
             cache: input.caller.cache,
+            failure: input.caller.failure,
         },
     };
     let generated = StreamSource {
@@ -265,26 +260,6 @@ where
         if let (Ok(header), Ok(text)) = (HeaderName::try_from(name), HeaderValue::try_from(value)) {
             headers.insert(header, text);
         }
-    }
-}
-
-// CustomStreamWrapper keeps the messages when they are a list, and the model without its provider prefix
-fn chunk_log(data: &JsonObject, deployment: &ChatDeployment) -> ChunkLog {
-    let messages = match data.get("messages") {
-        Some(Json::List(messages)) => Some(messages.clone()),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_))
-        | None => None,
-    };
-    let litellm_model = deployment.litellm_model.as_str();
-    let model = litellm_model
-        .split_once('/')
-        .map_or(litellm_model, |(_, name)| name);
-    ChunkLog {
-        stream: Arc::new(Mutex::new(CollectedStream {
-            chunks: Vec::new(),
-            messages,
-            model: Some(model.to_owned()),
-        })),
     }
 }
 
