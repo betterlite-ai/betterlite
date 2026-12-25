@@ -1,0 +1,124 @@
+# The chat app's Logs tab: an internal_user session pages its own request logs (24 hour window, page size 50, its id as user_id, startTime desc), opens page 2, clicks that row for its request and response, and widens the window to 7 days.
+# chat-user owns 51 rows inside the last 24 hours from both of its keys, so page 2 holds one row, plus an older row only the 7 day window reaches; chat-peer's row never shows in chat-user's pages.
+name: ui-chat-app-user-logs-pages-and-detail
+config: |
+  general_settings: {master_key: sk-test}
+env: {ORACLE_CASE_GROUP: ui-chat-app-user-logs-pages-and-detail}
+upstream: []
+database:
+  seed:
+    users: [{user_id: chat-user, user_email: chat-user@example.org}, {user_id: chat-peer}]
+    teams: [{team_id: litellm-dashboard}]
+    keys:
+      - {token: sk-chat-session, user_id: chat-user, team_id: litellm-dashboard, role: internal_user}
+      - {token: sk-chat-desktop, user_id: chat-user, role: internal_user}
+      - {token: sk-chat-peer, user_id: chat-peer, role: internal_user}
+    dashboard:
+      logs:
+        # the oldest row inside the 24 hour window lands alone on page 2 and is the one the detail opens
+        - {request_id: chat-01, call_type: aresponses, start_time: "2026-07-22 12:30:00", end_time: "2026-07-22 12:30:02", key_index: 1,
+          model: gpt-4o, model_group: gpt-4o, custom_llm_provider: openai, user: chat-user, status: success,
+          spend: 0.002, total_tokens: 30, prompt_tokens: 10, completion_tokens: 20,
+          metadata: {user_api_key_alias: chat-desktop, user_api_key_user_id: chat-user},
+          messages: [{role: user, content: first question}],
+          response: {id: resp-chat-01, object: response, model: gpt-4o, status: completed,
+            output: [{type: message, role: assistant, content: [{type: output_text, text: first answer}]}]},
+          proxy_server_request: {model: gpt-4o, input: first question, litellm_trace_id: trace-chat-01, stream: true}}
+        - &filler {request_id: chat-02, call_type: aresponses, start_time: "2026-07-23 00:02:00", end_time: "2026-07-23 00:02:01", key_index: 1,
+          model: gpt-4o, model_group: gpt-4o, custom_llm_provider: openai, user: chat-user, status: success,
+          spend: 0.001, total_tokens: 6, prompt_tokens: 2, completion_tokens: 4}
+        - {<<: *filler, request_id: chat-03, start_time: "2026-07-23 00:03:00", end_time: "2026-07-23 00:03:01"}
+        - {<<: *filler, request_id: chat-04, start_time: "2026-07-23 00:04:00", end_time: "2026-07-23 00:04:01"}
+        - {<<: *filler, request_id: chat-05, start_time: "2026-07-23 00:05:00", end_time: "2026-07-23 00:05:01"}
+        - {<<: *filler, request_id: chat-06, start_time: "2026-07-23 00:06:00", end_time: "2026-07-23 00:06:01"}
+        - {<<: *filler, request_id: chat-07, start_time: "2026-07-23 00:07:00", end_time: "2026-07-23 00:07:01"}
+        - {<<: *filler, request_id: chat-08, start_time: "2026-07-23 00:08:00", end_time: "2026-07-23 00:08:01"}
+        - {<<: *filler, request_id: chat-09, start_time: "2026-07-23 00:09:00", end_time: "2026-07-23 00:09:01"}
+        - {<<: *filler, request_id: chat-10, start_time: "2026-07-23 00:10:00", end_time: "2026-07-23 00:10:01"}
+        - {<<: *filler, request_id: chat-11, start_time: "2026-07-23 00:11:00", end_time: "2026-07-23 00:11:01"}
+        - {<<: *filler, request_id: chat-12, start_time: "2026-07-23 00:12:00", end_time: "2026-07-23 00:12:01"}
+        - {<<: *filler, request_id: chat-13, start_time: "2026-07-23 00:13:00", end_time: "2026-07-23 00:13:01"}
+        - {<<: *filler, request_id: chat-14, start_time: "2026-07-23 00:14:00", end_time: "2026-07-23 00:14:01"}
+        - {<<: *filler, request_id: chat-15, start_time: "2026-07-23 00:15:00", end_time: "2026-07-23 00:15:01"}
+        - {<<: *filler, request_id: chat-16, start_time: "2026-07-23 00:16:00", end_time: "2026-07-23 00:16:01"}
+        - {<<: *filler, request_id: chat-17, start_time: "2026-07-23 00:17:00", end_time: "2026-07-23 00:17:01"}
+        - {<<: *filler, request_id: chat-18, start_time: "2026-07-23 00:18:00", end_time: "2026-07-23 00:18:01"}
+        - {<<: *filler, request_id: chat-19, start_time: "2026-07-23 00:19:00", end_time: "2026-07-23 00:19:01"}
+        - {<<: *filler, request_id: chat-20, start_time: "2026-07-23 00:20:00", end_time: "2026-07-23 00:20:01"}
+        - {<<: *filler, request_id: chat-21, start_time: "2026-07-23 00:21:00", end_time: "2026-07-23 00:21:01"}
+        - {<<: *filler, request_id: chat-22, start_time: "2026-07-23 00:22:00", end_time: "2026-07-23 00:22:01"}
+        - {<<: *filler, request_id: chat-23, start_time: "2026-07-23 00:23:00", end_time: "2026-07-23 00:23:01"}
+        - {<<: *filler, request_id: chat-24, start_time: "2026-07-23 00:24:00", end_time: "2026-07-23 00:24:01"}
+        - {<<: *filler, request_id: chat-25, start_time: "2026-07-23 00:25:00", end_time: "2026-07-23 00:25:01"}
+        - {<<: *filler, request_id: chat-26, start_time: "2026-07-23 00:26:00", end_time: "2026-07-23 00:26:01"}
+        - {<<: *filler, request_id: chat-27, start_time: "2026-07-23 00:27:00", end_time: "2026-07-23 00:27:01"}
+        - {<<: *filler, request_id: chat-28, start_time: "2026-07-23 00:28:00", end_time: "2026-07-23 00:28:01"}
+        - {<<: *filler, request_id: chat-29, start_time: "2026-07-23 00:29:00", end_time: "2026-07-23 00:29:01"}
+        - {<<: *filler, request_id: chat-30, start_time: "2026-07-23 00:30:00", end_time: "2026-07-23 00:30:01"}
+        - {<<: *filler, request_id: chat-31, start_time: "2026-07-23 00:31:00", end_time: "2026-07-23 00:31:01"}
+        - {<<: *filler, request_id: chat-32, start_time: "2026-07-23 00:32:00", end_time: "2026-07-23 00:32:01"}
+        - {<<: *filler, request_id: chat-33, start_time: "2026-07-23 00:33:00", end_time: "2026-07-23 00:33:01"}
+        - {<<: *filler, request_id: chat-34, start_time: "2026-07-23 00:34:00", end_time: "2026-07-23 00:34:01"}
+        - {<<: *filler, request_id: chat-35, start_time: "2026-07-23 00:35:00", end_time: "2026-07-23 00:35:01"}
+        - {<<: *filler, request_id: chat-36, start_time: "2026-07-23 00:36:00", end_time: "2026-07-23 00:36:01"}
+        - {<<: *filler, request_id: chat-37, start_time: "2026-07-23 00:37:00", end_time: "2026-07-23 00:37:01"}
+        - {<<: *filler, request_id: chat-38, start_time: "2026-07-23 00:38:00", end_time: "2026-07-23 00:38:01"}
+        - {<<: *filler, request_id: chat-39, start_time: "2026-07-23 00:39:00", end_time: "2026-07-23 00:39:01"}
+        - {<<: *filler, request_id: chat-40, start_time: "2026-07-23 00:40:00", end_time: "2026-07-23 00:40:01"}
+        - {<<: *filler, request_id: chat-41, start_time: "2026-07-23 00:41:00", end_time: "2026-07-23 00:41:01"}
+        - {<<: *filler, request_id: chat-42, start_time: "2026-07-23 00:42:00", end_time: "2026-07-23 00:42:01"}
+        - {<<: *filler, request_id: chat-43, start_time: "2026-07-23 00:43:00", end_time: "2026-07-23 00:43:01"}
+        - {<<: *filler, request_id: chat-44, start_time: "2026-07-23 00:44:00", end_time: "2026-07-23 00:44:01"}
+        - {<<: *filler, request_id: chat-45, start_time: "2026-07-23 00:45:00", end_time: "2026-07-23 00:45:01"}
+        - {<<: *filler, request_id: chat-46, start_time: "2026-07-23 00:46:00", end_time: "2026-07-23 00:46:01"}
+        - {<<: *filler, request_id: chat-47, start_time: "2026-07-23 00:47:00", end_time: "2026-07-23 00:47:01"}
+        - {<<: *filler, request_id: chat-48, start_time: "2026-07-23 00:48:00", end_time: "2026-07-23 00:48:01"}
+        - {<<: *filler, request_id: chat-49, start_time: "2026-07-23 00:49:00", end_time: "2026-07-23 00:49:01"}
+        - {<<: *filler, request_id: chat-50, start_time: "2026-07-23 00:50:00", end_time: "2026-07-23 00:50:01"}
+        # the newest row of the window came from the session key and failed
+        - {<<: *filler, request_id: chat-51, start_time: "2026-07-23 00:51:00", end_time: "2026-07-23 00:51:04", key_index: 0, status: failure,
+          spend: 0.0, total_tokens: 0, prompt_tokens: 0, completion_tokens: 0}
+        # three days old: outside the 24 hour window, inside the 7 day one
+        - {<<: *filler, request_id: chat-old, start_time: "2026-07-20 09:00:00", end_time: "2026-07-20 09:00:03", spend: 0.004,
+          total_tokens: 12, prompt_tokens: 4, completion_tokens: 8}
+        - {request_id: peer-a, call_type: aresponses, start_time: "2026-07-23 01:00:00", end_time: "2026-07-23 01:00:02", key_index: 2,
+          model: gpt-4o, model_group: gpt-4o, custom_llm_provider: openai, user: chat-peer, status: success,
+          spend: 0.5, total_tokens: 40, prompt_tokens: 15, completion_tokens: 25,
+          metadata: {user_api_key_alias: peer-key, user_api_key_user_id: chat-peer}}
+steps:
+  # the tab opens on 24h: now minus 24 hours to now in UTC (the page opens at 2026-07-23 12:00:00 here), page 1 of PAGE_SIZE 50, then user_id, sort_by and sort_order in that order
+  - request: {method: GET,
+      path: "/spend/logs/ui?start_date=2026-07-22+12%3A00%3A00&end_date=2026-07-23+12%3A00%3A00&page=1&page_size=50&user_id=chat-user&sort_by=startTime&sort_order=desc",
+      headers: &session {authorization: Bearer sk-chat-session, content-type: application/json}, body: null}
+    compare: &whole {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # total_pages is 2, so Next shows and asks for page 2 with the same window
+  - request: {method: GET,
+      path: "/spend/logs/ui?start_date=2026-07-22+12%3A00%3A00&end_date=2026-07-23+12%3A00%3A00&page=2&page_size=50&user_id=chat-user&sort_by=startTime&sort_order=desc",
+      headers: *session, body: null}
+    compare: *whole
+  # clicking chat-01 sends the row's own startTime in UTC as start_date (encodeURIComponent), not the window start, and no end_date
+  - request: {method: GET, path: "/spend/logs/ui/chat-01?start_date=2026-07-22%2012%3A30%3A00", headers: *session, body: null}
+    compare: *whole
+  # the 7d button resets to page 1 and moves only start_date back seven days, so chat-old joins the total
+  - request: {method: GET,
+      path: "/spend/logs/ui?start_date=2026-07-16+12%3A00%3A00&end_date=2026-07-23+12%3A00%3A00&page=1&page_size=50&user_id=chat-user&sort_by=startTime&sort_order=desc",
+      headers: *session, body: null}
+    compare: *whole
+  # chat-peer's own Logs tab holds only its own row
+  - request: {method: GET,
+      path: "/spend/logs/ui?start_date=2026-07-22+12%3A00%3A00&end_date=2026-07-23+12%3A00%3A00&page=1&page_size=50&user_id=chat-peer&sort_by=startTime&sort_order=desc",
+      headers: &peer {authorization: Bearer sk-chat-peer, content-type: application/json}, body: null}
+    compare: *whole
+  # the page never sends another user's id, but a hand-made one keeps the caller's own user filter too and pages over nothing
+  - request: {method: GET,
+      path: "/spend/logs/ui?start_date=2026-07-22+12%3A00%3A00&end_date=2026-07-23+12%3A00%3A00&page=1&page_size=50&user_id=chat-user&sort_by=startTime&sort_order=desc",
+      headers: *peer, body: null}
+    compare: *whole
+  # and chat-peer's detail read of chat-user's row is refused before any payload is read
+  - request: {method: GET, path: "/spend/logs/ui/chat-01?start_date=2026-07-22%2012%3A30%3A00", headers: *peer, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail/error, why: "only the HTTPException text may differ, the detail object is compared"}
