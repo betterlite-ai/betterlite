@@ -1,12 +1,17 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use betterlite_config::loader::ConfigLoader;
+use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
+use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::resolution::{self, ResolutionContext, ResolutionRequest};
+use betterlite_openai::host_model_identity::defaults::{CLARIFAI, COMPACTIFAI, DATAROBOT, resolve};
 use betterlite_openai::host_model_identity::{
-    SUPPORTED_OPENAI_PARAMS, clarifai_base_model, clarifai_request_model, datarobot_api_base,
+    SUPPORTED_OPENAI_PARAMS, clarifai_base_model, clarifai_request_model,
 };
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -86,40 +91,66 @@ fn identity(
     env: &BTreeMap<String, String>,
     models: &[Option<String>],
 ) -> Result<Value, Box<HelperError>> {
-    let settings = ConfigLoader {
-        lookup: env.clone(),
-    }
-    .load("")
-    .map(|config| config.sections.host_identity_settings)
-    .map_err(|error| invalid(error.to_string()))?;
-    let explicit = api_key.map(SecretString::from);
     Ok(match host {
         IdentityHost::Clarifai => {
-            let (resolved, key) = settings.resolve_clarifai(api_base, explicit.as_ref());
+            let (base, key) = attempt("clarifai", api_base, api_key, env)?;
+            let (resolved, key) = resolve(base.as_deref(), key.as_ref(), CLARIFAI);
             json!({
                 "host": "clarifai",
                 "api_base": resolved,
-                "api_key": key.expose_secret(),
+                "api_key": key.as_ref().map(ExposeSecret::expose_secret),
                 "supported": SUPPORTED_OPENAI_PARAMS,
                 "models": models.iter().map(|model| clarifai_model(model.as_deref())).collect::<Vec<Value>>(),
             })
         }
         IdentityHost::Compactifai => {
             let staged = staged_compactifai_key(api_key, env);
-            let (resolved, key) = settings.resolve_compactifai(api_base, staged.as_ref());
-            json!({"host": "compactifai", "api_base": resolved, "api_key": key.expose_secret()})
+            let (resolved, key) = resolve(api_base, staged.as_ref(), COMPACTIFAI);
+            json!({"host": "compactifai", "api_base": resolved, "api_key": key.as_ref().map(ExposeSecret::expose_secret)})
         }
         IdentityHost::Datarobot => {
-            let (resolved, key) = settings.resolve_datarobot(api_base, explicit.as_ref());
+            let (base, key) = attempt("datarobot", api_base, api_key, env)?;
+            let (resolved, key) = resolve(base.as_deref(), key.as_ref(), DATAROBOT);
             json!({
                 "host": "datarobot",
-                "api_base": datarobot_api_base(&resolved).map_err(|error| invalid(error.to_string()))?,
-                "api_key": key.expose_secret(),
+                "api_base": resolved,
+                "api_key": key.as_ref().map(ExposeSecret::expose_secret),
                 // DataRobotConfig.get_complete_url is str(api_base), including the text form of None
                 "complete_url": api_base.unwrap_or("None"),
             })
         }
     })
+}
+
+// the router attempt answers the case env through get_llm_provider's provider defaults before prepare reruns them over none
+fn attempt(
+    provider: &str,
+    api_base: Option<&str>,
+    api_key: Option<&str>,
+    env: &BTreeMap<String, String>,
+) -> Result<(Option<String>, Option<SecretString>), Box<HelperError>> {
+    let catalog = ModelCatalog::default();
+    let names = BTreeSet::new();
+    let context = ResolutionContext {
+        catalog: &catalog,
+        known_model_names: &names,
+        custom_providers: &names,
+        environment: env,
+        registry: JSONProviderRegistry::load(),
+        policies: ProviderPolicies::default(),
+        globals: GlobalCredentials::default(),
+    };
+    let model = format!("{provider}/model");
+    let key = api_key.map(SecretString::from);
+    let request = ResolutionRequest {
+        model: &model,
+        custom_llm_provider: None,
+        api_base,
+        api_key: key.as_ref(),
+    };
+    let resolved =
+        resolution::resolve(&request, &context).map_err(|error| invalid(error.to_string()))?;
+    Ok((resolved.api_base, resolved.api_key))
 }
 
 // the case's env stands in for the credential stage's COMPACTIFAI_API_KEY read, reached only when the call's key is unset or empty

@@ -4,20 +4,23 @@ use betterlite_config::sections::compatible_provider_settings::{
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::{
-    environment::EnvironmentLookup,
     model::{DefaultsProvider, ProviderDefaultsRequest},
     policies::ProviderPolicies,
     resolve::resolve_provider_defaults,
 };
 use betterlite_models::provider_defaults_b::{
-    environment::EnvironmentLookup as OtherEnvironment, globals::GlobalCredentials,
-    model::ProviderDefaultsRequest as OtherRequest,
+    globals::GlobalCredentials, model::ProviderDefaultsRequest as OtherRequest,
     resolve::resolve_provider_defaults as resolve_other,
 };
 use betterlite_openai::agent_and_diffusion_hosts::AgentHost;
+use betterlite_openai::deepseek_chat::identity::DEFAULTS as DEEPSEEK;
+use betterlite_openai::host_model_identity::defaults::{
+    CLARIFAI, DATAROBOT, HostDefaults, resolve,
+};
 use betterlite_openai::hosted_chat_options::{aiml, featherless};
 use betterlite_prompts::arguments::json::Object;
 use secrecy::{ExposeSecret as _, SecretString};
+use std::collections::BTreeMap;
 use url::Url;
 
 use super::Compatible;
@@ -126,52 +129,45 @@ fn identity(request: OtherRequest, settings: &Settings) -> (Option<String>, Opti
         return (base.map(str::to_owned), key.cloned());
     }
     let registry = JSONProviderRegistry::load();
-    if registry.exists(&provider.to_string()) {
-        let resolved = settings.resolve_json_provider(provider, base, key);
-        return (resolved.api_base, resolved.api_key);
+    if let Some(descriptor) = registry.get(&provider.to_string()) {
+        // the attempt already read api_base_env and api_key_env, so only the descriptor's public base is left
+        let api_key = key.filter(|secret| !secret.expose_secret().is_empty());
+        let api_base = base.unwrap_or(&descriptor.config.base_url);
+        return (Some(api_base.to_owned()), api_key.cloned());
     }
-    native_identity(provider, base, key, settings).map_or_else(
+    native_defaults(provider).map_or_else(
         || default_identity(request, settings),
-        |(resolved_base, resolved_key)| (Some(resolved_base), resolved_key),
+        |defaults| {
+            let (resolved_base, resolved_key) = resolve(base, key, defaults);
+            (Some(resolved_base), resolved_key)
+        },
     )
 }
 
-fn native_identity(
-    provider: ProviderId,
-    base: Option<&str>,
-    key: Option<&SecretString>,
-    settings: &Settings,
-) -> Option<(String, Option<SecretString>)> {
-    let resolved = if provider == ProviderId::Deepseek {
-        settings.deepseek.resolve(base, key)
-    } else if provider == ProviderId::Datarobot {
-        let (url, credential) = settings.host_identity.resolve_datarobot(base, key);
-        (url, Some(credential))
-    } else if provider == ProviderId::Clarifai {
-        let (url, credential) = settings.host_identity.resolve_clarifai(base, key);
-        (url, Some(credential))
-    } else if provider == ProviderId::Aiml {
-        aiml::chat_identity(&settings.hosted_chat, base, key)
-    } else if provider == ProviderId::FeatherlessAi {
-        featherless::chat_identity(&settings.hosted_chat, base, key)
-    } else {
-        return None;
-    };
-    Some(resolved)
+fn native_defaults(provider: ProviderId) -> Option<HostDefaults> {
+    [
+        (ProviderId::Deepseek, DEEPSEEK),
+        (ProviderId::Datarobot, DATAROBOT),
+        (ProviderId::Clarifai, CLARIFAI),
+        (ProviderId::Aiml, aiml::CHAT_DEFAULTS),
+        (ProviderId::FeatherlessAi, featherless::CHAT_DEFAULTS),
+    ]
+    .into_iter()
+    .find_map(|(id, defaults)| (id == provider).then_some(defaults))
 }
 
 fn default_identity(
     request: OtherRequest,
     settings: &Settings,
 ) -> (Option<String>, Option<SecretString>) {
+    // the router attempt already resolved the row through the live secrets, so the rerun reads no variable
+    let environment = BTreeMap::<String, String>::new();
     if matches!(
         request.provider,
         ProviderId::Friendliai | ProviderId::Galadriel
-    ) && let Ok(resolved) = resolve_other(
-        request.clone(),
-        &GlobalCredentials::default(),
-        &Environment(settings),
-    ) {
+    ) && let Ok(resolved) =
+        resolve_other(request.clone(), &GlobalCredentials::default(), &environment)
+    {
         return (
             resolved.api_base,
             resolved.api_key.or_else(|| settings.api_key.clone()),
@@ -185,7 +181,7 @@ fn default_identity(
     };
     let resolved = resolve_provider_defaults(
         defaults,
-        &Environment(settings),
+        &environment,
         &JSONProviderRegistry::load(),
         &ProviderPolicies::default(),
     )
@@ -195,20 +191,4 @@ fn default_identity(
         base.or(request.api_base),
         key.or(request.api_key).or_else(|| settings.api_key.clone()),
     )
-}
-
-struct Environment<'settings>(&'settings Settings);
-impl EnvironmentLookup for Environment<'_> {
-    fn lookup(&self, name: &str) -> Option<String> {
-        self.0
-            .provider_environment
-            .get(name)
-            .map(|value| value.expose_secret().to_owned())
-    }
-}
-
-impl OtherEnvironment for Environment<'_> {
-    fn lookup(&self, name: &str) -> Option<String> {
-        EnvironmentLookup::lookup(self, name)
-    }
 }
