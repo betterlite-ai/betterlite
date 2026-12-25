@@ -124,7 +124,7 @@ async fn auto_router_preview_behaviors(
     r#"{"detail":[{"type":"value_error","loc":["body"],"msg":"Value error, provide exactly one of prompt or messages"}]}"#
 )]
 #[case::no_carrier(
-    "{TIERS}",
+    r#"{"complexity_router_config": {"tiers": {"SIMPLE": "small"}}}"#,
     true,
     422,
     r#"{"detail":[{"type":"value_error","loc":["body"],"msg":"Value error, provide exactly one of prompt or messages"}]}"#

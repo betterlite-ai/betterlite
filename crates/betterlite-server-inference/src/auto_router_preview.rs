@@ -162,7 +162,7 @@ impl RoutingTest {
         else {
             return Err(RoutingTestError::NotComplexity);
         };
-        self.complexity_router_config = config.clone();
+        self.complexity_router_config.clone_from(config);
         self.default_model = text(params.get(DEFAULT_MODEL_FIELD)).map(str::to_owned);
         self.router_name.clone_from(&deployment.model_name);
         Ok(())

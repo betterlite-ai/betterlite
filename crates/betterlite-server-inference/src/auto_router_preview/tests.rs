@@ -6,28 +6,24 @@ use rstest::rstest;
 
 use super::RoutingTest;
 
-const PROMPT: &str = r#""messages": [{"role": "user", "content": "hi"}]"#;
-const WIRE: &str = r#""metadata": {}, "proxy_server_request": {"body": null}"#;
-
 // wire_body: messages, system and tools reach the hook as sent, beside the slots the serving path starts from
 #[rstest]
 #[case::prompt(
     r#"{"prompt": "hi", "complexity_router_config": {}}"#,
-    "{PROMPT, WIRE}"
+    r#"{"messages": [{"role": "user", "content": "hi"}], "metadata": {}, "proxy_server_request": {"body": null}}"#
 )]
 #[case::system_text(
-    r#"{PROMPT, "system": "be brief", "complexity_router_config": {}}"#,
-    r#"{PROMPT, "system": "be brief", WIRE}"#
+    r#"{"messages": [{"role": "user", "content": "hi"}], "system": "be brief", "complexity_router_config": {}}"#,
+    r#"{"messages": [{"role": "user", "content": "hi"}], "system": "be brief", "metadata": {}, "proxy_server_request": {"body": null}}"#
 )]
 #[case::system_blocks_and_tools(
-    r#"{PROMPT, "system": [{"type": "text", "text": "be brief"}], "tools": [{"name": "Bash"}], "complexity_router_config": {}}"#,
-    r#"{PROMPT, "system": [{"type": "text", "text": "be brief"}], "tools": [{"name": "Bash"}], WIRE}"#
+    r#"{"messages": [{"role": "user", "content": "hi"}], "system": [{"type": "text", "text": "be brief"}], "tools": [{"name": "Bash"}], "complexity_router_config": {}}"#,
+    r#"{"messages": [{"role": "user", "content": "hi"}], "system": [{"type": "text", "text": "be brief"}], "tools": [{"name": "Bash"}], "metadata": {}, "proxy_server_request": {"body": null}}"#
 )]
 fn auto_router_preview_behaviors(#[case] body: &str, #[case] kwargs: &str) {
-    let test: RoutingTest = serde_json::from_str(&body.replace("PROMPT", PROMPT)).unwrap();
+    let test: RoutingTest = serde_json::from_str(body).unwrap();
     let messages = test.messages().unwrap();
-    let wire = kwargs.replace("PROMPT", PROMPT).replace("WIRE", WIRE);
-    let expected: JsonObject = serde_json::from_str(&wire).unwrap();
+    let expected: JsonObject = serde_json::from_str(kwargs).unwrap();
     assert_eq!(test.request_kwargs(&messages), expected);
 }
 
