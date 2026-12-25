@@ -237,6 +237,7 @@ fn deployment(base: &str, global_drop_params: bool) -> Deployment {
         additional_drop_params: Vec::new(),
         global_drop_params,
         provider_affinity_header: None,
+        legacy: None,
         anthropic: None,
         regional: None,
         self_hosted: None,
