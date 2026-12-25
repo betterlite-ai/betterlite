@@ -1,0 +1,22 @@
+kind: helper
+name: passthrough-reply-merge-drops-hop-headers
+call:
+  b8694:
+    upstream:
+      - [Content-Type, application/vnd.amazon.eventstream]
+      - [Transfer-Encoding, chunked]
+      - [Content-Encoding, gzip]
+      - [Set-Cookie, session=1]
+      - [Connection, keep-alive]
+      - [Keep-Alive, timeout=5]
+      - [Proxy-Authenticate, Basic]
+      - [Proxy-Authorization, Basic abc]
+      - [TE, trailers]
+      - [Trailer, Expires]
+      - [Upgrade, h2c]
+      - [Content-Length, "42"]
+      - [X-Amzn-RequestId, req-1]
+      - [x-amzn-requestid, req-2]
+    custom: []
+env: {}
+compare: {ignore: []}

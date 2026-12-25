@@ -32,6 +32,9 @@ use crate::operation::{
 };
 use crate::prepared::{PreparedRequest, Upstream, deployment::Deployment};
 use crate::provider::Adapter as _;
+
+mod stream_options;
+
 fn catalog() -> CatalogCapabilities {
     CatalogCapabilities {
         chat_models: BTreeSet::new(),
@@ -210,47 +213,6 @@ fn the_proxy_sends_the_configured_organization_header() {
     let call = proxy::prepare(&request, &deployment, &catalog()).unwrap();
     let organization = HeaderName::from_static("openai-organization");
     assert_eq!(header_text(&call.headers, organization), "org-1");
-}
-#[test]
-fn the_proxy_stream_asks_for_usage_only_from_an_openai_backed_base() {
-    let request = chat_operation(
-        br#"{"messages":[{"role":"user","content":"hi"}],"stream":true}"#,
-        true,
-    );
-    let proxy_base = deployment(
-        "gemini/gemini-1.5-pro",
-        "https://proxy.example",
-        Some("test-key"),
-    );
-    let call = proxy::prepare(&request, &proxy_base, &catalog()).unwrap();
-    let body = object(&call.body);
-    assert_eq!(field(&body, "stream"), &JsonValue::Bool(true));
-    let JsonValue::Object(entries) = &body else {
-        panic!();
-    };
-    assert!(!entries.contains_key("stream_options"));
-    assert_eq!(header_text(&call.headers, ACCEPT), "application/json");
-    let openai_base = deployment("gpt-4o", "https://api.openai.com/v1", Some("test-key"));
-    let openai_call = proxy::prepare(&request, &openai_base, &catalog()).unwrap();
-    let openai_body = object(&openai_call.body);
-    let JsonValue::Object(usage) = field(&openai_body, "stream_options") else {
-        panic!("stream_options is not an object");
-    };
-    assert_eq!(usage.get("include_usage"), Some(&JsonValue::Bool(true)));
-}
-#[test]
-fn the_proxy_keeps_the_callers_stream_options() {
-    let request = chat_operation(
-        br#"{"messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":false}}"#,
-        true,
-    );
-    let deployment = deployment("gpt-4o", "https://api.openai.com/v1", Some("test-key"));
-    let call = proxy::prepare(&request, &deployment, &catalog()).unwrap();
-    let body = object(&call.body);
-    let JsonValue::Object(usage) = field(&body, "stream_options") else {
-        panic!("stream_options is not an object");
-    };
-    assert_eq!(usage.get("include_usage"), Some(&JsonValue::Bool(false)));
 }
 #[test]
 fn a_proxy_call_without_a_key_is_refused() {

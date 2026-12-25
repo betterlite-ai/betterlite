@@ -77,7 +77,7 @@ pub(super) fn base_for(name: &str, mode: LitellmParamsMode) -> GuardrailBase {
     GuardrailBase::new(gate_settings(name, mode, false), false).unwrap()
 }
 
-pub(super) fn gate_settings(
+pub(in crate::guardrail_dispatch) fn gate_settings(
     name: &str,
     mode: LitellmParamsMode,
     default_on: bool,
@@ -98,6 +98,6 @@ fn set_gate_settings(
     settings.default_on = default_on;
 }
 
-pub(super) fn one_mode(hook: &str) -> LitellmParamsMode {
+pub(in crate::guardrail_dispatch) fn one_mode(hook: &str) -> LitellmParamsMode {
     LitellmParamsMode::One(hook.to_owned())
 }

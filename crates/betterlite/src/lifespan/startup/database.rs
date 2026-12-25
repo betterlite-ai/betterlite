@@ -1,7 +1,5 @@
 use std::sync::Arc;
 
-use betterlite_auth::agent_registry::AgentRegistry;
-
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -9,7 +7,8 @@ use super::first::First;
 use super::shared::Shared;
 use super::{DATABASE_URL, Runner, migrations};
 use crate::deployment_sync::ports::DatabaseHandle;
-use crate::lifespan::error::LifespanError;
+use crate::lifespan::config_load::non_llm::LoadedNonLlm;
+use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::ports::DatabaseSetupInputs;
 use crate::startup_checks::database_steps::OpenDatabase;
 
@@ -46,7 +45,7 @@ pub(super) async fn open(
     runner: &Runner<'_>,
     first: &First,
     shared: &Shared,
-    agents: &Arc<AgentRegistry>,
+    non_llm: &LoadedNonLlm,
     opened: &mut Option<OpenDatabase>,
 ) -> Result<(), LifespanError> {
     let inputs = &*runner.inputs;
@@ -66,7 +65,7 @@ pub(super) async fn open(
     let Some(database) = opened.as_ref() else {
         return Ok(());
     };
-    fill_slots(first, &database.handle);
+    share_store(first, non_llm, database)?;
     inputs
         .startup
         .migrations(&database.handle, &inputs.config)
@@ -74,8 +73,21 @@ pub(super) async fn open(
     migrations::run(
         inputs.startup.as_ref(),
         &database.handle,
-        Arc::clone(agents),
+        Arc::clone(&non_llm.agents),
     )
     .await;
     Ok(())
+}
+
+// the shared store slots and the MCP registry take the opened store before migrations read the database
+fn share_store(
+    first: &First,
+    non_llm: &LoadedNonLlm,
+    database: &OpenDatabase,
+) -> Result<(), StepError> {
+    fill_slots(first, &database.handle);
+    non_llm
+        .mcp
+        .attach_database(Arc::clone(&database.handle.store))
+        .map_err(|error| StepError::new("mcp_registry", error))
 }
