@@ -1,8 +1,11 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_core::api::responses_stream_events::ResponsesStreamBaseState;
 use betterlite_core::api::responses_stream_hooks::ResponsesStreamHooks;
+use betterlite_core::api::responses_stream_hooks::cache::persist_cache;
+use betterlite_core::api::responses_stream_hooks::events::nested_response_mut;
 use betterlite_core::api::responses_stream_hooks::logging::log_completed_response;
 use betterlite_core::api::responses_stream_hooks::ports::{
     Dispatch, ResponsesStreamCacheHandler, ResponsesStreamCacheTarget, ResponsesStreamSuccessTarget,
@@ -76,20 +79,49 @@ pub(super) async fn log_terminal(
     log: &RequestLog,
     state: &mut ResponsesStreamBaseState,
     completed: ResponsesAPIStreamingResponse,
+    rewritten: &BTreeMap<String, String>,
     redactor: &Redactor,
 ) {
+    state.completed_response = Some(completed);
+    let hooks = terminal_hooks(log, redactor);
+    // The chat bridge claims the success log, but its completed Responses event is still cacheable.
+    state.persist_before_logging = false;
+    if let Err(error) = persist_cache(&hooks, state, Dispatch::Spawned) {
+        tracing::warn!(%error, "the completed response was not cached");
+    }
     if log.log_bridged() {
         state.completed_response_logged = true;
         return;
     }
-    state.completed_response = Some(completed);
+    // The success log keeps the ID the caller saw, just as on an uncached stream.
+    if let Some(response) = state
+        .completed_response
+        .as_mut()
+        .and_then(nested_response_mut)
+        && let Some(advertised) = rewritten.get(&response.id)
+    {
+        response.id.clone_from(advertised);
+    }
+    let mut callback = ResponsesStreamHookState::default();
+    let details = IndexMap::new();
+    let logged =
+        log_completed_response(&hooks, state, &mut callback, &details, Dispatch::Spawned).await;
+    if let Err(failure) = logged {
+        tracing::warn!(%failure, "the stream's success log failed");
+    }
+}
+
+fn terminal_hooks<'hooks>(
+    log: &RequestLog,
+    redactor: &'hooks Redactor,
+) -> ResponsesStreamHooks<'hooks> {
     let success = StreamSuccess {
         logging: Arc::clone(&log.state),
         exit: log.exit.clone(),
     };
     // the handler a stream miss left on the logging object writes the completed response; a replay carries none
     let write = log.cache.clone();
-    let hooks = ResponsesStreamHooks {
+    ResponsesStreamHooks {
         cache: write
             .clone()
             .map(|cache| -> Arc<dyn ResponsesStreamCacheTarget> { cache }),
@@ -101,12 +133,5 @@ pub(super) async fn log_terminal(
         chunk_hooks: Vec::new(),
         clock: Arc::clone(&log.exit.handler.clock),
         redactor,
-    };
-    let mut callback = ResponsesStreamHookState::default();
-    let details = IndexMap::new();
-    let logged =
-        log_completed_response(&hooks, state, &mut callback, &details, Dispatch::Spawned).await;
-    if let Err(failure) = logged {
-        tracing::warn!(%failure, "the stream's success log failed");
     }
 }

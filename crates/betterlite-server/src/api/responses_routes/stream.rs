@@ -139,19 +139,21 @@ fn events(
                 Err(error) => { yield Err(failure(match error { SourceFailure::Decode(text) => text, SourceFailure::Transport(transport) => transport.message })); return; }
             };
             if bytes == b"[DONE]" { break; }
-            match event(&bytes, &setup.custom_llm_provider, &policy, context.as_ref(), &mut rewritten) {
-                Ok(mut body) => {
-                    let event_terminal = restates_terminal_event(body.get("type"));
-                    terminal |= event_terminal;
-                    if let Err(error) = restate_stream_event(&setup.custom_llm_provider, event_terminal, &mut body) {
-                        yield Err(failure(error.to_string()));
-                        return;
-                    }
-                    if let Some(completed) = cost.stamp(&mut body, &mut state).await { log_terminal(&log, &mut state, completed, &server.executor.redactor).await; }
-                    yield Ok(StreamItem::Chunk(StreamChunk { body, kind: ChunkKind::Event, hidden: IndexMap::new() }));
-                }
+            let (mut fields, event_terminal) = match provider_event(&bytes, &setup.custom_llm_provider) {
+                Ok(decoded) => decoded,
                 Err(error) => { yield Err(failure(error.to_string())); return; }
+            };
+            terminal |= event_terminal;
+            // The cache needs the provider's ID, before this caller's response ID policy runs.
+            let completed = cost.stamp(&mut fields, &mut state).await;
+            let body = match protect(fields, &policy, context.as_ref(), &mut rewritten) {
+                Ok(body) => body,
+                Err(error) => { yield Err(failure(error.to_string())); return; }
+            };
+            if let Some(event) = completed {
+                log_terminal(&log, &mut state, event, &rewritten, &server.executor.redactor).await;
             }
+            yield Ok(StreamItem::Chunk(StreamChunk { body, kind: ChunkKind::Event, hidden: IndexMap::new() }));
         }
         if !terminal { yield Err(failure(String::from("Responses stream ended before a terminal event"))); }
     }.boxed()
@@ -171,9 +173,8 @@ enum EventError {
     Volcengine(#[from] VolcengineResponsesError),
 }
 
-fn event<N, D>(
-    bytes: &[u8],
-    provider: &str,
+fn protect<N, D>(
+    mut body: IndexMap<String, Json>,
     policy: &ResponsesIdSecurity<'_, N, D>,
     context: Option<&AuthContext>,
     rewritten: &mut BTreeMap<String, String>,
@@ -182,7 +183,6 @@ where
     N: NonceSource,
     D: SecretDiagnostics,
 {
-    let mut body = provider_event(bytes, provider)?;
     if let Some(auth) = context {
         let kind = match body.shift_remove("type") {
             Some(Json::Text(name)) => name,
@@ -223,7 +223,10 @@ pub(super) async fn synthetic(
 }
 
 // Volcengine's config decodes its own events and fills the fields one omits, so its record is what LiteLLM sends
-fn provider_event(bytes: &[u8], provider: &str) -> Result<IndexMap<String, Json>, EventError> {
+fn provider_event(
+    bytes: &[u8],
+    provider: &str,
+) -> Result<(IndexMap<String, Json>, bool), EventError> {
     let volcengine = provider == "volcengine";
     let decoded = if volcengine {
         decode_stream_event(bytes)?
@@ -232,7 +235,7 @@ fn provider_event(bytes: &[u8], provider: &str) -> Result<IndexMap<String, Json>
     };
     let error_event = decoded.class() == EventClass::Known(KnownClass::Error);
     // LiteLLM re-serializes a provider event without the fields it never set; only the error code is coalesced.
-    let body = match decoded {
+    let mut body = match decoded {
         DecodedStreamResponse::Known { record, .. } if error_event || volcengine => {
             transcode(&record)?
         }
@@ -242,5 +245,7 @@ fn provider_event(bytes: &[u8], provider: &str) -> Result<IndexMap<String, Json>
         DecodedStreamResponse::Generic(record) => transcode(&record)?,
         DecodedStreamResponse::Lax { fields, .. } => fields,
     };
-    Ok(body)
+    let terminal = restates_terminal_event(body.get("type"));
+    restate_stream_event(provider, terminal, &mut body)?;
+    Ok((body, terminal))
 }
