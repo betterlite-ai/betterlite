@@ -163,6 +163,15 @@ impl MessagesCallSteps {
     }
 }
 
+// route_request's team branch: the team's own name for the model, unless the call brings its own key, base or router overrides
+#[must_use]
+pub fn team_model(routing: &dyn MessagesRouting, input: &MessagesRouteInput) -> Option<String> {
+    if input.has_api_key_or_base.0 || input.has_override.0 {
+        return None;
+    }
+    routing.map_team_model(input.model.as_deref(), input.team_id.as_deref()?)
+}
+
 pub fn merge_overrides(data: &mut JsonMap) {
     let Some(JsonValue::Object(settings)) = data.remove("router_settings_override") else {
         return;
