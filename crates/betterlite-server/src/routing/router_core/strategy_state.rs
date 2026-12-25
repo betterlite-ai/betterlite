@@ -56,7 +56,7 @@ impl StrategyState {
     #[must_use]
     pub fn from_config(config: &Config, stores: &StrategyStores<'_>) -> Self {
         let strategy = strategy_from_config(config.router_settings.routing_strategy);
-        let needed = needed(config, strategy);
+        let needed = routed_strategies(config, strategy);
         let usage = needed.contains(&RoutingStrategy::UsageBasedRouting).then(
             || -> Arc<dyn UsageWindows + Send + Sync> {
                 Arc::new(CacheWindows {
@@ -111,8 +111,8 @@ impl StrategyState {
 }
 
 // the router's routing_strategy and each routing group's own; a priority group names no strategy with a selector
-fn needed(config: &Config, strategy: RoutingStrategy) -> Vec<RoutingStrategy> {
-    let mut needed = vec![strategy];
+fn routed_strategies(config: &Config, strategy: RoutingStrategy) -> Vec<RoutingStrategy> {
+    let mut routed = vec![strategy];
     let groups = config
         .sections
         .routing_groups
@@ -120,10 +120,10 @@ fn needed(config: &Config, strategy: RoutingStrategy) -> Vec<RoutingStrategy> {
         .flat_map(|settings| &settings.groups);
     for group in groups {
         if let Ok(grouped) = RoutingStrategy::parse(&group.routing_strategy) {
-            needed.push(grouped);
+            routed.push(grouped);
         }
     }
-    needed
+    routed
 }
 
 // LowestLatencyLoggingHandler over the router cache, with the routing args it was given or the ones it declares
