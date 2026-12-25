@@ -27,9 +27,9 @@ fn upstream(chunks: Vec<(u64, &'static str)>) -> SseByteStream {
 }
 
 fn headers(content_type: &'static str) -> HeaderMap {
-    let mut headers = HeaderMap::new();
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
-    headers
+    let mut map = HeaderMap::new();
+    map.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    map
 }
 
 async fn relayed(
