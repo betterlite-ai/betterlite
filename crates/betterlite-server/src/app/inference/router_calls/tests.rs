@@ -29,7 +29,6 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router_ports::call_ports::MessagesDispatcher as _;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
@@ -546,33 +545,26 @@ async fn embedder_sends_what_the_hook_handed_back() {
     assert_eq!(args.get("ignored"), None);
 }
 
-// One embedding attempt through the assembled list on a request that carries its logging handle.
-struct StampedRun {
+// One embedding attempt through the assembled list, on the scope the test hands it.
+struct EmbeddingAttempt {
     answered: bool,
-    handle: LoggingHandle,
     executor: Arc<FakeEmbeddings>,
 }
 
-async fn stamped_attempt(failure: Option<ErrorClass>) -> StampedRun {
+async fn embedding_attempt(scope: &AttemptScope, failure: Option<ErrorClass>) -> EmbeddingAttempt {
     let state = installed(EMBED_CONFIG);
     let executor = Arc::new(FakeEmbeddings {
         failure,
         seen: Mutex::new(Vec::new()),
     });
     let calls = embedding_calls(&state, &executor);
-    let handle = logging(0.0);
-    let scope = AttemptScope {
-        logging: Some(handle.clone()),
-        caller: None,
-    };
     let input = AsyncCall::Embedding(Json::List(vec![Json::Text(String::from("hi"))]));
     let answer = calls
         .single
-        .async_call("embed", input, RequestMap::new(), &scope)
+        .async_call("embed", input, RequestMap::new(), scope)
         .await;
-    StampedRun {
+    EmbeddingAttempt {
         answered: answer.is_ok(),
-        handle,
         executor,
     }
 }
@@ -585,17 +577,37 @@ async fn attempt_executor_logging_stamps_the_picked_deployment(
     #[case] failure: Option<ErrorClass>,
 ) {
     let answers = failure.is_none();
-    let run = stamped_attempt(failure).await;
+    let handle = logging(0.0);
+    let scope = AttemptScope {
+        logging: Some(handle.clone()),
+        caller: None,
+    };
+    let run = embedding_attempt(&scope, failure).await;
     assert_eq!(run.answered, answers);
     let seen = run.executor.seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 1);
-    let state = run.handle.state.lock().unwrap();
+    let state = handle.state.lock().unwrap();
     assert_eq!(seen[0].get("model"), Some(&Json::Text(state.model.clone())));
     let written = &state.litellm_params;
     assert_eq!(written.get("model_info"), seen[0].get("model_info"));
     assert_eq!(written.get("metadata"), seen[0].get("metadata"));
     let info = object(written.get("model_info"));
     assert_eq!(info.get("id"), Some(&Json::Text(String::from("embed-one"))));
+}
+
+#[tokio::test]
+async fn attempt_executor_logging_without_a_handle_touches_no_state() {
+    let handle = logging(0.0);
+    let (model, params) = {
+        let before = handle.state.lock().unwrap();
+        (before.model.clone(), before.litellm_params.clone())
+    };
+    let run = embedding_attempt(&AttemptScope::default(), None).await;
+    assert!(run.answered);
+    assert_eq!(run.executor.seen.lock().unwrap().len(), 1);
+    let after = handle.state.lock().unwrap();
+    assert_eq!(after.model, model);
+    assert_eq!(after.litellm_params, params);
 }
 
 fn proxy_error(code: &str, message: &str) -> ProxyHookError {
