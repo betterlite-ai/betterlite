@@ -14,11 +14,10 @@ use betterlite_sdk::call_setup::function_setup::environment::setup_environment;
 use betterlite_sdk::call_wrapper::error::{CallError, field_error, plain_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
+use betterlite_sdk::completion_request::ports::{ModelMetadata as _, ProviderLookup};
 use secrecy::SecretString;
 
-use crate::app::inference::completion_target::targets::{
-    CallKind, DeploymentPick, call_target, resolve_deployment,
-};
+use crate::app::inference::completion_target::targets::{CallKind, DeploymentPick, call_target};
 use crate::app::inference::completion_target::{Client, CompletionError};
 use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::server::error::ChatSetupError;
@@ -92,20 +91,48 @@ impl DeploymentPick for ChatTarget {
 
     // a config row keeps its startup deployment and client by model_info.id; a row the router gained later resolves here
     fn pick(&self, request: &RequestMap) -> Result<ChatDeployment, CallError> {
-        let Some(Json::Object(info)) = request.get("model_info") else {
-            return resolve_deployment(&self.client, request);
+        let info = match request.get("model_info") {
+            Some(Json::Object(info)) => Some(info),
+            Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
+            | None => None,
         };
-        let startup = self.client.calls.executor.deployments.iter().find(|deployment| {
-            matches!(info.get("id"), Some(Json::Text(id)) if *id == deployment.model_id)
-        });
+        let wanted = info.and_then(|fields| fields.get("id"));
+        let startup = self.client.calls.executor.deployments.iter().find(
+            |deployment| matches!(wanted, Some(Json::Text(id)) if *id == deployment.model_id),
+        );
         if let Some(found) = startup {
             return Ok(found.clone());
         }
-        let row = row_of(request, info);
+        let no_info = JsonObject::new();
+        let mut row = row_of(request, info.unwrap_or(&no_info));
+        // no model_info is litellm.acompletion called without the router, which B5656 keys by the SDK's resolved name
+        if info.is_none() {
+            row.model_info.id = Some(direct_key(&self.client, request, &row.litellm_params)?);
+        }
         self.rows
             .resolve(&row, request)
             .map_err(|error| row_error(&self.client, &row.model_name, error))
     }
+}
+
+// the model get_llm_provider gives the call's own model and credentials, the name the SDK dispatch looks its deployment up by
+fn direct_key(
+    client: &Client,
+    request: &RequestMap,
+    params: &LiteLlmParams,
+) -> Result<String, CallError> {
+    let provider = text(request, "custom_llm_provider");
+    let lookup = ProviderLookup {
+        model: params.model.as_deref().unwrap_or_default(),
+        custom_llm_provider: provider.as_deref(),
+        api_base: params.api_base.as_deref(),
+        api_key: params.api_key.as_ref(),
+    };
+    let resolved = client
+        .metadata
+        .resolve_provider(&lookup)
+        .map_err(|error| client.deployment_error(lookup.model, CompletionError::Resolve(error)))?;
+    Ok(resolved.model)
 }
 
 // main.py's update_environment_variables on the passed logging object, with the model_info and api_base the router wrote

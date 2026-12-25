@@ -28,8 +28,6 @@ use super::anthropic_defaults::apply_anthropic_defaults;
 use super::{openai_defaults, resolution_context};
 use crate::server::error::ChatSetupError;
 
-mod tests;
-
 // what resolving one model_list entry reads besides the entry itself
 pub(crate) struct EntryInputs<'inputs> {
     pub(crate) defaults: &'inputs OpenAiDefaults,

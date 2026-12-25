@@ -95,7 +95,7 @@ impl From<CompletionError> for CallError {
 
 pub(crate) struct Client {
     pub(crate) calls: Arc<ChatCalls>,
-    metadata: SdkSuggestModel,
+    pub(crate) metadata: SdkSuggestModel,
     tables: CatalogTables,
     credentials: Credentials,
     defaults: OpenAiDefaults,

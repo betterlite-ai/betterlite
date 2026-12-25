@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -12,8 +10,8 @@ use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::RowInputs;
 use crate::server::chat_setup::chat_executor;
+use crate::server::chat_setup::entry::RowInputs;
 use crate::state::azure_runtime;
 
 const ENTRY: &str = "model_list:\n  - model_name: vendor\n    model_info:\n      id: vendor-one\n    litellm_params:\n      model: vendor-model\n      custom_llm_provider: openai\n      api_base: http://vendor.example/v1\n      api_key: k\n      drop_params: true\n      additional_drop_params: [logit_bias]\n      temperature: 0.3\n";
@@ -80,7 +78,7 @@ fn assert_same(startup: &ChatDeployment, row: &ChatDeployment) {
 }
 
 #[test]
-fn row_config_entry_resolves_through_the_moved_function_as_before() {
+fn a_config_entry_resolves_through_the_moved_function_as_before() {
     let config = config();
     let chat = executor(&config);
     let [startup] = chat.deployments.as_slice() else {
@@ -105,7 +103,7 @@ fn row_config_entry_resolves_through_the_moved_function_as_before() {
 }
 
 #[test]
-fn row_from_the_database_resolves_with_its_drop_params_and_api_base() {
+fn a_database_row_resolves_with_its_drop_params_and_api_base() {
     let config = config();
     let chat = executor(&config);
     let resolved = rows(&config, &chat)

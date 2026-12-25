@@ -100,6 +100,10 @@ async fn a_config_row_keeps_its_startup_deployment_and_the_one_chat_calls() {
     let startup = &state.executor.deployments[0];
     assert_eq!(picked.model_id, startup.model_id);
     assert_eq!(picked.endpoint, startup.endpoint);
+    // the dispatch runs on the startup executor, whose outbound clients are keyed by the startup deployment's id
+    let executor = &chat.client.calls.executor;
+    assert!(Arc::ptr_eq(executor, &state.executor));
+    assert!(executor.client.deployments.contains_key(&picked.model_id));
     let outcome = chat.call(request, None).await.unwrap();
     assert!(matches!(outcome, CallOutcome::Response(_)));
     assert_bearer(upstream, "startup-key");
@@ -120,6 +124,24 @@ async fn a_row_the_router_gained_after_startup_is_called() {
     let outcome = target(&state).call(request, None).await.unwrap();
     assert!(matches!(outcome, CallOutcome::Response(_)));
     assert_bearer(upstream, "row-key");
+}
+
+#[tokio::test]
+async fn a_request_without_model_info_resolves_from_its_own_model_and_credentials() {
+    let upstream = answering();
+    let state = installed(upstream.address);
+    let request: RequestMap = serde_json::from_str(&format!(
+        r#"{{"model":"openai/gpt-4o","messages":[{{"role":"user","content":"hi"}}],"api_base":"http://{}/v1","api_key":"direct-key"}}"#,
+        upstream.address
+    ))
+    .unwrap();
+    let picked = target(&state).pick(&request).unwrap();
+    assert_eq!(picked.model_group, "openai/gpt-4o");
+    // B5656 keys the one-deployment dispatch by the SDK's resolved name when no model_info names the row
+    assert_eq!(picked.model_id, "gpt-4o");
+    let outcome = target(&state).call(request, None).await.unwrap();
+    assert!(matches!(outcome, CallOutcome::Response(_)));
+    assert_bearer(upstream, "direct-key");
 }
 
 #[tokio::test]
