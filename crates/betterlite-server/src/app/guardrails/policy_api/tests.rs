@@ -350,8 +350,8 @@ async fn enrichment_uses_deployment() {
 
 #[tokio::test]
 async fn router_reload_is_observed() {
-    let discovery = streamed(&["Sky", "line\nAero", "Jet\n"]);
-    let upstream = serve_each(vec![discovery, completion(VARIATIONS)]).unwrap();
+    let streamed_names = streamed(&["Sky", "line\nAero", "Jet\n"]);
+    let upstream = serve_each(vec![streamed_names, completion(VARIATIONS)]).unwrap();
     let state = airline_state(upstream.address);
     let app = application(&state);
     assert_eq!(success(&app, STREAM, DISCOVER).await, ROUTER_ERROR);
