@@ -38,7 +38,7 @@ async fn applied_num_retries_carry_a_500_on_to_the_200() {
     let values = BTreeMap::from([(String::from("num_retries"), JsonValue::from(1_i64))]);
     let applied = AppliedSettings::from_values(&values).unwrap();
     *state.shared.router.get().unwrap().applied.write().unwrap() = Arc::new(applied);
-    let completion = router_completion(&state).unwrap();
+    let completion = router_completion(&state).unwrap().completion;
     let body = response_body(
         completion
             .acompletion(chat_request(), None, None)
