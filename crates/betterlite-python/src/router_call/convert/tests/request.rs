@@ -250,12 +250,6 @@ fn request_generic_request_reads_call_type_and_args() {
 }
 
 #[test]
-fn request_encode_writes_json() {
-    assert_eq!(encode(&json(r#"{"a": [1, 2]}"#)).unwrap(), r#"{"a":[1,2]}"#);
-    assert_eq!(encode(&Json::Null).unwrap(), "null");
-}
-
-#[test]
 fn request_batch_answer_keeps_order_and_errors() {
     let answers = [
         Ok(AsyncAnswer::Response(Box::new(json(

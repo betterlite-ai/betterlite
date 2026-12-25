@@ -46,10 +46,6 @@ pub(crate) enum ConvertError {
     Settings(String),
 }
 
-pub(crate) fn encode(body: &Json) -> Result<String, ConvertError> {
-    serde_json::to_string(body).map_err(|source| ConvertError::Encode { source })
-}
-
 pub(crate) fn request_map(text: &str) -> Result<RequestMap, ConvertError> {
     let parsed: Json =
         serde_json::from_str(text).map_err(|source| ConvertError::Json { source })?;
@@ -90,7 +86,7 @@ pub(crate) fn batch_answer(
             }
         }
     }
-    encode(&Json::List(items))
+    serde_json::to_string(&Json::List(items)).map_err(|source| ConvertError::Encode { source })
 }
 
 pub(crate) fn text_field(

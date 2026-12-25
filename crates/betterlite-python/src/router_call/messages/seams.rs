@@ -21,15 +21,8 @@ use betterlite_sdk::router_generic::ports::MessagesStreamSource;
 use super::RouterMessages;
 
 pub(super) struct RouterSource {
-    hidden: HiddenParams,
-    model: Option<String>,
-}
-
-impl RouterSource {
-    #[cfg_attr(test, mutants::skip)]
-    pub(super) fn new(hidden: HiddenParams, model: Option<String>) -> Self {
-        Self { hidden, model }
-    }
+    pub(super) hidden: HiddenParams,
+    pub(super) model: Option<String>,
 }
 
 impl MessagesStreamSource for RouterSource {

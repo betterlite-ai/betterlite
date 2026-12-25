@@ -13,7 +13,6 @@ use betterlite_router_ports::call_ports::refusal::{RefusalChecksAdapter, Refusal
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_generic::{RouterGeneric, RouterGenericParts};
 
-use super::super::super::executors::generic_executors;
 use super::super::BuildError;
 use super::Wiring;
 use super::config::{deployments_config, messages_config};
@@ -105,14 +104,13 @@ fn parts_of(
 }
 
 #[cfg_attr(test, mutants::skip)]
-pub(super) fn build(
+pub(crate) fn build(
     wiring: &Wiring,
     completion: &RouterCompletion,
     dispatcher: Arc<dyn MessagesDispatcher>,
 ) -> Result<Arc<RouterGeneric>, BuildError> {
     let parts = parts_of(wiring, completion, dispatcher);
-    let executors = generic_executors(&wiring.client);
-    let generic = RouterGeneric::new(parts, executors)
+    let generic = RouterGeneric::new(parts, Vec::new())
         .map_err(|source| BuildError::Executors(Box::new(source)))?;
     Ok(Arc::new(generic))
 }

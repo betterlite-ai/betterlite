@@ -5,6 +5,7 @@ use std::fmt::Debug;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_config::loader::startup::process_environment;
 use betterlite_config::types::RoutingStrategy as ConfigStrategy;
 use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_core::api::passthrough_call::PassthroughCallError;
@@ -23,8 +24,8 @@ use betterlite_sdk::router_passthrough::logging::HopError;
 use serde_json::Number;
 
 use super::{
-    ConvertError, NativeErrorPayload, batch_answer, boolean_field, encode, generic_request,
-    integer_field, list_field, number_field, object_field, request_map, text_field,
+    ConvertError, NativeErrorPayload, batch_answer, boolean_field, generic_request, integer_field,
+    list_field, number_field, object_field, request_map, text_field,
 };
 use crate::router_call::settings::{self, RouterConfig};
 

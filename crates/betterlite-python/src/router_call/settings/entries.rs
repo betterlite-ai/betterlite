@@ -46,7 +46,7 @@ fn entry_of(item: Json) -> Result<ModelEntry, ConvertError> {
     })
 }
 
-pub(super) fn sanitized_entry(entry: &ModelEntry) -> Json {
+pub(crate) fn sanitized_entry(entry: &ModelEntry) -> Json {
     let mut params = JsonObject::new();
     if let Some(model) = entry.litellm_params.get("model")
         && !matches!(model, Json::Null)

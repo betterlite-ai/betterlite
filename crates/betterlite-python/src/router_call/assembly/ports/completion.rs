@@ -212,7 +212,7 @@ fn parts_from(
 }
 
 #[cfg_attr(test, mutants::skip)]
-pub(super) fn build(
+pub(crate) fn build(
     wiring: &Wiring,
     target: Arc<dyn CallTarget>,
 ) -> Result<Arc<RouterCompletion>, BuildError> {

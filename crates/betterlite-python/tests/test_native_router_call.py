@@ -4,13 +4,13 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import TracebackType
-from typing import ClassVar, Self, TypedDict
+from typing import ClassVar, Self, TypedDict, cast
 
 import pytest
 from completion_server import GOOD_KEY, GOOD_MODEL
-from messages_server import MessagesServer
 from messages_server import GOOD_KEY as MESSAGES_KEY
 from messages_server import MODEL as MESSAGES_MODEL
+from messages_server import MessagesServer
 from pydantic import JsonValue, TypeAdapter
 from typing_extensions import override
 
@@ -29,15 +29,15 @@ CREATED = 1700000000
 COMPLETION_ID = "chatcmpl-1"
 
 
-class ChatBody(TypedDict, total=False):
-    model: str
-    messages: list[dict[str, JsonValue]]
-    stream: bool
-
-
 class Message(TypedDict):
     role: str
     content: str
+
+
+class ChatBody(TypedDict, total=False):
+    model: str
+    messages: list[Message]
+    stream: bool
 
 
 class Choice(TypedDict):
@@ -63,6 +63,7 @@ BATCH: TypeAdapter[list[dict[str, JsonValue]]] = TypeAdapter(list[dict[str, Json
 CHOICES: TypeAdapter[list[Choice]] = TypeAdapter(list[Choice])
 STREAM_CHOICES: TypeAdapter[list[StreamChoice]] = TypeAdapter(list[StreamChoice])
 ERROR: TypeAdapter[ErrorPayload] = TypeAdapter(ErrorPayload)
+TEXT: TypeAdapter[str] = TypeAdapter(str)
 
 
 class RouterServer(ThreadingHTTPServer):
@@ -103,7 +104,7 @@ class _Handler(BaseHTTPRequestHandler):
         raw = b"{}" if declared is None else self.rfile.read(int(declared))
         body = REQUEST.validate_json(raw)
         time.sleep(self.owner.delay)
-        messages = body.get("messages", [])
+        messages = body["messages"]
         if any(message.get("content") == "fail" for message in messages):
             self._error()
             return
@@ -112,7 +113,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._reply(self._payload(messages))
 
-    def _payload(self, messages: list[dict[str, JsonValue]]) -> dict[str, JsonValue]:
+    def _payload(self, messages: list[Message]) -> dict[str, JsonValue]:
         message: dict[str, JsonValue] = {"role": "assistant", "content": content_of(messages)}
         choice: dict[str, JsonValue] = {
             "index": 0,
@@ -164,10 +165,10 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(encoded)
 
 
-def content_of(messages: list[dict[str, JsonValue]]) -> str:
+def content_of(messages: list[Message]) -> str:
     for message in reversed(messages):
         content = message.get("content")
-        if isinstance(content, str):
+        if content is not None:
             return content
     return CONTENT
 
@@ -209,8 +210,12 @@ def router_for(chat: RouterServer, messages: MessagesServer) -> _native.NativeRo
     return _native.NativeRouter(json.dumps(settings))
 
 
-def completion_request(
-    *, stream: bool = False, model: str = "gpt-group", content: str = "hi"
+def request_text(
+    model: str,
+    content: str,
+    *,
+    stream: bool = False,
+    max_tokens: int | None = None,
 ) -> str:
     request: dict[str, JsonValue] = {
         "model": model,
@@ -218,44 +223,9 @@ def completion_request(
     }
     if stream:
         request["stream"] = True
+    if max_tokens is not None:
+        request["max_tokens"] = max_tokens
     return json.dumps(request)
-
-
-def messages_request(*, stream: bool = False) -> str:
-    request: dict[str, JsonValue] = {
-        "model": "claude-group",
-        "messages": [{"role": "user", "content": "Hi"}],
-        "max_tokens": 32,
-    }
-    if stream:
-        request["stream"] = True
-    return json.dumps(request)
-
-
-def chat_text(answer: str | _native.NativeRouterChatStream) -> str:
-    if isinstance(answer, str):
-        return answer
-    raise AssertionError("the call answered with a stream")
-
-
-def chat_stream(answer: str | _native.NativeRouterChatStream) -> _native.NativeRouterChatStream:
-    if isinstance(answer, _native.NativeRouterChatStream):
-        return answer
-    raise AssertionError("the call answered without a stream")
-
-
-def messages_text(answer: str | _native.NativeRouterMessagesStream | bytes) -> str:
-    if isinstance(answer, str):
-        return answer
-    raise AssertionError("the messages call did not answer with JSON text")
-
-
-def messages_stream(
-    answer: str | _native.NativeRouterMessagesStream | bytes,
-) -> _native.NativeRouterMessagesStream:
-    if isinstance(answer, _native.NativeRouterMessagesStream):
-        return answer
-    raise AssertionError("the messages call answered without a stream")
 
 
 def contents_of(chunks: list[str]) -> list[str]:
@@ -277,29 +247,21 @@ def answer_content(answer: dict[str, JsonValue]) -> str:
     return choices[0]["message"]["content"]
 
 
-def hidden_of(answer: dict[str, JsonValue]) -> dict[str, JsonValue]:
-    return ANSWER.validate_python(answer["_hidden_params"])
-
-
-def error_payload(raised: pytest.ExceptionInfo[_native.NativeError]) -> ErrorPayload:
-    return ERROR.validate_json(str(raised.value))
-
-
-def test_settings_unknown_key_raises_a_value_error() -> None:
+def test_unknown_setting_key() -> None:
     with pytest.raises(_native.NativeError) as raised:
         _native.NativeRouter('{"custom_routing_strategy": 1}')
-    payload = error_payload(raised)
+    payload = ERROR.validate_json(str(raised.value))
     assert payload["type"] == "ValueError"
     assert "custom_routing_strategy" in payload["message"]
 
 
-def test_settings_malformed_text_raises_a_native_error() -> None:
+def test_bad_settings_json() -> None:
     with pytest.raises(_native.NativeError) as raised:
         _native.NativeRouter('{"model_list": [')
-    assert error_payload(raised)["type"] == "ValueError"
+    assert ERROR.validate_json(str(raised.value))["type"] == "ValueError"
 
 
-def test_blocking_completion_frees_the_gil(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_blocking_completion_gil(monkeypatch: pytest.MonkeyPatch) -> None:
     with RouterServer(delay=SLOW) as chat, MessagesServer() as messages:
         prepare_env(monkeypatch, chat, messages)
         router = router_for(chat, messages)
@@ -307,43 +269,35 @@ def test_blocking_completion_frees_the_gil(monkeypatch: pytest.MonkeyPatch) -> N
         worker = threading.Thread(target=progress.run_until_stopped, daemon=True)
         worker.start()
         try:
-            text = chat_text(router.completion(completion_request()))
+            text = cast(str, router.completion(request_text("gpt-group", "hi")))
         finally:
             progress.stopped.set()
             worker.join()
         url = chat.url
     answer = ANSWER.validate_json(text)
     assert answer_content(answer) == "hi"
-    hidden = hidden_of(answer)
+    hidden = ANSWER.validate_python(answer["_hidden_params"])
     assert hidden["api_base"] == url
-    assert isinstance(hidden["model_id"], str)
+    assert TEXT.validate_python(hidden["model_id"])
     assert progress.count > COUNTER_FLOOR
 
 
-def test_priority_request_runs_through_router_scheduler(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    with RouterServer() as chat, MessagesServer() as messages:
-        prepare_env(monkeypatch, chat, messages)
-        router = router_for(chat, messages)
-        request: dict[str, JsonValue] = {
-            "model": "gpt-group",
-            "messages": [{"role": "user", "content": "queued"}],
-            "priority": 0,
-        }
-        answer = chat_text(asyncio.run(router.acompletion(json.dumps(request))))
-    assert answer_content(ANSWER.validate_json(answer)) == "queued"
-
-
 async def both_calls(router: _native.NativeRouter) -> tuple[str, str]:
-    chat = asyncio.ensure_future(router.acompletion(completion_request()))
-    messages = asyncio.ensure_future(router.anthropic_messages(messages_request()))
-    first = chat_text(await chat)
-    second = messages_text(await messages)
+    request: dict[str, JsonValue] = {
+        "model": "gpt-group",
+        "messages": [{"role": "user", "content": "queued"}],
+        "priority": 0,
+    }
+    chat = asyncio.ensure_future(router.acompletion(json.dumps(request)))
+    messages = asyncio.ensure_future(
+        router.anthropic_messages(request_text("claude-group", "Hi", max_tokens=32))
+    )
+    first = TEXT.validate_python(await chat)
+    second = TEXT.validate_python(await messages)
     return first, second
 
 
-def test_async_calls_run_acompletion_and_anthropic_messages(
+def test_async_calls_priority(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with RouterServer(delay=SLOW) as chat, MessagesServer() as messages:
@@ -371,8 +325,8 @@ async def drain_chat(stream: _native.NativeRouterChatStream) -> list[str]:
 async def chat_stream_session(
     router: _native.NativeRouter,
 ) -> tuple[list[str], dict[str, JsonValue]]:
-    answer = await router.acompletion(completion_request(stream=True))
-    stream = chat_stream(answer)
+    answer = await router.acompletion(request_text("gpt-group", "hi", stream=True))
+    stream = cast(_native.NativeRouterChatStream, answer)
     chunks = await drain_chat(stream)
     hidden = ANSWER.validate_json(stream.hidden_params())
     await stream.aclose()
@@ -381,26 +335,34 @@ async def chat_stream_session(
     return chunks, hidden
 
 
-def test_stream_gives_chunks_hidden_params_and_one_close(
+def test_streams(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with RouterServer() as chat, MessagesServer() as messages:
         prepare_env(monkeypatch, chat, messages)
         router = router_for(chat, messages)
         chunks, hidden = asyncio.run(chat_stream_session(router))
+        body, messages_hidden, model = asyncio.run(messages_stream_session(router))
         url = chat.url
+        messages_url = messages.url
     assert contents_of(chunks) == list(STREAM_PARTS)
     assert hidden["api_base"] == url
-    assert isinstance(hidden["model_id"], str)
+    assert TEXT.validate_python(hidden["model_id"])
+    assert b"message_stop" in body
+    assert model == f"anthropic/{MESSAGES_MODEL}"
+    assert messages_hidden["api_base"] == messages_url
 
 
-def test_blocking_stream_gives_chunks_and_ends(
+def test_blocking_stream(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with RouterServer() as chat, MessagesServer() as messages:
         prepare_env(monkeypatch, chat, messages)
         router = router_for(chat, messages)
-        stream = chat_stream(router.completion(completion_request(stream=True)))
+        stream = cast(
+            _native.NativeRouterChatStream,
+            router.completion(request_text("gpt-group", "hi", stream=True)),
+        )
         chunks: list[str] = []
         while (chunk := stream.next_chunk()) is not None:
             chunks.append(chunk)
@@ -422,8 +384,10 @@ async def drain_messages(stream: _native.NativeRouterMessagesStream) -> bytes:
 async def messages_stream_session(
     router: _native.NativeRouter,
 ) -> tuple[bytes, dict[str, JsonValue], str | None]:
-    answer = await router.anthropic_messages(messages_request(stream=True))
-    stream = messages_stream(answer)
+    answer = await router.anthropic_messages(
+        request_text("claude-group", "Hi", stream=True, max_tokens=32)
+    )
+    stream = cast(_native.NativeRouterMessagesStream, answer)
     body = await drain_messages(stream)
     hidden = ANSWER.validate_json(stream.hidden_params())
     model = stream.model()
@@ -435,20 +399,14 @@ async def messages_stream_session(
     return body, hidden, model
 
 
-def test_messages_stream_gives_chunks_hidden_params_and_one_close(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    with RouterServer() as chat, MessagesServer() as messages:
-        prepare_env(monkeypatch, chat, messages)
-        router = router_for(chat, messages)
-        body, hidden, model = asyncio.run(messages_stream_session(router))
-        url = messages.url
-    assert b"message_stop" in body
-    assert model == f"anthropic/{MESSAGES_MODEL}"
-    assert hidden["api_base"] == url
+async def batch_items(
+    router: _native.NativeRouter, request: str
+) -> list[dict[str, JsonValue]]:
+    answer = await router.batch_one_model_multiple_requests(request)
+    return BATCH.validate_json(answer)
 
 
-def test_batch_returns_answers_in_order_and_errors_as_items(
+def test_batch_order_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with RouterServer() as chat, MessagesServer() as messages:
@@ -462,9 +420,7 @@ def test_batch_returns_answers_in_order_and_errors_as_items(
                 [{"role": "user", "content": "three"}],
             ],
         }
-        items = BATCH.validate_json(
-            asyncio.run(router.batch_one_model_multiple_requests(json.dumps(request)))
-        )
+        items = asyncio.run(batch_items(router, json.dumps(request)))
     assert answer_content(items[0]) == "one"
     assert items[1]["error"] is True
     assert items[1]["type"] == "BadRequestError"
@@ -472,36 +428,42 @@ def test_batch_returns_answers_in_order_and_errors_as_items(
     assert answer_content(items[2]) == "three"
 
 
-def test_batch_fastest_returns_one_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+async def fastest_answer(router: _native.NativeRouter) -> str:
+    answer = await router.batch_fastest_response(
+        request_text("gpt-group,backup-group", "hi")
+    )
+    return TEXT.validate_python(answer)
+
+
+def test_batch_fastest(monkeypatch: pytest.MonkeyPatch) -> None:
     with RouterServer() as chat, MessagesServer() as messages:
         prepare_env(monkeypatch, chat, messages)
         router = router_for(chat, messages)
-        text = chat_text(
-            asyncio.run(
-                router.batch_fastest_response(
-                    completion_request(model="gpt-group,backup-group")
-                )
-            )
-        )
+        text = asyncio.run(fastest_answer(router))
     assert answer_content(ANSWER.validate_json(text)) == "hi"
 
 
-def test_request_malformed_text_raises_a_native_error(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_bad_request_json(monkeypatch: pytest.MonkeyPatch) -> None:
     with RouterServer() as chat, MessagesServer() as messages:
         prepare_env(monkeypatch, chat, messages)
         router = router_for(chat, messages)
     with pytest.raises(_native.NativeError) as raised:
         router.completion("{")
-    assert error_payload(raised)["type"] == "ValueError"
+    assert ERROR.validate_json(str(raised.value))["type"] == "ValueError"
 
 
-def test_generic_call_unknown_type_raises_a_native_error() -> None:
-    with pytest.raises(_native.NativeError) as raised:
-        asyncio.run(
-            _native.NativeRouter("{}").generic_call(
-                json.dumps({"call_type": "unregistered", "args": {}})
-            )
-        )
-    payload = error_payload(raised)
+async def unknown_call_payload(router: _native.NativeRouter, request: str) -> ErrorPayload:
+    try:
+        await router.generic_call(request)
+    except _native.NativeError as error:
+        return ERROR.validate_json(str(error))
+    raise AssertionError("the unregistered call type was accepted")
+
+
+def test_unknown_generic_type() -> None:
+    request: dict[str, JsonValue] = {"call_type": "unregistered", "args": {}}
+    payload = asyncio.run(
+        unknown_call_payload(_native.NativeRouter("{}"), json.dumps(request))
+    )
     assert payload["type"] == "ValueError"
     assert "unregistered" in payload["message"]

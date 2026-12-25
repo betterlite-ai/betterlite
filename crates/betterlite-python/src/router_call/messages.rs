@@ -61,8 +61,9 @@ impl RouterMessages {
         client: ProxiedClient,
         environment: BTreeMap<String, String>,
     ) -> Result<Self, MessagesBuildError> {
-        let host = host::build(client, environment)?;
-        Ok(Self { host })
+        Ok(Self {
+            host: host::build(client, environment)?,
+        })
     }
 
     #[cfg_attr(test, mutants::skip)]
@@ -115,7 +116,7 @@ impl MessagesDispatcher for RouterMessages {
         let result = stamp_hidden(outcome, &hidden)?;
         Ok(MessagesDispatchResult {
             result,
-            source: Arc::new(RouterSource::new(hidden, model)),
+            source: Arc::new(RouterSource { hidden, model }),
         })
     }
 

@@ -439,9 +439,11 @@ fn settings_default_priority_bounds_and_environment() {
 #[test]
 fn settings_parse_reads_process_environment() {
     temp_env::with_var("B6022_PROCESS_PRIORITY", Some("11"), || {
-        let config =
-            settings::parse(r#"{"default_priority": "os.environ/B6022_PROCESS_PRIORITY"}"#)
-                .unwrap();
+        let config = settings::parse_with_environment(
+            r#"{"default_priority": "os.environ/B6022_PROCESS_PRIORITY"}"#,
+            process_environment(),
+        )
+        .unwrap();
         assert_eq!(config.settings.default_priority, Some(11_i64));
         assert_eq!(
             config

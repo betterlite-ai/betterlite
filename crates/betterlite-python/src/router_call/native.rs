@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
+use betterlite_config::loader::startup::process_environment;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::decisions::Json;
 use betterlite_router::routing_value_store::Clock;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_router_ports::router_caches::RouterCaches;
@@ -22,9 +22,9 @@ use crate::completion::setup::outbound_client;
 
 use super::assembly::{AssemblyInput, assemble};
 use super::convert::{
-    NativeErrorPayload, VALUE_ERROR, batch_answer, encode, generic_request, request_map,
+    ConvertError, NativeErrorPayload, VALUE_ERROR, batch_answer, generic_request, request_map,
 };
-use super::error::{convert_error, native, startup_error};
+use super::error::{convert_error, native};
 use super::messages_stream::NativeRouterMessagesStream;
 use super::settings;
 use super::streams::{ChatSource, NativeRouterChatStream};
@@ -47,14 +47,15 @@ impl NativeRouter {
     #[new]
     #[cfg_attr(test, mutants::skip)]
     fn new(settings_json: &str) -> PyResult<Self> {
-        let parsed = settings::parse(settings_json).map_err(convert_error)?;
+        let parsed = settings::parse_with_environment(settings_json, process_environment())
+            .map_err(convert_error)?;
         let client = outbound_client(&parsed.environment)
-            .map_err(|error| startup_error(error.to_string()))?;
+            .map_err(|error| native(NativeErrorPayload::plain("Exception", error.to_string())))?;
         let wall: Clock = Arc::new(wall_clock);
         let caches = RouterCaches::new(&parsed.config, None, Arc::clone(&wall))
-            .map_err(|error| startup_error(error.to_string()))?;
+            .map_err(|error| native(NativeErrorPayload::plain("Exception", error.to_string())))?;
         let scheduler = request_scheduler(&parsed.config, None, wall)
-            .map_err(|error| startup_error(error.to_string()))?;
+            .map_err(|error| native(NativeErrorPayload::plain("Exception", error.to_string())))?;
         let runtime = get_runtime().handle().clone();
         let clock: Arc<dyn WrapperClock> = Arc::new(SystemClock::new());
         let assembled = assemble(AssemblyInput {
@@ -65,7 +66,7 @@ impl NativeRouter {
             clock: Arc::clone(&clock),
             runtime,
         })
-        .map_err(|error| startup_error(error.to_string()))?;
+        .map_err(|error| native(NativeErrorPayload::plain("Exception", error.to_string())))?;
         Ok(Self {
             _router: assembled.router,
             completion: assembled.completion,
@@ -165,7 +166,11 @@ impl NativeRouter {
 #[cfg_attr(test, mutants::skip)]
 fn sync_answer(py: Python<'_>, answer: SyncAnswer) -> PyResult<Py<PyAny>> {
     match answer {
-        SyncAnswer::Response(body) => text_object(py, &body),
+        SyncAnswer::Response(body) => {
+            let text = serde_json::to_string(body.as_ref())
+                .map_err(|source| convert_error(ConvertError::Encode { source }))?;
+            Ok(PyString::new(py, &text).into_any().unbind())
+        }
         SyncAnswer::Stream(stream) => {
             Ok(Py::new(py, NativeRouterChatStream::new(ChatSource::Sync(stream)))?.into_any())
         }
@@ -175,7 +180,11 @@ fn sync_answer(py: Python<'_>, answer: SyncAnswer) -> PyResult<Py<PyAny>> {
 #[cfg_attr(test, mutants::skip)]
 fn async_answer(py: Python<'_>, answer: AsyncAnswer) -> PyResult<Py<PyAny>> {
     match answer {
-        AsyncAnswer::Response(body) => text_object(py, &body),
+        AsyncAnswer::Response(body) => {
+            let text = serde_json::to_string(body.as_ref())
+                .map_err(|source| convert_error(ConvertError::Encode { source }))?;
+            Ok(PyString::new(py, &text).into_any().unbind())
+        }
         AsyncAnswer::Stream(stream) => {
             Ok(Py::new(py, NativeRouterChatStream::new(ChatSource::Async(stream)))?.into_any())
         }
@@ -185,7 +194,11 @@ fn async_answer(py: Python<'_>, answer: AsyncAnswer) -> PyResult<Py<PyAny>> {
 #[cfg_attr(test, mutants::skip)]
 fn generic_answer(py: Python<'_>, outcome: GenericOutcome) -> PyResult<Py<PyAny>> {
     match outcome {
-        GenericOutcome::Json(body) => text_object(py, &body),
+        GenericOutcome::Json(body) => {
+            let text = serde_json::to_string(&body)
+                .map_err(|source| convert_error(ConvertError::Encode { source }))?;
+            Ok(PyString::new(py, &text).into_any().unbind())
+        }
         GenericOutcome::Stream(stream) => {
             let handle = Py::new(
                 py,
@@ -199,10 +212,4 @@ fn generic_answer(py: Python<'_>, outcome: GenericOutcome) -> PyResult<Py<PyAny>
             String::from(UNSUPPORTED_PASSTHROUGH),
         ))),
     }
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn text_object(py: Python<'_>, body: &Json) -> PyResult<Py<PyAny>> {
-    let text = encode(body).map_err(convert_error)?;
-    Ok(PyString::new(py, &text).into_any().unbind())
 }

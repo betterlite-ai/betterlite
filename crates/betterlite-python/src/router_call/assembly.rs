@@ -65,11 +65,11 @@ pub(super) struct Assembled {
 pub(super) fn assemble(input: AssemblyInput) -> Result<Assembled, BuildError> {
     let wiring = Wiring::new(input)?;
     let target = target()?;
-    let completion = wiring.build_completion(target)?;
+    let completion = ports::completion::build(&wiring, target)?;
     wiring.state.summary.bind(&completion);
     let messages = RouterMessages::build(wiring.client.clone(), wiring.environment.clone())
         .map_err(|source| BuildError::Messages(Box::new(source)))?;
-    let generic = wiring.build_generic(&completion, Arc::new(messages))?;
+    let generic = ports::generic::build(&wiring, &completion, Arc::new(messages))?;
     wiring.state.summary.bind_generic(&generic);
     Ok(Assembled {
         router: Arc::clone(&wiring.router),

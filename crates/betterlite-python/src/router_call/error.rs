@@ -18,12 +18,6 @@ pub(crate) fn convert_error(error: ConvertError) -> PyErr {
     native(NativeErrorPayload::plain(kind, error.to_string()))
 }
 
-// A failure before any call runs still reaches Python as a NativeError payload.
-#[cfg_attr(test, mutants::skip)]
-pub(crate) fn startup_error(message: String) -> PyErr {
-    native(NativeErrorPayload::plain("Exception", message))
-}
-
 // The JSON payload every native error carries; a serialization failure falls back to a runtime error.
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn native(payload: NativeErrorPayload) -> PyErr {

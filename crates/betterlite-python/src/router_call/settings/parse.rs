@@ -11,7 +11,7 @@ use betterlite_sdk::router_completion::RouterSettings;
 use serde_json::Number;
 
 use super::super::convert::{ConvertError, boolean_field, list_field, object_field, text_field};
-use super::entries::sanitized_entry;
+use super::sanitized_entry;
 
 const DEFAULT_ROUTING_STRATEGY: &str = "simple-shuffle";
 const CACHING_GROUPS: &str = "caching_groups";
@@ -143,7 +143,7 @@ fn default_litellm_params(fields: &JsonObject, timeout: Json) -> Result<JsonObje
     Ok(defaults)
 }
 
-pub(super) fn present<'fields>(fields: &'fields JsonObject, key: &str) -> Option<&'fields Json> {
+pub(crate) fn present<'fields>(fields: &'fields JsonObject, key: &str) -> Option<&'fields Json> {
     match fields.get(key) {
         None | Some(Json::Null) => None,
         Some(value) => Some(value),

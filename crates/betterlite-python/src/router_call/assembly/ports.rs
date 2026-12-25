@@ -1,6 +1,6 @@
-mod completion;
+pub(super) mod completion;
 mod config;
-mod generic;
+pub(super) mod generic;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -21,7 +21,6 @@ use betterlite_router::router_predicates::params::ParamSupport;
 use betterlite_router::routing_timeouts::plan::RouterTimeouts;
 use betterlite_router::static_eligibility::tokens::{TokenCounter, TokenLimits};
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
-use betterlite_router_ports::call_ports::MessagesDispatcher;
 use betterlite_router_ports::completion_ports::compaction::summary::RouterSummary;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksConfig;
 use betterlite_router_ports::completion_ports::routing::ToolCallViews;
@@ -33,9 +32,7 @@ use betterlite_router_ports::router_caches::RouterCaches;
 use betterlite_router_ports::router_caches::reads::{CacheServices, CooldownReads};
 use betterlite_router_ports::router_source::RouterSource;
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
-use betterlite_sdk::call_wrapper::target::CallTarget;
-use betterlite_sdk::router_completion::{RouterCompletion, RouterSettings};
-use betterlite_sdk::router_generic::RouterGeneric;
+use betterlite_sdk::router_completion::RouterSettings;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use tokio::runtime::Handle;
 
@@ -89,23 +86,6 @@ impl ToolCallViews for OneToolCache {
 }
 
 impl Wiring {
-    #[cfg_attr(test, mutants::skip)]
-    pub(super) fn build_completion(
-        &self,
-        target: Arc<dyn CallTarget>,
-    ) -> Result<Arc<RouterCompletion>, BuildError> {
-        completion::build(self, target)
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    pub(super) fn build_generic(
-        &self,
-        completion: &RouterCompletion,
-        dispatcher: Arc<dyn MessagesDispatcher>,
-    ) -> Result<Arc<RouterGeneric>, BuildError> {
-        generic::build(self, completion, dispatcher)
-    }
-
     #[cfg_attr(test, mutants::skip)]
     pub(super) fn new(input: AssemblyInput) -> Result<Self, BuildError> {
         let AssemblyInput {

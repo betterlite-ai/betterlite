@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use betterlite_config::loader::startup::process_environment;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_router::catalog_updates::entries::ModelEntry;
@@ -18,9 +17,7 @@ mod entries;
 mod parse;
 mod retry;
 
-#[cfg(test)]
 pub(crate) use entries::sanitized_entry;
-#[cfg(test)]
 pub(crate) use parse::present;
 
 pub(crate) struct RouterConfig {
@@ -30,10 +27,6 @@ pub(crate) struct RouterConfig {
     pub(crate) routing_strategy: RoutingStrategy,
     pub(crate) retry_policy: Option<RetryPolicy>,
     pub(crate) environment: BTreeMap<String, String>,
-}
-
-pub(crate) fn parse(text: &str) -> Result<RouterConfig, ConvertError> {
-    parse_with_environment(text, process_environment())
 }
 
 pub(crate) fn parse_with_environment(
