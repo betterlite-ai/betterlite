@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_models::decisions::Json;
+use futures_util::FutureExt as _;
 
 use super::assembled::{ASYNC_STREAM_RESPONSE_KEY, COMPLETE_STREAMING_RESPONSE};
 use super::callback_failure::handle_callback_failure;
@@ -15,6 +16,7 @@ use super::ports::{StandardPayloadBuilder, StreamAssembler, SuccessClock, Succes
 use super::prepare::{Prepared, store_payload};
 use super::redaction::redacted_payload;
 use super::request_redaction::redact_payload;
+use super::response_cost::stream::price_assembled;
 use super::response_cost::{begin_async, finish_begin, prepare_if_sync_runs};
 use super::types::{PASS_THROUGH_CALL_TYPE, SuccessMode, SuccessRequest};
 use crate::callback_logger::CallbackLogger;
@@ -54,8 +56,10 @@ fn run_sync_success(
     state: &mut LoggingState,
     request: &SuccessRequest,
 ) {
+    // the sync mode polls its cost port once, so finishing never waits
     if let Some(prepared) = prepare_if_sync_runs(handler, state, request)
-        && let Some(mut plan) = finish_begin(handler, state, prepared, SuccessMode::Sync)
+        && let Some(Some(mut plan)) =
+            finish_begin(handler, state, prepared, SuccessMode::Sync).now_or_never()
     {
         if let Err(error) = run_sync_logging_hooks(state, &mut plan) {
             tracing::error!(
@@ -180,7 +184,7 @@ fn callback_event(
     }))
 }
 
-pub(super) fn complete_stream(
+pub(super) async fn complete_stream(
     handler: &SuccessHandler<'_>,
     state: &mut LoggingState,
     prepared: &Prepared,
@@ -195,6 +199,7 @@ pub(super) fn complete_stream(
     state
         .model_call_details
         .insert(stream_key(mode).to_owned(), complete.clone());
+    price_assembled(handler, state, &complete, mode).await;
     store_built_payload(handler, state, prepared, &complete);
     Some(complete)
 }
