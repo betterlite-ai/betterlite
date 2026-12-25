@@ -134,16 +134,33 @@ pub(super) fn vertex_location(
     settings: &VertexSettings,
     regions: &(dyn VertexRegionNormalizer + Sync),
 ) -> Result<Option<String>, PreparationError> {
-    let Some(provider) = text_field(&log.model_call_details, "custom_llm_provider")? else {
-        return Ok(None);
-    };
-    if !provider.starts_with(VERTEX_PROVIDER_PREFIX) {
-        return Ok(None);
+    let provider = text_field(&log.model_call_details, "custom_llm_provider")?;
+    Ok(resolve_vertex_location(
+        provider.as_deref(),
+        [&log.optional_params, &log.litellm_params],
+        model,
+        settings,
+        regions,
+    ))
+}
+
+// _resolve_vertex_location_for_cost over a provider and its two parameter maps, for a caller without a logging object.
+#[must_use]
+pub fn resolve_vertex_location(
+    provider: Option<&str>,
+    params: [&IndexMap<String, Json>; 2],
+    model: &str,
+    settings: &VertexSettings,
+    regions: &(dyn VertexRegionNormalizer + Sync),
+) -> Option<String> {
+    if !provider.is_some_and(|name| name.starts_with(VERTEX_PROVIDER_PREFIX)) {
+        return None;
     }
-    let configured = explicit_location(&log.optional_params)
-        .or_else(|| explicit_location(&log.litellm_params))
+    let configured = params
+        .into_iter()
+        .find_map(explicit_location)
         .or(settings.location.as_deref());
-    Ok(Some(regions.region(model, configured)))
+    Some(regions.region(model, configured))
 }
 
 fn explicit_location(params: &IndexMap<String, Json>) -> Option<&str> {
@@ -162,21 +179,26 @@ pub(super) fn mantle_region(
     log: &LoggingState,
     mantle: &(dyn MantleRegionResolver + Sync),
 ) -> Result<Option<String>, PreparationError> {
-    if text_field(&log.model_call_details, "custom_llm_provider")?.as_deref()
-        != Some(MANTLE_PROVIDER)
-    {
-        return Ok(None);
-    }
+    let provider = text_field(&log.model_call_details, "custom_llm_provider")?;
     let empty = IndexMap::new();
     let params = log
         .model_call_details
         .get("litellm_params")
         .and_then(object_value)
         .unwrap_or(&empty);
-    mantle
-        .region(params)
-        .map(Some)
-        .map_err(PreparationError::Mantle)
+    resolve_mantle_region(provider.as_deref(), params, mantle).map_err(PreparationError::Mantle)
+}
+
+// _resolve_mantle_region_for_cost over a provider and its litellm_params, for a caller without a logging object.
+pub fn resolve_mantle_region(
+    provider: Option<&str>,
+    litellm_params: &IndexMap<String, Json>,
+    mantle: &(dyn MantleRegionResolver + Sync),
+) -> Result<Option<String>, PortFailure> {
+    if provider != Some(MANTLE_PROVIDER) {
+        return Ok(None);
+    }
+    mantle.region(litellm_params).map(Some)
 }
 
 // A stored cache flag the caller did not pass through: an absent key reads False, an explicit null None.

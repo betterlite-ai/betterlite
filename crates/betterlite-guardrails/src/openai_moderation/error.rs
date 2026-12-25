@@ -1,5 +1,6 @@
 use std::string::FromUtf8Error;
 
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use reqwest::StatusCode;
 use reqwest::header::InvalidHeaderValue;
 use thiserror::Error;
@@ -33,6 +34,8 @@ pub enum ModerationError {
     ResponseJson { source: serde_json::Error },
     #[error("Violated OpenAI moderation policy")]
     Flagged { details: ViolationDetails },
+    #[error("the OpenAI Moderation API key secret could not be read")]
+    Secret(#[from] SecretLookupError),
 }
 
 impl ModerationError {
@@ -48,7 +51,8 @@ impl ModerationError {
             | Self::InvalidHeader { .. }
             | Self::Request { .. }
             | Self::ResponseTooLarge { .. }
-            | Self::ResponseJson { .. } => StatusCode::INTERNAL_SERVER_ERROR,
+            | Self::ResponseJson { .. }
+            | Self::Secret(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
@@ -72,7 +76,8 @@ impl ModerationError {
             | Self::Timeout { .. }
             | Self::Request { .. }
             | Self::ResponseTooLarge { .. }
-            | Self::ResponseJson { .. } => None,
+            | Self::ResponseJson { .. }
+            | Self::Secret(_) => None,
         }
     }
 }
