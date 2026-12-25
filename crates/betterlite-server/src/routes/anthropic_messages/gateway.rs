@@ -1,15 +1,22 @@
 use std::sync::{Arc, Mutex};
 
+use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::router_routing::failure::class_failure;
+use crate::app::inference::sdk_hooks::SdkHooks;
+use crate::app::inference::sdk_hooks::messages::{pre_call, settle};
 use crate::app::inference::success_logging::SuccessExit;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
+use crate::proxy_logging::state::ProxyLogging;
 use crate::server::error::ChatCallsError;
 use crate::state::ServerState;
+use crate::state::sdk_callbacks::Slot as CallbackSlot;
 use async_trait::async_trait;
 use betterlite_config::types::Config;
 use betterlite_context::anthropic_catalog_lookup::error::CatalogLookupError;
 use betterlite_core::api::messages_native_call::records::{BehaviorSettings, CallSettings};
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
+use betterlite_core::messages_selector_chain::MessagesSelectorChain;
 use betterlite_core::vertex_embedding_dispatch::VertexEmbeddingDispatchError;
 use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
 use betterlite_models::catalog::CatalogError;
@@ -42,7 +49,7 @@ mod standins;
 mod summary_call;
 mod tests;
 pub(crate) use chat::GatewayChatCompletion;
-pub(crate) use selector::{GatewayMessagesConfig, GatewaySelector};
+pub(crate) use selector::{GatewayMessagesConfig, gateway_selector};
 
 #[derive(Debug, Error)]
 pub(crate) enum GatewaySetupError {
@@ -66,12 +73,14 @@ pub(crate) enum GatewaySetupError {
 pub(crate) struct GatewayMessagesDispatch {
     parts: Arc<GatewayParts>,
     interceptors: Arc<[Arc<dyn MessagesInterceptor>]>,
+    callbacks: CallbackSlot,
+    logging: Arc<ProxyLogging>,
 }
 
 pub(super) struct GatewayParts {
     pub(super) settings: CallSettings,
     host: Result<Arc<host::GatewayHost>, Arc<GatewaySetupError>>,
-    pub(super) selector: GatewaySelector,
+    pub(super) selector: MessagesSelectorChain<GatewayMessagesConfig>,
     pub(super) chat: Result<GatewayChatCompletion, GatewaySetupError>,
     pub(super) polyfill: Result<context::GatewayPolyfill, GatewaySetupError>,
     pub(super) cache: cache::GatewayCache,
@@ -113,7 +122,7 @@ impl GatewayMessagesDispatch {
             parts: Arc::new(GatewayParts {
                 settings: call_settings(config),
                 host,
-                selector: GatewaySelector::new(),
+                selector: gateway_selector(),
                 chat: state
                     .chat_calls()
                     .map(|calls| GatewayChatCompletion {
@@ -131,10 +140,13 @@ impl GatewayMessagesDispatch {
                 success,
             }),
             interceptors,
+            callbacks: state.sdk_callbacks.clone(),
+            logging: Arc::clone(&state.shared.proxy_logging),
         }
     }
 }
 
+// litellm.anthropic_messages under its client wrapper: the deployment hooks of one list read run around the send
 #[async_trait]
 impl MessagesDispatch for GatewayMessagesDispatch {
     async fn dispatch(
@@ -142,15 +154,18 @@ impl MessagesDispatch for GatewayMessagesDispatch {
         data: JsonMap,
         logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
-        let interceptors = self.interceptors.as_ref();
-        service::dispatch_with(
-            &self.parts,
-            interceptors,
-            &policies::GatewayMcp,
-            data,
-            logging,
-        )
-        .await
+        let hooks = SdkHooks::snapshot(&self.callbacks, &self.logging)
+            .map_err(|error| render::plain(error.to_string()))?;
+        let request = pre_call(&hooks, data).await?;
+        let hooked = converted(&request).map_err(|class| class_failure(&class))?;
+        let entry = service::EntryHooks {
+            interceptors: self.interceptors.as_ref(),
+            sdk: &hooks,
+        };
+        let sent =
+            service::dispatch_with(&self.parts, entry, &policies::GatewayMcp, hooked, logging)
+                .await;
+        settle(&hooks, &request, sent).await
     }
 }
 fn call_settings(config: &Config) -> CallSettings {

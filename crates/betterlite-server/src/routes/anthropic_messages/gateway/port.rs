@@ -10,6 +10,7 @@ use betterlite_core::api::messages_native_call::seams::{
 };
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::dispatch::error::DispatchError;
+use betterlite_core::messages_host_binding::MessagesHostConfig;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object as PromptObject};
 use betterlite_provider::api::messages_native_prepare::anthropic_send::copilot::CopilotTarget;
@@ -44,26 +45,23 @@ impl NativeMessagesPort<GatewayMessagesConfig> for GatewayNativePort {
     ) -> Result<MessagesEntryResult, NativeMessagesFailure> {
         let config = match &call.target {
             NativeMessagesTarget::Provider(config) => config.clone(),
-            NativeMessagesTarget::OpenAiLike { .. } => {
-                return Err(not_built("anthropic_messages"));
+            // a deployment opted into /v1/messages: OpenAILikeAnthropicMessagesConfig over the host steps
+            NativeMessagesTarget::OpenAiLike { cache_control_ttl } => {
+                GatewayMessagesConfig::Host(MessagesHostConfig::OpenAiLike {
+                    cache_control_ttl: *cache_control_ttl,
+                })
             }
         };
+        let host = self.gateway().map_err(MessagesFailure::into_native)?;
         match config {
             GatewayMessagesConfig::Unbuilt(entry) => Err(not_built(entry)),
-            GatewayMessagesConfig::VertexAi => {
-                let host = self.gateway().map_err(MessagesFailure::into_native)?;
-                vertex::execute(host, call, self.logging.as_deref())
-                    .await
-                    .map_err(|failure| *failure)
-            }
-            GatewayMessagesConfig::Anthropic => {
-                let host = self.gateway().map_err(MessagesFailure::into_native)?;
-                anthropic_send(host, call, self.logging.as_deref())
-                    .await
-                    .map_err(|failure| *failure)
-            }
+            GatewayMessagesConfig::VertexAi => vertex::execute(host, call, self.logging.as_deref())
+                .await
+                .map_err(|failure| *failure),
+            GatewayMessagesConfig::Anthropic => anthropic_send(host, call, self.logging.as_deref())
+                .await
+                .map_err(|failure| *failure),
             GatewayMessagesConfig::GithubCopilot => {
-                let host = self.gateway().map_err(MessagesFailure::into_native)?;
                 let target = CopilotTarget {
                     runtime: Arc::clone(&host.subscription),
                 };
@@ -73,7 +71,6 @@ impl NativeMessagesPort<GatewayMessagesConfig> for GatewayNativePort {
                     .map_err(MessagesFailure::into_native)
             }
             GatewayMessagesConfig::Host(host_config) => {
-                let host = self.gateway().map_err(MessagesFailure::into_native)?;
                 host_call::execute(host, &host_config, call, self.logging.as_deref())
                     .await
                     .map_err(|failure| *failure)

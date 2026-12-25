@@ -18,7 +18,6 @@ use betterlite_vertex::studio_agents::config::GeminiAgentsConfig;
 use self::pipeline::{failed, processed};
 use crate::api::agents::collection_routes::processing::{AgentCall, AgentRequestProcessing};
 use crate::api::llm_api_exception::LlmApiFailure;
-use crate::app::inference::router_calls::RouterCalls;
 use crate::state::ServerState;
 
 // ProxyBaseLLMRequestProcessing for the five managed agent routes, built once per server; generic is RouterCalls' generic call
@@ -38,13 +37,13 @@ struct AgentSetup {
 impl GoogleAgents {
     pub fn new(
         state: &Arc<ServerState>,
-        calls: &RouterCalls,
+        generic: &Arc<RouterGeneric>,
         environment: &BTreeMap<String, String>,
     ) -> Result<Self, TlsPolicyError> {
         let sections = &state.config.sections;
         Ok(Self {
             state: Arc::clone(state),
-            generic: Arc::clone(&calls.generic),
+            generic: Arc::clone(generic),
             setup: Arc::new(AgentSetup {
                 config: GeminiAgentsConfig {
                     settings: sections.studio_identity.clone(),

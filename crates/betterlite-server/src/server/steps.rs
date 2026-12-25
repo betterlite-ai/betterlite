@@ -20,7 +20,6 @@ use crate::proxy_logging::adapters::skills::skills_hook;
 use crate::proxy_logging::session_hooks::{SessionHookInputs, session_hooks};
 use crate::routing::routing_baselines::AutoRouterBaselineCache;
 use crate::state::shared::Shared;
-use crate::state::user_url_policy::live_policy;
 use crate::state::{ServerState, audit_sink, logging_wiring};
 
 type VertexEmbedding = Option<Arc<dyn EmbeddingCall>>;
@@ -32,8 +31,7 @@ pub(super) async fn build_state(
     tasks: &TaskTracker,
 ) -> Result<(Arc<ServerState>, Arc<ChatExecutor>, VertexEmbedding), ServerError> {
     let vertex = vertex_embedding_calls(config, &chat, tasks, &shared.aws_credentials)?;
-    let urls = live_policy(shared, config);
-    chat.vertex_chat = vertex_chat_runtime(config, &chat, tasks, &shared.aws_credentials, urls)?;
+    chat.vertex_chat = vertex_chat_runtime(config, &chat, tasks, shared)?;
     let executor = Arc::new(chat);
     let state = Arc::new(ServerState::new(
         config,

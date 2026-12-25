@@ -1,6 +1,5 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rstest::rstest;
@@ -13,6 +12,8 @@ use super::{
 
 #[path = "tests/lakera_moderation.rs"]
 mod lakera_moderation;
+#[path = "tests/live_base.rs"]
+pub(crate) mod live_base;
 
 fn empty_env(_key: &str) -> String {
     String::new()
@@ -109,32 +110,4 @@ fn handler_is_built_once_in_constructor() {
     );
     assert_eq!(HANDLER_BUILD_COUNT.load(Ordering::SeqCst), before + 1);
     drop(lakera.async_handler);
-}
-
-#[rstest]
-#[case::port_supplies_key_and_base(
-    BTreeMap::from([
-        ("LAKERA_API_KEY".to_owned(), "env-key".to_owned()),
-        ("LAKERA_API_BASE".to_owned(), "https://env.example".to_owned()),
-    ]),
-    ("env-key", "https://env.example"),
-)]
-#[case::empty_base_falls_back_to_default(
-    BTreeMap::from([("LAKERA_API_BASE".to_owned(), String::new())]),
-    ("", "https://api.lakera.ai"),
-)]
-#[case::unset_port_uses_defaults(BTreeMap::new(), ("", "https://api.lakera.ai"))]
-fn with_environment_reads_defaults_through_the_port(
-    #[case] env: BTreeMap<String, String>,
-    #[case] expected: (&str, &str),
-) {
-    let lakera = LegacyLakeraModeration::with_environment(
-        LegacyLakeraModerationParams::default(),
-        &env,
-        reqwest::Client::default(),
-    );
-    assert_eq!(
-        (lakera.api_key.expose_secret(), lakera.api_base.as_str()),
-        expected
-    );
 }

@@ -6,9 +6,9 @@ use betterlite_prompts::arguments::json::Object;
 use chrono::Utc;
 
 use super::super::chat::{ChatCallContext, GatewayChatCompletion};
-use crate::app::inference::chat_stream::chunk_log;
 use crate::app::inference::chat_stream::end_of_stream::StreamEnd;
 use crate::app::inference::chat_stream::logging::{ChatRequestLogging, LoggedRequest};
+use crate::app::inference::chat_stream::snapshot::chunk_log;
 use crate::app::inference::success_logging::chat_reply;
 
 impl ChatCallContext {

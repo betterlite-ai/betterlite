@@ -6,7 +6,7 @@ use axum::response::{IntoResponse as _, Response};
 use serde::Deserialize;
 
 use super::CacheRoutesState;
-use super::wire::{SuccessBody, delete_failed};
+use super::wire::{NOT_INITIALIZED, SuccessBody, delete_failed};
 
 #[derive(Deserialize)]
 struct DeleteRequest {
@@ -16,7 +16,7 @@ struct DeleteRequest {
 
 pub async fn cache_delete(State(state): State<CacheRoutesState>, body: Bytes) -> Response {
     let Some(cache) = state.cache.current() else {
-        return delete_failed("Cache not initialized. litellm.cache is None");
+        return delete_failed(NOT_INITIALIZED);
     };
     let request: DeleteRequest = match serde_json::from_slice(&body) {
         Ok(request) => request,
@@ -25,7 +25,7 @@ pub async fn cache_delete(State(state): State<CacheRoutesState>, body: Bytes) ->
     let kind = cache.cache_type();
     if kind != "redis" {
         return delete_failed(&format!(
-            "Cache type {kind} does not support deleting a key. only `redis` is supported"
+            "500: Cache type {kind} does not support deleting a key. only `redis` is supported"
         ));
     }
     let Some(keys) = request.keys else {

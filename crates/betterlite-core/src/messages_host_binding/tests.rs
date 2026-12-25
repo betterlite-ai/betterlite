@@ -36,6 +36,8 @@ use crate::api::messages_native_transform::capabilities::{
     LegacyShapes, Thinking, ThinkingCapabilities,
 };
 
+mod pass_through;
+
 const INIT: &str = r#"{"model":"claude-sonnet-4-5","call_type":"completion","start_time":"2026-01-01T00:00:00+00:00","litellm_call_id":"call-1","function_id":"fn-1","litellm_trace_id":"trace-1"}"#;
 const REPLY: &str = r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":2}}"#;
 const COSTLY_REPLY: &str =

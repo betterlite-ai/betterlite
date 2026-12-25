@@ -12,7 +12,7 @@ use crate::api::messages_native_prepare::environment::carries_credential;
 use crate::json_messages_policy::JsonMessagesPolicy;
 use crate::native_messages_hosts::keys::{KeySources, resolve_key};
 
-use super::MessagesHostConfig;
+use super::{MessagesHostConfig, NativeHost};
 
 mod tests;
 
@@ -75,17 +75,55 @@ const MINIMAX: HostNames = HostNames {
     fallback: None,
 };
 
+// the Anthropic parent's chains reach no name, for the configs that never read its environment
+const UNREACHED: AnthropicReach = AnthropicReach {
+    key: false,
+    base: false,
+};
+
 // get_secret_str in the order validate_environment and get_complete_url ask, each name only where its `or` reaches it
 pub async fn read_sources(
     secrets: &LiveSecrets,
     config: &MessagesHostConfig,
     request: &SourcesRequest<'_>,
 ) -> Result<CallSources, SecretLookupError> {
-    let (names, inherits) = match config {
-        MessagesHostConfig::DeepSeek => (&DEEPSEEK, false),
-        MessagesHostConfig::Tencent => (&TENCENT, true),
-        MessagesHostConfig::MiniMax => (&MINIMAX, true),
-        MessagesHostConfig::EdenAi(policy) => return eden_sources(secrets, policy, request).await,
+    match config {
+        MessagesHostConfig::Native(host) => native_sources(secrets, *host, request).await,
+        // require_api_key reads the key name only past the call key and litellm.api_key
+        MessagesHostConfig::EdenAi(policy) => {
+            let reached = [request.api_key, request.global_api_key]
+                .into_iter()
+                .all(|key| key.is_none_or(|text| text.expose_secret().is_empty()));
+            policy_sources(secrets, policy, request, reached).await
+        }
+        // _resolve_api_key: the call key, then the descriptor's key name, then litellm.api_key
+        MessagesHostConfig::Json(policy) => {
+            let reached = request
+                .api_key
+                .is_none_or(|key| key.expose_secret().is_empty());
+            policy_sources(secrets, policy, request, reached).await
+        }
+        // OpenAILikeAnthropicMessagesConfig reads no environment
+        MessagesHostConfig::OpenAiLike { .. } => Ok(CallSources {
+            host: HostEnvironment::default(),
+            anthropic: anthropic_settings(secrets, UNREACHED, request.use_bearer_for_custom_base)
+                .await?,
+            eden: EdenAiEnv::default(),
+            lookup: BTreeMap::new(),
+        }),
+    }
+}
+
+// DeepSeek, Tencent and MiniMax read their own key and base names; the two inheriting hosts may reach the Anthropic key
+async fn native_sources(
+    secrets: &LiveSecrets,
+    host: NativeHost,
+    request: &SourcesRequest<'_>,
+) -> Result<CallSources, SecretLookupError> {
+    let (names, inherits) = match host {
+        NativeHost::DeepSeek => (&DEEPSEEK, false),
+        NativeHost::Tencent => (&TENCENT, true),
+        NativeHost::MiniMax => (&MINIMAX, true),
     };
     let api_key = match request.api_key {
         Some(key) if !key.expose_secret().is_empty() => None,
@@ -171,17 +209,15 @@ async fn host_bases(
     ))
 }
 
-// require_api_key reads the key name only past the call key and litellm.api_key; the JSON parent reads the base name before its `or`
-async fn eden_sources(
+// the key name only where the config's key chain reaches it; the JSON parent reads the base name before its `or`
+async fn policy_sources(
     secrets: &LiveSecrets,
     policy: &JsonMessagesPolicy,
     request: &SourcesRequest<'_>,
+    key_reached: bool,
 ) -> Result<CallSources, SecretLookupError> {
     let config = &policy.descriptor.config;
     let mut lookup = BTreeMap::new();
-    let key_reached = [request.api_key, request.global_api_key]
-        .into_iter()
-        .all(|key| key.is_none_or(|text| text.expose_secret().is_empty()));
     let api_key = if key_reached {
         secrets.secret_str(&config.api_key_env).await?
     } else {
@@ -200,13 +236,10 @@ async fn eden_sources(
     if let (Some(name), Some(base)) = (&config.api_base_env, &api_base) {
         lookup.insert(name.clone(), base.clone());
     }
-    let reach = AnthropicReach {
-        key: false,
-        base: false,
-    };
     Ok(CallSources {
         host: HostEnvironment::default(),
-        anthropic: anthropic_settings(secrets, reach, request.use_bearer_for_custom_base).await?,
+        anthropic: anthropic_settings(secrets, UNREACHED, request.use_bearer_for_custom_base)
+            .await?,
         eden: EdenAiEnv {
             api_key,
             api_base,

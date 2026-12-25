@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_core::api::messages_native_transform::capabilities::ThinkingCapabilities;
-use betterlite_core::messages_host_binding::MessagesHostConfig;
 use betterlite_core::messages_host_binding::live::{CallSources, SourcesRequest, read_sources};
+use betterlite_core::messages_host_binding::{MessagesHostConfig, NativeHost};
 use betterlite_core::native_messages_hosts::deepseek;
 use betterlite_core::native_messages_hosts::error::HostError;
 use betterlite_core::native_messages_hosts::keys::BaseSources;
@@ -110,9 +110,9 @@ fn answer(step: &Step, runtime: &Runtime) -> HelperResult {
 
 const fn host_config(host: Host) -> MessagesHostConfig {
     match host {
-        Host::Deepseek => MessagesHostConfig::DeepSeek,
-        Host::Tencent => MessagesHostConfig::Tencent,
-        Host::Minimax => MessagesHostConfig::MiniMax,
+        Host::Deepseek => MessagesHostConfig::Native(NativeHost::DeepSeek),
+        Host::Tencent => MessagesHostConfig::Native(NativeHost::Tencent),
+        Host::Minimax => MessagesHostConfig::Native(NativeHost::MiniMax),
     }
 }
 

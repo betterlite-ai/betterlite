@@ -1,0 +1,23 @@
+name: batch-create-auth-invalid
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: batch-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: sk-batch-create
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /v1/batches
+  headers: {content-type: application/json, authorization: Bearer sk-not-the-master}
+  body: {input_file_id: file-abc, endpoint: /v1/chat/completions, completion_window: 24h, model: batch-model}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite's shared auth stage words the invalid-key message differently}

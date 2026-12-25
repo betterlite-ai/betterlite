@@ -21,7 +21,8 @@ use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ProviderIdentity;
 use betterlite_openai::image_generation::reply::ImageGenerationReply;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
-use secrecy::SecretString;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use super::super::{ImageCalls, error};
 use super::answer::{answered, generated};
@@ -124,6 +125,46 @@ pub(super) async fn configured_secret(
     }
     let answer = operations.calls.generation.secrets.first_str(names).await;
     looked_up(answer, model, provider)
+}
+
+// the get_secret_str names a config reads: its key names in order, then its base
+pub(in crate::api::image_routes) struct SecretNames<'names> {
+    pub(in crate::api::image_routes) keys: &'names [&'names str],
+    pub(in crate::api::image_routes) base: &'names str,
+}
+
+// RecraftImageGenerationConfig and RecraftImageEditConfig read the same two names
+pub(in crate::api::image_routes) const RECRAFT_SECRETS: SecretNames<'static> = SecretNames {
+    keys: &["RECRAFT_API_KEY"],
+    base: "RECRAFT_API_BASE",
+};
+
+// what the reads found: a key only where the call has none, a base only where the call has none and some key is set
+pub(in crate::api::image_routes) struct ConfigSecrets {
+    pub(in crate::api::image_routes) key: Option<SecretString>,
+    pub(in crate::api::image_routes) base: Option<SecretString>,
+}
+
+// validate_environment reads the key without a key of the call's own and raises without any key before get_complete_url reads the base without a base of the call's own
+pub(in crate::api::image_routes) async fn config_secrets(
+    secrets: &LiveSecrets,
+    names: &SecretNames<'_>,
+    own_key: Option<&SecretString>,
+    own_base: Option<&str>,
+) -> Result<ConfigSecrets, SecretLookupError> {
+    let key_unset = own_key.is_none_or(|key| key.expose_secret().is_empty());
+    let key = if key_unset {
+        secrets.first_str(names.keys).await?
+    } else {
+        None
+    };
+    let keyed = !key_unset || key.is_some();
+    let base = if keyed && own_base.is_none_or(str::is_empty) {
+        secrets.secret_str(names.base).await?
+    } else {
+        None
+    };
+    Ok(ConfigSecrets { key, base })
 }
 
 impl ImageGenerationOperations for RouteImageOperations<'_> {

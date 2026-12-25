@@ -6,8 +6,6 @@ use betterlite_core::api::messages_dispatch::MessagesPublicDispatch;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
 use betterlite_core::api::messages_native_call::records::MessagesForwardCall;
 use betterlite_core::api::messages_native_call::seams::MessagesNativeCallSeams;
-use betterlite_error::facts::ProviderErrorFacts;
-use betterlite_error::status::status_error_class;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::{
     FailureContext, MessagesFailure,
 };
@@ -24,6 +22,7 @@ use super::{
     policies, port,
 };
 use crate::app::inference::router_calls::stream_facts::StreamFacts;
+use crate::app::inference::sdk_hooks::messages::status_class;
 use crate::messages_call::MessagesCallError;
 use crate::state::ServerState;
 
@@ -110,13 +109,15 @@ impl MessagesDispatcher for GatewayRouterMessages {
 // the chat bridge fails with OpenAI wire types, and the router's failure table reads LiteLLM class names
 pub(crate) fn chat_failure(error: MessagesCallError) -> MessagesFailure {
     let status = error.status();
+    // the class a provider error that names none gets; a status below 400 maps to no class, so it stays an APIError
+    let fallback = status_class(status, "").map_or("APIError", |class| class_name(&class));
     let MessagesCallError::Call(failure) = error else {
-        return MessagesFailure::with_status(status, failure_class(status), error.to_string());
+        return MessagesFailure::with_status(status, fallback, error.to_string());
     };
     let class = failure
         .error_type
         .filter(|named| named.starts_with(char::is_uppercase))
-        .unwrap_or_else(|| String::from(failure_class(status)));
+        .unwrap_or_else(|| String::from(fallback));
     MessagesFailure {
         class,
         message: failure.message,
@@ -124,19 +125,4 @@ pub(crate) fn chat_failure(error: MessagesCallError) -> MessagesFailure {
         model: None,
         provider: None,
     }
-}
-
-// _map_exception_by_status names the class for a provider error that names none; a status below 400 maps to no class there, so it stays an APIError
-fn failure_class(status: u16) -> &'static str {
-    let facts = ProviderErrorFacts {
-        status_code: Some(status),
-        status_code_is_synthesized: false,
-        message: None,
-        body: None,
-        headers: None,
-        response: None,
-        litellm_response_headers: None,
-        request: None,
-    };
-    status_error_class(&facts, "", "", None, None).map_or("APIError", |class| class_name(&class))
 }
