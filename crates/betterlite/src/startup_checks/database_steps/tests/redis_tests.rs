@@ -906,32 +906,20 @@ async fn persisted_redis_reads_the_replica_when_the_writer_refuses_connections(#
     assert!(same_store(client.writer, opened.handle.store.as_ref()));
     let wiring = wiring_for(&config);
     let secrets = live_environment(&environment);
+    let section = litellm_settings(&config);
     let caches = RecordingCaches::default();
     let attach = UsageAttach {
         caches: caches.usage(),
         default_redis_ttl: None,
     };
-    let selected = select_usage_redis(
-        Some(client),
-        &litellm_settings(&config),
-        &secrets,
-        &wiring,
-        &attach,
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let selected = select_usage_redis(Some(client), &section, &secrets, &wiring, &attach)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(selected.transport.settings.port, Some(i64::from(port)));
     flags.writer_unavailable.store(down, Ordering::SeqCst);
     flags.reader_unavailable.store(down, Ordering::SeqCst);
-    let picked = select_usage_redis(
-        Some(client),
-        &litellm_settings(&config),
-        &secrets,
-        &wiring,
-        &attach,
-    )
-    .await;
+    let picked = select_usage_redis(Some(client), &section, &secrets, &wiring, &attach).await;
     let port_seen = picked.unwrap().map(|redis| redis.transport.settings.port);
     assert_eq!(port_seen, (!down).then_some(Some(i64::from(port))));
     opened.lifecycle.stop().await;
