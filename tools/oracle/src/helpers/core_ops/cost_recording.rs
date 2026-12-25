@@ -1,6 +1,8 @@
 use std::str::FromStr as _;
 use std::time::Duration;
 
+use betterlite_bedrock::mantle_inputs::cost_region::MantleRegions;
+use betterlite_bedrock::mantle_inputs::records::MantleGlobals;
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_config::sections::vertex_credential_sources::vertex_settings::AdcEnvironment;
 use betterlite_core::cost::prepare::TypedResponse;
@@ -14,10 +16,13 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
+use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_vertex::endpoint_target::cost_region::CatalogRegions;
+use betterlite_vertex::gemini_response::cost_conversion::ChatUsageConversion;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive as _;
@@ -32,7 +37,7 @@ mod providers;
 use calculator::Calculator;
 use catalog::Catalog;
 use input::{CallFields, Function, Input, LogCase, ResponseSpec, UsageFields};
-use providers::{Conversion, Inference, Mantle, Regions};
+use providers::Inference;
 
 const FAILURE_KEY: &str = "response_cost_failure_debug_information";
 const DIAGNOSTIC_KEY: &str = "zero_cost_diagnostic";
@@ -69,9 +74,12 @@ fn record_calls(input: &Input) -> HelperResult {
 }
 
 async fn record_logs(input: &Input) -> HelperResult {
+    let bundled = BundledCatalog::default().get();
+    let globals = MantleGlobals::default();
     let services = Services {
         catalog: Catalog::new(&input.model_cost),
-        regions: Regions::new(),
+        regions: CatalogRegions { catalog: &bundled },
+        mantle: MantleRegions { globals: &globals },
         vertex: VertexSettings {
             project: None,
             location: input.vertex_location.clone(),
@@ -88,14 +96,15 @@ async fn record_logs(input: &Input) -> HelperResult {
     Ok(json!({ "logs": logs }))
 }
 
-struct Services {
+struct Services<'source> {
     catalog: Catalog,
-    regions: Regions,
+    regions: CatalogRegions<'source>,
+    mantle: MantleRegions<'source>,
     vertex: VertexSettings,
     ptu_cost_attribution: bool,
 }
 
-async fn record_case(services: &Services, case: &LogCase) -> HelperResult {
+async fn record_case(services: &Services<'_>, case: &LogCase) -> HelperResult {
     let mut log = log_state(case)?;
     let mut calls = Vec::new();
     for call in &case.calls {
@@ -104,9 +113,9 @@ async fn record_case(services: &Services, case: &LogCase) -> HelperResult {
             calculator: &calculator,
             lookup: &services.catalog,
             inference: &Inference,
-            conversion: &Conversion,
+            conversion: &ChatUsageConversion,
             regions: &services.regions,
-            mantle: &Mantle,
+            mantle: &services.mantle,
             vertex: &services.vertex,
             ptu_cost_attribution: services.ptu_cost_attribution,
         };
