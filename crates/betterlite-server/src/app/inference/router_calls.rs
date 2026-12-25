@@ -40,6 +40,8 @@ pub struct RouterCalls {
     pub completion: Arc<RouterCompletion>,
     // the call without a router; the adecisions and asystemone executors hold this same instance
     pub decisions: Arc<ServerDecisions>,
+    // the generate content session its executors hold, which the Google routes reuse
+    pub genai: Arc<GoogleSdkCall>,
     pub generic: Arc<RouterGeneric>,
     pub single: Arc<RouterSingleCalls>,
 }
@@ -47,16 +49,18 @@ pub struct RouterCalls {
 pub fn router_calls(state: &Arc<ServerState>) -> Result<RouterCalls, RouterCallsError> {
     let genai =
         GoogleSdkCall::new(state, &state.shared.environment).map_err(RouterCallsError::Genai)?;
-    let mut executors = genai_executors(&Arc::new(genai));
+    let sdk_call = Arc::new(genai);
+    let mut executors = genai_executors(&sdk_call);
     executors.extend(passthrough(state)?);
     let assembled = completion_parts(state)?;
-    assemble(state, assembled, executors)
+    assemble(state, assembled, executors, sdk_call)
 }
 
 fn assemble(
     state: &Arc<ServerState>,
     assembled: AssembledCompletion,
     executors: CallExecutors,
+    genai: Arc<GoogleSdkCall>,
 ) -> Result<RouterCalls, RouterCallsError> {
     let AssembledCompletion {
         completion,
@@ -79,6 +83,7 @@ fn assemble(
         batch: Arc::new(batch),
         completion: Arc::new(completion),
         decisions,
+        genai,
         generic,
         single: Arc::new(single),
     })

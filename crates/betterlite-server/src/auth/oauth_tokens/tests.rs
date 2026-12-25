@@ -60,7 +60,7 @@ general_settings:
 
 // the real B732 router constructor, with this production stage inside its auth middleware
 fn application(config: &Config) -> Router {
-    routes::router(
+    routes::tests::router(
         state_for(config),
         Router::new().route(CHAT_ROUTE, post(downstream)),
         Router::new(),
