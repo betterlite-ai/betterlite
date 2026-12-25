@@ -1,0 +1,27 @@
+name: auto-router-preview-main-model-never-called
+# the turn is classified with its system prompt and tools beside it, and the model it routed to is never sent the prompt
+config: |
+  general_settings: {master_key: sk-test}
+  model_list:
+    - {model_name: fast, litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}}
+    - {model_name: strong, litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: oracle-key}}
+env: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        messages:
+          - {role: system, content: You are a database migration assistant}
+          - {role: user, content: the index is not unique}
+          - {role: assistant, content: Then two workers can both insert. Add a unique index}
+          - {role: user, content: ok do it}
+        tools: [{type: function, function: {name: Bash, description: Run a command}}]
+        complexity_router_config: {tiers: {SIMPLE: [fast], REASONING: [strong]}, classifier_type: heuristic}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

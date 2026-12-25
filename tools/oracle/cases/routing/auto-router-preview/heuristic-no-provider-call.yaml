@@ -1,0 +1,22 @@
+name: auto-router-preview-heuristic-no-provider-call
+# a heuristic config classifies in process: no provider call, and the decision is the one a live turn would log
+config: |
+  general_settings: {master_key: sk-test}
+  model_list:
+    - {model_name: fast, litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}}
+    - {model_name: strong, litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: oracle-key}}
+env: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        prompt: hello
+        complexity_router_config: {tiers: {SIMPLE: [fast], COMPLEX: [strong]}, classifier_type: heuristic}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

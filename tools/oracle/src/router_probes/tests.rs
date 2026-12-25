@@ -28,7 +28,10 @@ fn replays_the_route_probe_corpus() {
         if name.ends_with("-valid.json") {
             let request = parse_message::<Request>(&bytes).unwrap();
             assert!(
-                matches!(request.operation, ProbeOperation::SingleCandidate(_)),
+                matches!(
+                    request.operation,
+                    ProbeOperation::SingleCandidate(_) | ProbeOperation::AutoRouterPreview(_)
+                ),
                 "{name}"
             );
         }

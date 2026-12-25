@@ -1,0 +1,18 @@
+task: B349
+deviations:
+  - what: Routing test bodies above 1048576 bytes fail with 422 before JSON decoding.
+    why: The gateway bounds outside input. The reference has no byte limit at this parser.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/auto_router_endpoints.py#L479-L615
+  - what: The 422 detail list gives the first issue only, as value_error with a location and message. An empty saved_model_id says value_error where pydantic says string_too_short, and a system that is neither text nor a block list gives one issue instead of pydantic's two union branches.
+    why: The shared server decoder stops at the first failure and never echoes the submitted input. The status and the location match.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/management_endpoints/auto_router_endpoints.py#L97-L143
+  - what: A config with cache_aware_routing on answers 400 "Could not route this prompt" instead of a decision.
+    why: The cached-model chooser behind the prompt-cache swap has no server port yet (B021's server half). A decision without the swap would report a route the live router does not take.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/auto_router_endpoints.py#L573-L586
+  - what: An llm, llm_v2, capability or jev classifier config answers 400 "Could not route this prompt" until the proxy has a classifier completion.
+    why: The strategy registration refuses a classifier kind with no completion port, the same rule startup applies to configured routers. B10455 wires the completion.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/auto_router_endpoints.py#L564-L586
+  - what: Tier affinity claims made while routing a test go to a fresh local pin cache beside the shared Redis store, not the live router's local pins.
+    why: The test router is built per request and isolated from the live one, so a dry run on one pod never pins a session for real traffic there.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/auto_router_endpoints.py#L564-L570
+kept_bugs: []

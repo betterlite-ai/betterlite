@@ -1,0 +1,40 @@
+name: auto-router-preview-saved-versus-inline-config
+# an inline config routes under the default test name; a saved router's own config, default model and name replace the body's
+config: |
+  general_settings: {master_key: sk-test}
+  model_list:
+    - {model_name: fast, litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}}
+    - {model_name: strong, litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: oracle-key}}
+    - model_name: saved-router
+      litellm_params:
+        model: auto_router/complexity_router
+        complexity_router_config: {tiers: {SIMPLE: [strong], COMPLEX: [fast]}}
+      model_info: {id: saved-router-id}
+    - {model_name: plain, litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: oracle-key}, model_info: {id: plain-id}}
+env: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {prompt: hello, complexity_router_config: {tiers: {SIMPLE: [fast], COMPLEX: [strong]}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {prompt: hello, saved_model_id: saved-router-id, complexity_router_config: {tiers: {SIMPLE: [fast]}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {prompt: hello, saved_model_id: absent-id, complexity_router_config: {}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {prompt: hello, saved_model_id: plain-id, complexity_router_config: {}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

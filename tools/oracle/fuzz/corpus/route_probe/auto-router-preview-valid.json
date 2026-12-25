@@ -1,0 +1,1 @@
+{"clock":{"unix_millis":1700000000123,"monotonic_millis":42000},"samples":[],"operation":{"auto_router_preview":{"body":"{\"messages\":[{\"role\":\"user\",\"content\":\"ok do it\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"Bash\"}}],\"complexity_router_config\":{\"tiers\":{\"SIMPLE\":[\"fast\"]}}}","pad":false}}}

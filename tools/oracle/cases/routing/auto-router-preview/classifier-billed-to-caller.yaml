@@ -1,0 +1,38 @@
+name: auto-router-preview-classifier-billed-to-caller
+# an llm classifier's one call goes through the router under the calling key, and the routed model is never called
+config: |
+  general_settings: {master_key: sk-test}
+  model_list:
+    - {model_name: fast, litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}}
+    - {model_name: strong, litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: oracle-key}}
+    - {model_name: judge, litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}}
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-classifier
+      object: chat.completion
+      created: 1700000300
+      model: gpt-4o-mini
+      choices:
+        - index: 0
+          message: {role: assistant, content: "{\"tier\": \"COMPLEX\"}"}
+          finish_reason: stop
+      usage: {prompt_tokens: 40, completion_tokens: 6, total_tokens: 46}
+steps:
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        prompt: design a sharded migration plan for the orders table
+        complexity_router_config:
+          tiers: {SIMPLE: [fast], COMPLEX: [strong]}
+          classifier_type: llm
+          classifier_llm_config: {model: judge}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
