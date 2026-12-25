@@ -5,27 +5,35 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use serde_json::Number;
 use tokio_util::task::TaskTracker;
 
 use super::{BUDGETS, CLOCK_SECONDS, installed_at, shutdown};
+use crate::proxy_router::router::ProxyRouter;
 use crate::routes::tests::{empty_config, state_for};
 use crate::routing::routing_budgets::logger::CALLBACK_NAME;
 use crate::routing::routing_budgets::{filter, install};
 use crate::state::ServerState;
 
-// a deployment as add_deployment hands it to the router, with LiteLLM's two budget params when given
-fn spec(id: &str, max_budget: Option<i32>, duration: Option<&str>) -> DeploymentSpec {
-    let mut params = IndexMap::from([("model".to_owned(), Json::Text("openai/gpt-4o".to_owned()))]);
+// LiteLLM's two deployment budget params, each only when given
+fn budget(params: &mut JsonObject, max_budget: Option<i32>, duration: Option<&str>) {
     if let Some(limit) = max_budget {
         params.insert("max_budget".to_owned(), Json::Number(Number::from(limit)));
     }
     if let Some(text) = duration {
         params.insert("budget_duration".to_owned(), Json::Text(text.to_owned()));
     }
+}
+
+// a deployment as add_deployment hands it to the router
+fn spec(id: &str, max_budget: Option<i32>, duration: Option<&str>) -> DeploymentSpec {
+    let mut params = IndexMap::from([("model".to_owned(), Json::Text("openai/gpt-4o".to_owned()))]);
+    budget(&mut params, max_budget, duration);
     let info = IndexMap::from([("id".to_owned(), Json::Text(id.to_owned()))]);
     DeploymentSpec::new("gpt".to_owned(), params, info, IndexMap::new(), || {
         id.to_owned()
@@ -57,7 +65,7 @@ fn listed(state: &ServerState) -> Vec<String> {
     names
 }
 
-// a server that started with no budgets, whose router then loads a model list with the one budgeted dep-1
+// a server that started with no budgets, whose router then holds dep-1 at 10 a day, as the database sync adds a deployment
 async fn unbudgeted() -> (Arc<ServerState>, TaskTracker) {
     let state = state_for(&empty_config());
     let tasks = TaskTracker::new();
@@ -74,11 +82,15 @@ async fn unbudgeted() -> (Arc<ServerState>, TaskTracker) {
     }
     .load(BUDGETS)
     .unwrap();
-    let router = &state.shared.router;
+    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
+    for entry in &mut parts.entries {
+        budget(&mut entry.litellm_params, Some(10), Some("1d"));
+    }
     assert!(
-        router
-            .install_from_config(&config, false, RouterConstruction::default())
-            .unwrap()
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
     );
     (state, tasks)
 }

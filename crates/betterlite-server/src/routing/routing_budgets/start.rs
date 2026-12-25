@@ -45,7 +45,7 @@ pub(super) async fn launch(
     });
     Some(Installed {
         runtime,
-        providers: providers(state),
+        providers: Arc::new(providers(state)),
     })
 }
 
