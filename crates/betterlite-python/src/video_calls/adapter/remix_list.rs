@@ -1,20 +1,15 @@
-use std::collections::BTreeMap;
-
 use betterlite_core::api::video_records::VideoObject;
 use betterlite_core::api::video_remix_list_transport::config::VideoRemixListConfig;
 use betterlite_core::api::video_remix_list_transport::error::{ConfigFailure, ErrorHeaders};
+use betterlite_core::api::video_remix_list_transport::openai::{list, remix, text_headers};
 use betterlite_core::api::video_remix_list_transport::records::{
     Headers, Params, VideoEnvironment, VideoListQuery, VideoReply, VideoRequestContext,
 };
-use betterlite_models::decisions::Json;
 use betterlite_openai::error::ProviderError;
 use betterlite_openai::videos::config::complete_url;
 use betterlite_openai::videos::error::get_error_class;
 
 use super::OpenAiVideoConfig;
-
-mod list;
-mod remix;
 
 // what a request transform hands the transport, and what a reply turns into
 type Rendered = Result<(String, Params), ConfigFailure>;
@@ -71,15 +66,4 @@ impl VideoRemixListConfig for OpenAiVideoConfig {
     ) -> ProviderError {
         get_error_class(message, status_code, text_headers(headers))
     }
-}
-
-// an error header is a JSON value; the ones a reply carries as text are the ones a ProviderError keeps
-fn text_headers(headers: ErrorHeaders) -> BTreeMap<String, String> {
-    headers
-        .into_iter()
-        .filter_map(|(name, value)| match value {
-            Json::Text(text) => Some((name, text)),
-            Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
-        })
-        .collect()
 }

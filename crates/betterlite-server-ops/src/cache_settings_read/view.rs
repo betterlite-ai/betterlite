@@ -1,8 +1,6 @@
-use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup;
 use serde_json::{Map, Value};
 
 use super::fields::CacheSettingsField;
-use super::overlay::overlay_environment;
 use crate::cache_settings::precedence::resolve_cache_url_precedence;
 use crate::cache_settings::redact::redact_credentials;
 
@@ -20,13 +18,10 @@ pub(crate) fn carries_value(value: &Value) -> bool {
     }
 }
 
-// The overlay, then url precedence, then redis_type and redaction, in LiteLLM's order.
+// Url precedence over the overlaid settings, then redis_type and redaction, in LiteLLM's order.
 #[must_use]
-pub fn effective_values(
-    stored: &Map<String, Value>,
-    environment: &dyn EnvironmentLookup,
-) -> Map<String, Value> {
-    let mut effective = resolve_cache_url_precedence(&overlay_environment(stored, environment));
+pub fn effective_values(overlaid: &Map<String, Value>) -> Map<String, Value> {
+    let mut effective = resolve_cache_url_precedence(overlaid);
     if matches!(effective.get("type"), Some(Value::String(kind)) if kind == "redis") {
         let kind = redis_type(&effective);
         effective.insert("redis_type".to_owned(), Value::String(kind.to_owned()));

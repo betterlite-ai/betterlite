@@ -149,6 +149,7 @@ fn typed_params(
     if let Some(extra_body) = &options.extra_body {
         params.insert("extra_body".to_owned(), text_map_json(extra_body));
     }
+    params.extend(options.extra.clone());
     params
 }
 

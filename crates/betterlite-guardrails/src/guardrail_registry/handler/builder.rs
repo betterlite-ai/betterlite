@@ -1,12 +1,12 @@
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::guardrail_params::records::{
     Guardrail, GuardrailDefinitionLocation,
 };
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
 use super::super::build::GuardrailFactories;
 use super::super::callback::GuardrailCallback;
 use super::super::classes::ClassBuildError;
-use super::super::env::resolve_env;
+use super::super::env::resolve_references;
 use super::super::error::RegistryError;
 use super::super::scoping::configure_scoping;
 use super::{HandlerSettings, mark_compression};
@@ -16,7 +16,7 @@ use crate::semantic_guard_hook::init::SemanticGuardInitError;
 // what a build only reads, so it runs while other tasks read and write the registry
 pub struct GuardrailBuilder {
     pub(super) factories: GuardrailFactories,
-    pub(super) env: Box<dyn EnvironmentLookup + Send + Sync>,
+    pub(super) secrets: LiveSecrets,
     pub(super) settings: HandlerSettings,
 }
 
@@ -35,7 +35,7 @@ impl GuardrailBuilder {
         source: GuardrailDefinitionLocation,
     ) -> Result<BuiltGuardrail, RegistryError> {
         let guardrail_id = guardrail.guardrail_id.take().unwrap_or_default();
-        resolve_env(&mut guardrail.litellm_params, self.env.as_ref());
+        resolve_references(&mut guardrail.litellm_params, &self.secrets).await?;
         let mut callbacks = self.build_callbacks(&guardrail, source).await?;
         let parsed = Guardrail {
             guardrail_id: Some(guardrail_id.clone()),

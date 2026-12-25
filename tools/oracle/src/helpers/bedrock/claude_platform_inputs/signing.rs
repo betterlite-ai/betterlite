@@ -15,7 +15,7 @@ use betterlite_bedrock::signing::target::RegionInputs;
 use serde_json::{Value, json};
 
 use super::input::{ErrorClassCall, SignCall, SigningCall};
-use super::ops::{config, invalid};
+use super::ops::{config, invalid, platform_environment};
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::HelperResult;
 use tokio::runtime::{Builder, Runtime};
@@ -36,7 +36,7 @@ fn runtime() -> Result<Runtime, Box<HelperError>> {
 
 fn sign_call(call: &SignCall) -> HelperResult {
     let config = config(&call.environment)?;
-    let platform = &config.sections.claude_platform_inputs;
+    let platform = platform_environment(&call.environment);
     let bearer = config
         .sections
         .bedrock_settings
@@ -54,7 +54,7 @@ fn sign_call(call: &SignCall) -> HelperResult {
         request_data: &call.request_data,
         api_base: &call.api_base,
         api_key: call.api_key.as_ref(),
-        environment_api_key: platform.environment.anthropic_aws_api_key.as_ref(),
+        environment_api_key: platform.anthropic_aws_api_key.as_ref(),
         configured_bearer: bearer.as_ref(),
         model: call.model.as_deref(),
         region_inputs: RegionInputs::default(),
