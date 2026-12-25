@@ -90,7 +90,7 @@ fn shared_with_database(state: &ServerState) -> Shared {
 }
 
 #[derive(Default)]
-struct Groups {
+pub(crate) struct Groups {
     // the (access_group_id, use_writer) pairs the store was asked for
     store_reads: Mutex<Vec<(String, bool)>>,
     // the (team_id, use_writer) pairs the team store was asked for
@@ -98,14 +98,14 @@ struct Groups {
 }
 
 impl Groups {
-    fn reads(&self) -> Vec<(String, bool)> {
+    pub(crate) fn reads(&self) -> Vec<(String, bool)> {
         self.store_reads
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
-    fn team_reads(&self) -> Vec<(String, bool)> {
+    pub(crate) fn team_reads(&self) -> Vec<(String, bool)> {
         self.team_reads
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -249,7 +249,7 @@ impl Resync for LoadingResync {
 }
 
 // the shared registry and read-through, with no database behind the read-through
-fn access_reads(state: &ServerState, groups: &Arc<Groups>) -> SharedAccessGroups {
+pub(crate) fn access_reads(state: &ServerState, groups: &Arc<Groups>) -> SharedAccessGroups {
     ServerAccessGroupReads {
         registry: Arc::clone(&state.shared.agents.registry),
         read_through: Arc::clone(&state.shared.agents.read_through),
@@ -277,7 +277,7 @@ fn loading_reads(
     }
 }
 
-fn caller_reads(state: &ServerState, groups: &Arc<Groups>) -> ServerCallerReads {
+pub(crate) fn caller_reads(state: &ServerState, groups: &Arc<Groups>) -> ServerCallerReads {
     let users = user_lookup(
         None,
         &state.shared.auth_cache,

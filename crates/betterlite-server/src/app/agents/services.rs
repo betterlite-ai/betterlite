@@ -4,7 +4,7 @@ pub mod agent_table;
 pub mod callers;
 pub mod grants;
 pub mod targets;
-mod tests;
+pub(crate) mod tests;
 
 use std::sync::Arc;
 
