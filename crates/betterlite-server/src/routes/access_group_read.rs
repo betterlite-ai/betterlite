@@ -1,5 +1,4 @@
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use axum::Router;
 use betterlite_auth::agent_registry::AgentRegistry;
@@ -29,8 +28,13 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             },
             // No shared agent registry exists yet, so no config agent's name resolves; B8610/B8612 add it and docs/deviations/B821.yaml records the gap
             registry: Arc::new(AgentRegistry::default()),
-            // B9997 hands the registry's config servers in once the MCP registry lives in Shared
-            config_servers: BTreeMap::new(),
+            config_servers: state
+                .shared
+                .mcp_registry
+                .config_servers
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
         },
     };
     mount(Arc::new(read_state))
