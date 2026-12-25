@@ -48,6 +48,7 @@ use crate::state::request_setup;
 
 mod budgets;
 mod health;
+pub mod model_rate_limit_check;
 pub mod optional_checks;
 mod prompt_successes;
 pub mod rpm;
