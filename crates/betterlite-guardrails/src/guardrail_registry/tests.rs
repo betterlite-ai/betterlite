@@ -17,11 +17,13 @@ use betterlite_config::sections::guardrail_params::records::{
     Guardrail, GuardrailDefinitionLocation, GuardrailEventHooks,
 };
 use betterlite_db::budget_permission_rows::Timestamp;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use futures_util::future::BoxFuture;
 use rstest::rstest;
 use secrecy::ExposeSecret;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex as AsyncMutex, RwLock};
 
 use super::build::GuardrailFactories;
 use super::callback::{CallbackScoping, CallbackSpec, GuardrailCallback};
@@ -146,7 +148,15 @@ fn handler_with(
     env: BTreeMap<String, String>,
     settings: HandlerSettings,
 ) -> InMemoryGuardrailHandler {
-    InMemoryGuardrailHandler::new(factories(), Box::new(env), settings)
+    InMemoryGuardrailHandler::new(factories(), map_secrets(env), settings)
+}
+
+// no manager, so every os.environ/ reference reads the live map
+pub(super) fn map_secrets(env: BTreeMap<String, String>) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(env)),
+    }
 }
 
 include!("tests/stable_id.rs");
@@ -155,6 +165,8 @@ include!("tests/scoping.rs");
 include!("tests/rows.rs");
 #[path = "tests/postgres.rs"]
 mod postgres;
+#[path = "tests/references.rs"]
+mod references;
 include!("tests/registry.rs");
 include!("tests/handler.rs");
 include!("tests/changed.rs");

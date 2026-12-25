@@ -35,6 +35,7 @@ pub mod shared_stream_ports;
 pub mod skill_calls;
 pub mod stream_generator;
 pub mod success_logging;
+mod tests;
 pub mod user_router;
 pub mod utility;
 pub mod vector_files;
@@ -62,7 +63,8 @@ pub fn mount(router: Router, state: &Arc<ServerState>, calls: &RouterCalls) -> R
     };
     let with_search = router.merge(vector_search_routes::routes(state, options));
     let with_evals = evals::mount(with_search, state);
-    let with_google = google::mount(with_evals, state, calls);
+    let with_decisions = with_evals.merge(search_routes::decisions::decisions_router(state, calls));
+    let with_google = google::mount(with_decisions, state, calls);
     rag::mount(with_google, state)
 }
 
