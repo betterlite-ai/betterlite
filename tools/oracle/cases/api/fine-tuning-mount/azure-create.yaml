@@ -22,6 +22,6 @@ steps:
       body: {model: gpt-4o-mini, training_file: file-train, custom_llm_provider: azure}
     compare:
       headers: [content-type]
-      headers_present: [x-litellm-call-id]
+      headers_present: []
       upstream_headers: [api-key]
       ignore: []

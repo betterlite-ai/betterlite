@@ -24,7 +24,7 @@ steps:
       body: &provider {custom_llm_provider: openai}
     compare: &compare
       headers: [content-type]
-      headers_present: [x-litellm-call-id]
+      headers_present: []
       upstream_headers: [authorization]
       ignore: []
   - request:

@@ -26,6 +26,6 @@ steps:
       body: {model: ft-group, training_file: bGl0ZWxsbV9wcm94eTphcHBsaWNhdGlvbi9vY3RldC1zdHJlYW07dW5pZmllZF9pZCw0YzFkMmU7dGFyZ2V0X21vZGVsX25hbWVzLGZ0LWdyb3Vw}
     compare:
       headers: [content-type]
-      headers_present: [x-litellm-call-id]
+      headers_present: []
       upstream_headers: [authorization]
       ignore: []

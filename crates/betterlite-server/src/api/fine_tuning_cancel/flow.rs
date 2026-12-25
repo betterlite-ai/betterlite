@@ -79,7 +79,7 @@ where
     .await
 }
 
-impl<K> Flow<'_, K> {
+impl<K: Sync> Flow<'_, K> {
     async fn answer(mut self, incoming: Body) -> Response {
         match self.attempt(incoming).await {
             Ok(response) => response,

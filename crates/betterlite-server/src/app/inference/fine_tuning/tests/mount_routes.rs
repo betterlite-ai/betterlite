@@ -201,14 +201,17 @@ async fn mount_every_path_without_a_key_answers_401(#[case] method: Method, #[ca
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
-// openai_routes names the jobs collection and the cancel path, so a virtual key reaches create and cancel
+// the gate admits every mounted path: openai_routes names the collection and the cancel path, the job id path is admitted beside it
 #[rstest]
-#[case::create("/v1/fine_tuning/jobs")]
-#[case::bare_create("/fine_tuning/jobs")]
-#[case::cancel("/v1/fine_tuning/jobs/ft_a/cancel")]
-#[case::bare_cancel("/fine_tuning/jobs/ft_a/cancel")]
-fn mount_create_and_cancel_pass_the_route_match_gate(#[case] path: &str) {
-    admit(path, "POST").unwrap();
+#[case::create("/v1/fine_tuning/jobs", "POST")]
+#[case::bare_create("/fine_tuning/jobs", "POST")]
+#[case::list("/v1/fine_tuning/jobs", "GET")]
+#[case::retrieve("/v1/fine_tuning/jobs/ft_a", "GET")]
+#[case::bare_retrieve("/fine_tuning/jobs/ft_a", "GET")]
+#[case::cancel("/v1/fine_tuning/jobs/ft_a/cancel", "POST")]
+#[case::bare_cancel("/fine_tuning/jobs/ft_a/cancel", "POST")]
+fn mount_every_path_passes_the_route_match_gate(#[case] path: &str, #[case] method: &str) {
+    admit(path, method).unwrap();
 }
 
 #[rstest]

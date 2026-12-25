@@ -62,7 +62,7 @@ struct Flow<'flow, K> {
     data: JsonMap,
 }
 
-impl<K> Flow<'_, K> {
+impl<K: Sync> Flow<'_, K> {
     async fn pre_call(&mut self, route_type: RouteType) -> Result<(), Failure> {
         let input = PreCallInput {
             data: mem::take(&mut self.data),

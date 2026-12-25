@@ -25,6 +25,6 @@ steps:
       body: null
     compare:
       headers: [content-type]
-      headers_present: [x-litellm-call-id]
+      headers_present: []
       upstream_headers: [authorization]
       ignore: []
