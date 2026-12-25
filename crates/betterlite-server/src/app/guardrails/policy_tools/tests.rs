@@ -234,12 +234,17 @@ async fn mount_routes_refuse_a_request_without_a_key(#[case] method: Method, #[c
     StatusCode::INTERNAL_SERVER_ERROR
 )]
 #[case::preview("/policy/templates/test", "{}", StatusCode::UNPROCESSABLE_ENTITY)]
+// objects the route's own decode refuses: auth answers a non-object body 400 first (B1100 deviation)
 #[case::compliance(
     "/utils/test_policies_and_guardrails",
-    "[]",
+    r#"{"inputs_list":{}}"#,
     StatusCode::UNPROCESSABLE_ENTITY
 )]
-#[case::suggest("/policy/templates/suggest", "[]", StatusCode::UNPROCESSABLE_ENTITY)]
+#[case::suggest(
+    "/policy/templates/suggest",
+    r#"{"description":2}"#,
+    StatusCode::UNPROCESSABLE_ENTITY
+)]
 #[case::pipeline("/policies/test-pipeline", "{}", StatusCode::UNPROCESSABLE_ENTITY)]
 #[tokio::test]
 async fn mount_routes_answer_the_master_key(

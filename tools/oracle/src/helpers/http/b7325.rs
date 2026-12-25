@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use betterlite_config::loader::ConfigLoader;
 use betterlite_http::gigachat_tokens::authenticator::GigachatAuthenticator;
 use betterlite_http::gigachat_tokens::reply::decode_token_reply;
 use betterlite_http::gigachat_tokens::request::GigachatTokenRequest;
 use betterlite_http::gigachat_tokens::runtime::SystemRuntime;
 use betterlite_http::gigachat_tokens::tokens::GigachatTokens as _;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde_json::json;
@@ -14,6 +16,7 @@ use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use reqwest::redirect::Policy;
 use tokio::runtime::Builder;
+use tokio::sync::Mutex as AsyncMutex;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,17 +62,17 @@ fn token_request(request: &Request) -> GigachatTokenRequest {
 }
 
 fn access_token(request: &Request, environment: &BTreeMap<String, String>) -> HelperResult {
-    let config = ConfigLoader {
-        lookup: environment.clone(),
-    }
-    .load("")
-    .map_err(|error| failure("ValueError", None, error.to_string()))?;
     let client = reqwest::ClientBuilder::new()
         .no_proxy()
         .redirect(Policy::none())
         .build()
         .map_err(|error| failure("OSError", None, error.to_string()))?;
-    let auth = GigachatAuthenticator::new(config.sections.gigachat_auth, client, SystemRuntime);
+    // the case environment stands in for the process environment, read through no secret manager
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(environment.clone())),
+    };
+    let auth = GigachatAuthenticator::new(secrets, client, SystemRuntime);
     let runtime = Builder::new_current_thread()
         .enable_all()
         .build()

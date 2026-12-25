@@ -28,6 +28,7 @@ use crate::studio_dispatch::Gemini;
 use crate::vertex_dispatch::VertexAi;
 use crate::xai_mistral::XaiMistral;
 
+pub mod credentials;
 pub mod media_providers;
 pub mod speech_providers;
 pub mod subscription;
@@ -60,7 +61,7 @@ pub enum Provider {
     Regional(Regional),
 }
 
-// The three stages every provider answers; a stub keeps these defaults until its owner overrides them in its own module
+// The stages every provider answers; a stub keeps these defaults until its owner overrides them in its own module
 pub trait Adapter {
     const NAME: &'static str;
 
@@ -82,6 +83,15 @@ pub trait Adapter {
         Err(OperationError::UnavailableAdapter {
             provider: Self::NAME.to_owned(),
         })
+    }
+
+    // a family whose arms read provider variables answers them here through LiveSecrets, into the call's own deployment
+    fn credentials<'call>(
+        &'call self,
+        _request: &'call OperationRequest,
+        _deployment: &'call mut Deployment,
+    ) -> impl Future<Output = Result<(), OperationError>> + Send + 'call {
+        ready(Ok(()))
     }
 
     fn execute(
@@ -125,6 +135,17 @@ macro_rules! dispatch_to_adapters {
             ) -> Result<PreparedRequest, OperationError> {
                 match self {
                     $(Self::$variant(adapter) => adapter.prepare(request, deployment, catalog),)+
+                }
+            }
+
+            #[must_use]
+            pub fn credentials<'call>(
+                &'call self,
+                request: &'call OperationRequest,
+                deployment: &'call mut Deployment,
+            ) -> Pin<Box<dyn Future<Output = Result<(), OperationError>> + Send + 'call>> {
+                match self {
+                    $(Self::$variant(adapter) => Box::pin(adapter.credentials(request, deployment)),)+
                 }
             }
 
