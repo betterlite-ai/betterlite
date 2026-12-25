@@ -14,8 +14,6 @@ use rust_decimal::Decimal;
 use serde::Serialize;
 use tokio_util::task::TaskTracker;
 
-use super::entry::Timing;
-
 // What every Python callback of one call shares: the CustomLogger() LiteLLM calls functions through, its print_verbose, the caller's loop and the blocking pool
 pub(crate) struct PythonShared {
     pub(crate) function_logger: Py<PyAny>,
@@ -72,7 +70,8 @@ struct FailureKwargs<'event> {
 #[derive(Clone, Copy)]
 pub(crate) enum Outcome<'call> {
     Success(&'call SuccessCall),
-    Failure(Timing),
+    AsyncFailure,
+    SyncFailure,
 }
 
 impl PythonTarget {
@@ -83,7 +82,12 @@ impl PythonTarget {
         event: &LoggerEvent,
         outcome: Outcome<'_>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let (methods, kwargs, response) = match outcome {
+        let methods = match outcome {
+            Outcome::Success(_) => SUCCESS,
+            Outcome::AsyncFailure => ASYNC_FAILURE,
+            Outcome::SyncFailure => SYNC_FAILURE,
+        };
+        let (kwargs, response) = match outcome {
             Outcome::Success(call) => {
                 let details = json_value(py, &call.call_details)?;
                 details.set_item(
@@ -94,18 +98,14 @@ impl PythonTarget {
                     Kind::Logger => redacted(self.callback.bind(py), details)?,
                     Kind::Function => details,
                 };
-                (SUCCESS, kwargs, json_value(py, &call.response)?)
+                (kwargs, json_value(py, &call.response)?)
             }
-            Outcome::Failure(timing) => {
+            Outcome::AsyncFailure | Outcome::SyncFailure => {
                 let failed = FailureKwargs {
                     standard_logging_object: event.payload.as_ref(),
                     litellm_metadata: event.litellm_metadata.as_ref(),
                 };
-                let methods = match timing {
-                    Timing::Async => ASYNC_FAILURE,
-                    Timing::Sync => SYNC_FAILURE,
-                };
-                (methods, json_value(py, &failed)?, py.None().into_bound(py))
+                (json_value(py, &failed)?, py.None().into_bound(py))
             }
         };
         let keywords = event_keywords(py, kwargs, response, event.payload.as_ref())?;
@@ -196,7 +196,10 @@ fn datetime_value(py: Python<'_>, seconds: Decimal) -> PyResult<Bound<'_, PyAny>
         .call_method1(intern!(py, "fromtimestamp"), (timestamp,))
 }
 
-fn json_value<'py, T: Serialize>(py: Python<'py>, value: &T) -> PyResult<Bound<'py, PyAny>> {
+fn json_value<'py, T>(py: Python<'py>, value: &T) -> PyResult<Bound<'py, PyAny>>
+where
+    T: Serialize,
+{
     let text =
         serde_json::to_string(value).map_err(|error| PyValueError::new_err(error.to_string()))?;
     py.import(intern!(py, "json"))?

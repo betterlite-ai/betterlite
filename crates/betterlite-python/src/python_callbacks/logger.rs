@@ -11,7 +11,6 @@ use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::into_future_with_locals;
 
-use super::entry::Timing;
 use super::target::{Outcome, PythonTarget};
 
 // The handlers LiteLLM runs for an async call: pre_call's input_callback, the two async lists and the executor's sync failure_handler
@@ -51,7 +50,7 @@ impl PythonLogger {
             .spawn_blocking(move || {
                 Python::attach(|py| {
                     target
-                        .logged(py, &event, Outcome::Failure(Timing::Sync))
+                        .logged(py, &event, Outcome::SyncFailure)
                         .map(|_answer| ())
                 })
             })
@@ -86,11 +85,8 @@ impl CallbackLogger for PythonLogger {
     // the async handler runs first, and a raising one still leaves the sync handler its turn
     async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
         let asynchronous = if self.handlers.contains(&Handler::AsyncFailure) {
-            self.on_loop(|py| {
-                self.target
-                    .logged(py, &event, Outcome::Failure(Timing::Async))
-            })
-            .await
+            self.on_loop(|py| self.target.logged(py, &event, Outcome::AsyncFailure))
+                .await
         } else {
             Ok(())
         };

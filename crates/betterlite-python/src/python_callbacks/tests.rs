@@ -107,7 +107,7 @@ const PAYLOAD: &str = r#"{
 struct Native;
 
 impl CallbackLogger for Native {
-    fn callback_name(&self) -> &str {
+    fn callback_name(&self) -> &'static str {
         "known"
     }
 }
