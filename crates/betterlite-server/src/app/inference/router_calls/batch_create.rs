@@ -14,7 +14,7 @@ pub fn batch_create(
     state: &Arc<ServerState>,
     executor: Arc<dyn GenericCallExecutor>,
 ) -> Result<RouterBatchCreate, RouterCallsError> {
-    let completion = completion_parts(state)?;
+    let completion = completion_parts(state)?.completion;
     let ports = call_ports(state, &completion)?;
     Ok(RouterBatchCreate::new(ports.generic, executor))
 }
