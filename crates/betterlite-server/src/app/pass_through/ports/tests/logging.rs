@@ -12,7 +12,6 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
 use rstest::rstest;
-use serde_json::json;
 
 use super::super::logging::HooksAdapter;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
@@ -43,7 +42,7 @@ fn key() -> UserAPIKeyAuth {
 }
 
 fn body() -> JsonMap {
-    serde_json::from_value(json!({"model": "gpt-4o", "messages": []})).unwrap()
+    serde_json::from_str(r#"{"model":"gpt-4o","messages":[]}"#).unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -100,15 +99,16 @@ async fn logging_response_headers_come_back_from_the_hooks() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn logging_success_hook_answer_replaces_the_response() {
     let (test_logging, adapter) = harness();
-    test_logging
-        .hooks
-        .set_success(Ok(json!({"id": "replaced", "usage": {"total_tokens": 3}})));
-    let response: Json = serde_json::from_value(json!({"id": "upstream"})).unwrap();
+    test_logging.hooks.set_success(Ok(serde_json::from_str(
+        r#"{"id":"replaced","usage":{"total_tokens":3}}"#,
+    )
+    .unwrap()));
+    let response: Json = serde_json::from_str(r#"{"id":"upstream"}"#).unwrap();
 
     let answered = adapter.post_call_success_hook(body(), &key(), response);
 
     let expected: Json =
-        serde_json::from_value(json!({"id": "replaced", "usage": {"total_tokens": 3}})).unwrap();
+        serde_json::from_str(r#"{"id":"replaced","usage":{"total_tokens":3}}"#).unwrap();
     assert_eq!(answered.unwrap(), expected);
     assert_eq!(test_logging.hooks.calls().successes, 1);
 }
@@ -121,7 +121,7 @@ async fn logging_success_hook_error_is_the_raised_hook_error() {
         detail: "blocked by a guardrail".to_owned(),
     };
     test_logging.hooks.set_success(Err(raised.clone()));
-    let response: Json = serde_json::from_value(json!({"id": "upstream"})).unwrap();
+    let response: Json = serde_json::from_str(r#"{"id":"upstream"}"#).unwrap();
 
     let answered = adapter.post_call_success_hook(body(), &key(), response);
 

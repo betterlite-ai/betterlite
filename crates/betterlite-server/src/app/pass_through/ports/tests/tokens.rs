@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::{Future, ready};
 use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
@@ -16,6 +17,11 @@ use serde_json::json;
 
 use super::super::tokens::CountTokensAdapter;
 use crate::bedrock_llm_route::{CountTokensBackend as _, CountTokensFailure};
+
+const HAIKU_BODY: &str =
+    r#"{"model":"anthropic.claude-3-haiku","messages":[{"role":"user","content":"hi"}]}"#;
+
+const COUNT_REPLY: &str = r#"{"input_tokens":12}"#;
 
 #[derive(Debug, PartialEq)]
 struct Recorded {
@@ -39,11 +45,11 @@ struct RecordingHandler {
 }
 
 impl CountTokensHandler for RecordingHandler {
-    async fn handle_count_tokens_request(
+    fn handle_count_tokens_request(
         &self,
         request: &CountTokensHandlerRequest<'_>,
         _now: SystemTime,
-    ) -> Result<Option<CountResponse>, CountTokensHandlerError> {
+    ) -> impl Future<Output = Result<Option<CountResponse>, CountTokensHandlerError>> + Send {
         let litellm_params = request
             .litellm_params
             .iter()
@@ -57,7 +63,7 @@ impl CountTokensHandler for RecordingHandler {
                 litellm_params,
                 resolved_model: request.resolved_model.to_owned(),
             });
-        match &self.answer {
+        ready(match &self.answer {
             Answer::Reply(reply) => Ok(reply.clone()),
             Answer::Record { status, headers } => {
                 let error = BedrockError::try_from(ErrorInput {
@@ -78,7 +84,7 @@ impl CountTokensHandler for RecordingHandler {
             Answer::Header => Err(CountTokensHandlerError::Header(HeaderError::NotAscii {
                 name: "x-trace".to_owned(),
             })),
-        }
+        })
     }
 }
 
@@ -92,11 +98,7 @@ fn adapter(answer: Answer) -> CountTokensAdapter<RecordingHandler> {
 }
 
 fn body() -> JsonObject {
-    serde_json::from_value(json!({
-        "model": "anthropic.claude-3-haiku",
-        "messages": [{"role": "user", "content": "hi"}],
-    }))
-    .unwrap()
+    serde_json::from_str(HAIKU_BODY).unwrap()
 }
 
 fn params() -> IndexMap<String, JsonValue> {
@@ -114,14 +116,15 @@ async fn count(answer: Answer) -> Result<JsonValue, CountTokensFailure> {
 
 #[tokio::test]
 async fn tokens_reach_the_handler_and_the_count_comes_back() {
-    let reply: CountResponse = serde_json::from_value(json!({"input_tokens": 12})).unwrap();
+    let reply: CountResponse = serde_json::from_str(COUNT_REPLY).unwrap();
     let counter = adapter(Answer::Reply(Some(reply)));
 
     let answer = counter
         .handle_count_tokens_request(&body(), &params(), "anthropic.claude-3-haiku")
         .await;
 
-    assert_eq!(answer, Ok(json!({"input_tokens": 12})));
+    let expected: JsonValue = serde_json::from_str(COUNT_REPLY).unwrap();
+    assert_eq!(answer, Ok(expected));
     let calls = counter
         .handler
         .calls
@@ -130,11 +133,7 @@ async fn tokens_reach_the_handler_and_the_count_comes_back() {
     assert_eq!(
         *calls,
         vec![Recorded {
-            request_data: serde_json::from_value(json!({
-                "model": "anthropic.claude-3-haiku",
-                "messages": [{"role": "user", "content": "hi"}],
-            }))
-            .unwrap(),
+            request_data: serde_json::from_str(HAIKU_BODY).unwrap(),
             litellm_params: BTreeMap::from([
                 ("aws_region_name".to_owned(), "\"us-east-1\"".to_owned()),
                 ("max_retries".to_owned(), "2".to_owned()),

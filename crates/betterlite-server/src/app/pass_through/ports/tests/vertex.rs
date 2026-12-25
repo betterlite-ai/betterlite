@@ -49,7 +49,7 @@ fn credential_router() -> PassthroughEndpointRouter {
 }
 
 fn found_project(found: Option<VertexPassThroughCredentials>) -> Option<String> {
-    found.and_then(|credentials| credentials.vertex_project)
+    found?.vertex_project
 }
 
 #[rstest]
@@ -348,6 +348,6 @@ async fn vertex_key_auth_ignores_the_request_key_headers(#[case] name: &str) {
         .authenticate(&SecretString::from(""), &mut request)
         .await;
 
-    assert!(checked.is_err());
+    checked.unwrap_err();
     assert_eq!(request.headers()[name], "sk-master");
 }

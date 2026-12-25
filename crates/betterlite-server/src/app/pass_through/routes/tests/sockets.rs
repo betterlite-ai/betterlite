@@ -16,7 +16,7 @@ use betterlite_server_passthrough::passthrough_openai_routes::socket::{
 use rstest::rstest;
 use serde::Deserialize;
 use tokio::net::TcpListener;
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::mpsc::{Sender, channel};
 use tokio::task::JoinSet;
 
 use crate::app::pass_through::routes::sockets::AxumSocketServe;
@@ -50,14 +50,14 @@ async fn served(application: Router) -> Served {
 }
 
 // the route accepts, sends back the key it was handed and marks that it ran
-fn reporting_route(runs: UnboundedSender<()>) -> SocketRoute {
+fn reporting_route(runs: Sender<()>) -> SocketRoute {
     Box::new(
         move |socket: Arc<dyn RouteSocket>, key: Option<UserAPIKeyAuth>| -> SocketFuture {
             Box::pin(async move {
                 socket.accept().await.unwrap();
                 let echoed = serde_json::to_string(&key).unwrap();
                 socket.send_text(&echoed).await.unwrap();
-                runs.send(()).unwrap();
+                runs.send(()).await.unwrap();
                 Response::new(Body::empty())
             })
         },
@@ -65,11 +65,11 @@ fn reporting_route(runs: UnboundedSender<()>) -> SocketRoute {
 }
 
 // a socket route that hands AxumSocketServe the key the key layer resolved, or SocketAuth::Route where no layer ran
-fn socket_route(runs: &UnboundedSender<()>) -> MethodRouter {
-    let route_runs = UnboundedSender::clone(runs);
+fn socket_route(runs: &Sender<()>) -> MethodRouter {
+    let route_runs = Sender::clone(runs);
     get(
         move |resolved: Option<Extension<UserAPIKeyAuth>>, request: Request| {
-            let handler_runs = UnboundedSender::clone(&route_runs);
+            let handler_runs = Sender::clone(&route_runs);
             async move {
                 let auth = match resolved {
                     Some(Extension(key)) => SocketAuth::Key(Box::new(key)),
@@ -84,7 +84,7 @@ fn socket_route(runs: &UnboundedSender<()>) -> MethodRouter {
 }
 
 // a Key route behind the proxy's key layer, as B3628's /openai socket route is mounted
-fn key_router(runs: &UnboundedSender<()>) -> Router {
+fn key_router(runs: &Sender<()>) -> Router {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -97,7 +97,7 @@ fn key_router(runs: &UnboundedSender<()>) -> Router {
 
 #[tokio::test]
 async fn key_route_runs_with_the_key_the_websocket_auth_resolved() {
-    let (runs, mut ran) = unbounded_channel();
+    let (runs, mut ran) = channel(1);
     let server = served(key_router(&runs)).await;
     let (mut client, answer) = RawClient::upgrade(
         server.address,
@@ -122,7 +122,7 @@ async fn key_route_runs_with_the_key_the_websocket_auth_resolved() {
 async fn bad_key_is_refused_before_accept_and_the_route_never_runs(
     #[case] headers: &[(&str, &str)],
 ) {
-    let (runs, mut ran) = unbounded_channel();
+    let (runs, mut ran) = channel(1);
     let server = served(key_router(&runs)).await;
     let (_client, answer) =
         RawClient::upgrade(server.address, "/openai/v1/realtime", headers).await;
@@ -132,7 +132,7 @@ async fn bad_key_is_refused_before_accept_and_the_route_never_runs(
 
 #[tokio::test]
 async fn route_auth_runs_the_route_with_no_key() {
-    let (runs, mut ran) = unbounded_channel();
+    let (runs, mut ran) = channel(1);
     let server = served(Router::new().route("/deepgram/listen", socket_route(&runs))).await;
     let (mut client, answer) =
         RawClient::upgrade(server.address, "/deepgram/listen?model=nova-3", &[]).await;
@@ -145,7 +145,7 @@ async fn route_auth_runs_the_route_with_no_key() {
 
 #[tokio::test]
 async fn a_request_that_is_not_an_upgrade_gets_bad_request() {
-    let (runs, mut ran) = unbounded_channel();
+    let (runs, mut ran) = channel(1);
     let request = Request::get("/deepgram/listen")
         .body(Body::empty())
         .unwrap();
