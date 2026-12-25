@@ -42,6 +42,7 @@ use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use self::mcp::memory_mcp;
 use super::StartupOutputs;
 use super::model_sync_offline::ModelSyncOfflineError;
 use crate::admission_control::in_flight::InFlightRequests;
@@ -209,7 +210,7 @@ fn client_services(
         memory_guardrails(client.clone(), &proxy_logging, &secrets, &jwt_signer)?;
     Ok(ClientServices {
         model_sync: SharedModelSync::offline(&client, model_cost)?,
-        mcp_registry: mcp::memory_mcp(&client)?,
+        mcp_registry: memory_mcp(&client)?,
         policies: Arc::new(PolicyRuntime::new(Arc::clone(&guards.runtime), None)),
         live_secrets: LiveSecrets {
             lookup: secrets,
@@ -260,6 +261,10 @@ fn cache_runtime(
     };
     let env = CacheRuntimeEnv {
         environment: BTreeMap::new(),
+        secrets: LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
         wiring: Arc::new(wiring),
         router: Arc::clone(router),
         enable_redis_auth_cache: false,
