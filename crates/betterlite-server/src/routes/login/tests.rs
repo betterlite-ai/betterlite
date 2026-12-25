@@ -151,17 +151,23 @@ async fn login_database(
     (fixture, Arc::new(state))
 }
 
-async fn admin_login(application: Router) -> Claims {
-    let response = application
+const ADMIN_LOGIN: &str = r#"{"username":"admin","password":"password"}"#;
+
+async fn post_json(application: Router, path: &str, body: String) -> Response {
+    application
         .oneshot(
-            Request::post("/v2/login")
+            Request::post(path)
                 .header("host", "proxy.example")
                 .header("content-type", "application/json")
-                .body(Body::from(r#"{"username":"admin","password":"password"}"#))
+                .body(Body::from(body))
                 .unwrap(),
         )
         .await
-        .unwrap();
+        .unwrap()
+}
+
+async fn admin_login(application: Router) -> Claims {
+    let response = post_json(application, "/v2/login", ADMIN_LOGIN.to_owned()).await;
     assert_eq!(response.status(), 200);
     session_claims(response).await
 }
@@ -272,35 +278,12 @@ struct CodePayload {
 
 // the admin's /v3/login answers a one-time code for the control plane instead of the session
 async fn v3_code(application: Router) -> String {
-    let response = application
-        .oneshot(
-            Request::post("/v3/login")
-                .header("host", "proxy.example")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"username":"admin","password":"password"}"#))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+    let response = post_json(application, "/v3/login", ADMIN_LOGIN.to_owned()).await;
     assert_eq!(response.status(), 200);
     let bytes = to_bytes(response.into_body(), 10000).await.unwrap();
     let payload: CodePayload = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(payload.expires_in, 60);
     payload.code
-}
-
-async fn exchange(application: Router, code: &str) -> Response {
-    let body = serde_json::json!({ "code": code }).to_string();
-    application
-        .oneshot(
-            Request::post("/v3/login/exchange")
-                .header("host", "proxy.example")
-                .header("content-type", "application/json")
-                .body(Body::from(body))
-                .unwrap(),
-        )
-        .await
-        .unwrap()
 }
 
 // proxy_server.py keeps the /v3/login code in redis_usage_cache, so the code lives in the coordination Redis
@@ -314,7 +297,12 @@ async fn login_uses_the_coordination_redis() {
     let key = format!("login_code:{code}");
     let stored = usage.read(&key).await.unwrap().unwrap().fields().unwrap();
     assert_eq!(stored.redirect_url, "http://proxy.example/ui?login=success");
-    let redeemed = exchange(application, &code).await;
+    let redeemed = post_json(
+        application,
+        "/v3/login/exchange",
+        format!(r#"{{"code":"{code}"}}"#),
+    )
+    .await;
     assert_eq!(redeemed.status(), 200);
     let bytes = to_bytes(redeemed.into_body(), 10000).await.unwrap();
     let payload: LoginPayload = serde_json::from_slice(&bytes).unwrap();
@@ -331,10 +319,20 @@ async fn login_without_a_coordination_redis_stays_local() {
     assert!(state.shared.redis.usage.is_none());
     let application = router(state, Router::new(), Router::new());
     let code = v3_code(application.clone()).await;
-    let redeemed = exchange(application.clone(), &code).await;
+    let redeemed = post_json(
+        application.clone(),
+        "/v3/login/exchange",
+        format!(r#"{{"code":"{code}"}}"#),
+    )
+    .await;
     assert_eq!(redeemed.status(), 200);
     session_claims(redeemed).await;
-    let replayed = exchange(application, &code).await;
+    let replayed = post_json(
+        application,
+        "/v3/login/exchange",
+        format!(r#"{{"code":"{code}"}}"#),
+    )
+    .await;
     assert_eq!(replayed.status(), 401);
     fixture.close_async().await.unwrap();
 }
