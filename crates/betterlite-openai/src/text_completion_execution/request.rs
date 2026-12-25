@@ -6,6 +6,7 @@ use super::failure::{CompletionFailure, INTERNAL_ERROR};
 use crate::agent_and_diffusion_hosts::inception_fim::{SUPPORTED_PARAMS as FIM_PARAMS, resolve};
 use crate::chat::deployment::ChatDeployment;
 use crate::text_completion_policy::SUPPORTED_PARAMS as TEXT_PARAMS;
+use crate::text_completion_request::extra_body::EXTRA_BODY_PARAMS;
 use crate::text_completion_request::{CompletionPrompt, CompletionRequest, PromptRefusal};
 use crate::text_completion_transport::call::TextCompletionRequest as TransportRequest;
 
@@ -14,8 +15,8 @@ const MISSING_PROMPT: &str =
 
 const INVALID_REQUEST_ERROR: &str = "invalid_request_error";
 
-// getattr(e, "type", "None") and getattr(e, "param", "None") in the completion route: UnsupportedParamsError sets neither
-const UNSET_FIELD: &str = "None";
+// getattr(e, "type", "None") in the completion route: UnsupportedParamsError sets no type, and param keeps APIError's class default None
+const UNSET_TYPE: &str = "None";
 
 // the prompt dispatch builds the messages the OpenAI handler transforms into the provider prompt
 pub(super) fn transport_request(
@@ -64,23 +65,26 @@ pub(super) fn fim_request(
         return Err(CompletionFailure::new(500, None, message));
     }
     check_params(built, request, deployment)?;
+    // _get_non_default_params leaves out every param additional_drop_params names, so none of them is mapped or sent
+    let additional = &deployment.drop_policy.additional_drop_params;
+    let named = |name: &str| additional.iter().any(|drop| drop == name);
     built
         .optional_params
-        .retain(|name, _| name == "extra_body" || FIM_PARAMS.contains(&name.as_str()));
-    // text_completion passes a suffix on, and InceptionTextCompletionConfig writes max_completion_tokens over max_tokens
-    for (name, target) in [
-        ("suffix", "suffix"),
-        ("max_completion_tokens", "max_tokens"),
-    ] {
-        if let Some(value) = request
-            .passthrough
-            .get(name)
-            .filter(|value| !value.is_null())
-        {
-            built
-                .optional_params
-                .insert(String::from(target), value.clone());
+        .retain(|name, _| FIM_PARAMS.contains(&name.as_str()) && !named(name));
+    // text_completion passes a suffix on, InceptionTextCompletionConfig writes max_completion_tokens over max_tokens, and add_provider_specific_params_to_optional_params keeps a guided param top-level, since text-completion-inception is not in openai_compatible_providers
+    for (name, value) in &request.passthrough {
+        if value.is_null() || named(name) {
+            continue;
         }
+        let target = match name.as_str() {
+            "suffix" => "suffix",
+            "max_completion_tokens" => "max_tokens",
+            guided if EXTRA_BODY_PARAMS.contains(&guided) => guided,
+            _ => continue,
+        };
+        built
+            .optional_params
+            .insert(String::from(target), value.clone());
     }
     resolve(built, agent_hosts).map_err(|error| {
         CompletionFailure::new(400, Some(INVALID_REQUEST_ERROR), error.to_string())
@@ -123,12 +127,11 @@ fn check_params(
     }
     let listed = refused.join(", ");
     let model = built.model.as_deref().unwrap_or_default();
-    Err(CompletionFailure {
-        status: 400,
-        error_type: Some(String::from(UNSET_FIELD)),
-        param: Some(String::from(UNSET_FIELD)),
-        message: format!(
+    Err(CompletionFailure::new(
+        400,
+        Some(UNSET_TYPE),
+        format!(
             "litellm.UnsupportedParamsError: text-completion-inception does not support parameters: [{listed}], for model={model}. To drop these, set `litellm.drop_params=True` or for proxy:\n\n`litellm_settings:\n drop_params: true`\n. \n If you want to use these params dynamically send allowed_openai_params=[{listed}] in your request."
         ),
-    })
+    ))
 }

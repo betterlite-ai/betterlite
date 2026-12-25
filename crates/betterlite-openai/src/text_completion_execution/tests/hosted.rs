@@ -241,7 +241,7 @@ async fn inception_refuses_the_text_params_it_does_not_map() {
         .expect("unsupported params");
     assert_eq!(failure.status, 400);
     assert_eq!(failure.error_type.as_deref(), Some("None"));
-    assert_eq!(failure.param.as_deref(), Some("None"));
+    assert_eq!(failure.param, None);
     assert!(
         failure.message.starts_with(
             "litellm.UnsupportedParamsError: text-completion-inception does not support parameters: ['temperature', 'seed'], for model=mercury-coder."
@@ -251,39 +251,69 @@ async fn inception_refuses_the_text_params_it_does_not_map() {
     );
 }
 
-// drop_params, or additional_drop_params naming the refused params, leaves only the FIM options with max_completion_tokens as the limit
+// drop_params, or additional_drop_params naming the refused params, leaves only the FIM options; a named FIM param is not sent either
 #[rstest]
-#[case::drop_params(DeploymentDropPolicy {
-    drop_params: Some(true),
-    additional_drop_params: Vec::new(),
-})]
-#[case::additional_drop_params(DeploymentDropPolicy {
-    drop_params: None,
-    additional_drop_params: vec![String::from("temperature"), String::from("seed")],
-})]
+#[case::drop_params(Some(true), &[], Some(9))]
+#[case::additional_drop_params(None, &["temperature", "seed"], Some(9))]
+#[case::named_completion_limit(None, &["temperature", "seed", "max_completion_tokens"], Some(5))]
+#[case::named_limits(None, &["temperature", "seed", "max_tokens", "max_completion_tokens"], None)]
 #[tokio::test]
-async fn dropped_params_leave_only_the_fim_options(#[case] policy: DeploymentDropPolicy) {
+async fn dropped_params_leave_only_the_fim_options(
+    #[case] drop_params: Option<bool>,
+    #[case] named: &[&str],
+    #[case] limit: Option<i64>,
+) {
     let mut deployment = inception_deployment("", None);
-    deployment.drop_policy = policy;
+    deployment.drop_policy = DeploymentDropPolicy {
+        drop_params,
+        additional_drop_params: named.iter().copied().map(String::from).collect(),
+    };
     let built = inception_transport(&deployment, UNMAPPED_BODY)
         .await
         .expect("transport request");
-    assert_eq!(
-        Value::Object(built.optional_params),
-        serde_json::json!({"max_tokens": 9})
-    );
+    let mut expected = Map::new();
+    if let Some(tokens) = limit {
+        expected.insert(String::from("max_tokens"), Value::from(tokens));
+    }
+    assert_eq!(built.optional_params, expected);
 }
 
-// openai_compatible_providers lists text-completion-inception, so the guided params reach Inception in extra_body
+const GUIDED_BODY: &str = r#"{"model":"hosted","prompt":"def f(","guided_json":{"type":"object"}}"#;
+
+// text-completion-inception is not in openai_compatible_providers, so the guided param stays top-level and no extra_body is built
 #[tokio::test]
-async fn the_guided_params_stay_in_the_fim_request() {
-    let body = r#"{"model":"hosted","prompt":"def f(","guided_json":{"type":"object"}}"#;
-    let built = inception_transport(&inception_deployment("", None), body)
+async fn the_guided_params_stay_top_level_in_the_fim_request() {
+    let built = inception_transport(&inception_deployment("", None), GUIDED_BODY)
         .await
         .expect("transport request");
+    assert!(!built.optional_params.contains_key("extra_body"));
+    assert!(built.optional_params.contains_key("guided_json"));
+}
+
+// completions.create(**data) has no guided_json keyword, so the call fails with the SDK's TypeError before any request
+#[tokio::test]
+async fn a_guided_param_fails_the_fim_call_as_the_sdk_keyword_error() {
+    let executor = executor();
+    let deployment = inception_deployment("http://127.0.0.1:9/v1", Some("configured-key"));
+    let built = inception_transport(&deployment, GUIDED_BODY)
+        .await
+        .expect("transport request");
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("redactor");
+    let mut logger = TracingCompletionLog;
+    let failure = executor
+        .send(CompletionSend {
+            deployment: &deployment,
+            request: built,
+            streamed: false,
+            redactor: &redactor,
+            logger: &mut logger,
+        })
+        .await
+        .err()
+        .expect("unexpected keyword");
     assert_eq!(
-        Value::Object(built.optional_params),
-        serde_json::json!({"extra_body": {"guided_json": {"type": "object"}}})
+        failure.message,
+        "AsyncCompletions.create() got an unexpected keyword argument 'guided_json'"
     );
 }
 
