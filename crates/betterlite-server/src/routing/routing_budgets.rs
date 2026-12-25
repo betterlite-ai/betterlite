@@ -6,7 +6,7 @@ pub mod logger;
 mod shared;
 pub mod slot;
 mod start;
-mod tests;
+pub(crate) mod tests;
 mod view;
 
 use betterlite_config::provider_budget_view::ProviderBudgetConfig;
@@ -23,7 +23,7 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::provider_budget_view::cache::SpendCache;
 use betterlite_router::provider_budget_view::view::{ProviderBudgetReads, ProviderBudgetView};
 use betterlite_router::routing_budget_state::service::RoutingBudgetState;
-use betterlite_router::routing_budgets::{Filter, Observation, ProviderLookup};
+use betterlite_router::routing_budgets::{BudgetObserver, Filter, ProviderLookup};
 use betterlite_router::routing_value_store::Clock;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
@@ -54,21 +54,19 @@ pub struct Providers {
     selection: ProxySelection,
 }
 
-// RouterBudgetLimiting.async_filter_deployments over the limiter installed when the selection starts
-#[must_use]
-pub fn filter<'call>(
-    state: &ServerState,
-    observer: Option<Observation<'call>>,
-) -> Option<Filter<'call>> {
-    let installed = state.routing_budgets.current.load_full()?;
-    let cache = Arc::clone(&installed.runtime.increments.cache);
-    let providers = Arc::clone(&installed.providers);
-    Some(Filter {
-        windows: installed.runtime.windows.load_full(),
-        cache,
-        providers,
-        observer,
-    })
+impl Installed {
+    // RouterBudgetLimiting.async_filter_deployments over the windows loaded now, so a deployment sync mid-call changes nothing
+    #[must_use]
+    pub fn filter<'call>(&self, observer: Option<&'call dyn BudgetObserver>) -> Filter<'call> {
+        let cache = Arc::clone(&self.runtime.increments.cache);
+        let providers = Arc::clone(&self.providers);
+        Filter {
+            windows: self.runtime.windows.load_full(),
+            cache,
+            providers,
+            observer,
+        }
+    }
 }
 
 // _get_current_provider_spend and _get_current_provider_budget_reset_at over the windows BudgetLogger spends

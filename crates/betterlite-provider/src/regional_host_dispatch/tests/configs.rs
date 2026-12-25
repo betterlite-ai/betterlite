@@ -4,94 +4,125 @@ use betterlite_config::sections::regional_host_keys::{Environment, Settings};
 use betterlite_context::media_config_selection::image_generation::ImageGenerationConfigTag;
 use betterlite_context::resource_config_selection::responses::ResponsesConfigTag;
 use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_openai::dashscope_family::DashscopeFamily;
+use betterlite_openai::dashscope_image::error::DashscopeImageError;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 
 use crate::regional_host_dispatch::configs::{
-    RegionalImageConfig, image_config, rerank_config, responses_config,
+    ImageSecretAnswers, RegionalImageConfig, RegionalImageKind, image_kind, rerank_config,
+    responses_config,
 };
 
 use super::support::secret;
 
-// B8172's plain brand reads DASHSCOPE_API_BASE_IMAGE and DASHSCOPE_API_KEY
-#[test]
-fn dashscope_family_image_tag_builds_the_brand_config() {
-    let mut settings = Settings::default();
-    settings.environment.dashscope_image_base = Some(String::from("https://dash-image.example"));
-    settings.environment.dashscope_api_key = Some(secret("sk-dashscope"));
-    let tag = ImageGenerationConfigTag::DashscopeFamily(String::from("dashscope"));
-    let Some(RegionalImageConfig::DashscopeFamily(config)) = image_config(&tag, &settings) else {
-        panic!("the dashscope family tag builds B8172's config");
+// B8172's three brands and B8174's ModelScope each read their own names at the call, a brand key before DashScope's
+#[rstest]
+#[case::dashscope(
+    ImageGenerationConfigTag::DashscopeFamily(String::from("dashscope")),
+    RegionalImageKind::Family(DashscopeFamily::Dashscope),
+    &["DASHSCOPE_API_KEY"][..],
+    "DASHSCOPE_API_BASE_IMAGE"
+)]
+#[case::qwencloud(
+    ImageGenerationConfigTag::DashscopeFamily(String::from("qwencloud")),
+    RegionalImageKind::Family(DashscopeFamily::QwenCloud),
+    &["QWENCLOUD_API_KEY", "DASHSCOPE_API_KEY"][..],
+    "QWENCLOUD_API_BASE_IMAGE"
+)]
+#[case::qwen_ai_platform(
+    ImageGenerationConfigTag::DashscopeFamily(String::from("qwen_ai_platform")),
+    RegionalImageKind::Family(DashscopeFamily::QwenAiPlatform),
+    &["QWEN_AI_PLATFORM_API_KEY", "DASHSCOPE_API_KEY"][..],
+    "QWEN_AI_PLATFORM_API_BASE_IMAGE"
+)]
+#[case::modelscope(
+    ImageGenerationConfigTag::ModelScope(String::from("Qwen/Qwen-Image")),
+    RegionalImageKind::ModelScope,
+    &["MODELSCOPE_API_KEY"][..],
+    "MODELSCOPE_API_BASE"
+)]
+fn image_tags_name_the_secrets_their_config_reads(
+    #[case] tag: ImageGenerationConfigTag,
+    #[case] kind: RegionalImageKind,
+    #[case] keys: &[&str],
+    #[case] base: &str,
+) {
+    assert_eq!(image_kind(&tag), Some(kind));
+    let names = kind.secret_names();
+    assert_eq!(names.keys, keys);
+    assert_eq!(names.base, base);
+}
+
+// the answers the call read become the brand config's key and image base
+#[rstest]
+#[case::dashscope(DashscopeFamily::Dashscope)]
+#[case::qwencloud(DashscopeFamily::QwenCloud)]
+#[case::qwen_ai_platform(DashscopeFamily::QwenAiPlatform)]
+fn family_image_config_takes_the_answers(#[case] brand: DashscopeFamily) {
+    let answers = ImageSecretAnswers {
+        key: Some(secret("sk-answered")),
+        base: Some(String::from("https://image.example")),
     };
-    assert_eq!(config.complete_url(None), "https://dash-image.example");
+    let RegionalImageConfig::DashscopeFamily(config) =
+        RegionalImageKind::Family(brand).config(answers)
+    else {
+        panic!("a family kind builds B8172's config");
+    };
+    assert_eq!(config.complete_url(None), "https://image.example");
     let headers = config
         .validate_environment(None, &BTreeMap::new())
-        .expect("the environment key resolves");
+        .expect("the answered key resolves");
     assert_eq!(
         headers.get("Authorization").map(String::as_str),
-        Some("Bearer sk-dashscope")
+        Some("Bearer sk-answered")
     );
 }
 
-// the brand's own image base and key win over the DashScope ones
-#[test]
-fn qwencloud_image_tag_reads_its_own_base_and_key() {
-    let mut settings = Settings::default();
-    settings.environment.qwencloud_image_base = Some(String::from("https://qwen-image.example"));
-    settings.environment.qwencloud_key = Some(secret("sk-qwencloud"));
-    settings.environment.dashscope_image_base = Some(String::from("https://dash-image.example"));
-    settings.environment.dashscope_api_key = Some(secret("sk-dashscope"));
-    let tag = ImageGenerationConfigTag::DashscopeFamily(String::from("qwencloud"));
-    let Some(RegionalImageConfig::DashscopeFamily(config)) = image_config(&tag, &settings) else {
-        panic!("the qwencloud family tag builds B8172's config");
+// with nothing answered a brand keeps its own default base and its own missing key message
+#[rstest]
+#[case::dashscope(
+    DashscopeFamily::Dashscope,
+    "https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
+    "DASHSCOPE_API_KEY is not set"
+)]
+#[case::qwen_ai_platform(
+    DashscopeFamily::QwenAiPlatform,
+    "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
+    "Qianwen AI Platform API key is required. Set 'QWEN_AI_PLATFORM_API_KEY' or 'DASHSCOPE_API_KEY' env var or pass api_key explicitly."
+)]
+fn unanswered_family_config_keeps_the_brand_defaults(
+    #[case] brand: DashscopeFamily,
+    #[case] default_base: &str,
+    #[case] message: &str,
+) {
+    let RegionalImageConfig::DashscopeFamily(config) =
+        RegionalImageKind::Family(brand).config(ImageSecretAnswers::default())
+    else {
+        panic!("a family kind builds B8172's config");
     };
-    assert_eq!(config.complete_url(None), "https://qwen-image.example");
-    let headers = config
+    assert_eq!(config.complete_url(None), default_base);
+    let failure = config
         .validate_environment(None, &BTreeMap::new())
-        .expect("the brand key resolves");
+        .expect_err("no key is set");
     assert_eq!(
-        headers.get("Authorization").map(String::as_str),
-        Some("Bearer sk-qwencloud")
+        failure,
+        DashscopeImageError::MissingKey {
+            message: message.to_owned()
+        }
     );
 }
 
-// the Qianwen AI Platform brand reads QWEN_AI_PLATFORM_API_BASE_IMAGE and QWEN_AI_PLATFORM_API_KEY, not the QwenCloud or DashScope ones
+// B8174's ModelScope config carries the answered base and key its request functions take
 #[test]
-fn qwen_ai_platform_image_tag_reads_its_own_base_and_key() {
-    let mut settings = Settings::default();
-    settings.environment.qwen_ai_platform_image_base =
-        Some(String::from("https://qwen-platform-image.example"));
-    settings.environment.qwen_ai_platform_key = Some(secret("sk-qwen-platform"));
-    settings.environment.qwencloud_image_base = Some(String::from("https://qwen-image.example"));
-    settings.environment.qwencloud_key = Some(secret("sk-qwencloud"));
-    settings.environment.dashscope_image_base = Some(String::from("https://dash-image.example"));
-    settings.environment.dashscope_api_key = Some(secret("sk-dashscope"));
-    let tag = ImageGenerationConfigTag::DashscopeFamily(String::from("qwen_ai_platform"));
-    let Some(RegionalImageConfig::DashscopeFamily(config)) = image_config(&tag, &settings) else {
-        panic!("the qwen_ai_platform family tag builds B8172's config");
+fn modelscope_image_config_takes_the_answers() {
+    let answers = ImageSecretAnswers {
+        key: Some(secret("sk-modelscope")),
+        base: Some(String::from("https://modelscope.example/v1")),
     };
-    assert_eq!(
-        config.complete_url(None),
-        "https://qwen-platform-image.example"
-    );
-    let headers = config
-        .validate_environment(None, &BTreeMap::new())
-        .expect("the brand key resolves");
-    assert_eq!(
-        headers.get("Authorization").map(String::as_str),
-        Some("Bearer sk-qwen-platform")
-    );
-}
-
-// B8174's ModelScope config carries the environment values its request functions take
-#[test]
-fn modelscope_image_tag_builds_the_environment_config() {
-    let mut settings = Settings::default();
-    settings.environment.modelscope_api_base = Some(String::from("https://modelscope.example/v1"));
-    settings.environment.modelscope_api_key = Some(secret("sk-modelscope"));
-    let tag = ImageGenerationConfigTag::ModelScope(String::from("Qwen/Qwen-Image"));
-    let Some(RegionalImageConfig::ModelScope(config)) = image_config(&tag, &settings) else {
-        panic!("the modelscope tag builds B8174's config");
+    let RegionalImageConfig::ModelScope(config) = RegionalImageKind::ModelScope.config(answers)
+    else {
+        panic!("the modelscope kind builds B8174's config");
     };
     assert_eq!(
         config.environment_base.as_deref(),
@@ -106,12 +137,12 @@ fn modelscope_image_tag_builds_the_environment_config() {
     );
 }
 
-#[test]
-fn other_image_tags_build_no_config() {
-    let settings = Settings::default();
-    let openai = ImageGenerationConfigTag::OpenAi(String::from("gpt-image-1"));
-    assert!(image_config(&openai, &settings).is_none());
-    assert!(image_config(&ImageGenerationConfigTag::EdenAi, &settings).is_none());
+#[rstest]
+#[case::openai(ImageGenerationConfigTag::OpenAi(String::from("gpt-image-1")))]
+#[case::edenai(ImageGenerationConfigTag::EdenAi)]
+#[case::unknown_brand(ImageGenerationConfigTag::DashscopeFamily(String::from("openai")))]
+fn other_image_tags_build_no_config(#[case] tag: ImageGenerationConfigTag) {
+    assert_eq!(image_kind(&tag), None);
 }
 
 // B8171's config reads the brand's own rerank base and key, and keeps the brand's default URL
@@ -221,8 +252,6 @@ fn volcengine_settings() -> Settings {
             dashscope_base: None,
             dashscope_image_base: None,
             dashscope_rerank_base: None,
-            gigachat_api_key: None,
-            gigachat_credentials: None,
             minimax_api_base: None,
             minimax_api_key: None,
             modelscope_api_base: None,

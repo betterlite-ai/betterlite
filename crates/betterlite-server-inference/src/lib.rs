@@ -3,6 +3,7 @@ pub mod auto_router_preview;
 pub mod auto_router_rollups;
 pub mod compaction_loopback;
 pub mod judge_targets;
+pub mod keyword_arguments;
 pub mod route_inspection;
 pub mod router_preview_validation;
 pub mod router_weights;

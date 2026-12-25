@@ -16,8 +16,8 @@ use tokio_util::task::TaskTracker;
 use super::{BUDGETS, CLOCK_SECONDS, installed_at, shutdown};
 use crate::proxy_router::router::ProxyRouter;
 use crate::routes::tests::{empty_config, state_for};
+use crate::routing::routing_budgets::install;
 use crate::routing::routing_budgets::logger::CALLBACK_NAME;
-use crate::routing::routing_budgets::{filter, install};
 use crate::state::ServerState;
 
 // LiteLLM's two deployment budget params, each only when given
@@ -119,13 +119,12 @@ async fn a_spec_without_budget_duration_unregisters() {
 async fn the_first_budgeted_spec_installs_over_the_catalog_and_lists_the_limiter_last() {
     let (state, tasks) = unbudgeted().await;
     let before = listed(&state);
-    assert!(filter(&state, None).is_none());
     state
         .routing_budgets
         .registered(&spec("dep-2", Some(5), Some("1d")));
     shutdown(&tasks).await;
     assert_eq!(windowed(&state), ["dep-1", "dep-2"]);
-    assert!(filter(&state, None).is_some());
+    assert!(state.routing_budgets.current.load().is_some());
     let after = listed(&state);
     let (last, earlier) = after.split_last().unwrap();
     assert_eq!(earlier, before.as_slice());

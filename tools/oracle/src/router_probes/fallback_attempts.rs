@@ -117,6 +117,7 @@ async fn scenario(
         access: Some(&checks),
         budget: Some(&checks),
         observers: &[],
+        cooldown: None,
     };
     let answer = fallback_run(&mut source, &mut successors, &mut kwargs, &fallback, random).await;
     Ok(reported(answer, source.calls, checks.lists()))

@@ -14,10 +14,12 @@ use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use tokio::sync::Mutex as AsyncMutex;
 
 fn deployment(source: &str, environment: &[(&str, &str)], params: &str) -> Deployment {
     let catalog = Arc::new(ModelCatalog::default());
@@ -34,10 +36,23 @@ fn deployment_with_catalog(
         .iter()
         .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
         .collect::<BTreeMap<_, _>>();
-    let config = ConfigLoader { lookup }.load(source).unwrap();
+    let config = ConfigLoader {
+        lookup: lookup.clone(),
+    }
+    .load(source)
+    .unwrap();
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    let runtime = RegionalRuntime::new(&config, &client, catalog).unwrap();
+    let runtime = RegionalRuntime::new(
+        &config,
+        &client,
+        catalog,
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(lookup)),
+        },
+    )
+    .unwrap();
     let mut resolved = Deployment::from_params(serde_json::from_str(params).unwrap()).unwrap();
     resolved.regional = Some(Arc::new(runtime));
     resolved
@@ -158,36 +173,6 @@ fn object(value: &Json) -> &Object {
 fn registers_compatible_hosts(#[case] slug: &str) {
     let adapter = Compatible::from_slug(slug).unwrap();
     assert_eq!(adapter.provider.to_string(), slug);
-}
-
-#[tokio::test]
-async fn runtime_carries_loaded_settings() {
-    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }
-        .load("litellm_settings:\n  maritalk_key: fixture-maritalk\n  ovhcloud_key: fixture-ovhcloud\n  drop_params: true\n")
-        .unwrap();
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    let runtime =
-        RegionalRuntime::new(&config, &client, Arc::new(ModelCatalog::default())).unwrap();
-    assert_eq!(
-        runtime
-            .compatible_m_z
-            .maritalk_key
-            .as_ref()
-            .unwrap()
-            .expose_secret(),
-        "fixture-maritalk"
-    );
-    assert_eq!(
-        runtime
-            .compatible_m_z
-            .ovhcloud_key
-            .as_ref()
-            .unwrap()
-            .expose_secret(),
-        "fixture-ovhcloud"
-    );
-    assert!(runtime.compatible_m_z.drop_params);
 }
 
 #[test]
@@ -999,3 +984,4 @@ mod endpoints;
 mod execution;
 mod parameters;
 mod request_headers;
+mod runtime;

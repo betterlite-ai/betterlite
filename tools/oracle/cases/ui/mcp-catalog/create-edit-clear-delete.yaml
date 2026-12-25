@@ -1,0 +1,181 @@
+# CreateMCPServer and EditMCPServer send what createServerPayload and editServerPayload build from the form, not a
+# hand-picked subset. The create carries every toggle and empty map the builder fills; the edit adds server_id,
+# extra_headers and disallowed_tools, sends the emptied description map as null and leaves the untouched tool allowlist
+# out. A stored API key never comes back, and an edit that leaves the key field blank keeps it. A client-forwarded
+# server's stored app is cleared with {client_id: null, client_secret: null}. Each delete is a bodyless DELETE.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/mcp-servers/_components/createServerPayload.ts#L128-L233
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/mcp-servers/_components/editServerPayload.ts#L241-L405
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L1802-L1886
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L2941-L3095
+name: ui-mcp-catalog-create-edit-clear-delete
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-mcp-catalog-create-edit-clear-delete}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  # buildCreateServerPayload for an HTTP server with an API key, one static header and one global env var
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        server_name: support_desk
+        alias: support_desk
+        description: Ticket search for the support team
+        url: http://127.0.0.1:9/mcp
+        transport: http
+        auth_type: api_key
+        mcp_info:
+          server_name: support_desk
+          description: Ticket search for the support team
+          mcp_server_cost_info: null
+          tool_allowlist_enforced: false
+        mcp_access_groups: [support]
+        allowed_tools: []
+        tool_name_to_display_name: {}
+        tool_name_to_description: {search_tickets: Find tickets by text}
+        allow_all_keys: false
+        available_on_public_internet: true
+        delegate_auth_to_upstream: false
+        oauth_passthrough: false
+        dcr_bridge: false
+        static_headers: {X-Tenant: acme}
+        env_vars: [{name: SUPPORT_REGION, value: eu, scope: global}]
+        credentials: {auth_value: support-desk-secret}
+    captures: [{name: desk-id, source: {body: {pointer: /server_id}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /server_id, why: &id each peer generates its own server uuid4},
+      {pointer: /created_at, why: &clock each peer stamps the row with its own database clock},
+      {pointer: /updated_at, why: *clock}],
+      expected_difference: [{pointer: /credentials, reference: null, rust: null, why: &redacted the stored API key never leaves the proxy,
+        link: &redaction "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L639-L702"}]}
+  # the create's refetch reads the stored row back without the key
+  - request: &list {method: GET, path: /v1/mcp/server, headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /0/server_id, why: *id}, {pointer: /0/created_at, why: *clock}, {pointer: /0/updated_at, why: *clock}],
+      expected_difference: [{pointer: /0/credentials, reference: null, rust: null, why: *redacted, link: *redaction}]}
+  # buildEditServerPayload with a new description, the header list emptied, the description map cleared, the key field
+  # left blank and the allowlist untouched, so allowed_tools and credentials are left out
+  - request:
+      method: PUT
+      path: /v1/mcp/server
+      headers: *admin
+      body:
+        server_name: support_desk
+        alias: support_desk
+        description: Ticket search and filing
+        url: http://127.0.0.1:9/mcp
+        transport: http
+        auth_type: api_key
+        server_id: "{{capture:desk-id:raw}}"
+        mcp_info:
+          server_name: support_desk
+          description: Ticket search and filing
+          mcp_server_cost_info: null
+          tool_allowlist_enforced: false
+          is_public: false
+          is_public_explicit: false
+        mcp_access_groups: [support]
+        extra_headers: []
+        tool_name_to_display_name: null
+        tool_name_to_description: null
+        disallowed_tools: []
+        static_headers: {}
+        env_vars: [{name: SUPPORT_REGION, value: eu, scope: global}]
+        allow_all_keys: false
+        available_on_public_internet: true
+        delegate_auth_to_upstream: false
+        oauth_passthrough: false
+        dcr_bridge: false
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /server_id, why: *id}, {pointer: /created_at, why: *clock}, {pointer: /updated_at, why: *clock}],
+      expected_difference: [{pointer: /credentials, reference: null, rust: null, why: *redacted, link: *redaction}]}
+  - request: *list
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /0/server_id, why: *id}, {pointer: /0/created_at, why: *clock}, {pointer: /0/updated_at, why: *clock}]}
+  # a client-forwarded server with a declared OAuth app; dcr_bridge defaults on for this mode
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: *admin
+      body:
+        server_name: crm_delegate
+        alias: crm_delegate
+        description: CRM tools with the caller's own token
+        url: http://127.0.0.1:9/crm
+        transport: http
+        auth_type: oauth_delegate
+        mcp_info:
+          server_name: crm_delegate
+          description: CRM tools with the caller's own token
+          mcp_server_cost_info: null
+          tool_allowlist_enforced: false
+        mcp_access_groups: []
+        allowed_tools: []
+        tool_name_to_display_name: {}
+        tool_name_to_description: {}
+        allow_all_keys: false
+        available_on_public_internet: true
+        delegate_auth_to_upstream: false
+        oauth_passthrough: false
+        dcr_bridge: true
+        static_headers: {}
+        env_vars: []
+        credentials: {client_id: crm-app, client_secret: crm-app-secret}
+    captures: [{name: crm-id, source: {body: {pointer: /server_id}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /server_id, why: *id}, {pointer: /created_at, why: *clock}, {pointer: /updated_at, why: *clock}]}
+  # Remove stored app on the edit form sends both app keys as null
+  - request:
+      method: PUT
+      path: /v1/mcp/server
+      headers: *admin
+      body:
+        server_name: crm_delegate
+        alias: crm_delegate
+        description: CRM tools with the caller's own token
+        url: http://127.0.0.1:9/crm
+        transport: http
+        auth_type: oauth_delegate
+        server_id: "{{capture:crm-id:raw}}"
+        mcp_info:
+          server_name: crm_delegate
+          description: CRM tools with the caller's own token
+          mcp_server_cost_info: null
+          tool_allowlist_enforced: false
+          is_public: false
+          is_public_explicit: false
+        mcp_access_groups: []
+        extra_headers: []
+        tool_name_to_display_name: null
+        tool_name_to_description: null
+        disallowed_tools: []
+        static_headers: {}
+        env_vars: []
+        allow_all_keys: false
+        available_on_public_internet: true
+        delegate_auth_to_upstream: false
+        oauth_passthrough: false
+        dcr_bridge: true
+        credentials: {client_id: null, client_secret: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /server_id, why: *id}, {pointer: /created_at, why: *clock}, {pointer: /updated_at, why: *clock}],
+      expected_difference: [{pointer: /credentials, reference: null, rust: null, why: the cleared app leaves no credentials, link: *redaction}]}
+  # both rows, ordered by name, with no key or app secret in either
+  - request: *list
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /0/server_id, why: *id}, {pointer: /0/created_at, why: *clock}, {pointer: /0/updated_at, why: *clock},
+      {pointer: /1/server_id, why: *id}, {pointer: /1/created_at, why: *clock}, {pointer: /1/updated_at, why: *clock}]}
+  - request: {method: DELETE, path: "/v1/mcp/server/{{capture:desk-id:query}}", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: DELETE, path: "/v1/mcp/server/{{capture:crm-id:query}}", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # a second delete of the same id is a 404
+  - request: {method: DELETE, path: "/v1/mcp/server/{{capture:crm-id:query}}", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /detail/error, why: &server_named the message names each peer's own server uuid4}]}
+  - request: *list
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

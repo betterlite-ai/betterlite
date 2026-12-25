@@ -29,6 +29,17 @@ impl From<&ModelSync> for SharedModelSync {
     }
 }
 
+// the server reads the guardrail values start loaded, each a clone of start's Arc
+impl From<&Started> for SharedGuardrails {
+    fn from(started: &Started) -> Self {
+        Self {
+            runtime: Arc::clone(&started.guardrail_runtime),
+            router_list: Arc::clone(&started.router_guardrails),
+            classes: Arc::clone(&started.guardrail_classes),
+        }
+    }
+}
+
 impl Started {
     // the server clones each instance start made, so stop still holds its own after run returns
     #[must_use]
@@ -39,6 +50,7 @@ impl Started {
             redis: self.redis.as_ref().clone(),
             model_sync: SharedModelSync::from(&self.model_sync),
             config_sync: self.config_sync.shared.clone(),
+            cli: self.cli.clone(),
             auth_cache: Arc::clone(&self.auth_cache.cache),
             cache: self.cache.clone(),
             cache_writes: Arc::clone(&self.cache_writes),
@@ -47,6 +59,7 @@ impl Started {
             plugins: Arc::clone(&self.plugins),
             jwt_signer: Arc::clone(&self.jwt_signer),
             proxy_logging: Arc::clone(&self.proxy_logging),
+            callbacks: Arc::clone(&self.callbacks),
             guardrails: SharedGuardrails::from(self),
             policies: Arc::clone(&self.policies),
             policy_registry: Arc::clone(&self.policy_registry),
@@ -70,17 +83,6 @@ impl Started {
             shutdown: Arc::clone(&self.shutdown),
             tool_calls: Arc::clone(&self.tool_calls),
             audit: Arc::new(AuditServiceSlot::from(Arc::clone(&self.stop.audit))),
-        }
-    }
-}
-
-// the guardrail runtime, the router list and the class registry start built, handed over as one group
-impl From<&Started> for SharedGuardrails {
-    fn from(started: &Started) -> Self {
-        Self {
-            runtime: Arc::clone(&started.guardrail_runtime),
-            router_list: Arc::clone(&started.router_guardrails),
-            classes: Arc::clone(&started.guardrail_classes),
         }
     }
 }

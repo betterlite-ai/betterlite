@@ -27,7 +27,7 @@ pub mod execute;
 pub mod prepare;
 pub mod runtime;
 mod stream;
-mod tests;
+pub(crate) mod tests;
 
 // LiteLLM's regional chat family, one member per slug main.py dispatches to an arm
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

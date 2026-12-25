@@ -228,7 +228,10 @@ async fn inputs_application_registers_the_limiter_first() {
     let listed = wiring
         .success
         .registry
-        .list_identities(CallbackList::Callbacks);
+        .read()
+        .unwrap()
+        .list_identities(CallbackList::Callbacks)
+        .to_vec();
     assert_eq!(
         listed.first().map(|entry| entry.class_name.as_str()),
         Some(LIMITER)

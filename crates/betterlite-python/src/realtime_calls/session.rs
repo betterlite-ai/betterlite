@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
@@ -81,7 +81,7 @@ pub(crate) struct RealtimeSession {
     pub(crate) configs: Arc<ProviderRealtimeConfigs>,
     pub(crate) tokens: Arc<VertexTokenSource>,
     pub(crate) lifecycle: Arc<LoggingLifecycle>,
-    pub(crate) callbacks: Arc<CallbackRegistry>,
+    pub(crate) callbacks: Arc<RwLock<CallbackRegistry>>,
     pub(crate) input_callbacks: Vec<Arc<dyn ApiCallLogger>>,
     pub(crate) worker: Arc<LoggingWorker<RealtimeLogJob>>,
     pub(crate) logged_event_types: LoggedEventTypes,
@@ -129,7 +129,7 @@ impl RealtimeSession {
         let sections = SessionSections::load(&document, &environment)?;
         let pieces = transport(&environment, &sections)?;
         let callbacks = wiring::callbacks(registered, &sections, &environment, &pieces)?;
-        let logging = wiring::logging_pieces(&sections, wire.cost, Arc::new(callbacks.registry))?;
+        let logging = wiring::logging_pieces(&sections, wire.cost, callbacks.registry)?;
         Ok(Self {
             environment,
             http_settings: sections.http,
