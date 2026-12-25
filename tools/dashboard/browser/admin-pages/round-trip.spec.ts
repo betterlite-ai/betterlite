@@ -152,6 +152,24 @@ test("creates a virtual key with team and access-group grants", async ({ page })
   await expect(page.getByRole("button", { name: KEY })).toBeVisible();
 });
 
+// The advanced section builds its fields from components.schemas.GenerateKeyRequest in the served /openapi.json.
+test("renders the advanced key fields from the served schema", async ({ page }) => {
+  await openPageNamed(page, "Virtual Keys");
+  const schema = nextCall(page, "GET", "/openapi.json");
+  await page.getByTestId("create-key-button").click();
+  const form = dialogNamed(page, "Create New Key");
+  await choose(page, form.getByPlaceholder("Search or select a team"), TEAM);
+  await form.getByRole("button", { name: "Optional Settings" }).click();
+  await form.getByRole("button", { name: "Advanced Settings" }).click();
+  const served: unknown = await (await succeeded(schema)).json();
+  expect(served).toMatchObject({
+    components: { schemas: { GenerateKeyRequest: { properties: { soft_budget: { title: "Soft Budget" } } } } },
+  });
+  await expect(form.getByLabel("Soft Budget")).toBeVisible();
+  await expect(form.getByLabel("Send Invite Email")).toBeVisible();
+  await expect(form.getByText(/^Error: /)).toHaveCount(0);
+});
+
 test("edits the organization and keeps it over a refresh", async ({ page }) => {
   await openPageNamed(page, "Organizations");
   await page.getByTestId(`organization-actions-${created.organizationId}`).click();
