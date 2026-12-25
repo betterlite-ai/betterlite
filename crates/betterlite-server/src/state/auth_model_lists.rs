@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::Instant;
 
 use betterlite_auth::auth_model_lists::complete_list::ListingRequest;
@@ -17,6 +17,7 @@ use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::source::derived::CatalogDerived;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::task::block_in_place;
 
 use crate::proxy_router::handle::RouterHandle;
 use crate::state::shared::Shared;
@@ -151,7 +152,15 @@ impl ProviderModels for CatalogModels {
             endpoint: &self.endpoint,
             ollama_catalog: &listings.ollama,
         };
-        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        let attempt = self.cache.try_lock();
+        let mut cache = match attempt {
+            Ok(free) => free,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            // another listing holds it across its endpoint GET, so wait with this worker's core handed to another thread
+            Err(TryLockError::WouldBlock) => {
+                block_in_place(|| self.cache.lock().unwrap_or_else(PoisonError::into_inner))
+            }
+        };
         let enumeration = get_valid_models(&request, &mut cache, &endpoint);
         drop(cache);
         Some(enumeration.models)

@@ -1,7 +1,8 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use betterlite_auth::auth_model_lists::complete_list::{ListingFlags, ListingRequest};
@@ -19,6 +20,7 @@ use indexmap::IndexMap;
 use rstest::rstest;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
+use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
@@ -286,6 +288,49 @@ async fn auth_model_lists_follows_a_swapped_cost_map() {
         after.contains(&"first-listed-model".to_owned()),
         "{after:?}"
     );
+}
+
+// Holds the shared cache on a blocking thread until a runtime task sends the release, ten seconds at most.
+fn hold_cache(held: &Slot, locked: oneshot::Sender<()>, release: &Receiver<()>) -> bool {
+    let cache = held
+        .providers
+        .cache
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    locked.send(()).expect("the test waits for the lock");
+    let released = release.recv_timeout(Duration::from_secs(10)).is_ok();
+    drop(cache);
+    released
+}
+
+// A listing that finds the cache held hands its worker's core on, so the only worker still runs the task that frees it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_listing_waiting_on_the_cache_leaves_the_worker_free() {
+    let catalog = r#"{"first-listed-model": {"litellm_provider": "openai", "mode": "chat"}}"#;
+    let listing = Arc::new(slot("model_list: []\n", &BTreeMap::new(), catalog));
+    let (locked_tx, locked) = oneshot::channel();
+    let (release_tx, release_rx) = sync_channel(1);
+    let mut holder = JoinSet::new();
+    let held = Arc::clone(&listing);
+    holder.spawn_blocking(move || hold_cache(&held, locked_tx, &release_rx));
+    locked.await.expect("the cache is held");
+    let mut listings = JoinSet::new();
+    let waiting = Arc::clone(&listing);
+    listings.spawn(async move { waiting.providers.valid_models(Some("openai"), None) });
+    let mut releases = JoinSet::new();
+    releases.spawn(async move { release_tx.try_send(()).is_ok() });
+    let released = holder.join_next().await.expect("the holder task");
+    assert!(
+        released.expect("the holder"),
+        "the release task waited behind the listing on the only worker"
+    );
+    let models = listings.join_next().await.expect("the listing task");
+    let names = models
+        .expect("the listing")
+        .expect("openai is a known provider");
+    assert_eq!(names, ["first-listed-model"]);
+    let sent = releases.join_next().await.expect("the release task");
+    assert!(sent.expect("the release"));
 }
 
 const TAGS_REPLY: Reply = Reply {
