@@ -5,7 +5,6 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::api::image_contracts::records::{
     ImageHeaders, ImageHttpResponse, ImageParams,
 };
-use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::Number;
 
@@ -275,9 +274,13 @@ fn media_providers_fal_reply_of_a_url_profile_fills_the_response(
     assert_eq!(data[0].url.as_deref(), Some("u"));
 }
 
-#[test]
-fn media_providers_fal_reply_that_is_not_json_keeps_the_upstream_status() {
-    let failure = FalImageConfig::Imagen4
+#[rstest]
+#[case::plain_profile(FalImageConfig::Imagen4)]
+#[case::fields_profile(FalImageConfig::GptImage2)]
+fn media_providers_fal_reply_that_is_not_json_keeps_the_upstream_status(
+    #[case] config: FalImageConfig,
+) {
+    let failure = config
         .transform_response(&reply("not json"), 1)
         .unwrap_err();
     assert!(

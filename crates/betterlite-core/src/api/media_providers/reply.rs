@@ -4,6 +4,7 @@ use betterlite_openai::api::image_contracts::records::{
 };
 use betterlite_openai::image_generation::reply::ImageGenerationReply;
 
+use crate::api::fal::edit::error::FalEditError;
 use crate::api::fal::edit::reply::transform_image_edit_response;
 use crate::api::fal::imagen::ImagenImageResponse;
 use crate::api::fal::{bria, ideogram, imagen, recraft, stable_diffusion};
@@ -38,9 +39,12 @@ impl FalImageConfig {
             | Self::Flux(_)
             | Self::Bytedance(_)
             | Self::Generic => {
-                let answered =
-                    transform_image_edit_response(status, headers, body, created_seconds)?;
-                return Ok(FalImageAnswer::Fields(answered));
+                // LiteLLM's generation configs raise their own reply errors, never the edit config's parse message
+                return match transform_image_edit_response(status, headers, body, created_seconds) {
+                    Ok(answered) => Ok(FalImageAnswer::Fields(answered)),
+                    Err(FalEditError::Reply { source }) => Err(FalConfigError::Fal(source)),
+                    Err(other) => Err(FalConfigError::Edit(other)),
+                };
             }
             Self::Imagen4 => {
                 let mut projected = ImagenImageResponse::default();
