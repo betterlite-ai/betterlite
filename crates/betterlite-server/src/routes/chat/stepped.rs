@@ -1,3 +1,4 @@
+use std::fmt::Display;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -94,7 +95,7 @@ fn stepped_prepared(
         data: client,
         ..
     } = request;
-    let internal = |error: &serde_json::Error, failed: &CallContext<'_>| {
+    let internal = |error: &dyn Display, failed: &CallContext<'_>| {
         Box::new(internal_failure(&error.to_string(), failed, None))
     };
     let client_model = client
@@ -114,8 +115,7 @@ fn stepped_prepared(
         replay(&view, &parsed).map_err(|failure| Box::new(intake_failure(&failure, call)))?;
     // _override_openai_response_model stamps the model the client asked for, not the alias the step routed on
     replayed.model.clone_from(&client_model);
-    let exit = SuccessExit::for_server(&server)
-        .map_err(|error| Box::new(internal_failure(&error.to_string(), call, None)))?;
+    let exit = SuccessExit::for_server(&server).map_err(|error| internal(&error, call))?;
     let stepped = Stepped {
         hooked,
         exit,
