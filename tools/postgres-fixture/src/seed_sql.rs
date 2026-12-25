@@ -186,8 +186,7 @@ async fn seed_extensions(client: &Client, seed: &FixtureSeed) -> Result<(), Fixt
     if let Some(governance) = &seed.dashboard_governance {
         dashboard_governance::seed(client, governance, seed).await?;
     }
-    config_overrides::seed(client, &seed.config_overrides).await?;
-    Ok(())
+    config_overrides::seed(client, &seed.config_overrides).await
 }
 
 async fn seed_organization_memberships(
