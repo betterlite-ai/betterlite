@@ -2,7 +2,7 @@ use super::{master_view, provider_exchange};
 use crate::api::responses_routes::{continuation::Continuation, provider::Provider};
 use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
 use crate::routes::chat::streaming::ChatCalls;
-use crate::routes::{router, tests::state_for};
+use crate::routes::tests::{router, state_for};
 use axum::{
     Router,
     body::{Body, to_bytes},

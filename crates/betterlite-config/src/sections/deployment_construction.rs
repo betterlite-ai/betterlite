@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt;
 
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use serde::{Deserialize, de::IgnoredAny};
@@ -22,11 +23,13 @@ pub struct Settings {
     pub environment: Option<String>,
 }
 
-// What Router(...) reads while it registers deployments: the LITELLM_ENVIRONMENT name and the PTU attribution flag.
-#[derive(Debug, Clone, Default)]
+// What Router(...) reads while it registers deployments: the LITELLM_ENVIRONMENT name, the PTU attribution flag and the environment get_secret reads.
+#[derive(Clone, Default)]
 pub struct RouterConstruction {
     pub environment: Option<String>,
     pub ptu_cost_attribution: bool,
+    // the map read was given, so the router's lookup resolves provider bases and keys over it and never over std::env
+    pub variables: BTreeMap<String, String>,
 }
 
 impl RouterConstruction {
@@ -36,7 +39,18 @@ impl RouterConstruction {
         Self {
             environment: environment.get(LITELLM_ENVIRONMENT_ENV_VAR).cloned(),
             ptu_cost_attribution: load_ptu_cost_flag(secrets, environment),
+            variables: environment.clone(),
         }
+    }
+}
+
+// The variables hold provider keys, so Debug shows the two values read from them and never the map.
+impl fmt::Debug for RouterConstruction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RouterConstruction")
+            .field("environment", &self.environment)
+            .field("ptu_cost_attribution", &self.ptu_cost_attribution)
+            .finish_non_exhaustive()
     }
 }
 

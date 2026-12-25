@@ -40,6 +40,7 @@ use futures_util::{StreamExt as _, stream::BoxStream};
 use indexmap::IndexMap;
 use uuid::Uuid;
 
+pub(super) mod cache;
 mod cost;
 mod estimate;
 mod state;

@@ -15,9 +15,6 @@ deviations:
   - what: The dead branch `api_base not found in vector store configuration for <name>` after Milvus get_complete_url is not built.
     why: Milvus get_complete_url raises ValueError or returns a string, never None, so the branch cannot run.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L780
-  - what: AZURE_API_BASE is read from the pass-through router's environment lookup instead of B8500's get_secret_str("AZURE_API_BASE"), so an os.environ/-prefixed name or a managed secret is not resolved here.
-    why: The router carries an EnvironmentLookup rather than the raw environment map get_secret_str needs, and betterlite-secret-managers is not a dependency of the passthrough crate. A plain AZURE_API_BASE value behaves the same, and an empty one counts as unset.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2289-L2298
   - what: The open_sse_before_first_byte call around a streaming Azure relay lives in the AzureRouterPort implementation rather than in betterlite-server-passthrough; this crate builds the relay call record with the keepalive interval and passes it on.
     why: deny.toml bans betterlite-server-base for betterlite-server-passthrough, and betterlite-server depends on this crate, so B7324's function and B3618's relay_router_model cannot be called here directly. The port carries the interval only for a streaming body, so the implementation opens SSE with the same ping a streaming LiteLLM call uses.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2210-L2226
