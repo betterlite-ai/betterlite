@@ -94,7 +94,7 @@ fn state_for(gemini: &Serving, openai: &Serving) -> Arc<ServerState> {
 
 fn upstreams(gemini: Serving, openai: Serving) -> Upstreams {
     let state = state_for(&gemini, &openai);
-    let call = GoogleSdkCall::new(&state, &environment()).unwrap();
+    let call = GoogleSdkCall::new(&state, &environment(), Arc::clone(&state.executor)).unwrap();
     Upstreams {
         gemini,
         openai,

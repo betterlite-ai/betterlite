@@ -65,8 +65,12 @@ pub(crate) fn calls_over(
     seam: &RouterSeam<'_>,
     assembled: AssembledCompletion,
 ) -> Result<RouterCalls, RouterCallsError> {
-    let genai =
-        GoogleSdkCall::new(state, &state.shared.environment).map_err(RouterCallsError::Genai)?;
+    let genai = GoogleSdkCall::new(
+        state,
+        &state.shared.environment,
+        Arc::clone(&seam.calls.executor),
+    )
+    .map_err(RouterCallsError::Genai)?;
     let sdk_call = Arc::new(genai);
     let mut executors = genai_executors(&sdk_call);
     executors.extend(passthrough(state)?);

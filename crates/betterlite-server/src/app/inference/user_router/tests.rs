@@ -300,15 +300,49 @@ async fn a_null_redis_argument_is_its_default() {
     assert_eq!(model_names(&built), vec!["user-model".to_owned()]);
 }
 
-// the router calls a row reaches: the completion's ChatTarget and the generic anthropic_messages' chat bridge
+// the router calls a row reaches: the completion's ChatTarget, the generic anthropic_messages' chat bridge and agenerate_content's chat adapter
 enum CallLeg {
     Completion,
     Messages,
+    GenerateContent,
+}
+
+// one call to user-model on the leg, with the router's refusal as text
+async fn call_leg(built: &UserRouter, leg: CallLeg) -> Result<(), String> {
+    let calls = &built.calls;
+    match leg {
+        CallLeg::Completion => {
+            let answer = calls
+                .completion
+                .acompletion(chat_request("user-model"), None, None);
+            answer.await.map(drop).map_err(|error| error.to_string())
+        }
+        CallLeg::Messages => {
+            let text = r#"{"model":"user-model","messages":[{"role":"user","content":"hi"}],"max_tokens":16}"#;
+            let answer = calls
+                .generic
+                .anthropic_messages(serde_json::from_str(text).unwrap());
+            answer.await.map(drop).map_err(|error| error.to_string())
+        }
+        CallLeg::GenerateContent => {
+            let text =
+                r#"{"model":"user-model","contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#;
+            let call_type = <&str>::from(CallType::AgenerateContent);
+            let scope = AttemptScope::default();
+            let answer = calls.generic.dispatch_generic_call_type(
+                call_type,
+                serde_json::from_str(text).unwrap(),
+                &scope,
+            );
+            answer.await.map(drop).map_err(|error| error.to_string())
+        }
+    }
 }
 
 #[rstest]
 #[case::completion(CallLeg::Completion)]
 #[case::messages(CallLeg::Messages)]
+#[case::generate_content(CallLeg::GenerateContent)]
 #[tokio::test]
 async fn refuse_a_config_yaml_id_to_reach_the_proxy_key(#[case] leg: CallLeg) {
     let upstream = answering();
@@ -316,28 +350,27 @@ async fn refuse_a_config_yaml_id_to_reach_the_proxy_key(#[case] leg: CallLeg) {
     let users = source_at(&address);
     let config = format!(r#"{{"model_list":[{}]}}"#, user_row(&address, "proxy-one"));
     let built = users.build(user_config(&config)).await.unwrap();
-    match leg {
-        CallLeg::Completion => {
-            let completion = &built.calls.completion;
-            completion
-                .acompletion(chat_request("user-model"), None, None)
-                .await
-                .unwrap();
-        }
-        CallLeg::Messages => {
-            let text = r#"{"model":"user-model","messages":[{"role":"user","content":"hi"}],"max_tokens":16}"#;
-            let request: RequestMap = serde_json::from_str(text).unwrap();
-            built
-                .calls
-                .generic
-                .anthropic_messages(request)
-                .await
-                .unwrap();
-        }
-    }
+    Box::pin(call_leg(&built, leg)).await.unwrap();
     let head = sent_head(upstream);
     assert!(head.contains("authorization: bearer user-key"), "{head}");
     assert!(!head.contains("proxy-key"), "{head}");
+}
+
+// the generate content adapter keeps a found deployment's key when the call has none, so a keyless row must find only its own
+#[tokio::test]
+async fn refuse_a_keyless_row_the_proxy_key_on_generate_content() {
+    let upstream = answering();
+    let address = upstream.address.to_string();
+    let users = source_at(&address);
+    let row = format!(
+        r#"{{"model_name":"user-model","model_info":{{"id":"proxy-one"}},"litellm_params":{{"model":"openai/gpt-4o","api_base":"http://{address}/v1"}}}}"#
+    );
+    let config = format!(r#"{{"model_list":[{row}]}}"#);
+    let built = users.build(user_config(&config)).await.unwrap();
+    let Err(_refused) = Box::pin(call_leg(&built, CallLeg::GenerateContent)).await else {
+        panic!("the keyless row answered");
+    };
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
 }
 
 #[tokio::test]

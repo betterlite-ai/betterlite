@@ -267,7 +267,14 @@ async fn embed_with(script: Script, failure: Option<ErrorClass>) -> EmbedRun {
         &proxy_seam(&state).unwrap(),
         completion_parts(&state).unwrap(),
         vec![(String::from("aembedding"), registered)],
-        Arc::new(GoogleSdkCall::new(&state, &state.shared.environment).unwrap()),
+        Arc::new(
+            GoogleSdkCall::new(
+                &state,
+                &state.shared.environment,
+                Arc::clone(&state.executor),
+            )
+            .unwrap(),
+        ),
     )
     .unwrap();
     let embedder = RouterEmbedder {
@@ -389,7 +396,14 @@ async fn duplicate_call_type_fails_the_assembly(#[case] names: &[&str], #[case] 
         &proxy_seam(&state).unwrap(),
         completion_parts(&state).unwrap(),
         executors,
-        Arc::new(GoogleSdkCall::new(&state, &state.shared.environment).unwrap()),
+        Arc::new(
+            GoogleSdkCall::new(
+                &state,
+                &state.shared.environment,
+                Arc::clone(&state.executor),
+            )
+            .unwrap(),
+        ),
     ) else {
         panic!("the duplicate {duplicate} executor was registered");
     };

@@ -25,7 +25,14 @@ async fn batch_cancel_reads_the_credential_stored_after_assembly() {
         &proxy_seam(&state).unwrap(),
         completion_parts(&state).unwrap(),
         vec![(String::from("acancel_batch"), registered)],
-        Arc::new(GoogleSdkCall::new(&state, &state.shared.environment).unwrap()),
+        Arc::new(
+            GoogleSdkCall::new(
+                &state,
+                &state.shared.environment,
+                Arc::clone(&state.executor),
+            )
+            .unwrap(),
+        ),
     )
     .unwrap();
     let stored: CredentialItem = serde_json::from_str(STORED).unwrap();
