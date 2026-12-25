@@ -207,9 +207,10 @@ fn collection_timeout(timeout: RequestTimeout) -> Result<Duration, MessagesCallE
 }
 
 // the record as the JSON object the handler returns; a class keeps its status for the exception mapping
-fn answered<Record: Serialize>(
-    outcome: Result<Record, ErrorClass>,
-) -> Result<JsonMap, MessagesCallError> {
+fn answered<Record>(outcome: Result<Record, ErrorClass>) -> Result<JsonMap, MessagesCallError>
+where
+    Record: Serialize,
+{
     let record = outcome.map_err(|class| class_failure(&class))?;
     serde_json::to_value(record)
         .and_then(serde_json::from_value::<JsonMap>)

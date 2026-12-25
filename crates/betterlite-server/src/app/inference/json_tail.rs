@@ -57,12 +57,15 @@ pub struct JsonAnswer<Body> {
 }
 
 // The JSON tail of _process_llm_request: the success hook over the response with its hidden params, then the custom headers from the hidden params it hands back
-pub async fn finish_json<Body: DeserializeOwned>(
+pub async fn finish_json<Body>(
     call: &TailCall<'_>,
     data: &mut JsonMap,
     mut body: JsonMap,
     hidden: JsonMap,
-) -> Result<JsonAnswer<Body>, LlmApiFailure> {
+) -> Result<JsonAnswer<Body>, LlmApiFailure>
+where
+    Body: DeserializeOwned,
+{
     body.insert(HIDDEN_PARAMS.to_owned(), JsonValue::Object(hidden.clone()));
     let mut answered = post_call_success_hook(
         &call.state.shared.proxy_logging,
@@ -85,12 +88,15 @@ pub async fn finish_json<Body: DeserializeOwned>(
 }
 
 // the headers hook over the finished body, then check_response_size_is_safe
-async fn sized<Body: DeserializeOwned>(
+async fn sized<Body>(
     call: &TailCall<'_>,
     data: &JsonMap,
     answered: &JsonValue,
     custom: HeaderMap,
-) -> Result<JsonAnswer<Body>, LlmApiFailure> {
+) -> Result<JsonAnswer<Body>, LlmApiFailure>
+where
+    Body: DeserializeOwned,
+{
     let headers = hooked_headers(call, data, answered, custom).await;
     let encoded = serde_json::to_vec(answered).map_err(PipelineError::from)?;
     let policy = &call.state.config.sections.auth_request_policy;

@@ -67,6 +67,9 @@ fn artifact_directory(root: &Path, name: &str) -> PathBuf {
     directory
 }
 
-fn read_artifact<T: DeserializeOwned>(path: &Path) -> T {
+fn read_artifact<T>(path: &Path) -> T
+where
+    T: DeserializeOwned,
+{
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
 }
