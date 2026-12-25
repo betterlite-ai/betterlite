@@ -36,4 +36,4 @@ steps:
   - request: {method: GET, path: "/spend/logs?request_id=lg-1", headers: {authorization: Bearer sk-b8663-legacy-u2}, body: null}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   - request: {method: GET, path: /spend/logs, headers: {}, body: null}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}

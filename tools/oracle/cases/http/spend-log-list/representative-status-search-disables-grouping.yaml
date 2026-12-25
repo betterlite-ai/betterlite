@@ -38,8 +38,8 @@ steps:
   - request: {method: GET, path: "/spend/logs/v2?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&group_by_session=true&status_filter=failure", headers: {authorization: Bearer oracle-b8663-list-groups}, body: null}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&sort_by=cost", headers: {authorization: Bearer oracle-b8663-list-groups}, body: null}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}
   - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&sort_order=up", headers: {authorization: Bearer oracle-b8663-list-groups}, body: null}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}
   - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59&sort_order=ASC&sort_by=spend&group_by_session=true", headers: {authorization: Bearer oracle-b8663-list-groups}, body: null}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

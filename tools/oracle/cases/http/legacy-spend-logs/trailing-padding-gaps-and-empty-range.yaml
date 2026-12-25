@@ -29,4 +29,4 @@ steps:
   - request: {method: GET, path: "/spend/logs?start_date=2026-07-23&end_date=2026-07-21", headers: {authorization: Bearer oracle-b8663-legacy-padding}, body: null}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   - request: {method: GET, path: "/spend/logs?start_date=2026-07-20&end_date=2026/07/22", headers: {authorization: Bearer oracle-b8663-legacy-padding}, body: null}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}

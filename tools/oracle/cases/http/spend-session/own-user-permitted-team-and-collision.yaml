@@ -62,4 +62,4 @@ steps:
   - request: {method: GET, path: "/spend/logs/session/ui", headers: {authorization: Bearer sk-b8663-session-scope-u1}, body: null}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   - request: {method: GET, path: "/spend/logs/session/ui?session_id=sess-1", headers: {}, body: null}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}

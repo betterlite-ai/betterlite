@@ -28,11 +28,11 @@ steps:
   - request: {method: GET, path: "/spend/logs/ui?request_id=lc-1", headers: {authorization: Bearer sk-b8663-list-collide-u2}, body: null}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   - request: {method: GET, path: "/spend/logs/ui?request_id=lc-3", headers: {authorization: Bearer sk-b8663-list-collide-u2}, body: null}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}
   - request: {method: GET, path: "/spend/logs/ui?request_id=lc-3&search=lc-3&start_date=2026-07-20%2000:00:00&end_date=2026-07-20%2023:59:59", headers: {authorization: Bearer sk-b8663-list-collide-u2}, body: null}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}
   - request: {method: GET, path: "/spend/logs/ui?request_id=lc-missing", headers: {authorization: Bearer sk-b8663-list-collide-u1}, body: null}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}
   - request: {method: GET, path: "/spend/logs/v2?request_id=lc-1&start_date=2026-07-20&end_date=2026-07-20%2023:59:59", headers: {authorization: Bearer oracle-b8663-list-collide}, body: null}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   - request: {method: GET, path: "/spend/logs/v2?request_id=lc-1&start_date=2026-07-20&end_date=2026-07-20%2023:59:59", headers: {authorization: Bearer sk-b8663-list-collide-u2}, body: null}

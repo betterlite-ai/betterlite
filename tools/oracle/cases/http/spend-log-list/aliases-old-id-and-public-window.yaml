@@ -24,7 +24,7 @@ steps:
   - request: {method: GET, path: "/spend/logs/v2?start_date=2026-07-20&end_date=2026-07-21", headers: {authorization: Bearer oracle-b8663-list-aliases}, body: null}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   - request: {method: GET, path: "/spend/logs/ui?start_date=2026-07-20&end_date=2026-07-21", headers: {authorization: Bearer oracle-b8663-list-aliases}, body: null}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}
   - request: {method: GET, path: "/spend/logs/ui?request_id=la-old&start_date=2026-07-20%2000:00:00&end_date=2026-07-21%2000:00:00", headers: {authorization: Bearer oracle-b8663-list-aliases}, body: null}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   - request: {method: GET, path: "/spend/logs/ui?request_id=la-old", headers: {authorization: Bearer sk-b8663-list-aliases-u1}, body: null}
@@ -32,8 +32,8 @@ steps:
   - request: {method: GET, path: "/spend/logs/v2?request_id=la-old&start_date=2026-07-20%2000:00:00&end_date=2026-07-21%2000:00:00", headers: {authorization: Bearer oracle-b8663-list-aliases}, body: null}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   - request: {method: GET, path: "/spend/logs/v2?request_id=la-old", headers: {authorization: Bearer oracle-b8663-list-aliases}, body: null}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}
   - request: {method: GET, path: "/spend/logs/ui", headers: {authorization: Bearer oracle-b8663-list-aliases}, body: null}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}
   - request: {method: GET, path: "/spend/logs/v2?start_date=%202026-07-20%20&end_date=2026-07-21", headers: {authorization: Bearer oracle-b8663-list-aliases}, body: null}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

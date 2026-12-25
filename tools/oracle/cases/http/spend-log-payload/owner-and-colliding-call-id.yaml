@@ -36,4 +36,4 @@ steps:
   - request: {method: GET, path: /spend/logs/ui/pl-missing, headers: {authorization: Bearer sk-b8663-payload-owner-u1}, body: null}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   - request: {method: GET, path: /spend/logs/ui/pl-1, headers: {}, body: null}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}

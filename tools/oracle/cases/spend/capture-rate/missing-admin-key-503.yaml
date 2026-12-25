@@ -24,4 +24,4 @@ steps:
   - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18&project_ids=proj-alpha", headers: {authorization: Bearer sk-b8663-capture-nokey-viewer}, body: null}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18", headers: {authorization: Bearer sk-b8663-capture-nokey-user}, body: null}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}
