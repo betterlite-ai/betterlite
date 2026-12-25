@@ -1,0 +1,14 @@
+task: B9560
+deviations:
+  - what: >-
+      The request's own fields join the response cache key in name order, and so do the keys inside each value,
+      such as a message's role and content. A client body whose keys are not already in name order gets a
+      different x-litellm-cache-key than LiteLLM gives it.
+    why: >-
+      The chat, embeddings, Responses and Messages routes hold the request data as serde_json's Map. This
+      workspace builds serde_json without preserve_order, so that map keeps its keys sorted, and turning the
+      feature on would reorder every JSON map in the server build. get_cache_key joins the params in kwargs
+      order, so only the hash changes: betterlite gives one request the same key whatever order its client
+      sent, and a cache shared with a running LiteLLM proxy misses the entries LiteLLM wrote for such bodies.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/caching.py#L379-L391
+kept_bugs: []

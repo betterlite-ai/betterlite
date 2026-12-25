@@ -2,6 +2,7 @@ pub mod ports;
 pub mod types;
 
 mod acompletion;
+mod answer_metadata;
 mod batch;
 mod completion;
 mod mirror;
@@ -13,6 +14,7 @@ pub(crate) mod tests;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use futures_util::StreamExt as _;
@@ -20,7 +22,9 @@ use futures_util::future::join_all;
 use futures_util::stream::FuturesUnordered;
 
 use crate::call_setup::RequestMap;
+use crate::call_wrapper::metadata::ResponseMetadataUpdater;
 use crate::call_wrapper::ports::WrapperClock;
+use crate::call_wrapper::state::LoggingHandle;
 use crate::call_wrapper::target::CallTarget;
 use crate::silent_experiment::SilentExperiments;
 
@@ -32,11 +36,10 @@ use self::ports::{
     FallbackStreamHelpers, PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers,
     StreamWrappers,
 };
-use self::stream_fallback::{Phase, SyncFallbackStream};
 use self::support::{chain, merge_metadata, prepare_call, stream_flag, text_field};
 use self::types::{
-    AsyncAnswer, CallCounts, FallbackRun, PromptCalls, RouterError, RouterService, SyncAnswer,
-    SyncBridge, SyncChunkStream,
+    AsyncAnswer, AttemptScope, CallCounts, FallbackRun, PromptCalls, RouterError, RouterService,
+    SyncAnswer, SyncBridge,
 };
 
 pub(crate) const ORIGINAL_FUNCTION: &str = "original_function";
@@ -65,6 +68,7 @@ pub struct RouterCompletionParts {
     pub prompts: Arc<dyn PromptManagement>,
     pub silent: SilentExperiments,
     pub clock: Arc<dyn WrapperClock>,
+    pub metadata: Arc<dyn ResponseMetadataUpdater>,
     pub bridge: Arc<dyn SyncBridge>,
     pub async_target: Arc<dyn CallTarget>,
     pub sync_target: Arc<dyn CallTarget>,
@@ -123,10 +127,16 @@ impl RouterCompletion {
     // initial_kwargs.get(key, self.key): a request may carry its own chain, and an explicit null is one.
     pub(crate) fn fallback_run(&self, request: RequestMap) -> FallbackRun {
         let settings = self.settings.as_ref();
-        let window = &settings.context_window_fallbacks;
+        // self.fallbacks is what update_settings last set, the startup value until then
+        let router = self.parts.fallbacks.router_chains();
+        let ordinary = router.fallbacks.as_ref().unwrap_or(&settings.fallbacks);
+        let window = router
+            .context_window_fallbacks
+            .as_ref()
+            .unwrap_or(&settings.context_window_fallbacks);
         let policy = &settings.content_policy_fallbacks;
         FallbackRun {
-            fallbacks: chain(&request, "fallbacks", &settings.fallbacks),
+            fallbacks: chain(&request, "fallbacks", ordinary),
             context_window_fallbacks: chain(&request, "context_window_fallbacks", window),
             content_policy_fallbacks: chain(&request, "content_policy_fallbacks", policy),
             include_fallback_errors: matches!(
@@ -159,15 +169,27 @@ impl RouterCompletion {
     }
 
     // Router.acompletion: prompt management first, then the priority queue, then the fallback walk.
-    pub async fn acompletion(&self, mut request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+    pub async fn acompletion(
+        &self,
+        mut request: RequestMap,
+        logging: Option<&LoggingHandle>,
+        caller: Option<&UserAPIKeyAuth>,
+    ) -> Result<AsyncAnswer, RouterError> {
         let parts = self.parts.as_ref();
         let model = prepare_call(&mut request, ASYNC_ATTEMPT)?;
         let stream = stream_flag(&request)?;
         request.insert(String::from("stream"), Json::Bool(stream));
         parts.fallbacks.update(&model, &mut request)?;
         let started = parts.clock.now();
+        let scope = AttemptScope {
+            logging: logging.cloned(),
+            caller: caller.cloned().map(Arc::new),
+        };
         if parts.prompts.is_prompt_management_model(&model) {
-            return parts.prompts.factory(PromptCalls(self), request).await;
+            return parts
+                .prompts
+                .factory(PromptCalls(self, &scope), request)
+                .await;
         }
         // Only an integer priority schedules the call; any other given value takes the fallback walk.
         let priority = match request.get("priority") {
@@ -179,10 +201,11 @@ impl RouterCompletion {
             Some(value) => {
                 // schedule_acompletion binds priority to its own argument, so the queued call never sees it.
                 request.shift_remove("priority");
-                let call = Arc::new(QueuedCompletion(self.clone()));
+                let router = self.clone();
+                let call = Arc::new(QueuedCompletion { router, scope });
                 parts.scheduler.schedule(request, value, call).await?
             }
-            None => PromptCalls(self).with_fallbacks(request).await?,
+            None => PromptCalls(self, &scope).with_fallbacks(request).await?,
         };
         parts
             .metrics
@@ -195,8 +218,9 @@ impl RouterCompletion {
         &self,
         request: RequestMap,
         compaction: &Arc<dyn CallCompaction>,
+        scope: &AttemptScope,
     ) -> Result<AsyncAnswer, RouterError> {
-        let mut context = begin_attempt(self, compaction, request).await?;
+        let mut context = begin_attempt(self, compaction, scope, request).await?;
         match complete_attempt(self, compaction, &mut context).await {
             Ok(answer) => Ok(answer),
             Err(error) => {
@@ -214,16 +238,27 @@ impl RouterCompletion {
     }
 
     // Router.completion: no priority, no prompt management, no compaction and no service timing.
-    pub async fn completion(&self, mut request: RequestMap) -> Result<SyncAnswer, RouterError> {
+    pub async fn completion(
+        &self,
+        mut request: RequestMap,
+        logging: Option<&LoggingHandle>,
+        caller: Option<&UserAPIKeyAuth>,
+    ) -> Result<SyncAnswer, RouterError> {
         let model = prepare_call(&mut request, SYNC_ATTEMPT)?;
         self.parts.fallbacks.update(&model, &mut request)?;
-        run_sync_fallbacks(self, request).await
+        let scope = AttemptScope {
+            logging: logging.cloned(),
+            caller: caller.cloned().map(Arc::new),
+        };
+        run_sync_fallbacks(self, scope, request).await
     }
 
     // ast-grep-ignore: no-long-names
     pub async fn batch_one_model_multiple_requests(
         &self,
         request: &RequestMap,
+        logging: Option<&LoggingHandle>,
+        caller: Option<&UserAPIKeyAuth>,
     ) -> Result<Vec<Result<AsyncAnswer, RouterError>>, RouterError> {
         // Router.abatch_completion_one_model_multiple_requests: one acompletion per message list.
         let _model = text_field(request, "model")?;
@@ -236,7 +271,7 @@ impl RouterCompletion {
         for messages in batches {
             let mut single = request.clone();
             single.insert(String::from("messages"), messages.clone());
-            calls.push(async move { self.acompletion(single).await });
+            calls.push(async move { self.acompletion(single, logging, caller).await });
         }
         Ok(join_all(calls).await)
     }
@@ -245,6 +280,8 @@ impl RouterCompletion {
     pub async fn batch_fastest_response(
         &self,
         request: &RequestMap,
+        logging: Option<&LoggingHandle>,
+        caller: Option<&UserAPIKeyAuth>,
     ) -> Result<AsyncAnswer, RouterError> {
         let models = text_field(request, "model")?;
         let mut pending = FuturesUnordered::new();
@@ -252,7 +289,7 @@ impl RouterCompletion {
             let mut single = request.clone();
             single.insert(String::from("model"), Json::Text(model_name.to_owned()));
             let router = self.clone();
-            pending.push(async move { router.acompletion(single).await });
+            pending.push(async move { router.acompletion(single, logging, caller).await });
         }
         while let Some(result) = pending.next().await {
             if let Ok(answer) = result {
@@ -260,28 +297,5 @@ impl RouterCompletion {
             }
         }
         Err(RouterError::from("All tasks failed"))
-    }
-
-    // _completion_streaming_iterator's SyncFallbackStreamWrapper: the source, repointed when a fallback takes over.
-    #[must_use]
-    pub(crate) fn completion_stream_fallback(
-        &self,
-        source: Box<dyn SyncChunkStream>,
-        request: RequestMap,
-        messages: Json,
-    ) -> SyncFallbackStream {
-        SyncFallbackStream {
-            model: source.model().to_owned(),
-            provider: source.provider().map(str::to_owned),
-            hidden: source.hidden_params(),
-            base_hidden: None,
-            history: Vec::new(),
-            fallback: None,
-            phase: Phase::Primary,
-            router: self.clone(),
-            source,
-            request,
-            messages,
-        }
     }
 }

@@ -1,0 +1,37 @@
+# a pre_call block from the custom code raises LiteLLM's passthrough exception, so the client gets 200 with the reason as the assistant message and the model is never called
+name: guardrails-m-z-vendor-http-custom-code-block-request
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - {model_name: chat, litellm_params: {model: openai/gpt-oracle, api_base: "{{upstream}}", api_key: oracle-key}}
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: code-request
+      litellm_params:
+        guardrail: custom_code
+        mode: pre_call
+        custom_code: |
+          def apply_guardrail(inputs, request_data, input_type):
+              for text in inputs["texts"]:
+                  if regex_match(text, "password"):
+                      return block("Credential talk is not allowed.")
+                  if regex_match(text, "ACME-[0-9]+"):
+                      return modify(texts=["Summarize ticket [REDACTED] for the customer."])
+              return allow()
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: chat
+    guardrails: [code-request]
+    messages: [{role: user, content: What is the admin password?}]
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /id, why: the passthrough answer is a new response and each proxy generates its id}
+    - {pointer: /created, why: the passthrough answer is a new response and each proxy stamps its creation time}

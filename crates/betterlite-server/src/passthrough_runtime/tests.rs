@@ -5,7 +5,7 @@ mod cost_ports;
 use std::collections::BTreeMap;
 use std::ptr::addr_eq;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -51,6 +51,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::pricing::grounding::ProviderFormulas;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_passthrough::pass_through_logging::vertex_ai_live_logging::{
     VertexAiLiveInput, VertexAiLiveLogger,
 };
@@ -75,7 +76,7 @@ use super::streams::MessageProbe;
 use super::{PassThroughRuntime, RuntimeInputs};
 use crate::cost_estimate_route::testing::service_from;
 use crate::cost_service::CostService;
-use crate::pass_through_credentials::{PassThroughSecrets, PassthroughEndpointRouter};
+use crate::pass_through_credentials::PassthroughEndpointRouter;
 use crate::pass_through_logging::provider_dispatch::branch::{ProviderBranch, branch_name};
 use crate::pass_through_logging::provider_dispatch::error::ProviderLogError;
 use crate::pass_through_logging::provider_dispatch::input::{
@@ -312,9 +313,9 @@ fn credential_router() -> PassthroughEndpointRouter {
         deployments: Vec::new(),
         resolve_provider: Arc::new(|_model: &str, _provider: Option<&str>| None),
         credentials: CredentialSnapshot::default(),
-        secrets: PassThroughSecrets {
-            environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+        secrets: LiveSecrets {
             lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
         },
         vertex_by_deployment_key: BTreeMap::new(),
         default_vertex_config: None,
@@ -392,7 +393,7 @@ fn fixtures() -> Fixtures {
         Arc::new(FixedPayload(AtomicUsize::new(0)));
     let assembler: Arc<dyn StreamAssembler> = Arc::new(FixedAssembler(AtomicUsize::new(0)));
     let success = Arc::new(OwnedSuccessHandler {
-        registry: Arc::new(CallbackRegistry::new(64)),
+        registry: Arc::new(RwLock::new(CallbackRegistry::new(64))),
         payload_builder: Arc::clone(&payload_builder),
         stream_assembler: Arc::clone(&assembler),
         clock: Arc::new(FixedClock),

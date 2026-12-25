@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::cache_key::value::KeyObject;
 use betterlite_cache::dual_cache::DualCacheSettings;
 use betterlite_cache::handler::call_types::call_type_name;
 use betterlite_cache::handler::state::{CachingHandler, HandlerDependencies, OriginalFunction};
@@ -11,13 +12,14 @@ use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_sdk::call_setup::RequestMap;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use chrono::Utc;
 
 use super::ResponseCacheError;
 use super::attempt::CacheAttempt;
 use super::facade::slot_facade;
-use super::kwargs::call_kwargs;
+use super::kwargs::{call_kwargs, formed_kwargs, generic_kwargs};
 use crate::proxy_router::handle::RouterHandle;
 use crate::shared_ports::cache::ResponseCacheSlot;
 use crate::state::ServerState;
@@ -50,17 +52,41 @@ pub(crate) struct AttemptInput<'input> {
     pub(crate) logging: Option<Arc<Mutex<LoggingState>>>,
 }
 
-fn epoch_now() -> f64 {
+// what the router's generic attempt hands its callable: the kwargs it formed from the deployment and the request, in their order
+pub(crate) struct FormedCall<'call> {
+    pub(crate) call_type: CachingSupportedCallType,
+    pub(crate) args: &'call RequestMap,
+    pub(crate) logging: Option<Arc<Mutex<LoggingState>>>,
+}
+
+// where an attempt's kwargs come from: the route's own deployment and data, or the kwargs the router already formed
+enum KwargsSource<'call> {
+    Routed {
+        deployment: &'call ChatDeployment,
+        data: &'call JsonMap,
+    },
+    Formed(&'call RequestMap),
+}
+
+pub(crate) fn epoch_now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs_f64()
 }
 
-// the router names the prompt input for an embedding call and messages for the chat calls
-const fn prompt_field(call_type: CachingSupportedCallType) -> &'static str {
+// how the router hands a call type its kwargs: the chat attempt names its prompt field, the generic attempt forwards the request
+enum KwargsShape {
+    Chat(&'static str),
+    Generic,
+}
+
+// the router names the prompt input for an embedding call and messages for the chat calls; Responses and Messages take the generic attempt
+const fn kwargs_shape(call_type: CachingSupportedCallType) -> KwargsShape {
     match call_type {
-        CachingSupportedCallType::Aembedding | CachingSupportedCallType::Embedding => "input",
+        CachingSupportedCallType::Aembedding | CachingSupportedCallType::Embedding => {
+            KwargsShape::Chat("input")
+        }
         CachingSupportedCallType::Completion
         | CachingSupportedCallType::Acompletion
         | CachingSupportedCallType::Atranscription
@@ -68,11 +94,29 @@ const fn prompt_field(call_type: CachingSupportedCallType) -> &'static str {
         | CachingSupportedCallType::AtextCompletion
         | CachingSupportedCallType::TextCompletion
         | CachingSupportedCallType::Arerank
-        | CachingSupportedCallType::Rerank
-        | CachingSupportedCallType::Responses
+        | CachingSupportedCallType::Rerank => KwargsShape::Chat("messages"),
+        CachingSupportedCallType::Responses
         | CachingSupportedCallType::Aresponses
         | CachingSupportedCallType::AnthropicMessages
-        | CachingSupportedCallType::AanthropicMessages => "messages",
+        | CachingSupportedCallType::AanthropicMessages => KwargsShape::Generic,
+    }
+}
+
+fn attempt_kwargs(
+    call_type: CachingSupportedCallType,
+    source: &KwargsSource<'_>,
+    cache_responses: bool,
+) -> Result<(String, KeyObject), serde_json::Error> {
+    match source {
+        KwargsSource::Routed { deployment, data } => {
+            let kwargs = match kwargs_shape(call_type) {
+                KwargsShape::Chat(prompt) => call_kwargs(deployment, data, prompt, cache_responses),
+                KwargsShape::Generic => generic_kwargs(deployment, data, None, cache_responses),
+            }?;
+            Ok((deployment.litellm_model.clone(), kwargs))
+        }
+        // the formed kwargs already hold the deployment's model and the router's caching flag
+        KwargsSource::Formed(args) => formed_kwargs(args),
     }
 }
 
@@ -92,7 +136,29 @@ impl ResponseCacheStep {
 
     // a call that cannot be keyed goes upstream uncached, the way LiteLLM logs a failed cache read and calls on
     pub(crate) fn begin(&self, input: AttemptInput<'_>) -> Option<Box<CacheAttempt>> {
-        match self.attempt(input) {
+        let source = KwargsSource::Routed {
+            deployment: input.deployment,
+            data: input.data,
+        };
+        self.keyed(input.call_type, &source, input.logging)
+    }
+
+    // the client decorator around the router's generic callable keys the call on the kwargs the router formed
+    pub(crate) fn begin_formed(&self, call: FormedCall<'_>) -> Option<Box<CacheAttempt>> {
+        self.keyed(
+            call.call_type,
+            &KwargsSource::Formed(call.args),
+            call.logging,
+        )
+    }
+
+    fn keyed(
+        &self,
+        call_type: CachingSupportedCallType,
+        source: &KwargsSource<'_>,
+        logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Option<Box<CacheAttempt>> {
+        match self.attempt(call_type, source, logging) {
             Ok(attempt) => attempt,
             Err(error) => {
                 tracing::warn!(%error, "the response cache lookup was skipped");
@@ -104,7 +170,9 @@ impl ResponseCacheStep {
     // the slot is read on every call, since POST /cache/settings replaces the cache while the server runs
     fn attempt(
         &self,
-        input: AttemptInput<'_>,
+        call_type: CachingSupportedCallType,
+        kwargs_source: &KwargsSource<'_>,
+        logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<Option<Box<CacheAttempt>>, ResponseCacheError> {
         let Some(cache) = self.slot.get() else {
             return Ok(None);
@@ -114,11 +182,10 @@ impl ResponseCacheStep {
             .router
             .get()
             .is_some_and(|router| router.cache_responses.load(Ordering::SeqCst));
-        let prompt = prompt_field(input.call_type);
-        let kwargs = call_kwargs(input.deployment, input.data, prompt, cache_responses)?;
+        let (model, kwargs) = attempt_kwargs(call_type, kwargs_source, cache_responses)?;
         let dependencies = HandlerDependencies {
             original_function: OriginalFunction {
-                name: call_type_name(input.call_type).to_owned(),
+                name: call_type_name(call_type).to_owned(),
                 parameters: Vec::new(),
             },
             start_time: epoch_now(),
@@ -127,17 +194,20 @@ impl ResponseCacheStep {
             in_memory_cache: Arc::clone(&self.memory),
             dual_settings: DUAL_SETTINGS,
         };
+        // batch_redis_requests replaced the read on one cache object, so a later /cache/settings cache reads unreplaced
+        let replaced_read = self.slot.replaced_read(&cache);
         Ok(Some(Box::new(CacheAttempt {
             handler: CachingHandler::new(dependencies, kwargs.clone()),
             cache,
             facade: Arc::new(facade),
-            call_type: input.call_type,
-            model: input.deployment.litellm_model.clone(),
+            call_type,
+            model,
             kwargs,
             started: Utc::now(),
             writes: Arc::clone(&self.writes),
             counter: Arc::clone(&self.counter),
-            logging: input.logging,
+            logging,
+            replaced_read,
         })))
     }
 }

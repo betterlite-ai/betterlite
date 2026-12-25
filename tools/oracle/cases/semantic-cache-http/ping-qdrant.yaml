@@ -1,0 +1,37 @@
+name: semantic-cache-http-ping-qdrant
+config: |
+  litellm_settings:
+    cache: true
+    cache_params:
+      type: qdrant-semantic
+      qdrant_api_base: "{{upstream}}/qdrant"
+      qdrant_api_key: oracle-qdrant-key
+      qdrant_collection_name: oracle-semantic-ping
+      qdrant_semantic_cache_vector_size: 3
+      similarity_threshold: 0.75
+  model_list:
+    - model_name: semantic-ping-qdrant
+      litellm_params: {model: openai/semantic-chat-up, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+# the constructor's existing-collection startup: exists, collection details, keyword index
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {result: {exists: true}, status: ok, time: 0.00001}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {result: {status: green, optimizer_status: ok, points_count: 1, segments_count: 1, config: {params: {vectors: {size: 3, distance: Cosine}}}, payload_schema: {}}, status: ok, time: 0.0001}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {result: {operation_id: 1, status: completed}, status: ok, time: 0.0002}
+request:
+  method: GET
+  path: /cache/ping
+  headers: {authorization: Bearer oracle-master}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [api-key, content-type]
+  ignore:
+    - {pointer: /litellm_cache_params, why: the Python object display of the cache settings is outside compatibility}

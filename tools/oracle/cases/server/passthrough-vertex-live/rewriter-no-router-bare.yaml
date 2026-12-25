@@ -1,0 +1,10 @@
+kind: helper
+name: rewriter-no-router-bare
+call:
+  b3629:
+    function: setup_rewriter
+    project: p
+    location: us-central1
+    setup_model: models/gemini-live-2.5-flash
+env: {}
+compare: {ignore: []}

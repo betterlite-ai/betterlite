@@ -1,16 +1,11 @@
 use super::convert::SessionWire;
 use super::embedder::WheelEmbedder;
 use super::error::BuildFailure;
-use super::ocr;
 use crate::completion::setup::runtime_config;
-use async_trait::async_trait;
-use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
-use betterlite_bedrock::credentials::error::CredentialError;
 use betterlite_config::credentials::CredentialValues;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::sections::Section as _;
-use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_config::sections::user_url_policy;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::sections::vertex_credential_sources::vertex_settings::AdcEnvironment;
@@ -21,9 +16,10 @@ use betterlite_core::rag::ingestion::credentials::{CredentialLookup, CredentialL
 use betterlite_http::proxy::pool::ClientPool;
 use betterlite_http::proxy::{ProxiedClient, limits::TransportLimits};
 use betterlite_rag::bedrock_ingestion::client::clock::SystemClock as BedrockClock;
-use betterlite_rag::bedrock_ingestion::client::credentials::RagCredentialResolver;
+use betterlite_rag::bedrock_ingestion::client::credentials::ChainResolver;
 use betterlite_rag::bedrock_provisioning::transport::HttpRagTransport;
 use betterlite_rag::rag_ingest_entry::registry::deps::{RagIngestDeps, UuidIds};
+use betterlite_rag::rag_step_ports::ocr::client::ocr_port;
 use betterlite_rag::rag_step_ports::url_fetch::ssrf_checked;
 use betterlite_rag::rag_store_ports::gemini::GeminiHttp;
 use betterlite_rag::rag_store_ports::openai::{OpenAiFilePort, OpenAiStorePort, OpenAiUploadPort};
@@ -98,8 +94,9 @@ pub(crate) fn build(session: &SessionWire) -> Result<RagIngestDeps, BuildFailure
     let uploads = Arc::clone(&client);
     let gemini = Arc::clone(&client);
     let rag_http = Arc::clone(&client);
+    let ocr_client = pool.client(&tls, &proxy)?;
     Ok(RagIngestDeps {
-        ocr: ocr::ocr_port(&pool, &tls, &proxy, &environment, &chain)?,
+        ocr: ocr_port(ocr_client, &tls.verification, &environment, &chain),
         uploader: Arc::new(ssrf_checked(ProxiedClient::clone(&client), &url_policy)),
         credentials: Arc::new(WheelCredentials {
             values: session
@@ -158,20 +155,6 @@ impl CredentialLookup for WheelCredentials {
             });
         };
         Ok(found)
-    }
-}
-struct ChainResolver(AwsCredentialChain);
-#[async_trait]
-impl RagCredentialResolver for ChainResolver {
-    #[cfg_attr(test, mutants::skip)]
-    async fn credentials(
-        &self,
-        settings: &AwsSettings,
-        region: &str,
-    ) -> Result<Credentials, CredentialError> {
-        let mut requested = settings.clone();
-        requested.region_name = Some(region.to_owned());
-        self.0.get_credentials(&requested, None).await
     }
 }
 // VertexBase.load_auth and refresh_auth over the SDK handles, each kept under the SHA-256 of the token it last produced so no plain copy of a token outlives its SecretString

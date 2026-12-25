@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod error_logs;
+
 use std::collections::BTreeMap;
 
 use crate::dashboard::payload::JsonPayload;
@@ -91,6 +93,7 @@ fn spend_log(request_id: &str, key_index: usize) -> SpendLogSeed {
         custom_llm_provider: None,
         user: None,
         team_id: None,
+        organization_id: None,
         end_user: None,
         session_id: None,
         status: None,
@@ -139,7 +142,10 @@ fn dashboard_seed(logs: Vec<SpendLogSeed>) -> FixtureSeed {
         discovery_skills: None,
         search_tools: None,
         credentials: None,
-        dashboard: Some(DashboardSeed { logs }),
+        dashboard: Some(DashboardSeed {
+            logs,
+            error_logs: Vec::new(),
+        }),
         dashboard_governance: None,
     }
 }

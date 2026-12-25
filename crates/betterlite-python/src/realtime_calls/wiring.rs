@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
@@ -174,7 +174,7 @@ pub(crate) fn tokens(
 // The lifecycle B10215 lists over the registry the call's Python callbacks built
 fn lifecycle(
     redactor: Arc<Redactor>,
-    registry: Arc<CallbackRegistry>,
+    registry: Arc<RwLock<CallbackRegistry>>,
     sections: &SessionSections,
     cost: Arc<dyn SuccessCost>,
 ) -> Result<Arc<LoggingLifecycle>, SessionError> {
@@ -213,7 +213,7 @@ fn lifecycle(
 // the redactor, the callback registry and the lifecycle one session records through
 pub(crate) struct SessionLogging {
     pub(crate) redactor: Arc<Redactor>,
-    pub(crate) callbacks: Arc<CallbackRegistry>,
+    pub(crate) callbacks: Arc<RwLock<CallbackRegistry>>,
     pub(crate) lifecycle: Arc<LoggingLifecycle>,
 }
 
@@ -222,8 +222,9 @@ pub(crate) struct SessionLogging {
 pub(crate) fn logging_pieces(
     sections: &SessionSections,
     cost: SettingsWire,
-    callbacks: Arc<CallbackRegistry>,
+    registry: CallbackRegistry,
 ) -> Result<SessionLogging, SessionError> {
+    let callbacks = Arc::new(RwLock::new(registry));
     let redactor =
         Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(SessionError::Redact)?);
     let port = RealtimeSuccessCost::build(sections, cost).map_err(SessionError::Cost)?;

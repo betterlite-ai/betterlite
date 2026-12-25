@@ -261,9 +261,9 @@ async fn from_outputs(outputs: StartupOutputs) -> Arc<Shared> {
 #[tokio::test]
 async fn shared_classes_keep_outputs() {
     let outputs = StartupOutputs::in_memory().unwrap();
-    let runtime = Arc::clone(&outputs.guardrail_runtime);
-    let list = Arc::clone(&outputs.router_guardrails);
-    let classes = Arc::clone(&outputs.guardrail_classes);
+    let runtime = Arc::clone(&outputs.guardrails.runtime);
+    let list = Arc::clone(&outputs.guardrails.router_list);
+    let classes = Arc::clone(&outputs.guardrails.classes);
     let policies = Arc::clone(&outputs.policy_registry);
     let attachments = Arc::clone(&outputs.attachment_registry);
     let shared = from_outputs(outputs).await;
@@ -356,7 +356,7 @@ async fn shared_policies_live_updates() {
 #[tokio::test]
 async fn shared_classes_offline_ports() {
     let outputs = StartupOutputs::in_memory().unwrap();
-    assert!(outputs.environment.lock().await.is_empty());
+    assert!(outputs.live_secrets.environment.lock().await.is_empty());
     let config = config_for("{}");
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(3)).unwrap();
     let logging = &outputs.proxy_logging;
@@ -367,7 +367,7 @@ async fn shared_classes_offline_ports() {
         &logging.internal_usage_cache()
     ));
     assert!(Arc::ptr_eq(&ports.aws.secrets, &outputs.secrets));
-    assert!(ports.secrets.get_secret_str("UNSET").is_none());
+    assert!(ports.secrets.secret_str("UNSET").await.unwrap().is_none());
     assert!(ports.environment.lookup("UNSET").is_none());
     assert!(ports.strict_modes);
     assert!(!ports.add_function_to_prompt);

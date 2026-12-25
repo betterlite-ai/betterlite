@@ -22,7 +22,6 @@ use betterlite_guardrails::guardrail_registry::handler::{
 use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailRows;
 use betterlite_guardrails::guardrail_registry::registry::GuardrailRegistry;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
-use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup as GuardrailSecrets;
 use betterlite_guardrails::hook_registry::ports::HookPorts;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_guardrails::openai_moderation::GlobalApiKeys;
@@ -30,6 +29,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_guardrails::guardrail_dispatch::classes::{ClassStore, GuardrailClasses};
 use betterlite_server_guardrails::guardrail_dispatch::decisions::DecisionsSlot;
 use betterlite_server_guardrails::guardrail_dispatch::ports::{
@@ -43,7 +43,7 @@ use betterlite_server_guardrails::guardrail_ports::tool_policy::{
 use betterlite_server_guardrails::guardrails::catalog_apply::ports::NoSpans;
 use betterlite_server_guardrails::guardrails::custom_code_test::run::{SandboxHost, SandboxModule};
 use betterlite_server_guardrails::guardrails::unified_guardrail::apply_record::InvocationClock;
-use secrecy::SecretString;
+use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 use super::SharedGuardrails;
@@ -76,12 +76,6 @@ impl InvocationClock for Offline {
     }
 }
 
-impl GuardrailSecrets for Offline {
-    fn get_secret_str(&self, _name: &str) -> Option<SecretString> {
-        None
-    }
-}
-
 // the offline state has no Python host, so a custom code guardrail or test call fails to load
 fn offline_code() -> SandboxError<LoadFailure> {
     SandboxError::Failed(LoadFailure::Runtime(RuntimeFailure {
@@ -106,6 +100,14 @@ impl SandboxHost for Offline {
         _globals: &SandboxGlobals,
     ) -> Result<Box<dyn SandboxModule>, SandboxError<LoadFailure>> {
         Err(offline_code())
+    }
+}
+
+// no manager and an empty map, so every guardrail secret read answers unset; split out to keep ports under the line limit
+fn offline_secrets() -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
     }
 }
 
@@ -138,7 +140,7 @@ pub(super) fn ports(
         aws,
         tls,
         embedder: Arc::default(),
-        secrets: Arc::new(Offline),
+        secrets: offline_secrets(),
         clock: Arc::new(Offline),
         sink: Arc::new(NoSpans),
         environment: Arc::new(environment),
@@ -172,7 +174,7 @@ pub(crate) fn guardrails(
     let hooks = HookPorts {
         client: built.client.client.clone(),
         environment: Arc::clone(&built.environment),
-        secrets: Arc::clone(&built.secrets),
+        secrets: built.secrets.clone(),
         router_present: false,
         slot: Arc::clone(jwt_signer),
         registered: Arc::default(),

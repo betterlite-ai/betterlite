@@ -28,17 +28,18 @@ use betterlite_openai::embedding::{
     EmbeddingRecord, EmbeddingResponse, EmbeddingUsage, EmbeddingVector,
 };
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_sdk::call_setup::RequestMap;
 use chrono::Utc;
 use rstest::rstest;
 use serde_json::Number;
 
 use super::embedding::{client_answer, merged_answer};
 use super::facade::slot_facade;
-use super::kwargs::call_kwargs;
+use super::kwargs::{call_kwargs, formed_kwargs};
 use super::replay::{AnswerShape, CachedAnswer, GatewayReplay};
 use super::stored_chat;
 
-fn deployment() -> ChatDeployment {
+pub(crate) fn deployment() -> ChatDeployment {
     let yaml = "model_list:\n  - model_name: cached-group\n    litellm_params:\n      model: openai/up\n      api_base: http://upstream.test\n";
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
@@ -92,6 +93,7 @@ fn kwargs_keep_the_router_order_for_the_key() {
     let body = data(r#"{"model":"cached-group","temperature":0.5,"messages":[],"stream":true}"#);
     let kwargs = call_kwargs(&deployment(), &body, "messages", false).unwrap();
     let names: Vec<&str> = kwargs.keys().map(String::as_str).collect();
+    // the route holds the request in serde_json's Map and that map sorts its keys, so the request's own fields come in name order (docs/deviations/B9560.yaml)
     assert_eq!(
         names,
         [
@@ -99,14 +101,36 @@ fn kwargs_keep_the_router_order_for_the_key() {
             "api_base",
             "messages",
             "caching",
-            "temperature",
             "stream",
+            "temperature",
             "metadata"
         ]
     );
 }
 
-fn chat_dict(content: &str) -> CacheValue {
+#[test]
+fn formed_kwargs_keep_the_router_order() {
+    let args: RequestMap = serde_json::from_str(
+        r#"{"model":"anthropic/claude-sonnet-4-20250514","api_base":"http://upstream","caching":true,"max_tokens":16,"messages":[],"stream":true}"#,
+    )
+    .unwrap();
+    let (model, kwargs) = formed_kwargs(&args).unwrap();
+    assert_eq!(model, "anthropic/claude-sonnet-4-20250514");
+    let names: Vec<&str> = kwargs.keys().map(String::as_str).collect();
+    assert_eq!(
+        names,
+        [
+            "model",
+            "api_base",
+            "caching",
+            "max_tokens",
+            "messages",
+            "stream"
+        ]
+    );
+}
+
+pub(crate) fn chat_dict(content: &str) -> CacheValue {
     let message = BTreeMap::from([
         ("role".to_owned(), CacheValue::Text("assistant".to_owned())),
         ("content".to_owned(), CacheValue::Text(content.to_owned())),
@@ -321,11 +345,10 @@ fn embed_partial_hit_fills_the_gaps_in_input_order() {
     assert_eq!(merged.usage.prompt_tokens, 3);
 }
 
-fn memory_cache() -> Arc<Cache> {
-    let operations = LocalMemoryOps::new(1024, Arc::new(|| 0.0_f64)).unwrap();
+pub(crate) fn cache_over(backend: Backend, cache_type: LiteLlmCacheType) -> Arc<Cache> {
     Arc::new(Cache {
-        backend: Backend::Memory(Box::new(MemoryCache { operations })),
-        cache_type: LiteLlmCacheType::Local,
+        backend,
+        cache_type,
         namespace: None,
         redis_flush_size: None,
         ttl: None,
@@ -333,6 +356,12 @@ fn memory_cache() -> Arc<Cache> {
         supported_call_types: vec![CachingSupportedCallType::Acompletion],
         semantic_cache_scope: SemanticCacheScope::Key,
     })
+}
+
+pub(crate) fn memory_cache() -> Arc<Cache> {
+    let operations = LocalMemoryOps::new(1024, Arc::new(|| 0.0_f64)).unwrap();
+    let backend = Backend::Memory(Box::new(MemoryCache { operations }));
+    cache_over(backend, LiteLlmCacheType::Local)
 }
 
 fn keyed(key: &str) -> EnvelopeRequest {

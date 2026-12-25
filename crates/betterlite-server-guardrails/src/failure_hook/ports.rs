@@ -5,6 +5,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use rust_decimal::Decimal;
 use thiserror::Error;
@@ -248,7 +249,7 @@ pub trait LoggingFactory: Send + Sync {
         route: &str,
         call_id: &str,
         request_data: &JsonMap,
-    ) -> Arc<dyn FailureLogging>;
+    ) -> Result<Arc<dyn FailureLogging>, LoggingStateError>;
 }
 
 #[async_trait]

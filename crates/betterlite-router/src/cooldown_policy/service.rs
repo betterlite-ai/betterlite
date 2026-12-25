@@ -1,11 +1,10 @@
 use std::future::Future;
 use std::sync::{Arc, PoisonError, RwLock};
 
-use crate::cooldown_decisions::decision::{
-    CooldownDecision, CooldownRequest, DeploymentFacts, MinuteSamples, decide,
-};
+use crate::cooldown_decisions::decision::{CooldownDecision, CooldownRequest, decide};
 use crate::cooldown_decisions::failure::{FailureFacts, Seconds};
 use crate::cooldown_decisions::policy::CooldownPolicy;
+use crate::cooldown_policy::applied::AppliedPolicy;
 use crate::cooldown_policy::counter::AllowedFailsStore;
 use crate::cooldown_policy::error::CooldownPolicyError;
 use crate::cooldown_policy::event::{CooldownEvent, CooldownObserver, notify};
@@ -57,11 +56,11 @@ pub enum CooldownSource<'failure> {
 
 // Router's cooldown services: the cache B307 keeps entries in, the minute counters B304 keeps, the shared allowed-fails counters and the observers
 pub struct CooldownPolicyService<S: DeltaStore + 'static> {
-    pub(super) settings: CooldownPolicy,
-    pub(super) counters: Arc<RouterCounters<S>>,
-    pub(super) cooldowns: CooldownCache,
-    pub(super) fails: AllowedFailsStore,
-    observers: RwLock<Vec<Arc<dyn CooldownObserver>>>,
+    pub applied: AppliedPolicy,
+    pub counters: Arc<RouterCounters<S>>,
+    pub cooldowns: CooldownCache,
+    pub fails: AllowedFailsStore,
+    pub observers: RwLock<Vec<Arc<dyn CooldownObserver>>>,
 }
 
 impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
@@ -74,7 +73,10 @@ impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
         observers: Vec<Arc<dyn CooldownObserver>>,
     ) -> Self {
         Self {
-            settings,
+            applied: AppliedPolicy {
+                startup: settings,
+                source: RwLock::new(None),
+            },
             counters,
             cooldowns,
             fails,
@@ -97,12 +99,13 @@ impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
         source: CooldownSource<'_>,
     ) -> impl Future<Output = Result<bool, CooldownPolicyError>> + Send + 'call + use<'call, S>
     {
-        let resolution = prepare(self.counters.as_ref(), &self.settings, lookup, source);
+        let policy = self.applied.current();
+        let resolution = prepare(self.counters.as_ref(), &policy, lookup, source);
         async move {
             let Some(prepared) = resolution? else {
                 return Ok(false);
             };
-            self.finish_cooldown(&prepared).await
+            self.finish_cooldown(&policy, &prepared).await
         }
     }
 
@@ -127,16 +130,10 @@ impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
     // the sync prelude names the counter, the store counts, and the second decide applies B369's thresholds to that count
     async fn finish_cooldown(
         &self,
+        policy: &CooldownPolicy,
         prepared: &PreparedCooldown,
     ) -> Result<bool, CooldownPolicyError> {
-        let decision = self
-            .decide_with_counter(
-                &prepared.facts,
-                &prepared.failure,
-                prepared.minute,
-                prepared.time_to_cooldown,
-            )
-            .await;
+        let decision = self.decide_with_counter(policy, prepared).await;
         if !decision.cooldown {
             return Ok(false);
         }
@@ -170,19 +167,17 @@ impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
 
     async fn decide_with_counter(
         &self,
-        facts: &DeploymentFacts,
-        failure: &FailureFacts,
-        minute: MinuteSamples,
-        time_to_cooldown: Option<Seconds>,
+        policy: &CooldownPolicy,
+        prepared: &PreparedCooldown,
     ) -> CooldownDecision {
         let request = CooldownRequest {
-            policy: &self.settings,
-            deployment: Some(facts),
-            failure,
-            minute,
+            policy,
+            deployment: Some(&prepared.facts),
+            failure: &prepared.failure,
+            minute: prepared.minute,
             allowed_fails_before: 0,
             local_fails: None,
-            time_to_cooldown,
+            time_to_cooldown: prepared.time_to_cooldown,
         };
         let first = decide(&request);
         let Some(counter) = first.counter.clone() else {

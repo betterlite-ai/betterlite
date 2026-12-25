@@ -42,7 +42,7 @@ use crate::server::inputs::StartupOutputs;
 #[cfg(any(test, feature = "testing"))]
 use crate::server::inputs::memory::InMemoryError;
 use crate::shared_ports::agents::SharedAgents;
-use crate::state::shared::{Shared, SharedGuardrails};
+use crate::state::shared::Shared;
 
 // LiteLLM's InMemoryCache max_size_per_item, in KiB
 const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
@@ -144,6 +144,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         routed_db: values.startup.routed_db,
         redis: values.startup.redis,
         model_sync: values.startup.model_sync,
+        cli: values.startup.cli,
         auth_cache: values.startup.auth_cache,
         cache: derived.cache,
         tool_calls: derived.tool_calls,
@@ -152,15 +153,13 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         cache_settings: values.startup.cache_settings,
         cache_writes: values.startup.cache_writes,
         secrets: values.startup.secrets,
+        live_secrets: values.startup.live_secrets,
         plugins: values.startup.plugins,
         jwt_signer: values.startup.jwt_signer,
         proxy_logging: values.startup.proxy_logging,
+        callbacks: values.startup.callbacks,
         semantic_filter,
-        guardrails: SharedGuardrails {
-            runtime: values.startup.guardrail_runtime,
-            router_list: values.startup.router_guardrails,
-            classes: values.startup.guardrail_classes,
-        },
+        guardrails: values.startup.guardrails,
         policies: values.startup.policies,
         policy_registry: values.startup.policy_registry,
         attachment_registry: values.startup.attachment_registry,
@@ -179,6 +178,8 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         agents: derived.agents,
         vector_stores: values.startup.vector_stores,
         budget: derived.budget,
+        // no lifespan step starts a trace receiver yet, so the trace routes answer 501
+        trace_receiver: None,
         pass_through_logging: OnceLock::new(),
         mcp_area: OnceLock::new(),
         router_completion: OnceLock::new(),
@@ -192,7 +193,7 @@ pub(crate) async fn shared_from_startup(
     tasks: &TaskTracker,
     reservations_enabled: bool,
 ) -> Result<Arc<Shared>, SharedStateError> {
-    let environment = startup.environment.lock().await.clone();
+    let environment = startup.live_secrets.environment.lock().await.clone();
     let values = SharedValues {
         catalog: Arc::clone(&executor.bundled_catalog),
         client: executor.client.clone(),
