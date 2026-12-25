@@ -13,4 +13,5 @@ pub enum HookName {
     Presidio,
     // the PrometheusLogger litellm.callbacks holds also runs the proxy failure hook
     Prometheus,
+    BatchRedisRequests,
 }

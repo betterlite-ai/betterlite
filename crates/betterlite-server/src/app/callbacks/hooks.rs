@@ -13,6 +13,7 @@ use betterlite_logging::registry::error::RegistryError;
 use crate::app::callbacks::prometheus_hook::proxy_hook::PrometheusProxyHook;
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::state::ServerState;
+use batch_redis::BatchRedisHook;
 use names::HookName;
 
 // the args map named after the hook in its path, None when that path has none
@@ -86,6 +87,7 @@ pub fn hook_for(
             .callback_loggers
             .prometheus()
             .map(|hooks| -> Arc<dyn ProxyCallback> { Arc::new(PrometheusProxyHook { hooks }) })),
+        HookName::BatchRedisRequests => Ok(Some(BatchRedisHook::build(state))),
         HookName::DynamicRateLimiter
         | HookName::DynamicRateLimiterV3
         | HookName::VectorStorePreCallHook
