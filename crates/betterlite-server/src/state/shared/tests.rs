@@ -288,6 +288,14 @@ async fn shared_classes_keep_outputs() {
 }
 
 #[tokio::test]
+async fn shared_mcp_registry_is_the_startup_registry() {
+    let outputs = StartupOutputs::in_memory().unwrap();
+    let registry = Arc::clone(&outputs.mcp_registry);
+    let shared = from_outputs(outputs).await;
+    assert!(Arc::ptr_eq(&registry, &shared.mcp_registry));
+}
+
+#[tokio::test]
 async fn shared_tool_calls_keep_the_startup_store() {
     let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     let store = Arc::clone(&outputs.tool_calls);
@@ -367,7 +375,7 @@ async fn shared_classes_offline_ports() {
         &logging.internal_usage_cache()
     ));
     assert!(Arc::ptr_eq(&ports.aws.secrets, &outputs.secrets));
-    assert!(ports.secrets.get_secret_str("UNSET").is_none());
+    assert!(ports.secrets.secret_str("UNSET").await.unwrap().is_none());
     assert!(ports.environment.lookup("UNSET").is_none());
     assert!(ports.strict_modes);
     assert!(!ports.add_function_to_prompt);
