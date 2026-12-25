@@ -1,8 +1,10 @@
 use betterlite_config::sections::agent_host_settings::Settings;
+use serde_json::Value;
 
 use super::failure::{CompletionFailure, INTERNAL_ERROR};
-use crate::agent_and_diffusion_hosts::inception_fim::resolve;
+use crate::agent_and_diffusion_hosts::inception_fim::{SUPPORTED_PARAMS as FIM_PARAMS, resolve};
 use crate::chat::deployment::ChatDeployment;
+use crate::text_completion_policy::SUPPORTED_PARAMS as TEXT_PARAMS;
 use crate::text_completion_request::{CompletionPrompt, CompletionRequest, PromptRefusal};
 use crate::text_completion_transport::call::TextCompletionRequest as TransportRequest;
 
@@ -10,6 +12,18 @@ const MISSING_PROMPT: &str =
     "Unmapped prompt format. The prompt must be a string, a list of strings or token ids.";
 
 const INVALID_REQUEST_ERROR: &str = "invalid_request_error";
+
+// PROVIDER_UNVALIDATED_PARAMS, and extra_headers, which completion() never hands get_optional_params
+const UNVALIDATED_PARAMS: [&str; 5] = [
+    "user",
+    "stream_options",
+    "stream",
+    "max_retries",
+    "extra_headers",
+];
+
+// getattr(e, "type", "None") in the completion route: UnsupportedParamsError never sets a type
+const UNSET_TYPE: &str = "None";
 
 // the prompt dispatch builds the messages the OpenAI handler transforms into the provider prompt
 pub(super) fn transport_request(
@@ -45,22 +59,79 @@ pub(super) fn transport_request(
     })
 }
 
-// text_completion passes on a suffix it was given, and main.py's inception branch moves the call to the FIM base with its own key and options
+// main.py's inception branch moves the call to the FIM base with its own key, and get_optional_params keeps only the FIM options
 pub(super) fn fim_request(
     built: &mut TransportRequest,
     request: &CompletionRequest,
+    deployment: &ChatDeployment,
     agent_hosts: &Settings,
 ) -> Result<(), CompletionFailure> {
-    if let Some(suffix) = request
-        .passthrough
-        .get("suffix")
-        .filter(|value| !value.is_null())
-    {
-        built
-            .optional_params
-            .insert(String::from("suffix"), suffix.clone());
+    // text_completion takes token ids only for the openai, azure and codestral text providers
+    if let CompletionPrompt::Tokens(_) | CompletionPrompt::TokenLists(_) = request.prompt {
+        let message = String::from(MISSING_PROMPT);
+        return Err(CompletionFailure::new(500, None, message));
+    }
+    check_params(built, request, deployment)?;
+    built
+        .optional_params
+        .retain(|name, _| FIM_PARAMS.contains(&name.as_str()));
+    // text_completion passes a suffix on, and InceptionTextCompletionConfig writes max_completion_tokens over max_tokens
+    for (name, target) in [
+        ("suffix", "suffix"),
+        ("max_completion_tokens", "max_tokens"),
+    ] {
+        if let Some(value) = request
+            .passthrough
+            .get(name)
+            .filter(|value| !value.is_null())
+        {
+            built
+                .optional_params
+                .insert(String::from(target), value.clone());
+        }
     }
     resolve(built, agent_hosts).map_err(|error| {
         CompletionFailure::new(400, Some(INVALID_REQUEST_ERROR), error.to_string())
     })
+}
+
+// _check_valid_arg over the text params the call set, in get_optional_params' own argument order, unless drop_params is on
+fn check_params(
+    built: &TransportRequest,
+    request: &CompletionRequest,
+    deployment: &ChatDeployment,
+) -> Result<(), CompletionFailure> {
+    let call_drop = request
+        .passthrough
+        .get("drop_params")
+        .and_then(Value::as_bool);
+    if deployment.global_drop_params
+        || call_drop.or(deployment.drop_policy.drop_params) == Some(true)
+    {
+        return Ok(());
+    }
+    let mut refused = Vec::new();
+    for name in TEXT_PARAMS {
+        let Some(value) = built.optional_params.get(name) else {
+            continue;
+        };
+        // langchain sends n=1 as a default, so the check lets it through
+        let default_count = name == "n" && value.as_i64() == Some(1);
+        if FIM_PARAMS.contains(&name) || UNVALIDATED_PARAMS.contains(&name) || default_count {
+            continue;
+        }
+        refused.push(format!("'{name}'"));
+    }
+    if refused.is_empty() {
+        return Ok(());
+    }
+    let listed = refused.join(", ");
+    let model = built.model.as_deref().unwrap_or_default();
+    Err(CompletionFailure::new(
+        400,
+        Some(UNSET_TYPE),
+        format!(
+            "litellm.UnsupportedParamsError: text-completion-inception does not support parameters: [{listed}], for model={model}. To drop these, set `litellm.drop_params=True` or for proxy:\n\n`litellm_settings:\n drop_params: true`\n. \n If you want to use these params dynamically send allowed_openai_params=[{listed}] in your request."
+        ),
+    ))
 }

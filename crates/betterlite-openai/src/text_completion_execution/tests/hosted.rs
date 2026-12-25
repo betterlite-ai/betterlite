@@ -7,11 +7,13 @@ use serde_json::{Map, Value};
 use tokio::net::TcpListener;
 
 use super::super::catalog::{CompletionRoute, route_for};
+use super::super::failure::CompletionFailure;
 use super::super::log::TracingCompletionLog;
 use super::super::{CompletionCallAnswer, CompletionSend, TRANSFORMS};
 use super::{catalog, executor, serve_text_completion, unsupported};
 use crate::chat::deployment::ChatDeployment;
 use crate::text_completion_request::CompletionRequest;
+use crate::text_completion_transport::call::TextCompletionRequest;
 use crate::text_completion_transport::error::TransformError;
 use crate::together_ai_completion::TogetherCompletionError;
 
@@ -19,6 +21,7 @@ const TOGETHER_MODEL: &str = "together_ai/meta-llama/Llama-3.3-70B-Instruct-Turb
 const FIREWORKS_MODEL: &str = "fireworks_ai/llama-v3p1-8b-instruct";
 const INCEPTION_MODEL: &str = "text-completion-inception/mercury-coder";
 const FIM_BODY: &str = r#"{"model":"hosted","prompt":"def f(","suffix":"return 1","max_tokens":5}"#;
+const UNMAPPED_BODY: &str = r#"{"model":"hosted","prompt":"def f(","temperature":0.2,"n":1,"user":"u","seed":7,"max_tokens":5,"max_completion_tokens":9}"#;
 
 #[rstest]
 #[case::together(
@@ -206,17 +209,71 @@ async fn inception_fim_requests(
     );
 }
 
+// the inception text_transport call, with the server base INCEPTION_API_BASE sets
+async fn inception_transport(
+    deployment: &ChatDeployment,
+    body: &str,
+) -> Result<TextCompletionRequest, CompletionFailure> {
+    let request = CompletionRequest::parse(body.as_bytes()).expect("completion request");
+    let hosts = inception_hosts(String::from("https://env.test/v1"));
+    executor()
+        .text_transport(deployment, &request, false, &hosts)
+        .await
+}
+
 // text_completion leaves a null suffix out of the params it hands main.py
 #[tokio::test]
 async fn a_null_suffix_stays_out_of_the_fim_request() {
     let body = r#"{"model":"hosted","prompt":"def f(","suffix":null}"#;
-    let request = CompletionRequest::parse(body.as_bytes()).expect("completion request");
-    let hosts = inception_hosts(String::from("https://env.test/v1"));
-    let built = executor()
-        .text_transport(&inception_deployment("", None), &request, false, &hosts)
+    let built = inception_transport(&inception_deployment("", None), body)
         .await
         .expect("transport request");
     assert!(!built.optional_params.contains_key("suffix"));
+}
+
+// get_optional_params refuses the text params InceptionTextCompletionConfig does not list, in its own argument order
+#[tokio::test]
+async fn inception_refuses_the_text_params_it_does_not_map() {
+    let failure = inception_transport(&inception_deployment("", None), UNMAPPED_BODY)
+        .await
+        .err()
+        .expect("unsupported params");
+    assert_eq!(failure.status, 400);
+    assert_eq!(failure.error_type.as_deref(), Some("None"));
+    assert!(
+        failure.message.starts_with(
+            "litellm.UnsupportedParamsError: text-completion-inception does not support parameters: ['temperature', 'seed'], for model=mercury-coder."
+        ),
+        "{}",
+        failure.message
+    );
+}
+
+// drop_params leaves only the FIM options, and max_completion_tokens replaces max_tokens as the limit
+#[tokio::test]
+async fn drop_params_leaves_only_the_fim_options() {
+    let mut deployment = inception_deployment("", None);
+    deployment.drop_policy.drop_params = Some(true);
+    let built = inception_transport(&deployment, UNMAPPED_BODY)
+        .await
+        .expect("transport request");
+    assert_eq!(
+        Value::Object(built.optional_params),
+        serde_json::json!({"max_tokens": 9})
+    );
+}
+
+// text_completion takes token ids only for the openai, azure and codestral text providers
+#[rstest]
+#[case::tokens(r#"{"model":"hosted","prompt":[1,2]}"#)]
+#[case::token_lists(r#"{"model":"hosted","prompt":[[1,2]]}"#)]
+#[tokio::test]
+async fn inception_refuses_token_prompts(#[case] body: &str) {
+    let failure = inception_transport(&inception_deployment("", None), body)
+        .await
+        .err()
+        .expect("token prompt");
+    assert_eq!((failure.status, failure.error_type), (500, None));
 }
 
 // the key the inception branch resolved authorizes the call, though the deployment itself has none

@@ -124,7 +124,7 @@ impl CompletionExecutor {
                 map_extra_body_params(&mut capabilities, model, &built.optional_params).await;
         }
         if *provider == ProviderId::TextCompletionInception {
-            fim_request(&mut built, request, agent_hosts)?;
+            fim_request(&mut built, request, deployment, agent_hosts)?;
         }
         Ok(built)
     }
