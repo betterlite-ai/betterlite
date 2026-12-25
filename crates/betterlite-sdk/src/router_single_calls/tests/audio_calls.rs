@@ -7,7 +7,7 @@ use super::support::{
     settings, text,
 };
 use crate::router_call_contract::error::GenericError;
-use crate::router_completion::types::{CallCounts, RouterError};
+use crate::router_completion::types::{AttemptScope, CallCounts, RouterError};
 use crate::router_single_calls::AsyncCall;
 
 #[tokio::test]
@@ -24,6 +24,7 @@ async fn audio_transcription_selection_gets_the_fake_prompt_message() {
             "whisper",
             AsyncCall::Transcription(file.clone()),
             request(&[]),
+            &AttemptScope::default(),
         )
         .await
         .expect("the transcription answers");
@@ -67,6 +68,7 @@ async fn audio_transcription_counts_the_group() {
             "whisper",
             AsyncCall::Transcription(text("audio.mp3")),
             request(&[]),
+            &AttemptScope::default(),
         )
         .await
         .expect("the transcription answers");
@@ -97,6 +99,7 @@ async fn audio_transcription_failure_counts_the_group() {
             "whisper",
             AsyncCall::Transcription(text("audio.mp3")),
             request(&[]),
+            &AttemptScope::default(),
         )
         .await;
     assert!(matches!(result, Err(GenericError::Failed(_))));
@@ -125,6 +128,7 @@ async fn audio_transcription_selection_failure_counts_the_group() {
             "whisper",
             AsyncCall::Transcription(text("audio.mp3")),
             request(&[]),
+            &AttemptScope::default(),
         )
         .await;
     assert!(matches!(result, Err(GenericError::Failed(_))));
@@ -150,6 +154,7 @@ async fn audio_speech_binds_the_request_voice() {
                 voice: Some("alloy"),
             },
             request(&[]),
+            &AttemptScope::default(),
         )
         .await
         .expect("the speech call answers");
@@ -195,6 +200,7 @@ async fn audio_speech_falls_back_to_the_deployment_voice() {
                 voice: None,
             },
             request(&[]),
+            &AttemptScope::default(),
         )
         .await
         .expect("the speech call answers");
@@ -217,6 +223,7 @@ async fn audio_speech_sends_a_null_voice_when_neither_gave_one() {
                 voice: None,
             },
             request(&[]),
+            &AttemptScope::default(),
         )
         .await
         .expect("the speech call answers");
@@ -237,6 +244,7 @@ async fn audio_speech_counts_the_group() {
                 voice: Some("alloy"),
             },
             request(&[]),
+            &AttemptScope::default(),
         )
         .await
         .expect("the speech call answers");
@@ -264,6 +272,7 @@ async fn audio_speech_selection_failure_counts_the_group() {
                 voice: Some("alloy"),
             },
             request(&[]),
+            &AttemptScope::default(),
         )
         .await;
     assert!(matches!(result, Err(GenericError::Failed(_))));
@@ -290,6 +299,7 @@ async fn audio_speech_holds_the_deployment_slot() {
                 voice: Some("alloy"),
             },
             request(&[]),
+            &AttemptScope::default(),
         )
         .await
         .expect("the speech call answers");
@@ -304,7 +314,12 @@ async fn audio_transcription_does_not_read_the_deployment_model() {
     let file = Json::Object(object(&[("name", text("audio.mp3"))]));
     harness
         .calls
-        .async_call("whisper", AsyncCall::Transcription(file), request(&[]))
+        .async_call(
+            "whisper",
+            AsyncCall::Transcription(file),
+            request(&[]),
+            &AttemptScope::default(),
+        )
         .await
         .expect("the transcription answers");
     assert_eq!(
@@ -334,6 +349,7 @@ async fn audio_speech_does_not_read_the_deployment_model() {
                 voice: Some("alloy"),
             },
             request(&[]),
+            &AttemptScope::default(),
         )
         .await
         .expect("the speech call answers");

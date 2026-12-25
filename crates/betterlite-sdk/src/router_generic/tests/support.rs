@@ -82,6 +82,16 @@ pub(super) fn request(pairs: &[(&str, Json)]) -> RequestMap {
         .collect()
 }
 
+// the video call over these kwargs, from a caller that hands no logging state and no key
+pub(super) fn video_call(args: RequestMap) -> GenericRequest {
+    GenericRequest {
+        call_type: String::from(VIDEO),
+        args,
+        logging: None,
+        caller: None,
+    }
+}
+
 pub(super) fn counts(router: &RouterCompletion, model: &str) -> CallCounts {
     lock(&router.counters)
         .get(model)
@@ -291,6 +301,8 @@ pub(super) struct FakeRouting {
     pub(super) sync_checks: Mutex<VecDeque<(String, usize)>>,
     // whether each selection, async or blocking, carried a compaction handle
     pub(super) handles: Mutex<Vec<bool>>,
+    // the key each async pick was handed, in pick order
+    pub(super) callers: Mutex<Vec<Option<UserAPIKeyAuth>>>,
 }
 
 impl FakeRouting {
@@ -318,6 +330,7 @@ impl Routing for FakeRouting {
     async fn select(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
         lock(&self.selections).push(selection.0.to_owned());
         lock(&self.specifics).push(selection.2.map(str::to_owned));
+        lock(&self.callers).push(selection.4.cloned());
         lock(&self.handles).push(selection.5.is_some());
         // the routing adapter arms the handle a selection carries before it picks
         if let Some(handle) = selection.5 {
@@ -509,6 +522,8 @@ pub(super) struct GenericFallbackUpdate {
 pub(super) struct FakeGenericFallbacks {
     pub(super) updates: Mutex<VecDeque<GenericFallbackUpdate>>,
     pub(super) runs: Mutex<Vec<FallbackRun>>,
+    // the attempt each run was handed, so a test can run its retry or fallback hop again
+    pub(super) attempts: Mutex<Vec<Arc<dyn GenericAttempt>>>,
     pub(super) run_error: Mutex<Option<GenericError>>,
 }
 
@@ -533,6 +548,7 @@ impl GenericFallbacks for FakeGenericFallbacks {
         run: Box<FallbackRun>,
         attempt: Arc<dyn GenericAttempt>,
     ) -> Result<GenericOutcome, GenericError> {
+        lock(&self.attempts).push(Arc::clone(&attempt));
         lock(&self.runs).push((*run).clone());
         let failure = lock(&self.run_error).take();
         if let Some(error) = failure {
@@ -838,11 +854,11 @@ impl MessagesEntry for FakeEntry {
         &self,
         call: MessagesEntryCall<'_>,
     ) -> Result<GenericOutcome, GenericError> {
-        lock(&self.calls).push((call.call_type.to_owned(), call.request.clone()));
+        lock(&self.calls).push((call.request.call_type.clone(), call.request.args.clone()));
         let attempt_source = Arc::clone(&self.attempt);
         let attempt: Arc<dyn MessagesAttempt> = attempt_source;
         call.router
-            .generic_call_with_fallbacks(call.call_type, call.executor, Some(attempt), call.request)
+            .generic_call_with_fallbacks(call.executor, Some(attempt), call.request)
             .await
     }
 }

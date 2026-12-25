@@ -10,7 +10,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError};
+use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope, RouterError};
 
 use self::error::ClassifierRouterError;
 use super::{RouterCalls, router_calls};
@@ -48,7 +48,7 @@ impl ClassifierRouter for SlotClassifierRouter {
         let aresponses = <&str>::from(CallType::Aresponses);
         calls
             .generic
-            .dispatch_generic_call_type(aresponses, request)
+            .dispatch_generic_call_type(aresponses, request, &AttemptScope::default())
             .await
     }
 }

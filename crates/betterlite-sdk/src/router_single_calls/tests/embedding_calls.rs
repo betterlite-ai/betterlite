@@ -7,7 +7,7 @@ use super::support::{
 };
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::executors::DuplicateCallType;
-use crate::router_completion::types::{CallCounts, RouterError};
+use crate::router_completion::types::{AttemptScope, CallCounts, RouterError};
 use crate::router_single_calls::{AsyncCall, BlockingCall};
 
 #[tokio::test]
@@ -21,7 +21,12 @@ async fn embedding_attempt_builds_litellm_arguments_in_order() {
     let caller = request(&[("user", text("caller"))]);
     harness
         .calls
-        .async_call("embed", AsyncCall::Embedding(input.clone()), caller)
+        .async_call(
+            "embed",
+            AsyncCall::Embedding(input.clone()),
+            caller,
+            &AttemptScope::default(),
+        )
         .await
         .expect("the embedding answers");
     let selections = lock(&harness.routing.selections);
@@ -60,7 +65,12 @@ async fn embedding_runs_update_before_fallbacks() {
     );
     harness
         .calls
-        .async_call("embed", AsyncCall::Embedding(text("hi")), request(&[]))
+        .async_call(
+            "embed",
+            AsyncCall::Embedding(text("hi")),
+            request(&[]),
+            &AttemptScope::default(),
+        )
         .await
         .expect("the embedding answers");
     assert_eq!(
@@ -84,7 +94,12 @@ async fn embedding_success_counts_the_deployment_model() {
     );
     harness
         .calls
-        .async_call("embed", AsyncCall::Embedding(text("hi")), request(&[]))
+        .async_call(
+            "embed",
+            AsyncCall::Embedding(text("hi")),
+            request(&[]),
+            &AttemptScope::default(),
+        )
         .await
         .expect("the embedding answers");
     assert_eq!(
@@ -110,7 +125,12 @@ async fn embedding_failure_stamps_the_retry_skip_id() {
     let given = request(&[("model_info", model_info)]);
     let result = harness
         .calls
-        .async_call("embed", AsyncCall::Embedding(text("hi")), given)
+        .async_call(
+            "embed",
+            AsyncCall::Embedding(text("hi")),
+            given,
+            &AttemptScope::default(),
+        )
         .await;
     let Err(error) = result else {
         panic!("the failing executor answers an error");
@@ -146,7 +166,12 @@ async fn embedding_failure_without_model_info_keeps_the_error_untouched() {
     harness.executor("aembedding").fail_with(executor_failure());
     let result = harness
         .calls
-        .async_call("embed", AsyncCall::Embedding(text("hi")), request(&[]))
+        .async_call(
+            "embed",
+            AsyncCall::Embedding(text("hi")),
+            request(&[]),
+            &AttemptScope::default(),
+        )
         .await;
     let Err(error) = result else {
         panic!("the failing executor answers an error");
@@ -172,7 +197,12 @@ async fn embedding_failure_with_an_empty_deployment_id_stamps_nothing() {
     let given = request(&[("model_info", model_info)]);
     let result = harness
         .calls
-        .async_call("embed", AsyncCall::Embedding(text("hi")), given)
+        .async_call(
+            "embed",
+            AsyncCall::Embedding(text("hi")),
+            given,
+            &AttemptScope::default(),
+        )
         .await;
     let Err(error) = result else {
         panic!("the failing executor answers an error");
@@ -195,7 +225,12 @@ async fn embedding_replaces_a_client_whose_key_differs_from_the_request_key() {
     let given = request(&[("api_key", text("dynamic"))]);
     harness
         .calls
-        .async_call("embed", AsyncCall::Embedding(text("hi")), given)
+        .async_call(
+            "embed",
+            AsyncCall::Embedding(text("hi")),
+            given,
+            &AttemptScope::default(),
+        )
         .await
         .expect("the embedding answers");
     let executor = harness.executor("aembedding");
@@ -215,7 +250,12 @@ async fn embedding_keeps_a_client_whose_key_matches_the_request_key() {
     let given = request(&[("api_key", text("dynamic"))]);
     harness
         .calls
-        .async_call("embed", AsyncCall::Embedding(text("hi")), given)
+        .async_call(
+            "embed",
+            AsyncCall::Embedding(text("hi")),
+            given,
+            &AttemptScope::default(),
+        )
         .await
         .expect("the embedding answers");
     let executor = harness.executor("aembedding");
@@ -233,7 +273,12 @@ async fn embedding_selection_failure_counts_nothing() {
     *lock(&harness.routing.selection_error) = Some(RouterError::from("no deployment"));
     let result = harness
         .calls
-        .async_call("embed", AsyncCall::Embedding(text("hi")), request(&[]))
+        .async_call(
+            "embed",
+            AsyncCall::Embedding(text("hi")),
+            request(&[]),
+            &AttemptScope::default(),
+        )
         .await;
     assert!(matches!(result, Err(GenericError::Failed(_))));
     assert_eq!(harness.counts("text-embedding-3"), CallCounts::default());
@@ -252,7 +297,12 @@ async fn embedding_holds_and_releases_the_deployment_slot() {
     harness.clients.give_slot.store(true, Ordering::SeqCst);
     harness
         .calls
-        .async_call("embed", AsyncCall::Embedding(text("hi")), request(&[]))
+        .async_call(
+            "embed",
+            AsyncCall::Embedding(text("hi")),
+            request(&[]),
+            &AttemptScope::default(),
+        )
         .await
         .expect("the embedding answers");
     assert_eq!(*lock(&harness.clients.slots), vec![String::from("embed")]);
@@ -272,7 +322,12 @@ async fn embedding_failure_releases_the_deployment_slot() {
     harness.executor("aembedding").fail_with(executor_failure());
     let result = harness
         .calls
-        .async_call("embed", AsyncCall::Embedding(text("hi")), request(&[]))
+        .async_call(
+            "embed",
+            AsyncCall::Embedding(text("hi")),
+            request(&[]),
+            &AttemptScope::default(),
+        )
         .await;
     assert!(matches!(result, Err(GenericError::Failed(_))));
     assert_eq!(*lock(&harness.clients.slots), vec![String::from("embed")]);
@@ -289,7 +344,12 @@ async fn embedding_does_not_run_the_sync_pre_call_check() {
     *lock(&harness.checks.error) = Some(RouterError::from("the check refuses the deployment"));
     harness
         .calls
-        .async_call("embed", AsyncCall::Embedding(text("hi")), request(&[]))
+        .async_call(
+            "embed",
+            AsyncCall::Embedding(text("hi")),
+            request(&[]),
+            &AttemptScope::default(),
+        )
         .await
         .expect("an async call skips the sync pre-call check");
     assert!(lock(&harness.checks.checked).is_empty());
@@ -300,7 +360,12 @@ async fn embedding_unknown_call_type_is_named() {
     let harness = Harness::new(settings(), deployment("embed", "text-embedding-3"), &[]);
     let async_result = harness
         .calls
-        .async_call("embed", AsyncCall::Embedding(text("hi")), request(&[]))
+        .async_call(
+            "embed",
+            AsyncCall::Embedding(text("hi")),
+            request(&[]),
+            &AttemptScope::default(),
+        )
         .await;
     match async_result {
         Err(GenericError::UnknownCallType(name)) => assert_eq!(name, "aembedding"),
@@ -341,7 +406,12 @@ async fn embedding_bytes_answer_is_refused() {
     harness.executor("aembedding").reply_with(Reply::Bytes);
     let result = harness
         .calls
-        .async_call("embed", AsyncCall::Embedding(text("hi")), request(&[]))
+        .async_call(
+            "embed",
+            AsyncCall::Embedding(text("hi")),
+            request(&[]),
+            &AttemptScope::default(),
+        )
         .await;
     match result {
         Ok(_) => panic!("bytes cannot cross a router answer"),
@@ -362,7 +432,12 @@ async fn embedding_stream_answer_is_refused() {
     harness.executor("aembedding").reply_with(Reply::Stream);
     let result = harness
         .calls
-        .async_call("embed", AsyncCall::Embedding(text("hi")), request(&[]))
+        .async_call(
+            "embed",
+            AsyncCall::Embedding(text("hi")),
+            request(&[]),
+            &AttemptScope::default(),
+        )
         .await;
     match result {
         Ok(_) => panic!("a stream cannot cross a router answer"),
@@ -383,7 +458,12 @@ async fn embedding_http_answer_is_refused() {
     harness.executor("aembedding").reply_with(Reply::Http);
     let result = harness
         .calls
-        .async_call("embed", AsyncCall::Embedding(text("hi")), request(&[]))
+        .async_call(
+            "embed",
+            AsyncCall::Embedding(text("hi")),
+            request(&[]),
+            &AttemptScope::default(),
+        )
         .await;
     match result {
         Ok(_) => panic!("an http reply cannot cross a router answer"),
@@ -404,7 +484,12 @@ async fn embedding_pops_the_specific_deployment() {
     let given = request(&[("specific_deployment", text("dep-2"))]);
     harness
         .calls
-        .async_call("embed", AsyncCall::Embedding(text("hi")), given)
+        .async_call(
+            "embed",
+            AsyncCall::Embedding(text("hi")),
+            given,
+            &AttemptScope::default(),
+        )
         .await
         .expect("the embedding answers");
     let selections = lock(&harness.routing.selections);
@@ -427,7 +512,12 @@ async fn embedding_update_before_fallbacks_failure_is_returned() {
     *lock(&harness.fallbacks.update_error) = Some(RouterError::from("bad fallback chain"));
     let result = harness
         .calls
-        .async_call("embed", AsyncCall::Embedding(text("hi")), request(&[]))
+        .async_call(
+            "embed",
+            AsyncCall::Embedding(text("hi")),
+            request(&[]),
+            &AttemptScope::default(),
+        )
         .await;
     match result {
         Ok(_) => panic!("the update runs before the fallback executor"),
