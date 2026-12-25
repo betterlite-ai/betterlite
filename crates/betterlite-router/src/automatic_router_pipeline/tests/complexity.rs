@@ -52,7 +52,7 @@ async fn automatic_router_pipeline_behaviors(
     let request = SessionRequest {
         model: "tiered",
         request_kwargs: &mut kwargs,
-        messages: Some(&body),
+        messages: Some(body.as_slice()),
         resolved: None,
         input: None,
         specific_deployment: false,
