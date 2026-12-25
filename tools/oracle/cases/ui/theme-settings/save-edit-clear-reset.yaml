@@ -1,0 +1,103 @@
+# The UI Theme page reads GET /get/ui_theme_settings with its session bearer and saves through one PATCH that always
+# carries all three inputs: an edited field changes alone, an emptied input goes out as null and drops that stored field,
+# a typed local path is refused before anything is stored, and Reset sends all three as null. Every save is followed by
+# the reload GET the page runs, and the three displayed values are pinned there.
+name: ui-theme-settings-save-edit-clear-reset
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+env: {ORACLE_CASE_GROUP: ui-theme-settings-save-edit-clear-reset}
+upstream: []
+database:
+  seed:
+    users: [{user_id: theme-admin}]
+    keys: [{token: sk-theme-admin, user_id: theme-admin, role: proxy_admin}]
+steps:
+  # nothing is stored yet and none of the three environment names is set, so every value is null
+  - request: &read {method: GET, path: /get/ui_theme_settings, headers: &admin {authorization: Bearer sk-theme-admin, content-type: application/json}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/logo_url, reference: null, rust: null, why: no theme is stored and UI_LOGO_PATH is unset, link: &get "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1325-L1354"}
+        - {pointer: /values/logo_url_dark, reference: null, rust: null, why: no theme is stored and UI_LOGO_PATH_DARK is unset, link: *get}
+        - {pointer: /values/favicon_url, reference: null, rust: null, why: no theme is stored and LITELLM_FAVICON_URL is unset, link: *get}
+  # Save Changes with all three inputs filled
+  - request:
+      method: PATCH
+      path: /update/ui_theme_settings
+      headers: *admin
+      body: {logo_url: "https://brand.example.test/logo.png", logo_url_dark: "https://brand.example.test/logo-dark.png", favicon_url: "https://brand.example.test/favicon.ico"}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/logo_url, reference: "https://brand.example.test/logo.png", rust: "https://brand.example.test/logo.png", why: the saved light logo is read back, link: *get}
+        - {pointer: /values/logo_url_dark, reference: &dark "https://brand.example.test/logo-dark.png", rust: *dark, why: the saved dark logo is read back, link: *get}
+        - {pointer: /values/favicon_url, reference: &favicon "https://brand.example.test/favicon.ico", rust: *favicon, why: the saved favicon is read back, link: *get}
+  # only the light logo input changes, but the page still sends the other two as they are shown
+  - request:
+      method: PATCH
+      path: /update/ui_theme_settings
+      headers: *admin
+      body: {logo_url: "https://brand.example.test/logo-v2.png", logo_url_dark: "https://brand.example.test/logo-dark.png", favicon_url: "https://brand.example.test/favicon.ico"}
+    compare: *same
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/logo_url, reference: &logo_v2 "https://brand.example.test/logo-v2.png", rust: *logo_v2, why: the edited light logo replaces the old one, link: *get}
+        - {pointer: /values/logo_url_dark, reference: *dark, rust: *dark, why: the resent dark logo is unchanged, link: *get}
+        - {pointer: /values/favicon_url, reference: *favicon, rust: *favicon, why: the resent favicon is unchanged, link: *get}
+  # the dark input is emptied, so the page sends it as null; the answer's theme_config leaves the null field out
+  - request:
+      method: PATCH
+      path: /update/ui_theme_settings
+      headers: *admin
+      body: {logo_url: "https://brand.example.test/logo-v2.png", logo_url_dark: null, favicon_url: "https://brand.example.test/favicon.ico"}
+    compare: *same
+  - request: *read
+    compare: &cleared
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/logo_url, reference: *logo_v2, rust: *logo_v2, why: the light logo stays as saved, link: *get}
+        - {pointer: /values/logo_url_dark, reference: null, rust: null, why: the null replaced the stored dark logo and cleared UI_LOGO_PATH_DARK, link: &update "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1380-L1463"}
+        - {pointer: /values/favicon_url, reference: *favicon, rust: *favicon, why: the favicon stays as saved, link: *get}
+  # the page does no URL check of its own, so a typed server path goes out and the route answers 400 naming the field
+  - request:
+      method: PATCH
+      path: /update/ui_theme_settings
+      headers: *admin
+      body: {logo_url: /srv/brand/logo.png, logo_url_dark: null, favicon_url: "https://brand.example.test/favicon.ico"}
+    compare: *same
+  # the refused save stored nothing
+  - request: *read
+    compare: *cleared
+  # Reset to Default sends all three as null
+  - request:
+      method: PATCH
+      path: /update/ui_theme_settings
+      headers: *admin
+      body: {logo_url: null, logo_url_dark: null, favicon_url: null}
+    compare: *same
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/logo_url, reference: null, rust: null, why: the reset stores an empty theme and clears UI_LOGO_PATH, link: *update}
+        - {pointer: /values/logo_url_dark, reference: null, rust: null, why: the dark logo stays cleared, link: *update}
+        - {pointer: /values/favicon_url, reference: null, rust: null, why: the reset clears LITELLM_FAVICON_URL, link: *update}
