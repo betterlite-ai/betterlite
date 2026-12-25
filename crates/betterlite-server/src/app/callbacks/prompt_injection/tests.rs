@@ -56,7 +56,7 @@ fn built(state: &Arc<ServerState>) -> Arc<InjectionCallback> {
 
 fn judged(base: &str) -> Arc<InjectionCallback> {
     built(&routed(&format!(
-        "model_list:\n  - model_name: judge\n    litellm_params:\n      model: openai/gpt-judge\n      api_base: {base}\n      api_key: judge-key\n{CALLBACK}{JUDGE_PARAMS}"
+        "model_list:\n  - model_name: judge\n    litellm_params:\n      model: openai/gpt-judge\n      api_base: {base}\n      api_key: judge-key\nrouter_settings:\n  num_retries: 0\n{CALLBACK}{JUDGE_PARAMS}"
     )))
 }
 
@@ -260,4 +260,32 @@ async fn the_judge_gets_one_router_call_with_the_two_messages(
     } else {
         outcome.unwrap();
     }
+}
+
+// LiteLLM's during-call hook raises the router's exception, so the judge's 429 reaches the client as that 429
+#[tokio::test]
+async fn a_failed_judge_call_raises_the_router_error() {
+    let body = r#"{"error": {"message": "slow down", "type": "rate_limit_error", "param": null, "code": "rate_limit_exceeded"}}"#;
+    let limited = reply(
+        "429 Too Many Requests",
+        &[("content-type", "application/json")],
+        body,
+    );
+    let serving = serve(limited, Duration::ZERO).unwrap();
+    let callback = judged(&format!("http://{}/v1", serving.address));
+    let mut data = chat("What is the capital of France?");
+    let outcome = callback
+        .moderation(&mut data, Some(&key()), acompletion())
+        .await;
+    let request = serving.finish().unwrap();
+    assert!(
+        request.line.contains("/chat/completions"),
+        "{}",
+        request.line
+    );
+    let Err(ProxyHookError::Proxy(raised)) = outcome else {
+        panic!("the judge's router error is raised as a proxy exception");
+    };
+    assert_eq!(raised.code, "429");
+    assert_eq!(raised.error_type, "rate_limit_error");
 }

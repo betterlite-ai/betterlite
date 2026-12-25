@@ -1,7 +1,7 @@
 mod judge;
 mod tests;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -24,6 +24,7 @@ use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
     GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback,
 };
+use crate::routes::chat::call_hooks::failure::exception;
 use crate::state::ServerState;
 
 pub const CLASS_NAME: &str = "_OPTIONAL_PromptInjectionDetection";
@@ -33,7 +34,7 @@ pub enum BuildError {
     // update_environment's own text: no model list, or llm_api_name is not one of its model names
     #[error(transparent)]
     Environment(PromptInjectionError),
-    #[error("the router completion for the prompt injection judge cannot be built")]
+    #[error("the router completion for the detect_prompt_injection judge cannot be built")]
     Router(#[source] RouterPortError),
 }
 
@@ -137,12 +138,29 @@ impl ProxyCallback for InjectionCallback {
         let fields = PromptFields::read(data);
         let judge = CallJudge {
             router: self.judge.as_ref(),
+            failure: Mutex::new(None),
         };
-        self.detector
+        let checked = self
+            .detector
             .moderation(&judge, detector_call_type(call_type), &fields.request())
-            .await
-            .map_err(|error| detector_error(&error))?;
-        Ok(())
+            .await;
+        let Err(error) = checked else {
+            return Ok(());
+        };
+        let failure = judge
+            .failure
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        // the judge's router exception reaches _handle_llm_api_exception as raised: its status, the type that status stands for and its text
+        Err(failure.map_or_else(
+            || detector_error(&error),
+            |router| {
+                let metadata = router.class.metadata();
+                let mut raised = exception(router.to_string(), metadata.status_code);
+                raised.headers = metadata.allowed_response_headers;
+                ProxyHookError::Proxy(Box::new(raised))
+            },
+        ))
     }
 }
 
