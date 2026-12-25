@@ -145,16 +145,18 @@ impl StandardPayloadBuilder for ObservedBuilder {
     }
 }
 
-struct NoAssembler;
+struct FixedAssembler {
+    complete: Option<Json>,
+}
 
-impl StreamAssembler for NoAssembler {
+impl StreamAssembler for FixedAssembler {
     fn assemble(
         &self,
         _state: &LoggingState,
         _result: &SuccessResult,
         _mode: SuccessMode,
     ) -> Option<Json> {
-        None
+        self.complete.clone()
     }
 }
 
@@ -171,17 +173,17 @@ impl SuccessClock for FixedClock {
 struct Harness {
     registry: CallbackRegistry,
     builder: ObservedBuilder,
-    assembler: NoAssembler,
+    assembler: FixedAssembler,
     clock: FixedClock,
     known: Box<dyn Fn(&str) -> bool + Send + Sync>,
 }
 
 impl Harness {
-    fn new() -> Self {
+    fn assembling(complete: Option<Json>) -> Self {
         Self {
             registry: CallbackRegistry::new(16),
             builder: ObservedBuilder::default(),
-            assembler: NoAssembler,
+            assembler: FixedAssembler { complete },
             clock: FixedClock {
                 now: time("2024-01-01T00:00:02+00:00"),
             },
@@ -289,7 +291,7 @@ async fn run_async(
 
 #[tokio::test]
 async fn success_cost_cache_hit_writes_zero_and_skips_port() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let recording = RecordingCost::answering(Decimal::new(9, 1));
     let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
@@ -306,7 +308,7 @@ async fn success_cost_cache_hit_writes_zero_and_skips_port() {
 
 #[tokio::test]
 async fn success_cost_hidden_cost_wins_and_runs_hidden_cost() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let recording = RecordingCost::answering(Decimal::new(9, 1));
     let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
@@ -322,7 +324,7 @@ async fn success_cost_hidden_cost_wins_and_runs_hidden_cost() {
 
 #[tokio::test]
 async fn success_cost_hidden_null_writes_null_without_calculator() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let recording = RecordingCost::answering(Decimal::new(9, 1));
     let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
@@ -338,7 +340,7 @@ async fn success_cost_hidden_null_writes_null_without_calculator() {
 
 #[tokio::test]
 async fn success_cost_existing_nonzero_is_kept() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let recording = RecordingCost::answering(Decimal::new(9, 1));
     let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
@@ -356,7 +358,7 @@ async fn success_cost_existing_nonzero_is_kept() {
 
 #[tokio::test]
 async fn success_cost_existing_zero_is_priced_again() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let recording = RecordingCost::answering(Decimal::new(75, 2));
     let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
@@ -374,7 +376,7 @@ async fn success_cost_existing_zero_is_priced_again() {
 
 #[tokio::test]
 async fn success_cost_existing_null_is_priced_again() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let recording = RecordingCost::answering(Decimal::new(5, 1));
     let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
@@ -392,7 +394,7 @@ async fn success_cost_existing_null_is_priced_again() {
 
 #[tokio::test]
 async fn success_cost_chat_result_without_key_calls_port() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let recording = RecordingCost::answering(Decimal::new(5, 1));
     let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
@@ -408,7 +410,7 @@ async fn success_cost_chat_result_without_key_calls_port() {
 
 #[tokio::test]
 async fn success_cost_embeddings_result_uses_hidden_params() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let recording = RecordingCost::answering(Decimal::new(9, 1));
     let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
@@ -425,7 +427,7 @@ async fn success_cost_embeddings_result_uses_hidden_params() {
 
 #[tokio::test]
 async fn success_cost_other_result_with_hidden_key_calls_port() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let recording = RecordingCost::answering(Decimal::new(6, 1));
     let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
@@ -446,7 +448,7 @@ async fn success_cost_other_result_with_hidden_key_calls_port() {
 
 #[tokio::test]
 async fn success_cost_provider_headers_surface() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let port: Arc<dyn SuccessCost> = RecordingCost::answering(Decimal::new(1, 1));
     let mut state = state();
     let call = request(chat(Some(json(
@@ -461,7 +463,7 @@ async fn success_cost_provider_headers_surface() {
 
 #[tokio::test]
 async fn success_cost_existing_response_headers_are_kept() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let mut state = state();
     state
         .model_call_details
@@ -476,7 +478,7 @@ async fn success_cost_existing_response_headers_are_kept() {
 
 #[tokio::test]
 async fn success_cost_null_response_headers_are_replaced() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let mut state = state();
     state
         .model_call_details
@@ -491,7 +493,7 @@ async fn success_cost_null_response_headers_are_replaced() {
 
 #[tokio::test]
 async fn success_cost_non_string_header_leaves_headers_unset() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let mut state = state();
     let call = request(chat(Some(json(
         r#"{"headers": {"x-one": "a", "x-two": 2}}"#,
@@ -502,7 +504,7 @@ async fn success_cost_non_string_header_leaves_headers_unset() {
 
 #[tokio::test]
 async fn success_cost_empty_headers_surface_empty_object() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let mut state = state();
     let call = request(chat(Some(json(r#"{"headers": {}}"#))));
     run_async(&harness, &mut state, &call, None).await;
@@ -514,7 +516,7 @@ async fn success_cost_empty_headers_surface_empty_object() {
 
 #[tokio::test]
 async fn success_cost_metadata_hidden_params_created_when_null() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let mut state = state();
     set_metadata(&mut state, Json::Null);
     let hidden = json(r#"{"custom": "yes"}"#);
@@ -527,7 +529,7 @@ async fn success_cost_metadata_hidden_params_created_when_null() {
 
 #[tokio::test]
 async fn success_cost_metadata_hidden_params_created_when_absent() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let mut state = state();
     let hidden = json(r#"{"custom": "yes"}"#);
     let call = request(chat(Some(hidden)));
@@ -539,7 +541,7 @@ async fn success_cost_metadata_hidden_params_created_when_absent() {
 
 #[tokio::test]
 async fn success_cost_metadata_existing_values_are_kept() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let mut state = state();
     set_metadata(&mut state, json(r#"{"team": "x"}"#));
     let hidden = json(r#"{"custom": "yes"}"#);
@@ -551,7 +553,7 @@ async fn success_cost_metadata_existing_values_are_kept() {
 
 #[tokio::test]
 async fn success_cost_empty_hidden_params_leave_metadata_untouched() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let mut state = state();
     set_metadata(&mut state, Json::Null);
     let call = request(chat(Some(json("{}"))));
@@ -562,7 +564,7 @@ async fn success_cost_empty_hidden_params_leave_metadata_untouched() {
 
 #[tokio::test]
 async fn success_cost_missing_litellm_params_skips_metadata() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let mut state = state();
     state
         .model_call_details
@@ -579,7 +581,7 @@ async fn success_cost_missing_litellm_params_skips_metadata() {
 
 #[tokio::test]
 async fn success_cost_port_runs_after_headers_and_metadata() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let recording = RecordingCost::answering(Decimal::new(5, 1));
     let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
@@ -603,7 +605,7 @@ async fn success_cost_port_runs_after_headers_and_metadata() {
 
 #[tokio::test]
 async fn success_cost_step_runs_before_payload_build() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let port: Arc<dyn SuccessCost> = RecordingCost::answering(Decimal::new(5, 1));
     let mut state = state();
     let call = request(chat(Some(json(r#"{"headers": {"x-one": "a"}}"#))));
@@ -619,7 +621,7 @@ async fn success_cost_step_runs_before_payload_build() {
 
 #[tokio::test]
 async fn success_cost_none_port_cache_hit_writes_zero() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let mut state = state();
     let mut call = request(chat(None));
     call.cache_hit = Some(true);
@@ -632,7 +634,7 @@ async fn success_cost_none_port_cache_hit_writes_zero() {
 
 #[tokio::test]
 async fn success_cost_none_port_hidden_cost_written() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let mut state = state();
     let call = request(chat(Some(json(r#"{"response_cost": 0.42}"#))));
     run_async(&harness, &mut state, &call, None).await;
@@ -644,7 +646,7 @@ async fn success_cost_none_port_hidden_cost_written() {
 
 #[tokio::test]
 async fn success_cost_none_port_seeds_null() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let mut state = state();
     let call = request(chat(None));
     run_async(&harness, &mut state, &call, None).await;
@@ -656,7 +658,7 @@ async fn success_cost_none_port_seeds_null() {
 
 #[tokio::test]
 async fn success_cost_none_port_keeps_existing_cost() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let mut state = state();
     state
         .model_call_details
@@ -671,7 +673,7 @@ async fn success_cost_none_port_keeps_existing_cost() {
 
 #[tokio::test]
 async fn success_cost_port_without_answer_writes_null() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let recording = RecordingCost::without_answer();
     let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
@@ -689,7 +691,7 @@ async fn success_cost_port_without_answer_writes_null() {
 
 #[tokio::test]
 async fn success_cost_computed_zero_is_written_with_fraction() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let port: Arc<dyn SuccessCost> = RecordingCost::answering(Decimal::ZERO);
     let mut state = state();
     let call = request(chat(None));
@@ -702,7 +704,7 @@ async fn success_cost_computed_zero_is_written_with_fraction() {
 
 #[test]
 fn success_cost_sync_path_takes_ready_answer() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let recording = RecordingCost::answering(Decimal::new(5, 1));
     let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
@@ -725,7 +727,7 @@ fn success_cost_sync_path_takes_ready_answer() {
 
 #[test]
 fn success_cost_sync_path_keeps_stored_cost_while_pending() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let recording = RecordingCost::pending();
     let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
@@ -745,7 +747,7 @@ fn success_cost_sync_path_keeps_stored_cost_while_pending() {
 
 #[test]
 fn success_cost_sync_pending_without_stored_cost_seeds_null() {
-    let harness = Harness::new();
+    let harness = Harness::assembling(None);
     let recording = RecordingCost::pending();
     let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
@@ -757,5 +759,184 @@ fn success_cost_sync_pending_without_stored_cost_seeds_null() {
     assert_eq!(
         state.model_call_details.get("response_cost"),
         Some(&Json::Null)
+    );
+}
+
+fn streaming_state() -> LoggingState {
+    let mut streaming = state();
+    streaming.stream = Some(true);
+    streaming
+}
+
+fn assembled(hidden: &str) -> Json {
+    json(&format!(
+        r#"{{"id": "chatcmpl-1", "object": "chat.completion", "_hidden_params": {hidden}}}"#
+    ))
+}
+
+fn hidden_metadata(state: &LoggingState) -> Option<Json> {
+    match state.litellm_params.get("metadata") {
+        Some(Json::Object(metadata)) => metadata.get("hidden_params").cloned(),
+        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
+        | None => None,
+    }
+}
+
+fn run_sync(harness: &Harness, state: &mut LoggingState, cost: Option<Arc<dyn SuccessCost>>) {
+    let handler = harness.handler(cost);
+    let mut correlation = CorrelationContext::default();
+    success_handler(&handler, state, &mut correlation, &request(chat(None)));
+}
+
+#[tokio::test]
+async fn success_cost_stream_async_prices_the_assembled_response() {
+    let harness = Harness::assembling(Some(assembled(r#"{"headers": {"x-one": "a"}}"#)));
+    let recording = RecordingCost::answering(Decimal::new(5, 1));
+    let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
+    let mut state = streaming_state();
+    run_async(&harness, &mut state, &request(chat(None)), Some(port)).await;
+    assert_eq!(recording.response_calls(), 1);
+    assert_eq!(
+        recording.seen(),
+        vec![SeenState {
+            response_headers: Some(json(r#"{"x-one": "a"}"#)),
+            metadata: None,
+        }]
+    );
+    assert_eq!(
+        state.model_call_details.get("response_cost"),
+        Some(&json("0.5"))
+    );
+    let builds = harness.builder.calls();
+    let Some(last) = builds.last() else {
+        panic!("the payload builder ran");
+    };
+    assert_eq!(last.response_cost, Some(json("0.5")));
+}
+
+#[test]
+fn success_cost_stream_sync_prices_the_assembled_response() {
+    let harness = Harness::assembling(Some(assembled("{}")));
+    let recording = RecordingCost::answering(Decimal::new(5, 1));
+    let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
+    let mut state = streaming_state();
+    run_sync(&harness, &mut state, Some(port));
+    assert_eq!(recording.response_calls(), 1);
+    assert_eq!(
+        state.model_call_details.get("response_cost"),
+        Some(&json("0.5"))
+    );
+}
+
+#[test]
+fn success_cost_stream_sync_pending_port_keeps_the_seeded_null() {
+    let harness = Harness::assembling(Some(assembled("{}")));
+    let recording = RecordingCost::pending();
+    let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
+    let mut state = streaming_state();
+    run_sync(&harness, &mut state, Some(port));
+    assert_eq!(recording.response_calls(), 1);
+    assert_eq!(
+        state.model_call_details.get("response_cost"),
+        Some(&Json::Null)
+    );
+}
+
+#[tokio::test]
+async fn success_cost_stream_cache_hit_writes_zero_without_the_port() {
+    let harness = Harness::assembling(Some(assembled("{}")));
+    let mut state = streaming_state();
+    let mut call = request(chat(None));
+    call.cache_hit = Some(true);
+    run_async(&harness, &mut state, &call, None).await;
+    assert_eq!(
+        state.model_call_details.get("response_cost"),
+        Some(&json("0.0"))
+    );
+}
+
+#[tokio::test]
+async fn success_cost_stream_cache_hit_skips_the_port() {
+    let harness = Harness::assembling(Some(assembled("{}")));
+    let recording = RecordingCost::answering(Decimal::new(5, 1));
+    let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
+    let mut state = streaming_state();
+    let mut call = request(chat(None));
+    call.cache_hit = Some(true);
+    run_async(&harness, &mut state, &call, Some(port)).await;
+    assert_eq!(recording.response_calls(), 0);
+    assert_eq!(
+        state.model_call_details.get("response_cost"),
+        Some(&json("0.0"))
+    );
+}
+
+#[tokio::test]
+async fn success_cost_stream_port_without_answer_stores_null() {
+    let harness = Harness::assembling(Some(assembled("{}")));
+    let recording = RecordingCost::without_answer();
+    let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
+    let mut state = streaming_state();
+    state
+        .model_call_details
+        .insert("response_cost".to_owned(), json("0.25"));
+    run_async(&harness, &mut state, &request(chat(None)), Some(port)).await;
+    assert_eq!(recording.response_calls(), 1);
+    assert_eq!(
+        state.model_call_details.get("response_cost"),
+        Some(&Json::Null)
+    );
+}
+
+#[tokio::test]
+async fn success_cost_stream_merge_fills_the_logged_cost_into_a_null_one() {
+    let harness = Harness::assembling(Some(assembled(
+        r#"{"model_id": "m1", "response_cost": null}"#,
+    )));
+    let port: Arc<dyn SuccessCost> = RecordingCost::answering(Decimal::new(5, 1));
+    let mut state = streaming_state();
+    run_async(&harness, &mut state, &request(chat(None)), Some(port)).await;
+    assert_eq!(
+        hidden_metadata(&state),
+        Some(json(r#"{"model_id": "m1", "response_cost": 0.5}"#))
+    );
+    assert_eq!(
+        state
+            .model_call_details
+            .get("async_complete_streaming_response"),
+        Some(&assembled(r#"{"model_id": "m1", "response_cost": null}"#))
+    );
+}
+
+#[tokio::test]
+async fn success_cost_stream_merge_keeps_the_response_own_cost() {
+    let harness = Harness::assembling(Some(assembled(r#"{"response_cost": 0.3}"#)));
+    let port: Arc<dyn SuccessCost> = RecordingCost::answering(Decimal::new(5, 1));
+    let mut state = streaming_state();
+    run_async(&harness, &mut state, &request(chat(None)), Some(port)).await;
+    assert_eq!(
+        hidden_metadata(&state),
+        Some(json(r#"{"response_cost": 0.3}"#))
+    );
+}
+
+#[tokio::test]
+async fn success_cost_stream_merge_skips_empty_hidden_params() {
+    let harness = Harness::assembling(Some(assembled("{}")));
+    let port: Arc<dyn SuccessCost> = RecordingCost::answering(Decimal::new(5, 1));
+    let mut state = streaming_state();
+    run_async(&harness, &mut state, &request(chat(None)), Some(port)).await;
+    assert_eq!(state.litellm_params.get("metadata"), None);
+}
+
+#[tokio::test]
+async fn success_cost_stream_merge_without_a_logged_cost_keeps_the_null() {
+    let harness = Harness::assembling(Some(assembled(r#"{"response_cost": null}"#)));
+    let port: Arc<dyn SuccessCost> = RecordingCost::without_answer();
+    let mut state = streaming_state();
+    run_async(&harness, &mut state, &request(chat(None)), Some(port)).await;
+    assert_eq!(
+        hidden_metadata(&state),
+        Some(json(r#"{"response_cost": null}"#))
     );
 }
