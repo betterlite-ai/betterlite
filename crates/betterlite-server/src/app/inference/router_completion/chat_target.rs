@@ -17,7 +17,9 @@ use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::completion_request::ports::{ModelMetadata as _, ProviderLookup};
 use secrecy::SecretString;
 
-use crate::app::inference::completion_target::targets::{CallKind, DeploymentPick, call_target};
+use crate::app::inference::completion_target::targets::{
+    Attempt, CallKind, DeploymentPick, call_target,
+};
 use crate::app::inference::completion_target::{Client, CompletionError};
 use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::server::error::ChatSetupError;
@@ -41,8 +43,14 @@ impl ChatTarget {
         &self,
         request: RequestMap,
         logging: Option<&LoggingHandle>,
-        kind: CallKind,
+        attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
+        let kind = match (self.leg, attempt) {
+            (Leg::Async, Attempt::Call) => CallKind::AsyncCall,
+            (Leg::Async, Attempt::Retry) => CallKind::AsyncRetry,
+            (Leg::Blocking, Attempt::Call) => CallKind::BlockingCall,
+            (Leg::Blocking, Attempt::Retry) => CallKind::BlockingRetry,
+        };
         if let Some(handle) = logging {
             record_attempt(handle, &request)?;
         }
@@ -64,11 +72,7 @@ impl CallTarget for ChatTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        let kind = match self.leg {
-            Leg::Async => CallKind::AsyncCall,
-            Leg::Blocking => CallKind::BlockingCall,
-        };
-        self.attempt(request, logging, kind).await
+        self.attempt(request, logging, Attempt::Call).await
     }
 
     async fn retry(
@@ -76,11 +80,7 @@ impl CallTarget for ChatTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        let kind = match self.leg {
-            Leg::Async => CallKind::AsyncRetry,
-            Leg::Blocking => CallKind::BlockingRetry,
-        };
-        self.attempt(request, logging, kind).await
+        self.attempt(request, logging, Attempt::Retry).await
     }
 }
 
