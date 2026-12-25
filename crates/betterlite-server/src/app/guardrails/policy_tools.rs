@@ -2,6 +2,7 @@ mod agent_chat;
 pub(crate) mod completion;
 mod decisions;
 mod embedder;
+mod pipeline_test;
 mod tests;
 
 use std::collections::BTreeMap;
@@ -99,7 +100,9 @@ fn compliance_state(state: &Arc<ServerState>) -> ComplianceState {
         policies: Arc::clone(&state.shared.policy_registry),
         guardrails,
         chat: Arc::new(RouterAgentChat {
-            completion: router_completion(state).map_err(Arc::new),
+            completion: router_completion(state)
+                .map(|assembled| assembled.completion)
+                .map_err(Arc::new),
         }),
         host: Arc::clone(&classes.custom_code().module),
         code_clock: || UnixClock.now_unix(),
@@ -143,6 +146,9 @@ pub fn mount(
         .merge(preview)
         .merge(compliance_routes(compliance_state(state)))
         .merge(catalog)
+        .merge(pipeline_test::routes(Arc::clone(
+            &state.shared.proxy_logging,
+        )))
 }
 
 // The guardrail classes read every slot per call; a slot keeps its first value, so a second start only logs
