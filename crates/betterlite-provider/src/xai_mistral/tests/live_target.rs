@@ -147,7 +147,7 @@ async fn live_codestral_a_boolean_base_answers_an_error_naming_it() {
         panic!("a read failure");
     };
     assert_eq!(response.status, 500);
-    let message = String::from_utf8_lossy(&response.body);
+    let message = str::from_utf8(&response.body).expect("a text body");
     assert!(message.contains("CODESTRAL_API_BASE"), "{message}");
     assert!(asked(&reader).is_empty());
 }
