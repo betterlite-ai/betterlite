@@ -5,4 +5,4 @@ mod audit;
 mod cache;
 mod secrets;
 mod settings;
-mod support;
+pub(crate) mod support;

@@ -1,5 +1,5 @@
-use std::error::Error;
-use std::future;
+use std::error::Error as StdError;
+use std::future::ready;
 use std::path::Path;
 use std::sync::{Arc, PoisonError};
 
@@ -7,30 +7,49 @@ use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_auth::agent_registry::AgentRegistryError;
 use betterlite_config::api::vector_store_registry::RegistryEntry;
+use betterlite_config::sections::mcp_tools::McpToolEntry;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
 use betterlite_models::decisions::Json;
+use betterlite_server::app::mcp::python_tools::load_configured_tools;
+use betterlite_server_management::python_hooks::PythonHooks;
+use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
 
 use crate::config_boot::error::ConfigBootError;
 use crate::config_boot::non_llm::NonLlmRegistries;
 use crate::job_scheduler::BoxFuture;
 
-pub mod error;
 mod tests;
 
-use self::error::BootRegistryError;
+#[path = "boot_registries/tests/support.rs"]
+pub(crate) mod test_support;
 
 pub struct BootRegistries {
     agents: Arc<AgentRegistry>,
+    // config.sections.mcp_tools, whose os.environ references the loader already resolved, as LiteLLM resolves the whole config first
+    tool_entries: Vec<McpToolEntry>,
+    mcp: Arc<McpRegistry>,
+    python_hooks: Arc<PythonHooks>,
     vectors: Arc<VectorStores>,
 }
 
 impl BootRegistries {
     #[must_use]
-    // ast-grep-ignore: no-one-line-functions - B8613 builds the registry set through this fixed name
-    pub const fn new(agents: Arc<AgentRegistry>, vectors: Arc<VectorStores>) -> Self {
-        Self { agents, vectors }
+    pub const fn new(
+        agents: Arc<AgentRegistry>,
+        tool_entries: Vec<McpToolEntry>,
+        mcp: Arc<McpRegistry>,
+        python_hooks: Arc<PythonHooks>,
+        vectors: Arc<VectorStores>,
+    ) -> Self {
+        Self {
+            agents,
+            tool_entries,
+            mcp,
+            python_hooks,
+            vectors,
+        }
     }
 
     // _init_non_llm_configs creates the store registry when it is None, then appends the entries one at a time, so a bad entry keeps the earlier ones
@@ -53,42 +72,44 @@ impl NonLlmRegistries for BootRegistries {
     fn mcp_tools<'config>(
         &'config self,
         _tools: &'config JsonValue,
-        _config_file_path: Option<&'config Path>,
+        config_file_path: Option<&'config Path>,
     ) -> BoxFuture<'config, Result<(), ConfigBootError>> {
-        Box::pin(async { Err(not_built("mcp_tools")) })
+        let entries = Some(self.tool_entries.as_slice());
+        let hooks = &self.python_hooks;
+        let load = load_configured_tools(&self.mcp.tools, hooks, entries, config_file_path);
+        boxed_step("mcp_tools", load)
     }
 
     fn agents<'config>(
         &'config self,
         agents: &'config JsonValue,
     ) -> BoxFuture<'config, Result<(), ConfigBootError>> {
-        Box::pin(async move {
+        boxed_step("agents", async move {
             let entries = agent_entries(agents)?;
-            self.agents
-                .load_agents_from_config(Some(&entries))
-                .map_err(agents_step)
+            self.agents.load_agents_from_config(Some(&entries))
         })
     }
 
     fn mcp_servers<'config>(
         &'config self,
-        _servers: &'config JsonValue,
-        _mcp_aliases: Option<&'config JsonValue>,
+        servers: &'config JsonValue,
+        mcp_aliases: Option<&'config JsonValue>,
     ) -> BoxFuture<'config, Result<(), ConfigBootError>> {
-        Box::pin(async { Err(not_built("mcp_servers")) })
+        let load = self.mcp.load_servers_from_config(servers, mcp_aliases);
+        boxed_step("mcp_servers", load)
     }
 
     fn vector_stores<'config>(
         &'config self,
         registry: &'config JsonValue,
     ) -> BoxFuture<'config, Result<(), ConfigBootError>> {
-        Box::pin(future::ready(self.config_vector_stores(registry)))
+        Box::pin(ready(self.config_vector_stores(registry)))
     }
 }
 
 fn vectors_step<Source>(source: Source) -> ConfigBootError
 where
-    Source: Error + Send + Sync + 'static,
+    Source: StdError + Send + Sync + 'static,
 {
     ConfigBootError::Step {
         step: "vector_store_registry",
@@ -96,23 +117,26 @@ where
     }
 }
 
-fn not_built(key: &'static str) -> ConfigBootError {
-    ConfigBootError::Step {
-        step: key,
-        source: Box::new(BootRegistryError::NotBuilt { key }),
-    }
+// a loader future becomes one boot step whose failure names the config key
+fn boxed_step<'config, E, Load>(
+    key: &'static str,
+    load: Load,
+) -> BoxFuture<'config, Result<(), ConfigBootError>>
+where
+    Load: Future<Output = Result<(), E>> + Send + 'config,
+    E: StdError + Send + Sync + 'static,
+{
+    Box::pin(async move {
+        load.await.map_err(|source| ConfigBootError::Step {
+            step: key,
+            source: Box::new(source),
+        })
+    })
 }
 
-fn agents_step(source: AgentRegistryError) -> ConfigBootError {
-    ConfigBootError::Step {
-        step: "agents",
-        source: Box::new(source),
-    }
-}
-
-fn agent_entries(config: &JsonValue) -> Result<Vec<Json>, ConfigBootError> {
+fn agent_entries(config: &JsonValue) -> Result<Vec<Json>, AgentRegistryError> {
     let JsonValue::Array(items) = config else {
-        return Err(agents_step(AgentRegistryError::NotAListOfDictionaries));
+        return Err(AgentRegistryError::NotAListOfDictionaries);
     };
     Ok(items.iter().map(json_value).collect())
 }

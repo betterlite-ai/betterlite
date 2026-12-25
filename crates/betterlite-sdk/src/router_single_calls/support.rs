@@ -231,7 +231,8 @@ pub(crate) fn generic_from_router(error: RouterError, retry_skip: Option<String>
 }
 
 // And back, for the router's retry loop: the skip id rides in failed_deployment_id, which B017 never overwrites, so the policy skips the deployment the request's model_info names.
-pub(crate) fn router_from_generic(error: GenericError) -> RouterError {
+#[must_use]
+pub fn router_from_generic(error: GenericError) -> RouterError {
     let failure = match error {
         GenericError::UnknownCallType(call_type) => {
             return RouterError::from(format!(

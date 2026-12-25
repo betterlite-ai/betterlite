@@ -11,4 +11,5 @@ pub enum HookName {
     LakeraPromptInjection,
     AporiaPromptInjection,
     Presidio,
+    BatchRedisRequests,
 }
