@@ -35,6 +35,7 @@ pub mod shared_stream_ports;
 pub mod skill_calls;
 pub mod stream_generator;
 pub mod success_logging;
+mod tests;
 pub mod user_router;
 pub mod utility;
 pub mod vector_files;
