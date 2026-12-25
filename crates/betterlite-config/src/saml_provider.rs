@@ -49,7 +49,7 @@ impl SamlProviderSettings {
     }
 }
 
-fn env_flag<L>(lookup: &L, name: &'static str, default: bool) -> Result<bool, EnvError>
+pub(crate) fn env_flag<L>(lookup: &L, name: &'static str, default: bool) -> Result<bool, EnvError>
 where
     L: EnvironmentLookup,
 {
