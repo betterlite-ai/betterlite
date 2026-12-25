@@ -144,6 +144,7 @@ impl ChatBridge<()> for NoBridge {
     ) -> Result<Created<()>, BridgeError> {
         Err(BridgeError {
             message: String::from("a managed response.create turn does not bridge"),
+            class: None,
         })
     }
 }

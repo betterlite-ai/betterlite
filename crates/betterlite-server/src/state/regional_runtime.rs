@@ -19,6 +19,7 @@ impl Slot {
             config,
             &shared.client,
             Arc::clone(&shared.model_cost.load().catalog),
+            shared.live_secrets.clone(),
         )
         .map(Arc::new)
         .map_err(Arc::new);

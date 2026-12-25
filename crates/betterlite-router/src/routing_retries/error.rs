@@ -9,9 +9,9 @@ use crate::routing_timeouts::error::TimeoutError;
 
 #[derive(Debug, Error)]
 pub enum RetryError {
-    // the latest provider error, which carries the retry counters only once the retries ran out
-    #[error("{}", class_message(.0))]
-    Provider(Box<ErrorClass>),
+    // the latest failed attempt with the deployment it stamped; its error carries the retry counters only once the retries ran out
+    #[error("{}", class_message(&.0.error))]
+    Provider(Box<ProviderFailure>),
     #[error(transparent)]
     Routing(#[from] Box<RoutingError>),
     #[error(transparent)]
@@ -25,13 +25,13 @@ pub enum RetryError {
 }
 
 // async_function_with_retries stamps max_retries and num_retries on the exact types in LITELLM_EXCEPTION_TYPES
-pub(super) fn exhausted(mut error: ErrorClass, retries: i64) -> RetryError {
+pub(super) fn exhausted(mut failure: ProviderFailure, retries: i64) -> RetryError {
     let count = u32::try_from(retries).ok();
-    if let Some((max_retries, num_retries)) = retry_fields(&mut error) {
+    if let Some((max_retries, num_retries)) = retry_fields(&mut failure.error) {
         *max_retries = count;
         *num_retries = count;
     }
-    RetryError::Provider(Box::new(error))
+    RetryError::Provider(Box::new(failure))
 }
 
 // _set_deployment_num_retries_on_exception: the deployment's count fills a count the error lacks, and the loop reads the error's

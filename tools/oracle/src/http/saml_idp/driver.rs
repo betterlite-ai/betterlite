@@ -25,6 +25,7 @@ const IDP_SSO_URL: &str = "http://idp.invalid/sso";
 const EXPIRED_NOT_BEFORE_SECONDS: i64 = -960;
 const EXPIRED_NOT_AFTER_SECONDS: i64 = -360;
 const TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";
+pub(crate) const METADATA_MARKER: &str = "{{saml_idp_metadata}}";
 
 #[derive(Serialize)]
 struct SigningInput<'input> {
@@ -34,7 +35,7 @@ struct SigningInput<'input> {
     attributes: &'input BTreeMap<String, Vec<String>>,
     audience: &'input str,
     destination: &'input str,
-    in_response_to: &'input str,
+    in_response_to: Option<&'input str>,
     assertion_id: &'input str,
     issue_instant: &'input str,
     not_before: &'input str,
@@ -67,10 +68,13 @@ impl SamlSigner {
     pub(crate) fn form_body(
         &mut self,
         assertion: &SamlAssertion,
-        request_value: &str,
+        request_value: Option<&str>,
     ) -> Result<RequestBody, SamlIdpError> {
-        let in_response_to = decode_authn_request_id(request_value.as_bytes())?;
-        let document = self.document(assertion, &in_response_to)?;
+        let in_response_to = match request_value {
+            Some(value) => Some(decode_authn_request_id(value.as_bytes())?),
+            None => None,
+        };
+        let document = self.document(assertion, in_response_to.as_deref())?;
         let cached = self.cache.get(&document).cloned();
         let response = if let Some(signed) = cached {
             signed
@@ -93,7 +97,7 @@ impl SamlSigner {
     fn document(
         &self,
         assertion: &SamlAssertion,
-        in_response_to: &str,
+        in_response_to: Option<&str>,
     ) -> Result<Vec<u8>, SamlIdpError> {
         let (not_before, not_on_or_after) = validity(assertion, self.signed_at)?;
         let one_second = ChronoDuration::try_seconds(1).ok_or(SamlIdpError::TimeRange)?;
@@ -184,6 +188,13 @@ pub(crate) fn ensure_keypair(directory: &Path) -> Result<(), SamlIdpError> {
         Err(_) if keypair_present(directory) => Ok(()),
         Err(source) => Err(SamlIdpError::Io(source)),
     }
+}
+
+// The keypair is made at run time, so a case env names its metadata with METADATA_MARKER.
+pub(crate) fn idp_metadata() -> Result<String, SamlIdpError> {
+    let directory = SamlSigner::new().directory;
+    ensure_keypair(&directory)?;
+    fs::read_to_string(directory.join("metadata.xml")).map_err(SamlIdpError::Io)
 }
 
 fn keypair_present(directory: &Path) -> bool {

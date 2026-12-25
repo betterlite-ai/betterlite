@@ -1,0 +1,50 @@
+# SAML_ATTRIBUTE_EMAIL and SAML_ATTRIBUTE_ROLE are read before the built-in candidates: the overridden email's domain is refused, and a NameID holding @ stands in for a missing email while the overridden role passes the admin-only UI.
+name: sso-saml-callback-attribute-overrides-and-nameid-fallback
+config: |
+  general_settings:
+    master_key: sk-b1626-attribute-overrides
+    ui_access_mode: admin_only
+env:
+  PROXY_BASE_URL: https://proxy.example
+  SAML_IDP_METADATA_XML: "{{saml_idp_metadata}}"
+  ALLOWED_EMAIL_DOMAINS: allowed.example
+  SAML_ATTRIBUTE_EMAIL: corp_mail
+  SAML_ATTRIBUTE_ROLE: gateway_role
+database:
+  seed: {}
+upstream: []
+steps:
+  - request: {method: GET, path: /sso/saml/login, headers: {}, body: null}
+    captures:
+      - {name: first, source: {location_query: {name: SAMLRequest}}}
+    compare: {headers: [], headers_present: [location, set-cookie], upstream_headers: [], ignore: []}
+  # corp_mail wins over the email candidate, so the denied domain is the one checked.
+  - request: {method: POST, path: /sso/saml/callback, headers: {}, body: null}
+    saml_assertion:
+      subject: ann@allowed.example
+      attributes:
+        corp_mail: [ann@denied.example]
+        email: [ann@allowed.example]
+        gateway_role: [proxy_admin]
+      audience: https://proxy.example/sso/saml/metadata
+      destination: https://proxy.example/sso/saml/callback
+      request_id_capture: first
+      assertion_id: _b1626_overridden_email
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /sso/saml/login, headers: {}, body: null}
+    captures:
+      - {name: second, source: {location_query: {name: SAMLRequest}}}
+    compare: {headers: [], headers_present: [location, set-cookie], upstream_headers: [], ignore: []}
+  # No email attribute, so the NameID is the email; gateway_role's proxy_admin beats role's internal_user.
+  - request: {method: POST, path: /sso/saml/callback, headers: {}, body: null}
+    saml_assertion:
+      subject: bo@allowed.example
+      attributes:
+        givenName: [Bo]
+        gateway_role: [proxy_admin]
+        role: [internal_user]
+      audience: https://proxy.example/sso/saml/metadata
+      destination: https://proxy.example/sso/saml/callback
+      request_id_capture: second
+      assertion_id: _b1626_nameid_fallback
+    compare: {headers: [location], headers_present: [set-cookie], upstream_headers: [], ignore: []}

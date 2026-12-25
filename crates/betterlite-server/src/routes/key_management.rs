@@ -17,6 +17,7 @@ mod effects;
 mod errors;
 mod generation;
 mod handlers;
+pub(crate) mod openapi;
 mod tests;
 
 const GENERATE_PATH: &str = "/key/generate";

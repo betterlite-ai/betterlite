@@ -15,7 +15,6 @@ use axum::routing::{get, post};
 use betterlite_config::sections::request_body::Settings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 
-use crate::pre_call::key::PreCallKey;
 use crate::pre_call::step_port::PreCall;
 
 use processing::AgentRequestProcessing;
@@ -25,7 +24,7 @@ pub const AGENT_PATH: &str = "/v1beta/agents/{name}";
 pub const AGENT_VERSIONS_PATH: &str = "/v1beta/agents/{name}/versions";
 
 // the proxy_server globals LiteLLM re-imports per request live here once, in the wiring that builds this state
-pub struct AgentCollectionState<K: PreCallKey> {
+pub struct AgentCollectionState<K> {
     pub pre_call: Arc<dyn PreCall<K>>,
     pub processing: Arc<dyn AgentRequestProcessing<K>>,
     pub request_body: Settings,
@@ -33,7 +32,7 @@ pub struct AgentCollectionState<K: PreCallKey> {
     pub version: String,
 }
 
-impl<K: PreCallKey> Clone for AgentCollectionState<K> {
+impl<K> Clone for AgentCollectionState<K> {
     fn clone(&self) -> Self {
         Self {
             pre_call: Arc::clone(&self.pre_call),
@@ -47,7 +46,7 @@ impl<K: PreCallKey> Clone for AgentCollectionState<K> {
 
 pub fn routes<K>(state: AgentCollectionState<K>) -> Router
 where
-    K: PreCallKey + Clone + Send + Sync + 'static,
+    K: Clone + Send + Sync + 'static,
 {
     Router::new()
         .route(

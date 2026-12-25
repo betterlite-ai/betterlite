@@ -66,7 +66,10 @@ impl Calls for Native {
         mut call: IngestCall,
         data: JsonObject,
     ) -> Result<RAGIngestResponse, ErrorClass> {
-        call.router = self.ocr_router.as_ref().map(Arc::clone);
+        // base_ingestion takes router.aocr only while the proxy serves a router, litellm.aocr without one
+        if self.server.shared.router_views.current().is_some() {
+            call.router = self.ocr_router.as_ref().map(Arc::clone);
+        }
         // Only the client logging layer consumes ingest kwargs. Keep them out of provider options.
         let log = self.log("aingest", "", &data)?;
         let span = tracing::debug_span!(

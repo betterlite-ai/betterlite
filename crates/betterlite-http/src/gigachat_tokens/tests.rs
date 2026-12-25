@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod live_secrets;
 mod oauth_request;
 mod reply_decoding;
 mod source_order;
