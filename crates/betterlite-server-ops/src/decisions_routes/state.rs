@@ -4,12 +4,13 @@ use async_trait::async_trait;
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use axum::response::Response;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::routes::CallType;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_server_base::auth_context::AuthContext;
+use betterlite_server_guardrails::failure_hook::ports::RequestStatus;
 
 use crate::custom_headers::input::{KeyHeaderView, LoggingHeaderView};
 
@@ -33,19 +34,20 @@ impl DecisionRoute {
 }
 
 pub struct PreparationInput<'call> {
-    pub caller: &'call AuthContext,
+    pub key: &'call UserAPIKeyAuth,
     pub data: &'call RequestData,
     pub request: &'call Parts,
+    pub route: DecisionRoute,
 }
 
 pub struct PreCallInput<'call> {
-    pub caller: &'call AuthContext,
+    pub key: &'call UserAPIKeyAuth,
     pub data: &'call RequestData,
     pub route: DecisionRoute,
 }
 
 pub struct DispatchInput<'call> {
-    pub caller: &'call AuthContext,
+    pub key: &'call UserAPIKeyAuth,
     pub data: &'call RequestData,
     pub route: DecisionRoute,
 }
@@ -66,20 +68,22 @@ pub struct DispatchAnswer {
 }
 
 pub struct ExceptionInput<'call> {
-    pub caller: &'call AuthContext,
+    pub key: &'call UserAPIKeyAuth,
     pub data: &'call RequestData,
     pub error: DecisionsRouteError,
+    pub route: DecisionRoute,
+    pub request: &'call Parts,
 }
 
 pub struct SuccessHookInput<'call> {
-    pub caller: &'call AuthContext,
+    pub key: &'call UserAPIKeyAuth,
     pub data: &'call mut RequestData,
     pub call_id: &'call str,
     pub answer: &'call DispatchAnswer,
 }
 
 pub struct ResponseHeadersInput<'call> {
-    pub caller: &'call AuthContext,
+    pub key: &'call UserAPIKeyAuth,
     pub data: &'call RequestData,
     pub response: &'call Json,
     pub request_headers: &'call HeaderMap,
@@ -111,7 +115,7 @@ pub trait DecisionDispatch: Send + Sync {
 #[async_trait]
 pub trait DecisionHooks: Send + Sync {
     // LiteLLM writes the success row before the post-call hook runs, so the route calls this first
-    fn update_request_status(&self, call_id: &str, status: &str);
+    fn update_request_status(&self, call_id: &str, status: RequestStatus);
 
     async fn post_call_success_hook(
         &self,

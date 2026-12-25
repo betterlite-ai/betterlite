@@ -17,6 +17,7 @@ use betterlite_core::api::request_destination::RequestData;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_base::auth_context::AuthContext;
+use betterlite_server_guardrails::failure_hook::ports::RequestStatus;
 use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
 use tower::ServiceExt as _;
 
@@ -152,10 +153,10 @@ impl DecisionDispatch for Ports {
 
 #[async_trait]
 impl DecisionHooks for Ports {
-    fn update_request_status(&self, call_id: &str, status: &str) {
+    fn update_request_status(&self, call_id: &str, status: RequestStatus) {
         self.lock()
             .statuses
-            .push((call_id.to_owned(), status.to_owned()));
+            .push((call_id.to_owned(), status.as_str().to_owned()));
     }
 
     async fn post_call_success_hook(&self, input: SuccessHookInput<'_>) -> Reply<DispatchAnswer> {
@@ -197,7 +198,9 @@ impl SharedExceptionHandler for Ports {
     async fn answer(&self, input: ExceptionInput<'_>) -> Response {
         let status = match &input.error {
             DecisionsRouteError::InvalidRequest { .. } => StatusCode::BAD_REQUEST,
-            DecisionsRouteError::Pipeline(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            DecisionsRouteError::Pipeline(_)
+            | DecisionsRouteError::PreCall(_)
+            | DecisionsRouteError::Dispatch(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         let message = input.error.to_string();
         self.log

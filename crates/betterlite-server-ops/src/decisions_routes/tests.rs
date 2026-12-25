@@ -412,10 +412,10 @@ async fn flow_preparation_failure_runs_the_exception_handler() {
     let recorded = log.lock().unwrap_or_else(PoisonError::into_inner);
     assert_eq!(recorded.failures.len(), 1);
     assert_eq!(recorded.failures[0].0, data(DECISIONS));
-    assert_eq!(
-        recorded.failures[0].1,
-        DecisionsRouteError::Pipeline(failure)
-    );
+    assert!(matches!(
+        &recorded.failures[0].1,
+        DecisionsRouteError::Pipeline(raised) if *raised == failure
+    ));
     assert!(recorded.hooks.is_empty());
     assert!(recorded.dispatches.is_empty());
     // significant_drop_tightening cannot see that the assertions read through the guard
@@ -442,10 +442,10 @@ async fn flow_pre_call_hook_failure_runs_the_exception_handler() {
     let recorded = log.lock().unwrap_or_else(PoisonError::into_inner);
     assert_eq!(recorded.failures.len(), 1);
     assert_eq!(recorded.failures[0].0, data(r#"{"prepared":true}"#));
-    assert_eq!(
-        recorded.failures[0].1,
-        DecisionsRouteError::Pipeline(failure)
-    );
+    assert!(matches!(
+        &recorded.failures[0].1,
+        DecisionsRouteError::Pipeline(raised) if *raised == failure
+    ));
     assert_eq!(recorded.prepares.len(), 1);
     assert!(recorded.dispatches.is_empty());
     // significant_drop_tightening cannot see that the assertions read through the guard
@@ -481,10 +481,10 @@ async fn flow_dispatch_failure_runs_the_exception_handler() {
     let recorded = log.lock().unwrap_or_else(PoisonError::into_inner);
     assert_eq!(recorded.failures.len(), 1);
     assert_eq!(recorded.failures[0].0, data(r#"{"hooked":true}"#));
-    assert_eq!(
-        recorded.failures[0].1,
-        DecisionsRouteError::Pipeline(failure)
-    );
+    assert!(matches!(
+        &recorded.failures[0].1,
+        DecisionsRouteError::Pipeline(raised) if *raised == failure
+    ));
     assert_eq!(recorded.hooks.len(), 1);
     // significant_drop_tightening cannot see that the assertions read through the guard
     drop(recorded);
@@ -700,10 +700,10 @@ async fn flow_success_hook_failure_runs_the_exception_handler() {
     );
     assert_eq!(recorded.failures.len(), 1);
     assert_eq!(recorded.failures[0].0, data(DECISIONS));
-    assert_eq!(
-        recorded.failures[0].1,
-        DecisionsRouteError::Pipeline(failure)
-    );
+    assert!(matches!(
+        &recorded.failures[0].1,
+        DecisionsRouteError::Pipeline(raised) if *raised == failure
+    ));
     assert!(recorded.header_bodies.is_empty());
     // significant_drop_tightening cannot see that the assertions read through the guard
     drop(recorded);
