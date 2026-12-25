@@ -143,7 +143,9 @@ pub(super) async fn resolved_config(
             request.provider,
         )?;
         if let Some(found) = base {
-            config.settings.api_base = found.expose_secret().to_owned();
+            found
+                .expose_secret()
+                .clone_into(&mut config.settings.api_base);
         }
     }
     Ok(StabilityGeneration { config, auth })

@@ -23,7 +23,7 @@ use indexmap::IndexMap;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
-use serde_json::{Number, Value};
+use serde_json::Number;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::api::image_routes::ImageCalls;
@@ -61,8 +61,10 @@ fn offline_chain() -> AwsCredentialChain {
 }
 
 fn loaded(model: &str, base: Option<&str>, key: Option<&str>) -> Config {
-    let base_line = base.map_or_else(String::new, |base| format!("      api_base: \"{base}\"\n"));
-    let key_line = key.map_or_else(String::new, |key| format!("      api_key: {key}\n"));
+    let base_line = base.map_or_else(String::new, |given| {
+        format!("      api_base: \"{given}\"\n")
+    });
+    let key_line = key.map_or_else(String::new, |given| format!("      api_key: {given}\n"));
     parsed(&format!(
         "model_list:\n  - model_name: image-model\n    litellm_params:\n      model: {model}\n{base_line}{key_line}"
     ))
@@ -132,8 +134,23 @@ fn sized(size: &str) -> IndexMap<String, Json> {
     ])
 }
 
-fn body(text: &str) -> Value {
+fn body(text: &str) -> Json {
     serde_json::from_str(text).expect("the request body is JSON")
+}
+
+// the sent body's value at a path of object keys and list positions, compared with the expected JSON text
+fn assert_field(request: &Json, path: &[&str], expected: &str) {
+    let mut current = request;
+    for segment in path {
+        current = match current {
+            Json::Object(entries) => &entries[*segment],
+            Json::List(items) => &items[segment.parse::<usize>().expect("a list position")],
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) => {
+                panic!("{segment} of {path:?} is not inside an object or a list")
+            }
+        };
+    }
+    assert_eq!(current, &body(expected), "{path:?}");
 }
 
 // openai_chat_completions.image_generation still posts the SDK body to the deployment's base
@@ -148,8 +165,7 @@ async fn route_openai_deployment_sends_the_sdk_request() {
     let answer = generated(&route, &sized("256x256"))
         .await
         .expect("the generation");
-    let expected: Json = serde_json::from_value(body(OPENAI_REPLY)).expect("the reply is JSON");
-    assert_eq!(answer.body, expected);
+    assert_eq!(answer.body, body(OPENAI_REPLY));
     let sent = serving.finish().expect("the request");
     assert_eq!(sent.line, "POST /v1/images/generations HTTP/1.1");
     assert!(
@@ -158,9 +174,9 @@ async fn route_openai_deployment_sends_the_sdk_request() {
             .contains("authorization: bearer sk-openai")
     );
     let request = body(&sent.body);
-    assert_eq!(request["model"], "dall-e-2");
-    assert_eq!(request["prompt"], "a lighthouse");
-    assert_eq!(request["size"], "256x256");
+    assert_field(&request, &["model"], r#""dall-e-2""#);
+    assert_field(&request, &["prompt"], r#""a lighthouse""#);
+    assert_field(&request, &["size"], r#""256x256""#);
 }
 
 // a null prompt still reaches the SDK body as null
@@ -175,7 +191,7 @@ async fn route_openai_deployment_sends_a_null_prompt_as_given() {
     let optional = IndexMap::from([(String::from("prompt"), Json::Null)]);
     generated(&route, &optional).await.expect("the generation");
     let request = body(&serving.finish().expect("the request").body);
-    assert!(request["prompt"].is_null());
+    assert_field(&request, &["prompt"], "null");
 }
 
 // DashScope's multimodal body with its size mapping and Bearer the deployment key, at the base as written
@@ -202,12 +218,13 @@ async fn route_dashscope_deployment_posts_the_multimodal_body() {
             .contains("authorization: bearer sk-dash")
     );
     let request = body(&sent.body);
-    assert_eq!(request["model"], "qwen-image-plus");
-    assert_eq!(
-        request["input"]["messages"][0]["content"][0]["text"],
-        "a lighthouse"
+    assert_field(&request, &["model"], r#""qwen-image-plus""#);
+    assert_field(
+        &request,
+        &["input", "messages", "0", "content", "0", "text"],
+        r#""a lighthouse""#,
     );
-    assert_eq!(request["parameters"]["size"], "1024*1024");
+    assert_field(&request, &["parameters", "size"], r#""1024*1024""#);
 }
 
 // with no key the QwenCloud config asks for QWENCLOUD_API_KEY first and DASHSCOPE_API_KEY only when that is unset
@@ -281,8 +298,8 @@ async fn route_modelscope_deployment_posts_the_openai_shape() {
             .contains("authorization: bearer sk-modelscope")
     );
     let request = body(&sent.body);
-    assert_eq!(request["model"], "Qwen/Qwen-Image");
-    assert_eq!(request["n"], 1);
+    assert_field(&request, &["model"], r#""Qwen/Qwen-Image""#);
+    assert_field(&request, &["n"], "1");
 }
 
 // with neither key nor base on the deployment, get_llm_provider asks for MODELSCOPE_API_BASE and then MODELSCOPE_API_KEY
@@ -419,9 +436,12 @@ async fn route_azure_deployment_posts_to_the_dated_deployment_path() {
     let head = sent.head.to_lowercase();
     assert!(head.contains("api-key: azure-key"), "{head}");
     let request = body(&sent.body);
-    assert_eq!(request["prompt"], "a lighthouse");
-    assert_eq!(request["size"], "1024x1024");
-    assert!(request.get("model").is_none(), "{request}");
+    assert_field(&request, &["prompt"], r#""a lighthouse""#);
+    assert_field(&request, &["size"], r#""1024x1024""#);
+    let Json::Object(entries) = &request else {
+        panic!("the body is an object");
+    };
+    assert!(!entries.contains_key("model"), "{entries:?}");
 }
 
 // a bearer key skips SigV4: the Titan body goes to the base's invoke path with Bearer the deployment key
@@ -447,10 +467,14 @@ async fn route_bedrock_deployment_invokes_the_model_with_its_bearer_key() {
     let head = sent.head.to_lowercase();
     assert!(head.contains("authorization: bearer bedrock-key"), "{head}");
     let request = body(&sent.body);
-    assert_eq!(request["taskType"], "TEXT_IMAGE");
-    assert_eq!(request["textToImageParams"]["text"], "a lighthouse");
-    assert_eq!(request["imageGenerationConfig"]["width"], 1024);
-    assert_eq!(request["imageGenerationConfig"]["numberOfImages"], 1);
+    assert_field(&request, &["taskType"], r#""TEXT_IMAGE""#);
+    assert_field(
+        &request,
+        &["textToImageParams", "text"],
+        r#""a lighthouse""#,
+    );
+    assert_field(&request, &["imageGenerationConfig", "width"], "1024");
+    assert_field(&request, &["imageGenerationConfig", "numberOfImages"], "1");
 }
 
 // with no key or base of its own the Runway config reads RUNWAYML_API_SECRET, then RUNWAYML_API_BASE, and creates the task; a reply without a task id is the poll's ValueError
@@ -481,8 +505,8 @@ async fn route_runway_deployment_creates_the_task_and_needs_its_id() {
     assert!(head.contains("authorization: bearer sk-runway"), "{head}");
     assert!(head.contains("x-runway-version: "), "{head}");
     let request = body(&sent.body);
-    assert_eq!(request["model"], "gen4_image");
-    assert_eq!(request["promptText"], "a lighthouse");
-    assert_eq!(request["ratio"], "1024:1024");
+    assert_field(&request, &["model"], r#""gen4_image""#);
+    assert_field(&request, &["promptText"], r#""a lighthouse""#);
+    assert_field(&request, &["ratio"], r#""1024:1024""#);
     assert_eq!(reads(&reader), ["RUNWAYML_API_SECRET", "RUNWAYML_API_BASE"]);
 }

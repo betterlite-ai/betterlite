@@ -58,7 +58,7 @@ impl RouteImageOperations<'_> {
         match (answer, kept) {
             (Ok(_answer), Some(Kept::Sdk(result))) => Ok(result),
             (Ok(_answer), Some(Kept::Reply(reply))) => answered(reply),
-            (Ok(answer), None) => generated(answer.response),
+            (Ok(planned), None) => generated(planned.response),
             (Err(ImageGenerationException::Mapped { class, message }), _kept) => Err(
                 error::provider_failure(class.metadata().status_code, message),
             ),
