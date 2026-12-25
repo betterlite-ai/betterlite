@@ -92,6 +92,7 @@ use crate::router_views::RouterViews;
 use crate::shared_ports::agents::SharedAgents;
 use crate::shared_ports::cache::{ResponseCacheReinit, ResponseCacheSlot};
 use crate::shared_ports::settings::ProxySettingsStore;
+use crate::spend::runtime::SpendRuntimeSlot;
 use crate::spend::startup::SpendProducerHandle;
 use crate::state::audit_sink;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
@@ -189,6 +190,8 @@ pub struct Shared {
     pub gateway_requests: Arc<GatewayRequestAccumulator>,
     pub vantage_loggers: Arc<VantageLoggers>,
     pub spend_producer: Arc<OnceLock<SpendProducerHandle>>,
+    // the lifespan start's one spend runtime slot, which stop drains
+    pub spend_runtime: SpendRuntimeSlot,
     pub failure_alerts: Arc<DbFailureAlerts>,
     pub spend_counter_cache: Arc<DualCache<LocalMemoryOps>>,
     pub proxy_config: Arc<ProxyConfigState>,

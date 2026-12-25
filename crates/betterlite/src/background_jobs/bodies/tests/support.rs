@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_config::collector::TracebackPolicy;
 use betterlite_config::sections::settings::{Section, SettingsStore};
 use betterlite_config::spend_queue::SpendQueueSettings;
 use betterlite_core::api::anthropic_beta_config::matrix::BetaMatrix;
@@ -57,6 +58,7 @@ use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
+use tokio::sync::watch;
 use tokio::task::yield_now;
 use tokio::time::Instant;
 use tokio_postgres::{Client, NoTls};
@@ -739,6 +741,7 @@ pub(super) fn runtime(use_redis: bool, disable_spend_logs: Option<bool>) -> Arc<
         failures: Arc::new(NoSpendWriterFailureSink),
         queue_events: Arc::new(NoSpendQueueEventSink),
         redis_events: Arc::new(NoRedisBufferEventSink),
+        tracebacks: watch::channel(TracebackPolicy::default()).1,
     };
     SpendRuntime::new(settings, parts).unwrap()
 }
