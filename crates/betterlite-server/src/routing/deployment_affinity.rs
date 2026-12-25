@@ -15,6 +15,7 @@ use betterlite_router::deployment_affinity::{
 };
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::routing_value_store::StoreSettings;
+use betterlite_router::static_eligibility::optional::{EnabledChecks, OptionalPreCallCheck};
 
 use crate::cost_estimate_route::deployments::routing_groups;
 use crate::routing::routing_value_store::{shared_store, wall_clock};
@@ -28,10 +29,33 @@ pub struct DeploymentAffinityInputs {
     pub session_marker_in_use: bool,
 }
 
+// add_optional_pre_call_checks reads the three affinity flags off the checks the router has enabled
+#[must_use]
+pub fn enabled_flags(enabled: &EnabledChecks) -> BTreeSet<AffinityFlag> {
+    let mut flags = BTreeSet::new();
+    for check in &enabled.checks {
+        let flag = match check {
+            OptionalPreCallCheck::DeploymentAffinity => AffinityFlag::Deployment,
+            OptionalPreCallCheck::ResponsesApiDeploymentCheck => AffinityFlag::ResponsesApi,
+            OptionalPreCallCheck::SessionAffinity => AffinityFlag::Session,
+            OptionalPreCallCheck::EncryptedContentAffinity
+            | OptionalPreCallCheck::PromptCaching
+            | OptionalPreCallCheck::RouterBudgetLimiting
+            | OptionalPreCallCheck::EnforceModelRateLimits => continue,
+        };
+        flags.insert(flag);
+    }
+    flags
+}
+
 // add_optional_pre_call_checks and _ensure_deployment_affinity_callback: a global flag, a group entry or a marker-stamping router
 #[must_use]
-pub fn configured(section: &SectionSettings, session_marker_in_use: bool) -> bool {
-    !global_flags(section.optional_pre_call_checks.as_deref()).is_empty()
+pub fn configured(
+    section: &SectionSettings,
+    flags: &BTreeSet<AffinityFlag>,
+    session_marker_in_use: bool,
+) -> bool {
+    !flags.is_empty()
         || section
             .model_group_affinity_config
             .as_ref()
@@ -39,45 +63,35 @@ pub fn configured(section: &SectionSettings, session_marker_in_use: bool) -> boo
         || session_marker_in_use
 }
 
+// DeploymentAffinityCheck(...) over the router's claims, with the global flags the router's optional checks enable
 #[must_use]
 pub fn build(
     section: &SectionSettings,
+    flags: BTreeSet<AffinityFlag>,
     inputs: DeploymentAffinityInputs,
-) -> Option<DeploymentAffinity> {
-    let defaults = global_flags(section.optional_pre_call_checks.as_deref());
+) -> DeploymentAffinity {
     for warning in warn_unknown_affinity_flags(section.model_group_affinity_config.as_ref()) {
         tracing::warn!("{}", warning.message());
     }
-    if !configured(section, inputs.session_marker_in_use) {
-        return None;
-    }
-    Some(DeploymentAffinity::new(
+    DeploymentAffinity::new(
         inputs.claims,
         Settings {
             ttl_seconds: section.ttl_seconds,
-            defaults,
+            defaults: flags,
             model_group_affinity_config: section.model_group_affinity_config.clone(),
         },
         inputs.is_priority_group,
-    ))
+    )
 }
 
-// the check a router config registers, absent when the config turns affinity off or its caches cannot be built
+// the caches and group index a router config hands the check, absent when its caches cannot be built
 #[must_use]
-pub fn from_config(config: &Config) -> Option<DeploymentAffinity> {
-    let section = &config.sections.deployment_affinity;
-    let session_marker_in_use = config.sections.complexity_placement.stamps_session_marker();
-    if !configured(section, session_marker_in_use) {
-        return None;
-    }
-    build(
-        section,
-        DeploymentAffinityInputs {
-            claims: claims(config)?,
-            is_priority_group: priority_groups(config),
-            session_marker_in_use,
-        },
-    )
+pub fn router_inputs(config: &Config) -> Option<DeploymentAffinityInputs> {
+    Some(DeploymentAffinityInputs {
+        claims: claims(config)?,
+        is_priority_group: priority_groups(config),
+        session_marker_in_use: config.sections.complexity_placement.stamps_session_marker(),
+    })
 }
 
 // DualCache's two tiers: this worker's pins from the local ttl cache settings, the shared pins when Redis is configured
@@ -127,16 +141,6 @@ pub(crate) fn priority_groups(config: &Config) -> Option<PriorityGroups> {
         }
     };
     Some(Arc::new(move |model: &str| index.is_priority_group(model)))
-}
-
-fn global_flags(checks: Option<&[String]>) -> BTreeSet<AffinityFlag> {
-    let mut flags = BTreeSet::new();
-    for check in checks.into_iter().flatten() {
-        if let Some(flag) = AffinityFlag::from_name(check) {
-            flags.insert(flag);
-        }
-    }
-    flags
 }
 
 // async_pre_call_deployment_hook's request arguments: the selected deployment stamped where the hook reads it

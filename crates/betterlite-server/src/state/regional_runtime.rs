@@ -15,10 +15,14 @@ pub struct Slot {
 impl Slot {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
-        let runtime =
-            RegionalRuntime::new(config, &shared.client, Arc::clone(&shared.bundled_catalog))
-                .map(Arc::new)
-                .map_err(Arc::new);
+        let runtime = RegionalRuntime::new(
+            config,
+            &shared.client,
+            Arc::clone(&shared.bundled_catalog),
+            shared.live_secrets.clone(),
+        )
+        .map(Arc::new)
+        .map_err(Arc::new);
         Self { runtime }
     }
 }
