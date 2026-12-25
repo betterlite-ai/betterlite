@@ -1,6 +1,6 @@
 kind: websocket
 name: transcription-default-model
-path: /v1/realtime?model=realtime-a&intent=transcription
+path: /v1/realtime?intent=transcription
 headers:
   Authorization: Bearer sk-test
 requested_subprotocols: []
@@ -13,8 +13,8 @@ frames:
 execution_seconds: 10
 env:
   LITELLM_MASTER_KEY: sk-test
-expected_upstream_query: model=realtime-a&intent=transcription
-expected_upstream_auth: Bearer sk-provider
+expected_upstream_query: intent=transcription
+expected_upstream_auth: Bearer sk-whisper
 close:
   initiator: provider
   code: 1000
