@@ -220,11 +220,18 @@ async fn live_nlp_cloud_its_own_key_leaves_the_variable_unasked() {
     assert!(asked(&reader).is_empty());
 }
 
-// get_secret answers "true" as a bool that the key slot refuses, and the answer names the variable only
+// The manager parses Python literals, while the environment alone accepts lowercase booleans.
+#[rstest]
+#[case::manager(true)]
+#[case::environment(false)]
 #[tokio::test]
-async fn live_nlp_cloud_a_boolean_key_fails_naming_the_variable() {
-    let reader = manager(&[("NLP_CLOUD_API_KEY", "true")]);
-    let runtime = live_runtime(&settings(NO_SETTINGS), &reader, None, BTreeMap::new());
+async fn live_nlp_cloud_a_boolean_key_fails_naming_the_variable(#[case] managed: bool) {
+    let reader = manager(&[("NLP_CLOUD_API_KEY", "True")]);
+    let environment = BTreeMap::from([(String::from("NLP_CLOUD_API_KEY"), String::from("true"))]);
+    let runtime = live_runtime(&settings(NO_SETTINGS), &reader, None, environment);
+    if !managed {
+        *runtime.secrets.lookup.manager.write().unwrap() = None;
+    }
 
     let outcome = sent_chat(Regional::NlpCloud, entry("chatdolphin", None, &runtime)).await;
 
@@ -234,6 +241,8 @@ async fn live_nlp_cloud_a_boolean_key_fails_naming_the_variable() {
     assert_eq!(response.status, 500);
     let body = String::from_utf8(response.body).expect("a text body");
     assert!(body.contains("NLP_CLOUD_API_KEY"), "{body}");
+    assert!(!body.to_lowercase().contains("true"));
+    assert_eq!(asked(&reader).len(), usize::from(managed));
 }
 
 // get_llm_provider's VOLCENGINE_API_KEY comes before litellm.api_key and the arm's ARK_API_KEY
@@ -266,6 +275,7 @@ async fn live_volcengine_reads_ark_only_after_its_own_variable(
 // resolve_dashscope_family_api_key asks the brand's own name before DASHSCOPE_API_KEY, and DashScope has none of its own
 #[rstest]
 #[case::qwencloud(Regional::Qwencloud, &["QWENCLOUD_API_KEY", "DASHSCOPE_API_KEY"])]
+#[case::platform(Regional::QwenAiPlatform, &["QWEN_AI_PLATFORM_API_KEY", "DASHSCOPE_API_KEY"])]
 #[case::dashscope(Regional::Dashscope, &["DASHSCOPE_API_KEY"])]
 #[tokio::test]
 async fn live_dashscope_family_asks_its_names_in_order(
