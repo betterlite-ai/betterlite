@@ -6,6 +6,9 @@ deviations:
   - what: A negative or out-of-range OCR timeout returns 400.
     why: The proxy validates the duration before dispatch to avoid a transport failure.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/ocr/dispatch.py#L21
+  - what: A JSON OCR request missing document returns 400 invalid_request_error.
+    why: The caller can supply the missing document. LiteLLM raises a TypeError when binding the required argument and returns a 500 error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/ocr/dispatch.py#L15-L34
 kept_bugs:
   - what: OCR parser ValueErrors including a rejected reducto:// ID produce a 500 error envelope. An invalid req_format produces 400.
     why: The OCR endpoint catches these exceptions and converts them through its shared exception handler. B092 requires the same status, type, param and code as that handled rejection.

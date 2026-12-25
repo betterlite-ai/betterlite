@@ -16,8 +16,8 @@ use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
-use betterlite_ocr::json::{Json, Object as Options};
-use betterlite_ocr::ocr_input::{LiteLLMOcrRequest, OcrDocumentInput};
+use betterlite_ocr::json::Json;
+use betterlite_ocr::ocr_config::connection::OcrInputSource;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
@@ -25,7 +25,7 @@ use serde_json::json;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
-use super::dispatch::options;
+use super::dispatch::{connection_inputs, options};
 use super::{Pipeline, mount};
 use crate::api::ocr_request::{FormField, FormValue};
 use crate::app::callbacks::start;
@@ -66,17 +66,14 @@ fn provider(status: &str, body: &str) -> (Arc<ServerState>, TestProxyLogging, Se
     (app, recorded, server)
 }
 
-async fn captured(server: Serving) -> JsonValue {
+async fn capture_request(server: Serving) -> (String, JsonValue) {
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || server.finish());
     let sent = tasks.join_next().await.unwrap().unwrap().unwrap();
     assert!(sent.line.starts_with("POST /v1/ocr "));
-    assert!(
-        sent.head
-            .to_ascii_lowercase()
-            .contains("authorization: bearer deployed")
-    );
-    serde_json::from_str(&sent.body).unwrap()
+    let headers = sent.head.to_ascii_lowercase();
+    assert!(headers.contains("authorization: bearer deployed"));
+    (headers, serde_json::from_str(&sent.body).unwrap())
 }
 
 fn input(path: &str, content: &str, body: &str) -> Request<Body> {
@@ -117,7 +114,7 @@ async fn aliases_use_aocr(#[case] path: &str) {
     assert_eq!(calls.successes, 1);
     assert_eq!(calls.headers, 1);
     assert_eq!(calls.failures, 0);
-    let sent = captured(server).await;
+    let (_, sent) = capture_request(server).await;
     assert_eq!(sent["model"], "mistral-ocr-latest");
     assert_eq!(sent["pages"], json!([0]));
     assert_eq!(sent["include_image_base64"], false);
@@ -161,7 +158,7 @@ async fn format_after_success(
     } else {
         assert_eq!(body["pages"][0]["markdown"], "masked");
     }
-    assert!(captured(server).await.get("req_format").is_none());
+    assert!(capture_request(server).await.1.get("req_format").is_none());
 }
 
 #[rstest]
@@ -190,7 +187,7 @@ async fn uploads_inline_pdf(#[case] cached: bool) {
         assert_eq!(body["object"], "ocr");
     }
     assert_eq!(
-        captured(server).await["document"]["document_url"],
+        capture_request(server).await.1["document"]["document_url"],
         "data:application/pdf;base64,JVBERi0xLjQ="
     );
 }
@@ -250,7 +247,10 @@ async fn provider_failure() {
     assert!(body["error"]["param"].is_null());
     assert_eq!(recorded.hooks.calls().failures, 1);
     assert_eq!(recorded.hooks.calls().successes, 0);
-    assert_eq!(captured(server).await["model"], "mistral-ocr-latest");
+    assert_eq!(
+        capture_request(server).await.1["model"],
+        "mistral-ocr-latest"
+    );
 }
 
 struct Reject;
@@ -332,23 +332,22 @@ fn cached_upload(request: &mut Request<Body>) {
 #[case::no_pin("aws_textract/detect-document-text", None, None, false)]
 #[case::mistral("mistral/mistral-ocr-latest", Some("us-east-1"), None, false)]
 #[case::deepseek("vertex_ai/deepseek", None, None, true)]
+#[case::azure("azure_ai/mistral-ocr-latest", None, None, false)]
 fn provider_options(
     #[case] model: &str,
     #[case] region: Option<&str>,
     #[case] expected_region: Option<&str>,
     #[case] generation: bool,
 ) {
-    let file = OcrDocumentInput::Bytes {
-        bytes: b"hello".to_vec(),
-        file_name: None,
-        mime_type: None,
-    };
-    let mut request = LiteLLMOcrRequest::new(model, file, None, Options::new()).unwrap();
     let data: Object = serde_json::from_str(
-        r#"{"aws_region_name":"override","aws_sts_endpoint":"wrong","vertex_credentials":"wrong","max_tokens":20}"#,
+        r#"{"aws_region_name":"override","aws_sts_endpoint":"wrong","vertex_credentials":"wrong","max_tokens":20,"azure_ad_token":"wrong","tenant_id":"wrong","client_secret":"wrong","extra_body":{"flag":true},"max_response_bytes":512}"#,
     ).unwrap();
-    options(&mut request, &data, region).unwrap();
-    let params = request.optional_params;
+    let params = options(model, &data, region).unwrap();
+    assert!(matches!(params.get("extra_body"), Some(Json::Object(_))));
+    assert!(params.contains_key("max_response_bytes"));
+    assert!(!params.contains_key("azure_ad_token"));
+    assert!(!params.contains_key("tenant_id"));
+    assert!(!params.contains_key("client_secret"));
     assert!(!params.contains_key("aws_sts_endpoint"));
     assert!(!params.contains_key("vertex_credentials"));
     assert_eq!(params.contains_key("max_tokens"), generation);
@@ -389,7 +388,7 @@ async fn production_hooks(#[case] path: &str, #[case] field: &str) {
     assert_eq!(body["pages"][1]["markdown"], "");
     assert_eq!(body["pages"][2]["markdown"], "public");
     assert_eq!(
-        captured(server).await["document"][field],
+        capture_request(server).await.1["document"][field],
         "https://example.org/clean"
     );
 }
@@ -439,5 +438,98 @@ async fn invalid_timeout_stops_dispatch() {
     let request = input("/ocr", "application/json", &data.to_string());
     let (_, body) = send(&app, request, StatusCode::BAD_REQUEST).await;
     assert_eq!(body["error"]["code"], "400");
+    assert_eq!(recorded.hooks.calls().failures, 1);
+}
+
+#[tokio::test]
+async fn forwards_body_and_headers() {
+    let (app, _recorded, server) = provider("200 OK", OK);
+    let mut data: JsonValue = serde_json::from_str(DOCUMENT).unwrap();
+    data["extra_body"] = json!({"pages":[2],"provider_flag":"custom"});
+    data["extra_headers"] = json!({"x-ocr-test":"forwarded"});
+    let request = input("/v1/ocr", "application/json", &data.to_string());
+    let (_, body) = send(&app, request, StatusCode::OK).await;
+    assert_eq!(body["object"], "ocr");
+    let (headers, sent) = capture_request(server).await;
+    assert!(headers.contains("x-ocr-test: forwarded"));
+    assert_eq!(sent["pages"], json!([2]));
+    assert_eq!(sent["provider_flag"], "custom");
+    assert!(sent.get("extra_body").is_none());
+    assert!(sent.get("extra_headers").is_none());
+}
+
+#[rstest]
+#[case::at_limit(OK.len(), StatusCode::OK)]
+#[case::over_limit(OK.len().saturating_sub(1), StatusCode::INTERNAL_SERVER_ERROR)]
+#[tokio::test]
+async fn response_byte_limit(#[case] limit: usize, #[case] expected: StatusCode) {
+    let (app, recorded, server) = provider("200 OK", OK);
+    let mut data: JsonValue = serde_json::from_str(DOCUMENT).unwrap();
+    data["max_response_bytes"] = json!(limit);
+    let request = input("/v1/ocr", "application/json", &data.to_string());
+    let (_, body) = send(&app, request, expected).await;
+    if expected.is_success() {
+        assert_eq!(body["pages"][0]["markdown"], "Answer");
+        assert_eq!(recorded.hooks.calls().successes, 1);
+    } else {
+        assert_eq!(body["error"]["type"], "internal_server_error");
+        assert_eq!(recorded.hooks.calls().failures, 1);
+    }
+    assert!(
+        capture_request(server)
+            .await
+            .1
+            .get("max_response_bytes")
+            .is_none()
+    );
+}
+
+#[rstest]
+#[case::zero_limit("max_response_bytes", json!(0_u64))]
+#[case::oversize_limit("max_response_bytes", json!(67_108_865_u64))]
+#[case::null_limit("max_response_bytes", json!(null))]
+#[case::invalid_limit_type("max_response_bytes", json!("small"))]
+#[case::invalid_headers("extra_headers", json!(["bad"]))]
+#[case::invalid_header_value("extra_headers", json!({"x-test":true}))]
+#[case::invalid_body("extra_body", json!(true))]
+#[tokio::test]
+async fn rejects_invalid_options(#[case] name: &str, #[case] value: JsonValue) {
+    let (app, recorded) = state("http://127.0.0.1:1");
+    let mut data: JsonValue = serde_json::from_str(DOCUMENT).unwrap();
+    data[name] = value;
+    let request = input("/v1/ocr", "application/json", &data.to_string());
+    let (_, body) = send(&app, request, StatusCode::BAD_REQUEST).await;
+    assert_eq!(body["error"]["type"], "invalid_request_error");
+    assert!(body["error"]["message"].as_str().unwrap().contains(name));
+    assert_eq!(recorded.hooks.calls().failures, 1);
+}
+
+#[rstest]
+#[case::absent("{}", None)]
+#[case::null(r#"{"extra_headers":null}"#, None)]
+#[case::empty(r#"{"extra_headers":{}}"#, Some(OcrInputSource::Request))]
+#[case::present(r#"{"extra_headers":{"x-test":"ok"}}"#, Some(OcrInputSource::Request))]
+fn extra_header_source(#[case] wire: &str, #[case] expected: Option<OcrInputSource>) {
+    let data: Object = serde_json::from_str(wire).unwrap();
+    let connection = connection_inputs(None, &data).unwrap();
+    assert_eq!(
+        connection.input_sources.get("extra_headers").copied(),
+        expected
+    );
+}
+
+#[tokio::test]
+async fn missing_document_is_bad_input() {
+    let (app, recorded) = state("http://127.0.0.1:1");
+    let request = input("/v1/ocr", "application/json", r#"{"model":"scan"}"#);
+    let (_, body) = send(&app, request, StatusCode::BAD_REQUEST).await;
+    assert_eq!(body["error"]["type"], "invalid_request_error");
+    assert_eq!(body["error"]["code"], "400");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("document")
+    );
     assert_eq!(recorded.hooks.calls().failures, 1);
 }

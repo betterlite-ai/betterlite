@@ -4,13 +4,13 @@ use std::time::Duration;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::LiteLlmParams;
 use betterlite_ocr::json::{Json, Object as Options};
+use betterlite_ocr::ocr_config::connection::OcrInputSource;
 use betterlite_ocr::ocr_config::decode::to_json;
 use betterlite_ocr::ocr_error::OcrError;
+use betterlite_ocr::ocr_input::arguments::consumed_optional_param_names;
 use betterlite_ocr::ocr_input::wire::decode_document;
 use betterlite_ocr::ocr_input::{LiteLLMOcrRequest, OcrConnectionInputs, OcrDocumentInput};
-use betterlite_ocr::ocr_provider::OcrConfigKind;
 use betterlite_ocr::ocr_route::aocr;
-use betterlite_ocr::request_format::OCR_REQUEST_FORMAT_PARAM;
 use betterlite_ocr::response::OCRResponse;
 use betterlite_openai::openai_base_config::Object;
 
@@ -55,48 +55,65 @@ fn sdk_request(
     let params = deployment.map(|(_, row)| &row.litellm_params);
     let model = params.and_then(|row| row.model.as_deref()).unwrap_or(name);
     let connection = connection_inputs(params, data)?;
-    let mut request =
-        LiteLLMOcrRequest::from_inputs(model, document, None, Options::new(), connection)?;
     let slot = deployment.map(|(index, _)| index);
     let aws = &server.config.sections.bedrock_settings.deployments;
     let region = slot
         .and_then(|index| aws.get(index))
         .and_then(|row| row.region_name.as_deref());
-    options(&mut request, data, region)?;
+    let optional_params = options(model, data, region)?;
+    let request =
+        LiteLLMOcrRequest::from_inputs(model, document, None, optional_params, connection)?;
     Ok((request, slot))
 }
 
+// Only the deployment and server environment can select credential sources.
+const SERVER_AUTH_FIELDS: &[&str] = &[
+    "aws_access_key_id",
+    "aws_secret_access_key",
+    "aws_session_token",
+    "aws_session_name",
+    "aws_profile_name",
+    "aws_role_name",
+    "aws_web_identity_token",
+    "aws_sts_endpoint",
+    "aws_external_id",
+    "azure_ad_token",
+    "tenant_id",
+    "client_id",
+    "client_secret",
+    "azure_scope",
+    "azure_authority_host",
+    "azure_credential",
+    "azure_federated_token_file",
+    "enable_azure_ad_token_refresh",
+    "vertex_credentials",
+    "vertex_ai_credentials",
+    "vertex_project",
+    "vertex_ai_project",
+    "vertex_location",
+    "vertex_ai_location",
+];
+
 pub(super) fn options(
-    request: &mut LiteLLMOcrRequest,
+    model: &str,
     data: &Object,
     region: Option<&str>,
-) -> Result<(), OcrError> {
-    let supported = request.config.get_supported_ocr_params(&request.model);
-    let mut fields = supported.to_vec();
-    fields.push(OCR_REQUEST_FORMAT_PARAM);
-    if matches!(request.config, OcrConfigKind::VertexDeepSeek) {
-        fields.extend(["stream", "temperature", "max_tokens", "top_p", "n", "stop"]);
-    }
-    for field in fields {
-        if let Some(value) = data.get(field) {
-            request
-                .optional_params
-                .insert(field.to_owned(), to_json(value)?);
+) -> Result<Options, OcrError> {
+    let mut params = Options::new();
+    for field in consumed_optional_param_names(model, None)? {
+        let value = match field {
+            "aws_region_name" => region.map(|name| Json::Text(name.to_owned())),
+            name if SERVER_AUTH_FIELDS.contains(&name) => None,
+            name => data.get(name).map(to_json).transpose()?,
+        };
+        if let Some(option) = value {
+            params.insert(field.to_owned(), option);
         }
     }
-    if matches!(
-        request.config,
-        OcrConfigKind::AwsTextract | OcrConfigKind::AwsTextractAnalyze
-    ) && let Some(value) = region
-    {
-        request
-            .optional_params
-            .insert("aws_region_name".to_owned(), Json::Text(value.to_owned()));
-    }
-    Ok(())
+    Ok(params)
 }
 
-fn connection_inputs(
+pub(super) fn connection_inputs(
     params: Option<&LiteLlmParams>,
     data: &Object,
 ) -> Result<OcrConnectionInputs, OcrError> {
@@ -114,6 +131,17 @@ fn connection_inputs(
     if let Some(row) = params {
         connection.api_key.clone_from(&row.api_key);
         connection.api_base.clone_from(&row.api_base);
+    }
+    if let Some(value) = data.get("extra_headers").filter(|item| !item.is_null()) {
+        let Json::Object(headers) = to_json(value)? else {
+            return Err(OcrError::RequestField {
+                path: "extra_headers".to_owned(),
+            });
+        };
+        connection.extra_headers = headers;
+        connection
+            .input_sources
+            .insert("extra_headers".to_owned(), OcrInputSource::Request);
     }
     connection.timeout = duration;
     Ok(connection)
