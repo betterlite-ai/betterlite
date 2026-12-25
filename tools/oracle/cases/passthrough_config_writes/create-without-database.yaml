@@ -1,0 +1,21 @@
+name: passthrough-config-writes-create-without-database
+# With no database the create route reads no stored endpoints and its settings write answers 400 db_not_connected_error.
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /config/pass_through_endpoint
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    path: /writes-create-no-db
+    target: https://create.example.invalid/v1
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
