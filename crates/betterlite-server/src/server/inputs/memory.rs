@@ -124,8 +124,6 @@ impl StartupOutputs {
             guardrail_runtime: values.services.guards.runtime,
             guardrail_classes: values.services.guards.classes,
             router_guardrails: values.services.guards.router_list,
-            policy_registry: Arc::clone(&values.services.policies.policies),
-            attachment_registry: Arc::clone(&values.services.policies.attachments),
             policies: values.services.policies,
             proxy_logging: values.services.proxy_logging,
             router: values.router,
