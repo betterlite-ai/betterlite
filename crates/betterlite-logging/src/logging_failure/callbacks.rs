@@ -3,6 +3,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use crate::callback_logger::CallbackLogger;
 use crate::dynamic_callbacks::{DynamicCallback, DynamicCallbackLists};
 use crate::registry::CallbackRegistry;
+use crate::registry::live::registered_loggers;
 use crate::registry::phases::CallbackPhase;
 
 pub struct FailureCallbacks<'callbacks> {
@@ -62,7 +63,7 @@ impl FailureCallbacks<'_> {
                     .any(|callback| matches!(callback, DynamicCallback::Name(_)))
             });
         let registry = self.registry.read().unwrap_or_else(PoisonError::into_inner);
-        let legacy_registry = registry.loggers(CallbackPhase::Failure).len()
+        let legacy_registry = registered_loggers(&registry, CallbackPhase::Failure).len()
             < registry.phase_identities(CallbackPhase::Failure).count();
         drop(registry);
         legacy_dynamic || legacy_registry

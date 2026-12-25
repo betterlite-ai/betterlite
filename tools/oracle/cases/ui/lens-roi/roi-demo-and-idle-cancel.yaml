@@ -1,0 +1,30 @@
+# Preview sample report reads mode=demo, whose summary, people, pulls and metrics come from the sample built for
+# today's UTC date, so only the synced_at stamp differs. The status read and the bodyless idle cancel change nothing.
+name: ui-lens-roi-roi-demo-and-idle-cancel
+config: |
+  model_list: [{model_name: ui-review, litellm_params: {model: openai/gpt-4o}}]
+  general_settings: {master_key: sk-test}
+env: {ORACLE_CASE_GROUP: ui-lens-roi-roi-demo-and-idle-cancel}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  - request:
+      method: GET
+      path: /roi-calculator/report?mode=demo
+      headers: &session {authorization: Bearer sk-test, content-type: application/json}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /report/synced_at
+          why: sample_report stamps the moment each proxy answers, and the two run on independent clocks
+  - request: {method: GET, path: /roi-calculator/sync, headers: *session, body: null}
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: DELETE, path: /roi-calculator/sync, headers: *session, body: null}
+    compare: *plain
+  - request: {method: GET, path: /roi-calculator/sync, headers: *session, body: null}
+    compare: *plain

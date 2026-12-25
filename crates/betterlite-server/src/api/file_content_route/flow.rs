@@ -35,10 +35,12 @@ pub(super) struct ContentRequest<'request> {
     pub(super) tasks: TaskTracker,
 }
 
-pub(super) struct Chosen<'chosen> {
+pub(super) struct Chosen<'chosen, Catalog> {
     pub(super) provider: &'chosen str,
     pub(super) outcome: &'chosen RoutingOutcome,
     pub(super) team_credentials: Option<TrustedCredentials>,
+    // the catalog the request read at its start, so every step sees the same router
+    pub(super) catalog: Option<&'chosen Catalog>,
 }
 
 struct Refusal {
@@ -72,6 +74,7 @@ where
     Catalog: CredentialCatalog<Error = ProxyException> + Send + Sync,
     Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync,
 {
+    let catalog = state.catalog.current();
     let mut data = intake::prepare(state, caller, &request).await?;
     let provider =
         provider_hint(request.path_provider, request.parts, request.body).map_err(|envelope| {
@@ -86,18 +89,19 @@ where
             envelope: failure.envelope(),
         });
     }
-    let outcome = routing::grant(state, caller, &data, &request).await?;
+    let outcome = routing::grant(state, catalog.as_deref(), caller, &data, &request).await?;
     let team_credentials = if outcome.use_model_routing {
         None
     } else {
-        routing::apply_team(state, caller, &mut data, &provider)?
+        routing::apply_team(catalog.as_deref(), caller, &mut data, &provider)?
     };
     let chosen = Chosen {
         provider: &provider,
         outcome: &outcome,
         team_credentials,
+        catalog: catalog.as_deref(),
     };
-    let resolved = routing::stream_params(state.catalog.as_deref(), &data, &request, &chosen)?;
+    let resolved = routing::stream_params(&data, &request, &chosen)?;
     if should_stream_file_content(Some(resolved.provider.as_str())) {
         Ok(streamed(state, caller, resolved, &outcome, &request.tasks).await)
     } else {

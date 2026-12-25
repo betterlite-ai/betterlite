@@ -120,10 +120,17 @@ impl StreamOptionsCheck for StreamOptions {
         let Some(router) = self.router.as_ref() else {
             return false;
         };
+        // ChatGPTConfig and GithubCopilotConfig list the whole OpenAI chat parameter set, stream_options included
+        let subscription = litellm_model
+            .split_once('/')
+            .is_some_and(|(provider, _)| matches!(provider, "chatgpt" | "github_copilot"));
+        if subscription {
+            return true;
+        }
         let resolution = router.lookup.resolution();
         let parameters = ChatParams {
             resolution: &resolution,
-            cost_map: &router.cost_map,
+            cost_map: &router.cost_map_snapshot(),
         };
         match parameters.supported_openai_params(litellm_model, None) {
             Ok(listed) => {
