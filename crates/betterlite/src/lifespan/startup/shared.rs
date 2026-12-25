@@ -13,6 +13,7 @@ use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::admission_control::in_flight::InFlightRequests;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::proxy_logging::state::{ProxyLogging, ProxyLoggingParts};
@@ -45,6 +46,8 @@ pub(super) struct Shared {
     pub(super) reloads: Arc<PeriodicReloads>,
     pub(super) secrets: Arc<SecretLookup>,
     pub(super) environment: Arc<AsyncMutex<Env>>,
+    // the one get_secret reader over the manager bootstrap_secrets installed and the map the overlay writes
+    pub(super) live_secrets: LiveSecrets,
     pub(super) redis_factory: Arc<LiveClientFactory>,
     pub(super) auth_cache: Arc<GatewayAuthCache>,
     pub(super) proxy_logging: Arc<ProxyLogging>,
@@ -67,6 +70,8 @@ pub(super) struct Shared {
 pub(super) struct Resolved {
     pub(super) secrets: Arc<SecretLookup>,
     pub(super) environment: Arc<AsyncMutex<Env>>,
+    // the one get_secret reader over the two Arcs above; the Redis credential choice and the startup Shared read through it
+    pub(super) live_secrets: LiveSecrets,
     // get_config resolves the file's os.environ/ references before environment_variables applies
     pub(super) references: Env,
     pub(super) chat: ChatExecutor,
@@ -81,10 +86,9 @@ pub(super) async fn resolve(
     runner: &mut Runner<'_>,
     config_path: Option<&str>,
 ) -> Result<Resolved, LifespanError> {
-    let stored = Arc::clone(&runner.secrets);
     let inputs = &mut *runner.inputs;
     let secrets = bootstrap_secrets(
-        stored,
+        Arc::clone(&runner.secrets),
         &inputs.config,
         config_path.map(Path::new),
         &inputs.environment,
@@ -104,12 +108,18 @@ pub(super) async fn resolve(
         Arc::clone(&secrets),
     )
     .map_err(|error| StepError::new("aws_credentials", error))?;
+    let live_secrets = LiveSecrets {
+        lookup: Arc::clone(&secrets),
+        environment: Arc::clone(&environment),
+    };
+    let client = chat.client.clone();
     let redis_auth =
-        production_cloud_redis_auth(&inputs.config, &inputs.environment, chat.client.clone())
+        production_cloud_redis_auth(&inputs.config, &inputs.environment, &live_secrets, client)
             .await?;
     Ok(Resolved {
         secrets,
         environment,
+        live_secrets,
         references,
         chat,
         legacy_providers,
@@ -159,6 +169,7 @@ pub(super) fn shared(
         reloads: Arc::new(reloads),
         secrets: Arc::clone(&resolved.secrets),
         environment: Arc::clone(&resolved.environment),
+        live_secrets: resolved.live_secrets.clone(),
         redis_factory: Arc::clone(&resolved.redis_factory),
         auth_cache,
         proxy_logging: Arc::new(proxy_logging),

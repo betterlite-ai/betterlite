@@ -5,13 +5,7 @@ use betterlite_config::sections::callback_settings::names::CallbackName;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_logging::alert_settings::trace::{LangfuseTraceContext, langfuse_trace_url};
-use betterlite_logging::dynamic_callbacks::DynamicCallbackLists;
-use betterlite_logging::exporter_options::redaction::ResponseStamp;
-use betterlite_logging::logging_failure::callbacks::FailureCallbacks;
-use betterlite_logging::logging_failure::handlers;
-use betterlite_logging::logging_failure::{
-    FailureCall, FailureClock as _, FailureDeps, FailureRecord, FailureReport,
-};
+use betterlite_logging::logging_failure::{FailureClock as _, FailureReport};
 use betterlite_logging::logging_pre_post::args::AdditionalArgs;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
@@ -19,15 +13,13 @@ use betterlite_logging::logging_pre_post::env::{
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_logging::logging_state::correlation::CorrelationContext;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
 use betterlite_logging::registry::phases::CallbackPhase;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
-use tokio::runtime::Handle;
-use uuid::Uuid;
 
 use super::details::model_call_details;
+use super::dispatch::{FailureEntry, StateRun, dispatch_on_state, run_failure};
 use super::facts::hook_error_facts;
 use super::json::{decision, decisions, text};
 use super::runtime::FailureRuntime;
@@ -58,56 +50,6 @@ fn failure_report(error: &ProxyHookError, traceback: &str) -> FailureReport {
         traceback: traceback.to_owned(),
         start_time: None,
         end_time: None,
-    }
-}
-
-// the response stamp is minted per dispatch, as LiteLLM builds one per redacted payload
-pub(crate) fn failure_deps(runtime: &FailureRuntime) -> FailureDeps<'_> {
-    FailureDeps {
-        redactor: runtime.redactor.as_ref(),
-        payloads: &runtime.payloads,
-        clock: &runtime.clock,
-        executor: &runtime.executor,
-        baseline: runtime.baseline.as_deref(),
-        flush: None,
-        special_listeners: &[],
-        // deployment_callback_on_failure reads the deployment id, and a proxy-only failure has none
-        deployment_listeners: &[],
-        counters: Vec::new(),
-        excluded_fields: &runtime.excluded_fields,
-        stamp: ResponseStamp {
-            id: format!("chatcmpl-{}", Uuid::new_v4()),
-            created: runtime.clock.now().timestamp(),
-        },
-        privacy: runtime.privacy,
-    }
-}
-
-// Logging.failure_handler and async_failure_handler share this frame: the request's dynamic lists and the one registry
-fn run_failure(
-    runtime: &FailureRuntime,
-    state: &mut LoggingState,
-    report: &FailureReport,
-    handle: Option<&Handle>,
-) {
-    let dynamic = DynamicCallbackLists::from(&state.dynamic_callbacks);
-    let callbacks = FailureCallbacks {
-        registry: runtime.registry.as_ref(),
-        dynamic: Some(&dynamic),
-    };
-    let deps = failure_deps(runtime);
-    let mut record = FailureRecord::default();
-    let mut context = CorrelationContext::default();
-    let mut call = FailureCall {
-        state,
-        record: &mut record,
-        context: &mut context,
-    };
-    match handle {
-        Some(runtime_handle) => runtime_handle.block_on(handlers::async_failure_handler(
-            &mut call, report, &callbacks, &deps,
-        )),
-        None => handlers::failure_handler(&mut call, report, &callbacks, &deps),
     }
 }
 
@@ -224,35 +166,19 @@ impl FailureLogging for ProxyFailureLogging {
         }
     }
 
-    // the dispatch awaits while it holds the request's std lock, so a blocking thread holds it and drives the dispatch
     async fn async_failure_handler(&self, error: &ProxyHookError, traceback: &str) {
-        let handle = match Handle::try_current() {
-            Ok(current) => current,
-            Err(missing) => {
-                tracing::error!(error = %missing, "the async failure handlers need a running tokio runtime");
-                return;
-            }
+        let run = StateRun {
+            runtime: Arc::clone(&self.runtime),
+            listeners: Arc::new(Vec::new()),
+            state: Arc::clone(&self.state),
         };
-        let report = failure_report(error, traceback);
-        let runtime = Arc::clone(&self.runtime);
-        let state = Arc::clone(&self.state);
-        let dispatched = self.runtime.executor.tasks.spawn_blocking(move || {
-            let mut locked = state.lock().unwrap_or_else(PoisonError::into_inner);
-            run_failure(&runtime, &mut locked, &report, Some(&handle));
-        });
-        if let Err(stopped) = dispatched.await {
-            tracing::error!(error = %stopped, "the async failure handlers stopped before they finished");
-        }
+        dispatch_on_state(run, failure_report(error, traceback), FailureEntry::Async).await;
     }
 
     fn failure_handler(&self, error: &ProxyHookError, traceback: &str) {
         let report = failure_report(error, traceback);
-        run_failure(
-            &self.runtime,
-            &mut self.state.lock().unwrap_or_else(PoisonError::into_inner),
-            &report,
-            None,
-        );
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        run_failure(&self.runtime, &[], &mut state, &report, None);
     }
 
     async fn langfuse_trace_url(&self) -> Option<String> {

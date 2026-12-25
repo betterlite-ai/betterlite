@@ -667,6 +667,7 @@ async fn answers_failures_in_litellm_shape(
 mod anthropic;
 mod call_hooks;
 mod controls;
+mod failure_log;
 mod parking;
 mod pre_call;
 mod regional;

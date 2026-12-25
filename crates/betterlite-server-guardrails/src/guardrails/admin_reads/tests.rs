@@ -35,6 +35,7 @@ use betterlite_guardrails::guardrail_registry::rows::{
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::tool_policy::{RequestToolNames, ToolPolicyLookup};
 use betterlite_pyhost::json_values::{JsonObject, JsonValue};
+use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use chrono::NaiveDateTime;
 use rstest::rstest;
 use tower::ServiceExt as _;
@@ -123,7 +124,14 @@ fn handler() -> InMemoryGuardrailHandler {
         strict_modes: true,
         global_skip_tool_message: false,
     };
-    InMemoryGuardrailHandler::new(factories, Box::new(BTreeMap::new()), settings)
+    InMemoryGuardrailHandler::new(
+        factories,
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
+        settings,
+    )
 }
 
 fn stamp(value: &str) -> Timestamp {

@@ -11,7 +11,7 @@ use betterlite_logging::passthrough_stream_lifecycle::failure::{
 use betterlite_logging::passthrough_stream_lifecycle::ports::StreamWork;
 use betterlite_logging::passthrough_stream_logging::object::StreamLoggingObject;
 
-use crate::proxy_logging::failure_ports::logging::failure_deps;
+use crate::proxy_logging::failure_ports::dispatch::failure_deps;
 use crate::proxy_logging::failure_ports::runtime::FailureRuntime;
 
 // dispatch_failure_handlers(exception, traceback, prefer_async_handlers=True) over the proxy's one failure registry
@@ -62,7 +62,8 @@ async fn dispatch(
         registry: runtime.registry.as_ref(),
         dynamic: Some(&dynamic),
     };
-    let deps = failure_deps(runtime);
+    // a stream failure names no deployment, so no deployment listener runs
+    let deps = failure_deps(runtime, &[]);
     let mut record = FailureRecord::default();
     let mut call = FailureCall {
         state: &mut held.logging,

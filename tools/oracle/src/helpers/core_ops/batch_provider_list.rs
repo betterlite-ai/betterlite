@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_config::sections::Section as _;
 use betterlite_config::sections::batch_provider_list::{Raw, RawSettings};
@@ -12,9 +13,13 @@ use betterlite_core::api::batch_provider_list::{
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 use betterlite_core::genai_setup::params::VertexCredentials;
 use betterlite_openai::batches::sdk::{Timeout, TimeoutPhases};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::runtime::Builder;
+use tokio::sync::Mutex;
 
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
@@ -129,6 +134,7 @@ fn failure(error: &BatchProviderListError) -> Box<HelperError> {
         BatchProviderListError::InvalidTimeout { .. }
         | BatchProviderListError::InvalidVertexCredentials
         | BatchProviderListError::NonFiniteTimeout => ("ValueError", None),
+        BatchProviderListError::Secret(_) => ("InternalServerError", Some(500)),
     };
     Box::new(HelperError {
         class: class.to_owned(),
@@ -152,9 +158,15 @@ impl Helper for Op {
         let settings = raw.convert(&input.environment).or_config_error()?;
         let service = BatchProviderList {
             settings: ResourceSdkSettings::from(settings),
+            // the Azure and Vertex fallbacks are get_secret reads of the case environment
+            secrets: LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(Mutex::new(input.environment.clone())),
+            },
         };
-        let result = service
-            .run(&input.request)
+        let runtime = Builder::new_current_thread().build().or_config_error()?;
+        let result = runtime
+            .block_on(service.run(&input.request))
             .map_err(|error| failure(&error))?;
         call_value(result)
     }
