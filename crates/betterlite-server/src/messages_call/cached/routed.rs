@@ -61,12 +61,13 @@ impl MessagesEntry for CachedMessagesEntry {
         &self,
         mut call: MessagesEntryCall<'_>,
     ) -> Result<GenericOutcome, GenericError> {
-        // one read of the SDK callback list per request, so a fallback hop runs the hooks the first attempt ran
-        let hooks = match self.state.upgrade() {
-            Some(state) => SdkHooks::snapshot(&state.sdk_callbacks, &state.shared.proxy_logging)
-                .map_err(|error| GenericError::from(plain_error(&error.to_string())))?,
-            None => SdkHooks::default(),
+        // a server already gone has no list or cache to read, so the walk runs its own executor
+        let Some(state) = self.state.upgrade() else {
+            return self.entry.with_streaming_fallbacks(call).await;
         };
+        // one read of the SDK callback list per request, so a fallback hop runs the hooks the first attempt ran
+        let hooks = SdkHooks::snapshot(&state.sdk_callbacks, &state.shared.proxy_logging)
+            .map_err(|error| GenericError::from(plain_error(&error.to_string())))?;
         // every attempt and fallback hop of the chain calls this executor, so each deployment's kwargs are looked up
         call.executor = Arc::new(CachedMessagesCall {
             executor: call.executor,

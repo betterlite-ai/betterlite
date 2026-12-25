@@ -135,8 +135,11 @@ fn raised(
         }
         DecisionsRouteError::Pipeline(hook) => LlmApiFailure::from(hook),
         // common_processing_pre_call_logic stamped the call id into this data before the hook refused
-        DecisionsRouteError::PreCall { failure, data } => {
-            return (*data, LlmApiFailure::from(failure));
+        DecisionsRouteError::PreCall {
+            failure,
+            data: stamped,
+        } => {
+            return (*stamped, LlmApiFailure::from(failure));
         }
         DecisionsRouteError::Class(class) => LlmApiFailure::from(RouteCallError {
             route_type,

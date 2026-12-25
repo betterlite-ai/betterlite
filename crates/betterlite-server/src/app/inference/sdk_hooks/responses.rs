@@ -30,6 +30,19 @@ pub enum SuccessHookError {
     Hook(#[from] HookError),
 }
 
+// the wrapper raises what the hook raised, and the proxy answers it as a 500
+impl From<SuccessHookError> for DispatchError {
+    fn from(error: SuccessHookError) -> Self {
+        Self::Rejected {
+            status: 500,
+            error_type: String::new(),
+            param: None,
+            code: "500".to_owned(),
+            message: error.to_string(),
+        }
+    }
+}
+
 // litellm.callbacks as B2415's continuation walks it; only the sync handler reads the pre-hook flag, and the gateway runs aresponses
 #[must_use]
 pub fn policy_callbacks(hooks: &SdkHooks) -> Vec<CallbackValue> {
@@ -54,17 +67,9 @@ pub async fn settle(
 ) -> Result<ResponsesResult, DispatchError> {
     match sent {
         Err(error) => Err(failed(hooks, request, error).await),
-        Ok(created) => {
-            answered(hooks, request, created)
-                .await
-                .map_err(|error| DispatchError::Rejected {
-                    status: 500,
-                    error_type: String::new(),
-                    param: None,
-                    code: "500".to_owned(),
-                    message: error.to_string(),
-                })
-        }
+        Ok(created) => answered(hooks, request, created)
+            .await
+            .map_err(DispatchError::from),
     }
 }
 

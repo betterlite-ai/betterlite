@@ -80,15 +80,15 @@ impl DecisionsExecutor {
         let failed = |error: DecisionsEntryError| GenericError::from(error.class());
         match self.kind {
             DecisionCall::Decisions => {
-                let args = decisions_args(args, INPUT)?;
-                let output = Box::pin(self.decisions.send(args, logging))
+                let input = decisions_args(args, INPUT)?;
+                let output = Box::pin(self.decisions.send(input, logging))
                     .await
                     .map_err(failed)?;
                 output_reply(output)
             }
             DecisionCall::SystemOne => {
-                let args = systemone_args(args)?;
-                let response = Box::pin(self.decisions.send(args, logging))
+                let input = systemone_args(args)?;
+                let response = Box::pin(self.decisions.send(input, logging))
                     .await
                     .map_err(failed)?;
                 Ok(DecisionReply {
