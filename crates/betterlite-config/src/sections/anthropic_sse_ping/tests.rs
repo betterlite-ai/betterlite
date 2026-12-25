@@ -95,3 +95,22 @@ fn replays_the_config_yaml_corpus(
     ];
     assert!(seeded.contains(&loaded.interval), "{loaded:?}");
 }
+
+#[test]
+fn an_environment_reference_is_resolved() {
+    let loaded =
+        settings(&source("os.environ/PING"), &[("PING", "2.5")]).expect("the reference resolves");
+    assert_eq!(loaded.interval, PingSetting::Text("2.5".to_owned()));
+}
+
+// docs/deviations/B7980.yaml: LiteLLM stores None here and starts with the pings off
+#[test]
+fn a_missing_environment_reference_fails_the_load() {
+    match settings(&source("os.environ/PING"), &[]) {
+        Err(ConfigError::MissingEnvironment { variable, path }) => {
+            assert_eq!(variable, "PING");
+            assert_eq!(path, KEY);
+        }
+        other => panic!("expected a missing-environment error, got {other:?}"),
+    }
+}
