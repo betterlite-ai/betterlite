@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::proxy_router::handle::RouterHandle;
 use crate::state::ServerState;
+use crate::state::auth_key_lookup::Slot as AuthKeyLookupSlot;
 
 // validate_model reads llm_router per request, since the database sync can install the router after the mount
 pub(crate) struct RouterModelNames {
@@ -36,7 +37,7 @@ impl ModelNames for RouterModelNames {
     }
 }
 
-// billing.py's validate_key: IdentityStore over the proxy's database and key cache, as the auth slot installs it
+// billing.py's validate_key: the IdentityStore the key lookup slot installs over the database and the key cache
 pub(crate) struct IdentityKeys {
     pub(crate) server: Arc<ServerState>,
 }
@@ -44,6 +45,7 @@ pub(crate) struct IdentityKeys {
 #[async_trait]
 impl KeyResolver for IdentityKeys {
     async fn resolve(&self, hashed_token: &str) -> Result<LensKey, AuthError> {
+        let _installed = AuthKeyLookupSlot::install(&self.server).await;
         let store = self
             .server
             .identity_store

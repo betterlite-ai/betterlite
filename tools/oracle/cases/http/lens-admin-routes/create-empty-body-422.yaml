@@ -1,5 +1,5 @@
 name: lens-admin-routes-create-empty-body-422
-# An empty body fails LensSettings validation before the handler, so name, model and context are missing.
+# An empty body fails LensSettings validation before the handler, so the required name and model are missing.
 config: |
   general_settings:
     master_key: lens-admin-master
