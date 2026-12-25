@@ -1,0 +1,108 @@
+name: b8662-scoped-date-range-366-boundary
+config: |
+  general_settings:
+    master_key: oracle-b8662-scoped-range
+env: {}
+native_feature_eligibility: true
+upstream: []
+database:
+  seed:
+    users: [{user_id: u1}]
+    keys:
+      - {token: sk-b8662-scoped-range-u1, user_id: u1, role: internal_user}
+    dashboard:
+      logs:
+        - {request_id: range-1, call_type: acompletion, start_time: "2025-07-20 00:00:00", end_time: "2025-07-20 00:00:01", key_index: 0, user: u1, model: gpt-a, spend: 0.5, prompt_tokens: 10, completion_tokens: 2, total_tokens: 12}
+        - {request_id: range-2, call_type: acompletion, start_time: "2026-07-21 23:00:00", end_time: "2026-07-21 23:00:01", key_index: 0, user: u1, model: gpt-a, spend: 0.25, prompt_tokens: 5, completion_tokens: 1, total_tokens: 6}
+        - {request_id: range-3, call_type: acompletion, start_time: "2025-07-19 23:00:00", end_time: "2025-07-19 23:00:01", key_index: 0, user: u1, model: gpt-a, spend: 16, prompt_tokens: 1, completion_tokens: 1, total_tokens: 2}
+steps:
+  - request:
+      method: GET
+      path: /user/spend/report?start_date=2025-07-20&end_date=2026-07-21
+      headers: {authorization: Bearer sk-b8662-scoped-range-u1}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /user/spend/report?start_date=2025-07-19&end_date=2026-07-21
+      headers: {authorization: Bearer sk-b8662-scoped-range-u1}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /user/spend/report?start_date=2026-07-21&end_date=2026-07-21
+      headers: {authorization: Bearer sk-b8662-scoped-range-u1}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /user/spend/report?start_date=2026-07-22&end_date=2026-07-21
+      headers: {authorization: Bearer sk-b8662-scoped-range-u1}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /user/spend/report?start_date=2026-7-1&end_date=2026-07-21
+      headers: {authorization: Bearer sk-b8662-scoped-range-u1}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /user/spend/report?start_date=2026-07-01T00:00:00&end_date=2026-07-21
+      headers: {authorization: Bearer sk-b8662-scoped-range-u1}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /user/spend/report?end_date=2026-07-21
+      headers: {authorization: Bearer sk-b8662-scoped-range-u1}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /key/spend/report?start_date=2024-07-20&end_date=2025-07-20
+      headers: {authorization: Bearer oracle-b8662-scoped-range}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /user/spend/report?start_date=2024-07-20&end_date=2025-07-20&internal_user_id=u1
+      headers: {authorization: Bearer oracle-b8662-scoped-range}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

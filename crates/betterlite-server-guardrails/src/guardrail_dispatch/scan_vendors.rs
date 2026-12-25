@@ -9,6 +9,7 @@ pub(super) mod ovalix;
 pub(super) mod rubrik;
 mod tests;
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
@@ -68,6 +69,11 @@ pub(super) const AZURE_TEXT_OVERRIDES: HookOverrides = HookOverrides {
 
 pub(super) trait ApplyVendor: Send + Sync + 'static {
     const CLASS: &'static str;
+
+    fn streaming_attributes(&self) -> BTreeMap<String, GuardrailValue> {
+        BTreeMap::new()
+    }
+
     fn apply<'call>(
         &'call self,
         inputs: GuardrailApiInputs,
@@ -84,6 +90,10 @@ impl<G: ApplyVendor> VendorHook for VendorApply<G> {
 
     fn overrides(&self) -> HookOverrides {
         APPLY_ONLY
+    }
+
+    fn streaming_attributes(&self) -> BTreeMap<String, GuardrailValue> {
+        self.0.streaming_attributes()
     }
 
     fn apply_guardrail<'call>(

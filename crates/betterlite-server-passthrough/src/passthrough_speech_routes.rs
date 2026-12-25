@@ -9,11 +9,11 @@ use axum::routing::{MethodFilter, on, post};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_transcribe::live::signing::AwsSigner;
 
 use crate::pass_through_credentials::PassthroughEndpointRouter;
-use crate::pass_through_credentials::error::PassThroughSecretError;
 use crate::pass_through_logging::transcribe_logging::TranscribeRates;
 use crate::passthrough_openai_routes::helpers::{MISSING_AUTHENTICATION, internal_error};
 
@@ -103,7 +103,7 @@ fn authenticated(request: &Request) -> Option<(Principal, UserAPIKeyAuth)> {
 }
 
 // a secret manager failure escapes LiteLLM's route as an unhandled 500
-fn secret_failure(error: &PassThroughSecretError) -> Response {
+fn secret_failure(error: &SecretLookupError) -> Response {
     tracing::error!(error = %error, "a speech pass-through setting could not be read");
     internal_error(SETTINGS_UNREADABLE)
 }
