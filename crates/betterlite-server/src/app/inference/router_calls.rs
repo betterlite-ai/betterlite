@@ -6,6 +6,7 @@ pub mod embedder;
 pub mod error;
 mod executors;
 mod ports;
+pub(crate) mod slot;
 pub(crate) mod stream_facts;
 mod tests;
 
@@ -35,6 +36,7 @@ use crate::state::ServerState;
 type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
 
 // The router's calls every route reaches: chat and completion, the generic call types with their fallbacks, the single calls beside chat, and the batch calls.
+#[derive(Clone)]
 pub struct RouterCalls {
     pub batch: Arc<RouterBatchCalls>,
     pub completion: Arc<RouterCompletion>,
@@ -46,7 +48,17 @@ pub struct RouterCalls {
     pub single: Arc<RouterSingleCalls>,
 }
 
+// built once per process, so every route shares one router with its counters and scheduler
 pub fn router_calls(state: &Arc<ServerState>) -> Result<RouterCalls, RouterCallsError> {
+    let slot = &state.shared.router_calls;
+    if let Some(kept) = slot.get() {
+        return Ok(kept.clone());
+    }
+    let built = build(state)?;
+    Ok(slot.get_or_init(|| built).clone())
+}
+
+fn build(state: &Arc<ServerState>) -> Result<RouterCalls, RouterCallsError> {
     let genai =
         GoogleSdkCall::new(state, &state.shared.environment).map_err(RouterCallsError::Genai)?;
     let sdk_call = Arc::new(genai);

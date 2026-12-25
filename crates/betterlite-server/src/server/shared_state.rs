@@ -1,6 +1,6 @@
 #![allow(
     clippy::disallowed_types,
-    reason = "the pass-through logging, MCP area and router completion slots start empty and their owners fill each once"
+    reason = "the pass-through logging, MCP area, router completion, chat calls and router calls slots start empty and their owners fill each once"
 )]
 
 use std::collections::BTreeMap;
@@ -42,7 +42,7 @@ use crate::server::inputs::StartupOutputs;
 #[cfg(any(test, feature = "testing"))]
 use crate::server::inputs::memory::InMemoryError;
 use crate::shared_ports::agents::SharedAgents;
-use crate::state::shared::Shared;
+use crate::state::shared::{ChatCallsSlot, Shared};
 
 // LiteLLM's InMemoryCache max_size_per_item, in KiB
 const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
@@ -183,6 +183,8 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         pass_through_logging: OnceLock::new(),
         mcp_area: OnceLock::new(),
         router_completion: OnceLock::new(),
+        chat_calls: ChatCallsSlot::default(),
+        router_calls: OnceLock::new(),
     }
 }
 

@@ -45,6 +45,7 @@ use serde_json::Number;
 use super::embedder::{RouterEmbedder, router_embedder};
 use super::error::RouterCallsError;
 use super::ports::deployments_config;
+use super::slot::chat_calls;
 use super::stream_facts::StreamFacts;
 use super::{CallExecutors, RouterCalls, assemble, completion_parts, router_calls};
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
@@ -330,6 +331,18 @@ async fn router_calls_builds_from_the_startup_router() {
     let shared = completion_parts(&state).unwrap().completion;
     assert!(Arc::ptr_eq(&calls.completion.counters, &shared.counters));
     assert!(Arc::ptr_eq(&calls.completion.settings, &shared.settings));
+}
+
+#[tokio::test]
+async fn slot_two_router_calls_share_one_router_and_one_chat_calls() {
+    let state = installed(EMBED_CONFIG);
+    let first = router_calls(&state).unwrap();
+    let second = router_calls(&state).unwrap();
+    assert!(Arc::ptr_eq(&first.completion, &second.completion));
+    assert!(Arc::ptr_eq(&first.generic, &second.generic));
+    assert!(Arc::ptr_eq(&first.single, &second.single));
+    let calls = chat_calls(&state).unwrap();
+    assert!(Arc::ptr_eq(&calls, &chat_calls(&state).unwrap()));
 }
 
 #[rstest]
