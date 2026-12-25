@@ -33,6 +33,8 @@ pub enum RouterCallsError {
     Messages(#[source] MessagesSetup),
     #[error("the generate content session's redactor could not be built: {0}")]
     Genai(#[source] RedactionError),
+    #[error("the pass-through failure redactor could not be built: {0}")]
+    Redactor(#[source] RedactionError),
     #[error("the decisions client's TLS settings could not be read: {0}")]
     Decisions(#[source] TlsPolicyError),
 }
