@@ -1,0 +1,17 @@
+name: team-activity-daily-dependency-errors
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: team-activity-daily-dependency-errors}
+request:
+  method: GET
+  path: "/team/daily/activity?start_date=2024-01-01&end_date=2024-01-02"
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

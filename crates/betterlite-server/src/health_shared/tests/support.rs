@@ -649,8 +649,9 @@ impl FakeWriter {
     }
 }
 
+#[async_trait]
 impl HealthStateWriter for FakeWriter {
-    fn write(
+    async fn write(
         &self,
         healthy: &[JsonObject],
         unhealthy: &[JsonObject],

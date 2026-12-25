@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use axum::response::IntoResponse as _;
 use betterlite_auth::agent::get_agent_by_id;
@@ -169,8 +170,8 @@ struct FixtureRouter {
 }
 
 impl DeploymentSnapshot for FixtureRouter {
-    fn model_list(&self) -> Result<Option<&[Json]>, SnapshotError> {
-        Ok(Some(self.deployments.as_slice()))
+    fn model_list(&self) -> Result<Option<Arc<[Json]>>, SnapshotError> {
+        Ok(Some(Arc::from(self.deployments.as_slice())))
     }
 }
 

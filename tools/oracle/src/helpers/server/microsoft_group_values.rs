@@ -1,11 +1,119 @@
+use std::collections::BTreeMap;
+
+use betterlite_auth::sso_types::records::DefaultTeamSsoParams;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+use betterlite_server_management::microsoft_group_sync::decode::{
+    decode_microsoft_graph_page, directory_group_ids,
+};
+use betterlite_server_management::microsoft_group_sync::defaults::{
+    TeamDefaults, cast_default_team_params,
+};
+use betterlite_server_management::microsoft_group_sync::error::GraphSyncError;
+use betterlite_server_management::team_request_contracts::create::NewTeamRequest;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+// the NewTeamRequest.model_dump() keys both overlays share with the typed defaults
+const PROJECTED: [&str; 9] = [
+    "team_id",
+    "team_alias",
+    "organization_id",
+    "team_member_permissions",
+    "models",
+    "tpm_limit",
+    "rpm_limit",
+    "max_budget",
+    "budget_duration",
+];
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Function {
+    GraphProjection,
+    DictionaryDefaults,
+    TypedDefaults,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Input {
+    function: Function,
+    #[serde(default)]
+    page: Option<Value>,
+    #[serde(default)]
+    default_team_params: Option<BTreeMap<String, JsonData>>,
+    #[serde(default)]
+    team_id: Option<String>,
+    #[serde(default)]
+    team_name: Option<String>,
+    #[serde(default)]
+    params: Option<DefaultTeamSsoParams>,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum Failure {
+    #[error("{0}")]
+    Missing(&'static str),
+    #[error(transparent)]
+    Graph(#[from] Box<GraphSyncError>),
+    #[error("a helper document could not be encoded: {0}")]
+    Encode(#[source] serde_json::Error),
+}
 
 pub(crate) struct Op;
 
 impl Helper for Op {
-    type Input = serde_json::Value;
+    type Input = Input;
 
-    fn run(_input: &Self::Input) -> HelperResult {
-        Self::not_built("microsoft_group_values")
+    fn run(input: &Self::Input) -> HelperResult {
+        answer(input).or_value_error()
     }
+}
+
+fn answer(input: &Input) -> Result<Value, Failure> {
+    // the dictionary and DefaultTeamSSOParams branches of _cast_and_deepcopy_litellm_default_team_params
+    let defaults = match input.function {
+        // _cast_graph_api_response_dict and _get_group_ids_from_graph_api_response on one raw page
+        Function::GraphProjection => {
+            let page = input.page.as_ref().ok_or(Failure::Missing(
+                "the graph_projection function needs a page",
+            ))?;
+            let bytes = serde_json::to_vec(page).map_err(Failure::Encode)?;
+            let response = decode_microsoft_graph_page(&bytes).map_err(Box::new)?;
+            let group_ids = directory_group_ids(&response);
+            return Ok(json!({ "response": response, "group_ids": group_ids }));
+        }
+        Function::DictionaryDefaults => {
+            TeamDefaults::Dictionary(input.default_team_params.as_ref().ok_or(Failure::Missing(
+                "the dictionary_defaults function needs a default_team_params",
+            ))?)
+        }
+        Function::TypedDefaults => TeamDefaults::Typed(input.params.as_ref().ok_or(
+            Failure::Missing("the typed_defaults function needs a params"),
+        )?),
+    };
+    let team_id = input
+        .team_id
+        .as_deref()
+        .ok_or(Failure::Missing("the defaults overlay needs a team_id"))?;
+    let request = cast_default_team_params(team_id, input.team_name.as_deref(), Some(defaults))
+        .map_err(Box::new)?;
+    projection(&request)
+}
+
+// the validated request's model_dump() restricted to the keys the defaults can move
+fn projection(request: &NewTeamRequest) -> Result<Value, Failure> {
+    let document = serde_json::to_value(request).map_err(Failure::Encode)?;
+    let projected: Map<String, Value> = PROJECTED
+        .iter()
+        .map(|name| {
+            (
+                (*name).to_owned(),
+                document.get(*name).cloned().unwrap_or(Value::Null),
+            )
+        })
+        .collect();
+    Ok(Value::Object(projected))
 }

@@ -29,7 +29,7 @@ use betterlite_models::decisions::Json;
 use secrecy::SecretString;
 use tower::ServiceExt as _;
 
-use super::stage_input;
+use super::stage_input_for;
 use crate::auth::auth_identity::{
     AuthBackend, INSTALLED_STAGES, StageFailure, StageInput, dispatch,
 };
@@ -165,18 +165,15 @@ async fn reached_handler(Extension(reached): Extension<Arc<AtomicBool>>) -> &'st
 
 fn chat_application(config: &Config) -> Router {
     let chat = Router::new().route("/v1/chat/completions", get(reached_handler));
-    routes::router(
-        state_for(config),
-        Arc::new(AtomicBool::new(false)),
-        chat,
-        Router::new(),
-    )
+    routes::tests::router(state_for(config), chat, Router::new())
 }
 
 #[test]
 fn stage_input_debug_marks_presence_without_the_token() {
     let request = request_with(TOKEN, SourceReply::Key(jwk()));
-    let StageInput::JwtVerification(stage) = stage_input(&request) else {
+    let StageInput::JwtVerification(stage) =
+        stage_input_for(request.headers(), request.extensions())
+    else {
         panic!("the JWT verification layer keeps its own stage input");
     };
     let debug = format!("{stage:?}");
@@ -190,14 +187,9 @@ fn stage_input_debug_marks_presence_without_the_token() {
 #[tokio::test]
 async fn stage_is_registered() {
     assert_eq!(
-        INSTALLED_STAGES.first(),
-        Some(&AuthBackend::JwtKeys),
-        "the key fetch still runs first"
-    );
-    assert_eq!(
-        INSTALLED_STAGES.get(1),
-        Some(&AuthBackend::JwtVerification),
-        "the signature check runs right after the key fetch"
+        INSTALLED_STAGES.get(..2),
+        Some(&[AuthBackend::JwtKeys, AuthBackend::JwtVerification][..]),
+        "the key fetch runs first, then the signature check"
     );
     let lookup = INSTALLED_STAGES
         .iter()
@@ -210,7 +202,9 @@ async fn stage_is_registered() {
 
     let master_key = SecretString::from("secret-master-key".to_owned());
     let request = request_with(TOKEN, SourceReply::Key(jwk()));
-    let Ok(prefetched) = prefetch_stage(stage_input(&request)).await else {
+    let Ok(prefetched) =
+        prefetch_stage(stage_input_for(request.headers(), request.extensions())).await
+    else {
         panic!("a valid signed token passes the verification stage");
     };
     let Ok(context) = dispatch(AuthBackend::JwtVerification, &prefetched, &master_key) else {
@@ -221,7 +215,9 @@ async fn stage_is_registered() {
     assert!(context.principal.issuer.is_none());
 
     let refused = request_with(&bad_signature_token(), SourceReply::Key(jwk()));
-    let Err(failure) = prefetch_stage(stage_input(&refused)).await else {
+    let Err(failure) =
+        prefetch_stage(stage_input_for(refused.headers(), refused.extensions())).await
+    else {
         panic!("a tampered signature never passes the verification stage");
     };
     let StageFailure::JwtVerification(exception) = failure else {

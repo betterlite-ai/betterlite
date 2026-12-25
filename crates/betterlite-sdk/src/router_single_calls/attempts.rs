@@ -31,7 +31,7 @@ pub(crate) async fn run_attempt(
     request: RequestMap,
 ) -> Result<GenericOutcome, GenericError> {
     let mut bound = bind(call, request).map_err(|error| generic_from_router(error, None))?;
-    let deployment = choose(calls, call, &bound).await?;
+    let deployment = choose(calls, call, &mut bound).await?;
     let started = start(calls, call, &deployment, &mut bound)?;
     let caching = calls.completion.settings.cache_responses;
     let arguments = attempt_arguments(&started.params, call, &bound, started.client, caching);
@@ -82,11 +82,15 @@ fn start(
         let report = generic_from_router(error, None);
         return Err(failed(calls, call, bound, data_model.as_deref(), report));
     }
-    let slot = if matches!(call.slot, SlotHold::Held) {
+    let held = if matches!(call.slot, SlotHold::Held) {
         DeploymentClients::slot(clients, deployment, &bound.request)
     } else {
-        None
+        Ok(None)
     };
+    let slot = held.map_err(|error| {
+        let report = generic_from_router(error, None);
+        failed(calls, call, bound, data_model.as_deref(), report)
+    })?;
     Ok(StartedAttempt {
         params,
         client,
@@ -111,23 +115,27 @@ fn settle(
     }
 }
 
-// async_get_available_deployment or get_available_deployment, each failing into the fail bucket.
+// async_get_available_deployment or get_available_deployment, each failing into the fail bucket; the async filters edit request_kwargs in place.
 async fn choose(
     calls: &RouterSingleCalls,
     call: CallType,
-    bound: &Bound,
+    bound: &mut Bound,
 ) -> Result<Deployment, GenericError> {
     let selection = Selection(
         &bound.group,
         &bound.messages,
         bound.specific.as_deref(),
         &bound.request,
+        None,
+        None,
     );
     let routing = calls.completion.parts.routing.as_ref();
     let picked = if matches!(call.selection, SelectionMode::Sync) {
         Routing::select_sync(routing, &selection).await
     } else {
-        Routing::select(routing, &selection).await
+        Routing::select_editing(routing, &selection)
+            .await
+            .map(|picked| picked.apply(&mut bound.request, &mut bound.messages))
     };
     match picked {
         Ok(deployment) => Ok(deployment),

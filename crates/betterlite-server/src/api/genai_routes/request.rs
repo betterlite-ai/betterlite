@@ -10,7 +10,7 @@ use betterlite_core::api::request_body::{DecodedJson, JsonObject, RequestBodyErr
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_prompts::arguments::json::{Json, Object};
 
-use crate::api::request_body::decode_request_body;
+use crate::request_body::decode_request_body;
 
 const MODEL: &str = "model";
 const CONTENTS: &str = "contents";

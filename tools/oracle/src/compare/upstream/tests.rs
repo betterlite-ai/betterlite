@@ -378,6 +378,7 @@ fn header_selector_refuses_missing_header(
 
 #[rstest]
 #[case::zero_captures(&["/upstream/0/body"], 0, NO_CAPTURED_SELECTOR)]
+#[case::body_field_without_capture(&["/upstream/0/body/displayName"], 0, NO_CAPTURED_SELECTOR)]
 #[case::json_capture(&["/upstream/0/parts/0/filename"], 1, NO_CAPTURED_SELECTOR)]
 #[case::leading_zero(&["/upstream/00/body"], 1, NO_CAPTURED_SELECTOR)]
 #[case::headers_without_name(&["/upstream/0/headers"], 1, NO_CAPTURED_SELECTOR)]
@@ -398,6 +399,63 @@ fn unused_selector_is_refused(
     assert_eq!(
         failure(&left, &right, &rules),
         Some((selectors[0].to_owned(), message.to_owned()))
+    );
+}
+
+#[test]
+fn body_field_selector_ignores_only_the_named_field() {
+    let left = vec![request(value(
+        r#"{"contents": ["cached"], "displayName": "10293847", "model": "models/gemini-2.5-flash"}"#,
+    ))];
+    let right = vec![request(value(
+        r#"{"contents": ["cached"], "displayName": "3106d9bb", "model": "models/gemini-2.5-flash"}"#,
+    ))];
+    let rules = comparing(&["/upstream/0/body/displayName"], &[]);
+    assert_eq!(failure(&left, &right, &rules), None);
+}
+
+#[test]
+fn body_field_selector_leaves_other_fields_compared() {
+    let left = vec![request(value(
+        r#"{"contents": ["cached"], "displayName": "10293847", "model": "models/gemini-2.5-flash"}"#,
+    ))];
+    let right = vec![request(value(
+        r#"{"contents": ["other"], "displayName": "3106d9bb", "model": "models/gemini-2.5-flash"}"#,
+    ))];
+    let rules = comparing(&["/upstream/0/body/displayName"], &[]);
+    assert_eq!(
+        failure(&left, &right, &rules),
+        Some(("/upstream/0/body".to_owned(), BODIES_DIFFER.to_owned()))
+    );
+}
+
+#[test]
+fn body_field_selector_keeps_non_json_text_bodies_as_bytes() {
+    let left = vec![request(Value::String("first raw body".to_owned()))];
+    let right = vec![request(Value::String("second raw body".to_owned()))];
+    let rules = comparing(&["/upstream/0/body/displayName"], &[]);
+    assert_eq!(
+        failure(&left, &right, &rules),
+        Some(("/upstream/0/body".to_owned(), BODIES_DIFFER.to_owned()))
+    );
+}
+
+#[test]
+fn body_field_selector_keeps_binary_bodies_as_bytes() {
+    let left = vec![with_header(
+        request(Value::Array(vec![Value::from(1_u8), Value::from(2_u8)])),
+        "content-type",
+        "application/octet-stream",
+    )];
+    let right = vec![with_header(
+        request(Value::Array(vec![Value::from(9_u8), Value::from(2_u8)])),
+        "content-type",
+        "application/octet-stream",
+    )];
+    let rules = comparing(&["/upstream/0/body/0"], &[]);
+    assert_eq!(
+        failure(&left, &right, &rules),
+        Some(("/upstream/0/body".to_owned(), BODIES_DIFFER.to_owned()))
     );
 }
 

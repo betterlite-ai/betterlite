@@ -3,8 +3,12 @@ mod tests;
 use std::collections::BTreeMap;
 
 use betterlite_db::mcp_stored_contracts::JsonValue;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
+use subtle::ConstantTimeEq as _;
 use thiserror::Error;
+
+pub mod response;
 
 const SCIENTIFIC_LOW: f64 = 1e-4;
 const SCIENTIFIC_HIGH: f64 = 1e16;
@@ -17,60 +21,128 @@ pub struct TokenValidationFailure {
     pub message: String,
 }
 
+pub struct TokenValidationInput<'response> {
+    pub access_token: Option<&'response SecretString>,
+    pub refresh_token: Option<&'response SecretString>,
+    pub id_token: Option<&'response SecretString>,
+    pub token_type: Option<&'response str>,
+    pub scope: Option<&'response str>,
+    pub expires_in: Option<TokenValidationValue<'response>>,
+    pub extensions: &'response BTreeMap<String, JsonValue>,
+}
+
+#[derive(Clone, Copy)]
+pub enum TokenValidationValue<'value> {
+    Text(&'value str),
+    Number(&'value Number),
+    Bool(bool),
+}
+
 pub fn validate_token_response(
-    token_response: &JsonValue,
+    token_response: &TokenValidationInput<'_>,
     rules: &BTreeMap<String, JsonValue>,
     server_id: &str,
 ) -> Result<(), TokenValidationFailure> {
     for (key, expected) in rules {
-        let Some(actual) = token_field(token_response, key) else {
-            let message = format!("OAuth token rejected: required field '{key}' is absent");
-            return Err(TokenValidationFailure {
-                server_id: server_id.to_owned(),
-                field: key.clone(),
-                message,
-            });
-        };
-        if comparison_text(actual) != comparison_text(expected) {
-            let message = format!(
-                "OAuth token rejected: '{key}' = '{}', expected '{}'",
-                value_text(actual),
-                value_text(expected)
-            );
-            return Err(TokenValidationFailure {
-                server_id: server_id.to_owned(),
-                field: key.clone(),
-                message,
-            });
-        }
+        compare_rule(key, token_field(token_response, key), expected, server_id)?;
     }
     Ok(())
 }
 
-// A top-level key is tried whole first; the dot walk starts only when that value is absent or null.
-fn token_field<'value>(token_response: &'value JsonValue, key: &str) -> Option<&'value JsonValue> {
-    match token_response {
-        JsonValue::Object(fields) => match fields.get(key) {
-            Some(JsonValue::Null) | None => walk_dot_path(token_response, key),
-            Some(value) => Some(value),
-        },
-        JsonValue::Null
-        | JsonValue::Bool(_)
-        | JsonValue::Number(_)
-        | JsonValue::String(_)
-        | JsonValue::Array(_) => None,
+fn compare_rule(
+    key: &str,
+    actual: Option<RuleValue<'_>>,
+    expected: &JsonValue,
+    server_id: &str,
+) -> Result<(), TokenValidationFailure> {
+    let message = actual.map_or_else(
+        || Some(missing_field_message(key)),
+        |rule_value| mismatch_message(key, &rule_value, expected),
+    );
+    message.map_or(Ok(()), |detail| {
+        Err(TokenValidationFailure {
+            server_id: server_id.to_owned(),
+            field: key.to_owned(),
+            message: detail,
+        })
+    })
+}
+
+fn missing_field_message(key: &str) -> String {
+    if matches!(key, "access_token" | "refresh_token" | "id_token") {
+        format!("OAuth token rejected: '{key}' = '[REDACTED]', expected '[REDACTED]'")
+    } else {
+        format!("OAuth token rejected: required field '{key}' is absent")
+    }
+}
+
+fn mismatch_message(key: &str, actual: &RuleValue<'_>, expected: &JsonValue) -> Option<String> {
+    match actual {
+        RuleValue::Secret(secret) => {
+            let expected_text = comparison_text(expected);
+            if bool::from(
+                secret
+                    .expose_secret()
+                    .as_bytes()
+                    .ct_eq(expected_text.as_bytes()),
+            ) {
+                None
+            } else {
+                Some(format!(
+                    "OAuth token rejected: '{key}' = '[REDACTED]', expected '[REDACTED]'"
+                ))
+            }
+        }
+        RuleValue::Text(_) | RuleValue::Typed(_) | RuleValue::Json(_)
+            if actual.text(&TextMode::Comparison) == comparison_text(expected) =>
+        {
+            None
+        }
+        RuleValue::Text(_) | RuleValue::Typed(_) | RuleValue::Json(_) => Some(format!(
+            "OAuth token rejected: '{key}' = '{}', expected '{}'",
+            actual.text(&TextMode::Diagnostic),
+            json_value_text(expected)
+        )),
+    }
+}
+
+fn token_field<'value>(
+    input: &TokenValidationInput<'value>,
+    key: &str,
+) -> Option<RuleValue<'value>> {
+    match key {
+        "access_token" => input.access_token.map(RuleValue::Secret),
+        "refresh_token" => input.refresh_token.map(RuleValue::Secret),
+        "id_token" => input.id_token.map(RuleValue::Secret),
+        "token_type" => input.token_type.map(RuleValue::Text),
+        "scope" => input.scope.map(RuleValue::Text),
+        "expires_in" => input.expires_in.map(RuleValue::Typed),
+        _ => extension_field(input.extensions, key).map(RuleValue::Json),
+    }
+}
+
+// A top-level key is tried whole first; dot walking is for provider extensions only.
+fn extension_field<'value>(
+    extensions: &'value BTreeMap<String, JsonValue>,
+    key: &str,
+) -> Option<&'value JsonValue> {
+    match extensions.get(key) {
+        Some(JsonValue::Null) | None => walk_dot_path(extensions, key),
+        Some(value) => Some(value),
     }
 }
 
 fn walk_dot_path<'value>(
-    token_response: &'value JsonValue,
+    extensions: &'value BTreeMap<String, JsonValue>,
     key: &str,
 ) -> Option<&'value JsonValue> {
     if !key.contains('.') {
         return None;
     }
-    let mut current = token_response;
-    for part in key.split('.') {
+    let mut parts = key.split('.');
+    let first = parts.next()?;
+    let mut current = extensions.get(first)?;
+    for part in parts {
         let JsonValue::Object(fields) = current else {
             return None;
         };
@@ -86,21 +158,53 @@ fn walk_dot_path<'value>(
     }
 }
 
+enum RuleValue<'value> {
+    Secret(&'value SecretString),
+    Text(&'value str),
+    Typed(TokenValidationValue<'value>),
+    Json(&'value JsonValue),
+}
+
+enum TextMode {
+    Diagnostic,
+    Comparison,
+}
+
+impl RuleValue<'_> {
+    fn text(&self, mode: &TextMode) -> String {
+        match self {
+            Self::Secret(secret) => match mode {
+                TextMode::Diagnostic => "[REDACTED]".to_owned(),
+                TextMode::Comparison => secret.expose_secret().to_owned(),
+            },
+            Self::Text(text) | Self::Typed(TokenValidationValue::Text(text)) => (*text).to_owned(),
+            Self::Typed(TokenValidationValue::Number(number)) => number_text(number),
+            Self::Typed(TokenValidationValue::Bool(flag)) => match mode {
+                TextMode::Diagnostic => if *flag { "True" } else { "False" }.to_owned(),
+                TextMode::Comparison => flag.to_string(),
+            },
+            Self::Json(value) => match mode {
+                TextMode::Diagnostic => json_value_text(value),
+                TextMode::Comparison => comparison_text(value),
+            },
+        }
+    }
+}
+
 fn comparison_text(value: &JsonValue) -> String {
     if let JsonValue::Bool(flag) = value {
         return flag.to_string();
     }
-    value_text(value)
+    json_value_text(value)
 }
 
 // Python's str() of a JSON value: booleans and null in their Python spelling, numbers via the float repr.
-fn value_text(value: &JsonValue) -> String {
+fn json_value_text(value: &JsonValue) -> String {
     match value {
-        JsonValue::Null => "None".to_owned(),
-        JsonValue::Bool(true) => "True".to_owned(),
-        JsonValue::Bool(false) => "False".to_owned(),
+        JsonValue::Bool(flag) => if *flag { "True" } else { "False" }.to_owned(),
         JsonValue::Number(number) => number_text(number),
         JsonValue::String(text) => text.clone(),
+        JsonValue::Null => "None".to_owned(),
         JsonValue::Array(_) | JsonValue::Object(_) => {
             serde_json::to_string(value).unwrap_or_default()
         }

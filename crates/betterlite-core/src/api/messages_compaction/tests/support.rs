@@ -1,3 +1,4 @@
+use betterlite_config::vertex::VertexDispatchSettings;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Debug;
 use std::future::{Future, ready};
@@ -10,6 +11,7 @@ use betterlite_auth::auth_model_patterns::view::ModelAccessView;
 use betterlite_auth::model_budget_limiter::enforcement::BudgetSubject;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
 use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -361,6 +363,8 @@ pub(crate) fn executor() -> ChatExecutor {
             .expect("the proxy policy resolves"),
     );
     ChatExecutor {
+        vertex_dispatch_settings: VertexDispatchSettings::default(),
+        vertex_chat: None,
         client: ProxiedClient::outbound(&policy).expect("the outbound client builds"),
         deployments: Vec::new(),
         catalog: CatalogCapabilities {
@@ -380,6 +384,16 @@ pub(crate) fn executor() -> ChatExecutor {
 
 pub(crate) fn deployment(api_base: &str) -> ChatDeployment {
     ChatDeployment {
+        vertex_project: None,
+        vertex_location: None,
+        vertex_credentials: None,
+        vertex_project_alias: None,
+        vertex_location_alias: None,
+        vertex_credentials_alias: None,
+        vertex_project_secondary: None,
+        vertex_location_secondary: None,
+        vertex_credentials_secondary: None,
+        base_model: None,
         model_group: String::from("main-model"),
         litellm_model: String::from("openai/gpt-4o-mini"),
         provider: Provider::OpenAi {
@@ -399,6 +413,7 @@ pub(crate) fn deployment(api_base: &str) -> ChatDeployment {
         tpm: 0,
         global_drop_params: false,
         drop_policy: DeploymentDropPolicy::default(),
+        request_params: DeploymentRequestParams::default(),
     }
 }
 

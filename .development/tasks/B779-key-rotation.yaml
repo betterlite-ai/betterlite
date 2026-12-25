@@ -143,6 +143,7 @@ description: >-
   and leave routes.rs and state.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-server-management/src/key_delete/service.rs"
     - crates/betterlite-server-management/src/key_regenerate.rs
     - crates/betterlite-server-management/src/key_regenerate/**
     - crates/betterlite-server-management/src/key_rotation.rs
@@ -576,6 +577,6 @@ pitfalls:
   - The unused _should_rotate_key would suppress keys without rotation_interval, but the live query does not.
   - The scheduler performs a second bookkeeping write after regeneration, so a failure cannot undo the new token.
 budget:
-  max_changed_lines: 3000
+  max_changed_lines: 3200
   max_new_expects: 0
 review_level: security

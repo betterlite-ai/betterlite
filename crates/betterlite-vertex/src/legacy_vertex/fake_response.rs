@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::legacy_prediction::projection::{LegacyResult, LegacyUsage};
 
 // LiteLLM returns the whole ModelResponse for a code model's fake stream; its dump shape is pinned field by field
-pub(crate) fn model_response(
+pub fn model_response(
     result: &LegacyResult,
     content: Option<&str>,
     identifier: fn() -> Uuid,

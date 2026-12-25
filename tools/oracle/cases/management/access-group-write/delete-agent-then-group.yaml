@@ -1,0 +1,32 @@
+kind: helper
+name: access-group-write-delete-agent-then-group
+call:
+  b822:
+    calls:
+      - route: delete
+        access_group_id: g1
+        caller: {user_id: remover, user_role: proxy_admin}
+        database:
+          groups:
+            - access_group_id: g1
+              access_group_name: agent-group
+              access_model_names: []
+              access_mcp_server_ids: []
+              access_agent_ids: [a1]
+              assigned_team_ids: []
+              assigned_key_ids: []
+              created_at: "2020-01-01T00:00:00"
+              updated_at: "2020-01-01T00:00:00"
+          agents:
+            - agent_id: a1
+              agent_name: Agent One
+              access_group_ids: [g1, g2]
+            - agent_id: a2
+              agent_name: Agent Two
+              access_group_ids: [g2]
+            - agent_id: a3
+              agent_name: Agent Three
+              access_group_ids: []
+env: {}
+compare:
+  ignore: []

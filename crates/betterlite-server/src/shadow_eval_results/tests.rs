@@ -21,7 +21,6 @@ use super::query::{
 };
 use super::service::{get_shadow_eval_job, list_shadow_eval_jobs};
 use super::store::{ShadowLegReads, ShadowTargetFilter};
-use crate::plugin_routes::routes::Identity;
 use crate::shadow_eval_job_loading::jobs::ShadowEvalDirection;
 use crate::shadow_eval_models::ShadowEvalStatus;
 use crate::shadow_eval_models::ShadowEvalTargetType;
@@ -36,6 +35,7 @@ use crate::shadow_result_aggregation::responses::{
     AttemptTotals, ErrorAttempt, LegAttemptCount, latest_error,
 };
 use crate::shadow_result_aggregation::results::FunnelTotals;
+use betterlite_server_base::caller_identity::Identity;
 
 fn at(seconds: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(seconds, 0).unwrap()

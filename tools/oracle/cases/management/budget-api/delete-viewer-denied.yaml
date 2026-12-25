@@ -1,0 +1,10 @@
+# The admin view is not enough to delete: only the proxy admin role may.
+kind: helper
+name: budget-api-delete-viewer-denied
+call:
+  b829:
+    route: delete
+    caller_role: proxy_admin_viewer
+    budget_id: viewer-denied-target
+env: {}
+compare: {ignore: []}

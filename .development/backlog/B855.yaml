@@ -1,7 +1,7 @@
 id: B855
 milestone: M4 keys, spend and management
 title: Central authenticated common checks, request admission and budget handoff
-status: todo
+status: done
 depends_on: [B001, B003, B732, B739, B743, B757, B860, B870, B880, B881, B883, B1100, B10083, B002, B720, B741, B753, B754, B10086, B859, B868, B888, B1106, B1225, B2313, B2314, B2316, B2325]
 file: tasks/B855-auth-admission.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/proxy/spend_tracking/carried_budget_state.py"
 parent: B052
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3658

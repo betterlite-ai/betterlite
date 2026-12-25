@@ -1,0 +1,36 @@
+kind: helper
+name: unknown-key
+call:
+  b767:
+    calls:
+      # the database foreign key rejects a token hash that names no virtual key
+      - route: create
+        body: {jwt_claim_name: role, jwt_claim_value: admin, token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+        query: {}
+        rows: []
+        caller: &admin {user_id: admin-user, user_role: proxy_admin}
+        failure: create
+        failure_kind: foreign
+        cache_failure: false
+      # an update that points at an unknown key keeps the old token
+      - route: update
+        body: {id: m1, token: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+        query: {}
+        rows: &rows
+          - {id: m1, jwt_issuer: "https://issuer.example", jwt_claim_name: role, jwt_claim_value: admin, token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", description: seed, is_active: true, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", created_by: seed, updated_by: seed}
+        caller: *admin
+        failure: update
+        failure_kind: foreign
+        cache_failure: false
+      # a plaintext key is hashed before the write, so the same refusal applies
+      - route: create
+        body: {jwt_claim_name: role, jwt_claim_value: admin, key: sk-unknown}
+        query: {}
+        rows: []
+        caller: *admin
+        failure: create
+        failure_kind: foreign
+        cache_failure: false
+env: {}
+compare:
+  ignore: []

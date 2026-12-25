@@ -95,6 +95,11 @@ description: >-
   licensing deviation. The B771 no-paid-tier behavior is tested by that dependency.
 scope:
   paths:
+    - "tools/oracle/helpers/b780/fixtures/world.py"
+    - "tools/oracle/helpers/b780/fixtures/types.py"
+    - "tools/oracle/helpers/b780/fixtures/harness.py"
+    - "tools/oracle/helpers/b780/**"
+    - "tools/oracle/helpers/b780"
     - crates/betterlite-server-management/src/key_patch_policy.rs
     - crates/betterlite-server-management/src/key_patch_policy/**
     - crates/betterlite-server-management/Cargo.toml

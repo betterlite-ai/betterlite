@@ -1,14 +1,14 @@
 id: B352
 milestone: M2 routing
 title: Image and health gates for complexity placement
-status: todo
+status: done
 depends_on: [B334, B335, B016, B308, B301, B002]
 file: tasks/B352-complexity-placement-gates.yaml
 covers:
   - "litellm/router_strategy/complexity_router/complexity_router.py"
 parent: B021
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3846

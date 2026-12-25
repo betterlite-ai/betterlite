@@ -1,0 +1,54 @@
+# A team admin's team org becomes the single filter; the query team wins over the key team and an empty
+# query team falls through to the key team.
+kind: helper
+name: user-search-scope-team-org-filter
+call:
+  b1203:
+    steps:
+      - caller: {user_id: alice}
+        settings: {scope_user_search_to_org: true}
+        memberships: []
+        teams:
+          - team_id: team-a
+            organization_id: org-a
+            members_with_roles:
+              - {user_id: alice, role: admin}
+        rows:
+          - {user_id: u1, user_email: null}
+        params: {team_id: team-a, page: 1, page_size: 50}
+      - caller: {user_id: bob, team_id: team-b}
+        settings: {scope_user_search_to_org: true}
+        memberships: []
+        teams:
+          - team_id: team-b
+            organization_id: org-b
+            members_with_roles:
+              - {user_id: bob, role: admin}
+        rows: []
+        params: {page: 1, page_size: 50}
+      - caller: {user_id: alice, team_id: team-key}
+        settings: {scope_user_search_to_org: true}
+        memberships: []
+        teams:
+          - team_id: team-query
+            organization_id: org-query
+            members_with_roles:
+              - {user_id: alice, role: admin}
+          - team_id: team-key
+            organization_id: org-key
+            members_with_roles:
+              - {user_id: alice, role: admin}
+        rows: []
+        params: {team_id: team-query, page: 1, page_size: 50}
+      - caller: {user_id: alice, team_id: team-key}
+        settings: {scope_user_search_to_org: true}
+        memberships: []
+        teams:
+          - team_id: team-key
+            organization_id: org-key
+            members_with_roles:
+              - {user_id: alice, role: admin}
+        rows: []
+        params: {team_id: "", page: 1, page_size: 50}
+env: {}
+compare: {ignore: []}

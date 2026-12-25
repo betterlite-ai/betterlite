@@ -207,3 +207,10 @@ path = "fuzz_targets/realtime_sdp.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "oobabooga_stream_line"
+path = "fuzz_targets/oobabooga_stream_line.rs"
+test = false
+doc = false
+bench = false

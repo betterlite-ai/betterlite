@@ -1,0 +1,33 @@
+kind: probe
+name: routing-plugins-plugin-cancellation-releases-context
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      routing_plugins:
+        stage: classify
+        tiers:
+          SIMPLE: [m-s]
+          MEDIUM: [m-m]
+          COMPLEX: [m-c1, m-c2]
+          REASONING: [m-r]
+        classifier: {label: COMPLEX, action: cancel}
+        default_model_fallback: true
+        default_model: m-m
+        messages:
+          - {role: user, content: hello}
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      routing_plugins:
+        stage: tier
+        tiers:
+          SIMPLE: [m-s]
+          MEDIUM: [m-m]
+          COMPLEX: [m-c1, m-c2]
+          REASONING: [m-r]
+        classifier: {label: COMPLEX, action: cancel}
+        plugins:
+          - {signal: pool}
+        messages:
+          - {role: user, content: hello}

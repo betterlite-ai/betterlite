@@ -1,0 +1,50 @@
+# general_settings.custom_auth_run_common_checks keeps its default false. With no custom auth
+# configured the flag changes nothing, and the master-key request runs the common checks and
+# reaches the provider on both proxies. central_auth_checks::tests::custom_common_off proves the
+# flag skips the checks only when custom auth is configured, and that the default leaves them on.
+name: central-auth-checks-custom-common-off
+config: |
+  general_settings:
+    master_key: oracle-master
+    custom_auth_run_common_checks: false
+  model_list:
+    - model_name: custom-common-model
+      litellm_params:
+        model: openai/custom-common-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-central-custom-common
+  body:
+    model: custom-common-model
+    messages:
+      - {role: user, content: Say hello.}
+    stream: false
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-central-custom-common}
+    body:
+      id: chatcmpl-central-custom-common
+      object: chat.completion
+      created: 1700000031
+      model: gpt-central-custom-common-upstream-2024
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 5
+        completion_tokens: 2
+        total_tokens: 7
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

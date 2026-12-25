@@ -1,0 +1,26 @@
+task: B4171
+deviations:
+  - what: >-
+      GET /debug/report reads the running config and general_settings from the typed ProxyConfigSnapshot the
+      proxy fills at startup, instead of loading them from proxy_server when the route runs.
+    why: >-
+      betterlite separates config loading (B002) from debug reporting, and one snapshot feeds both this route
+      and every bug report notice. The route reports what is running, not what is in a file.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/bug_report_config.py#L201-L211
+  - what: >-
+      litellm_version is betterlite's crate version and python_version is "unknown", where LiteLLM reports
+      litellm.__version__ and platform.python_version().
+    why: >-
+      Rust runs no CPython interpreter to ask, and the proxy reports its own version. B4170 declares both
+      differences for the report itself; this route serves the report unchanged.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/bug_report.py#L84-L91
+  - what: >-
+      The report's config lines come from the document as the file wrote it, where LiteLLM's come from the config
+      after os.environ/... references are resolved. A value written as a reference renders nothing here where
+      LiteLLM renders the resolved allowlisted value: litellm_settings.cache_params.type: os.environ/CACHE_TYPE
+      renders "litellm_settings.cache_params.type = s3" in LiteLLM when CACHE_TYPE is s3.
+    why: >-
+      The snapshot is the loaded document's data, kept where the loader parses the file. The typed views resolve
+      references where a section reads them, without writing the resolved values back into the document.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6071
+kept_bugs: []

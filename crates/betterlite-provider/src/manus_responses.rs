@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
+use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
@@ -110,7 +111,9 @@ impl ResponsesProviderConfig for ManusResponsesConfig {
     type Error = error::ManusResponsesError;
 
     fn provider(&self) -> Provider {
-        Provider::Compatible(Compatible)
+        Provider::Compatible(Compatible {
+            provider: ProviderId::Manus,
+        })
     }
 
     fn supports_native_file_search(&self) -> bool {

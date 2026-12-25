@@ -1,0 +1,21 @@
+name: customer-create-missing-bearer
+config: |
+  general_settings:
+    master_key: oracle-master-no-key
+# Authentication fails before any handler or database read.
+env:
+  ORACLE_CASE_GROUP: customer-create-missing-bearer
+request:
+  method: POST
+  path: /customer/new
+  headers: {}
+  body:
+    user_id: missing-bearer-customer
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: the authentication diagnostic text is not part of the error contract

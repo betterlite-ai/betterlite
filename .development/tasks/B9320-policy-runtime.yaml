@@ -5,11 +5,11 @@ description: >-
   but no composition task supplies one pair of registries to all their callers. B8590's config boot port calls
   init_policies without a concrete implementation, B8610's Shared has no policy state, and neither policies nor
   policy_attachments has a typed config section. Build the missing state and configuration boundary here. Do not
-  port the registry, validator, startup algorithm or database refresh again. B8613 lands first:
+  port the registry, validator, startup algorithm or database refresh again. B10295 lands first:
   its binary-side adapter for B8590's policy-init port stops startup with "no policy engine is installed for 'policies'" for a
-  non-empty policies key and hands the bare B3241 registries on. Replace that adapter in B8613's crates/betterlite/src/lifespan.rs
-  with one over this module. The architect attaches it to B8610's handoff and the existing consumers before dispatch;
-  those shared files are not in scope.
+  non-empty policies key and hands the bare B3241 registries on. Replace that adapter in B10295's crates/betterlite/src/lifespan/config_load.rs
+  with one over this module. B8613 carries the PolicyRuntime this adapter builds through B8610's handoff into
+  Shared.policies, and the existing consumers read it there; those shared files are not in scope.
 
   Add public betterlite-server::policy_runtime, with PolicyRuntime, PolicyRuntimeError and submodules for config
   conversion and validator inputs. PolicyRuntime holds the exact policy and attachment handles accepted by the
@@ -64,8 +64,12 @@ description: >-
   legacy-list and pipeline records. B9322 proves loaded-config behavior over HTTP; B9323 and B079 exercise request consumers.
 scope:
   paths:
-    - crates/betterlite-server/src/policy_runtime.rs
-    - crates/betterlite-server/src/policy_runtime/**
+    - "crates/betterlite-server-ops/Cargo.toml"
+    - "crates/betterlite-config/tests/fixtures/litellm/test_pipeline_config.yaml"
+    - "crates/betterlite-config/tests/config_tests/snapshots/config_tests__test_cases__test_pipeline_config_yaml.snap"
+    - "crates/betterlite-config/tests/config_tests/mod.rs"
+    - crates/betterlite-server-ops/src/policy_runtime.rs
+    - crates/betterlite-server-ops/src/policy_runtime/**
     - crates/betterlite-config/src/sections/policy_engine.rs
     - crates/betterlite-config/src/sections/policy_engine/**
     - crates/betterlite-config/fuzz/fuzz_targets/policy_settings.rs
@@ -76,6 +80,8 @@ scope:
     - tools/oracle/src/helpers/server/b9320.rs
     - tools/oracle/src/helpers/server/b9320/**
     - crates/betterlite/src/lifespan.rs
+    - crates/betterlite/src/lifespan/config_load.rs
+    - crates/betterlite/src/lifespan/config_load/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/__init__.py#L1-L58
@@ -107,7 +113,7 @@ checks:
       run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::policy_engine::/) - test(replays_policy_settings_corpus)'
     - id: runtime-tests
       why: initialization or refresh writes a different registry, ignores guardrail names or loses the no-database path
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::(startup_and_reader_share_state|guardrail_reads_live_names|refresh_reuses_handles|no_database_keeps_config|attachment_failure_keeps_state)$/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/::(startup_and_reader_share_state|guardrail_reads_live_names|refresh_reuses_handles|no_database_keeps_config|attachment_failure_keeps_state)$/)'
     - id: config-corpus
       why: the config decoder has no new corpus or its production replay fails
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-config/fuzz/corpus/policy_settings)" && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(replays_policy_settings_corpus)'

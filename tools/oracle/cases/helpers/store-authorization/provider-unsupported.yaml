@@ -1,0 +1,11 @@
+kind: helper
+name: rag-store-provider-unsupported
+call:
+  b3463:
+    settings: {}
+    team_id: blue
+    stores: []
+    ingest_options:
+      vector_store: {custom_llm_provider: unsupported, vector_store_id: native}
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,9 @@
+task: B6593
+deviations:
+  - what: The acting user, the granted toolset ids and the toolset permissions arrive through three injected ports, and a refusal is a ToolsetScopeError that converts to RestAccessError::Http with status 403 and a plain text detail.
+    why: Rust has no HTTPException to raise and no module global to read; the body text of each refusal is LiteLLM's.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/server.py#L1521-L1600
+  - what: The toolset's server ids and tools are read from a BTreeMap, so the rewritten mcp_servers list and toolset_server_ids come back in sorted key order instead of LiteLLM's dictionary insertion order.
+    why: Deterministic ordering keeps the scoped permission and the returned set stable across runs; access checks are membership tests, so the order grants nothing extra.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/server.py#L1577
+kept_bugs: []

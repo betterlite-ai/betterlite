@@ -1,0 +1,8 @@
+task: B10441
+deviations:
+  - what: >-
+      A name the initialized hashicorp_vault or CyberArk manager is consulted for that the manager does not hold fails with MissingEnvironment even when the process environment holds the name, rather than falling back to the environment value.
+    why: >-
+      Task B10441 requires a reference the manager is consulted for to fail closed when the manager has no value, so the loader removes that name from the environment copy the typed loader reads. LiteLLM's dispatch raises "No secret found in Hashicorp Secret Manager" and the CyberArk equivalent (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/secret_manager_handler.py#L184-L204), and get_secret's except branch then reads os.getenv (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L330-L344), so LiteLLM would load the environment value.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/secret_manager_handler.py#L184-L204
+kept_bugs: []

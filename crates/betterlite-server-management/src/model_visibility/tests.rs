@@ -425,6 +425,7 @@ impl<S: Subscriber> Layer<S> for DebugCounter {
 const fn settings(enabled: bool) -> Settings {
     Settings {
         model_list_healthy_only: enabled,
+        use_team_public_model_name: true,
     }
 }
 

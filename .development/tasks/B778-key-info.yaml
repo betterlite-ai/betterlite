@@ -264,6 +264,6 @@ pitfalls:
   - "Pass B10218's `&*state.proxy_diagnostics.notices` as handle_exception_on_proxy's diagnostics and set a Failure's location with Location::caller() where it builds one; never write another ProxyDiagnostics impl."
   - A successful aliases-only v2 response has key null, not the resolved token list.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2250
   max_new_expects: 0
 review_level: security

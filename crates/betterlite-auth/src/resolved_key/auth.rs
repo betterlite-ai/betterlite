@@ -13,6 +13,7 @@ use crate::budget_snapshots::{OrgBudgetSnapshot, TeamBudgetSnapshot, UserBudgetS
 use crate::resolved_key::view::{VerificationTokenView, ViewError};
 use crate::user_roles::UserRole;
 
+pub mod readers;
 mod tests;
 
 const STRIPPED_FIELDS: [&str; 15] = [
@@ -199,6 +200,13 @@ impl UserAPIKeyAuth {
         let verified = self.managed_delegation_verified;
         self.managed_delegation_verified = false;
         verified
+    }
+
+    // A delegated managed agent's JWT became this request's identity; admission consumes the proof once.
+    #[must_use]
+    pub const fn verified_delegation(mut self) -> Self {
+        self.managed_delegation_verified = true;
+        self
     }
 
     #[must_use]

@@ -1,0 +1,58 @@
+name: v2-filter-sort
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: first
+      litellm_params:
+        model: openai/first-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-first, access_groups: [group-a]}
+    - model_name: second
+      litellm_params:
+        model: openai/second-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-second, access_groups: [group-b]}
+    - model_name: "openai/gpt-4o-mini-2024*"
+      litellm_params:
+        model: "openai/gpt-4o-mini-2024*"
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-wildcard}
+env: {}
+database: {seed: {}}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /v2/model/info?access_group=group-a
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /v2/model/info?wildcard_only=true
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /v2/model/info?exclude_auto_routers=true
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  # sorting runs before the info filters and the pagination
+  - request:
+      method: GET
+      path: /v2/model/info?sortBy=model_name&sortOrder=desc
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /v2/model/info?sortBy=model_name&sortOrder=asc&page=1&size=1
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

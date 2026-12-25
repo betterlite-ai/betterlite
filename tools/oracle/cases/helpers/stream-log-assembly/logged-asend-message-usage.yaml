@@ -1,0 +1,19 @@
+kind: helper
+name: stream-log-assembly-logged-asend-message-usage
+call:
+  b9840:
+    step: logged_result
+    stream: false
+    call_type: asend_message
+    result:
+      jsonrpc: '2.0'
+      id: send-1
+      result:
+        kind: message
+      usage: null
+      error: null
+    call_details_usage:
+      total_tokens: 4
+env: {}
+compare:
+  ignore: []

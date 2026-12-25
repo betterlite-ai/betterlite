@@ -1,0 +1,33 @@
+kind: helper
+name: model-group-read-info-joined-budget
+call:
+  b2341:
+    calls:
+      - function: info
+        access_group: alpha
+        database: true
+        deployments:
+          - model_name: model-b
+            access_groups: [alpha]
+          - model_name: model-a
+            access_groups: [alpha]
+          - model_name: model-a
+            access_groups: [alpha, other]
+          - model_name: model-c
+            access_groups: [other]
+        budget_rows:
+          - access_group_name: alpha
+            spend: 2.5
+            budget_id: budget-a
+            budget:
+              budget_id: budget-a
+              max_budget: 100.0
+              soft_budget: 80.0
+              budget_duration: 30d
+              budget_reset_at: '2026-01-01T00:00:00'
+          - access_group_name: other
+            spend: 0.75
+            budget_id: null
+            budget: null
+env: {}
+compare: {ignore: []}

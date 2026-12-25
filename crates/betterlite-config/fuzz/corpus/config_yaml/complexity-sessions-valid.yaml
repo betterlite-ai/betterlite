@@ -1,0 +1,12 @@
+model_list:
+  - model_name: complexity-sessions
+    litellm_params:
+      model: openai/gpt-4o
+      complexity_router_config:
+        classification_mode: user_turn
+        session_affinity: true
+        deployment_affinity: false
+        session_affinity_ttl_seconds: 120
+  - model_name: plain
+    litellm_params:
+      model: openai/gpt-4o-mini

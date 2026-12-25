@@ -1,0 +1,57 @@
+name: team-lists-legacy-alias-and-org-filter
+config: |
+  # B813 legacy sorts by alias and filters organizations after the fact
+  general_settings:
+    master_key: oracle-b813-legacy-org
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    teams:
+      - {team_id: team-null}
+      - {team_id: team-a, team_alias: a}
+      - {team_id: team-b, team_alias: b}
+steps:
+  - request:
+      method: GET
+      path: /team/list
+      headers: {authorization: Bearer oracle-b813-legacy-org}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /0/updated_at, why: each peer stamps the row with its own clock}
+        - {pointer: /1/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /1/updated_at, why: each peer stamps the row with its own clock}
+        - {pointer: /2/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /2/updated_at, why: each peer stamps the row with its own clock}
+  - request:
+      method: GET
+      path: /team/list?organization_id=default_organization
+      headers: {authorization: Bearer oracle-b813-legacy-org}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /0/updated_at, why: each peer stamps the row with its own clock}
+        - {pointer: /1/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /1/updated_at, why: each peer stamps the row with its own clock}
+        - {pointer: /2/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /2/updated_at, why: each peer stamps the row with its own clock}
+  - request:
+      method: GET
+      path: /team/list?organization_id=org-1
+      headers: {authorization: Bearer oracle-b813-legacy-org}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

@@ -1,0 +1,32 @@
+{
+  "kind": "helper",
+  "name": "audit-row-warning",
+  "call": {
+    "user_bulk_create": {
+      "users": [
+        {
+          "user_id": "a"
+        },
+        {
+          "user_id": "b"
+        }
+      ],
+      "caller_role": "proxy_admin",
+      "defaults": null,
+      "stored": [],
+      "teams": [],
+      "failures": {
+        "audit": [
+          "a"
+        ]
+      },
+      "prepare_extra": {},
+      "billable": 0,
+      "key_response": null
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

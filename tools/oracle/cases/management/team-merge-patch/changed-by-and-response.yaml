@@ -1,0 +1,28 @@
+# The litellm-changed-by header is accepted and the endpoint answers the full updated
+# team, exactly as POST /team/update does, with the path team_id and the patched alias.
+name: team-merge-patch-changed-by-and-response
+config: |
+  general_settings:
+    master_key: oracle-team-merge-patch-changed-by
+env: {}
+upstream: []
+database:
+  seed:
+    teams:
+      - {team_id: team-1, team_alias: Team One}
+request:
+  method: PATCH
+  path: /team/team-1
+  headers:
+    authorization: Bearer oracle-team-merge-patch-changed-by
+    content-type: application/json
+    litellm-changed-by: admin@example.com
+  body: {team_alias: Renamed}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /created_at, why: "each peer stamps the seeded team row with its own clock"}
+    - {pointer: /updated_at, why: "the update stamps each peer's own clock"}
+    - {pointer: /spend, why: "betterlite's decimal and LiteLLM's float spell an integral zero differently"}

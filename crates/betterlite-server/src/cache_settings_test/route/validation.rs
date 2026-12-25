@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -12,11 +13,6 @@ const MODEL_ATTRIBUTES_MESSAGE: &str =
 
 pub(super) struct CacheTestRequest {
     pub(super) cache_settings: Map<String, Value>,
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: Vec<ValidationIssue>,
 }
 
 #[derive(Serialize)]
@@ -93,7 +89,7 @@ impl BodyError {
 
 impl IntoResponse for BodyError {
     fn into_response(self) -> Response {
-        let body = ValidationBody {
+        let body = DetailBody {
             detail: vec![self.issue()],
         };
         (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()

@@ -1,3 +1,5 @@
+use std::future::{Future, ready};
+
 use betterlite_context::non_default_params::Params as OptionalParams;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_compact_http::error::ConfigFailure;
@@ -31,9 +33,9 @@ impl CreateConfig for OpenAiCreateConfig {
         headers: Headers,
         _model: &str,
         params: &CreateParams,
-    ) -> Result<Headers, ConfigFailure> {
+    ) -> impl Future<Output = Result<Headers, ConfigFailure>> + Send {
         let mut identity = NoWorkloadIdentity;
-        Ok(validate_environment(
+        ready(Ok(validate_environment(
             headers,
             ApiKeySources {
                 litellm_params: params.api_key.as_ref(),
@@ -44,15 +46,18 @@ impl CreateConfig for OpenAiCreateConfig {
             params.api_base.as_deref(),
             ResponsesProvider::OpenAi,
             &mut identity,
-        ))
+        )))
     }
-    fn complete_url(&self, params: &CreateParams) -> Result<String, ConfigFailure> {
-        Ok(get_complete_url(
+    fn complete_url(
+        &self,
+        params: &CreateParams,
+    ) -> impl Future<Output = Result<String, ConfigFailure>> + Send {
+        ready(Ok(get_complete_url(
             params.api_base.as_deref(),
             None,
             None,
             None,
-        ))
+        )))
     }
     fn transform_request(
         &self,

@@ -134,6 +134,7 @@ fn assistant_message(
             .transpose()?,
         audio: None,
         refusal: None,
+        reasoning_content: None,
         provider_specific_fields: MessageProviderFields::default(),
     })
 }
@@ -203,6 +204,7 @@ fn choice(message: AssistantMessage) -> ChatChoice {
 
 fn usage(counts: &CohereUsage) -> Result<ChatUsage, FamilyError> {
     Ok(ChatUsage {
+        passthrough: BTreeMap::new(),
         prompt_tokens: u64::try_from(counts.prompt_tokens)
             .map_err(|_error| FamilyError::UsageOverflow)?,
         completion_tokens: u64::try_from(counts.completion_tokens)

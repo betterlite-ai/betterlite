@@ -57,6 +57,10 @@ description: >-
   exclusions apply; production SQL counts. Do not duplicate dependency implementations.
 scope:
   paths:
+    - "tools/oracle/helpers/pyrightconfig.json"
+    - "tools/oracle/helpers/b811/fixtures/tables.py"
+    - "tools/oracle/helpers/b811/fixtures/run.py"
+    - "tools/oracle/helpers/b811/**"
     - crates/betterlite-server-management/src/member_identity.rs
     - crates/betterlite-server-management/src/member_identity/**
     - crates/betterlite-server-management/Cargo.toml

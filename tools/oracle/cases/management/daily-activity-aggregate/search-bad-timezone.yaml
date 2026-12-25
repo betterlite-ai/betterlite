@@ -1,0 +1,11 @@
+# timezone is an integer query parameter.
+name: daily-activity-aggregate-search-bad-timezone
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: daily-activity-aggregate-seeded}
+request: {method: GET, path: "/user/daily/activity/aggregated/search?start_date=2024-01-01&end_date=2024-01-02&search=sk&timezone=east", headers: {Authorization: Bearer oracle-master}, body: null}
+upstream: []
+database:
+  seed: {users: [{user_id: admin-user}, {user_id: ordinary-user}], keys: [{token: sk-ordinary-token, user_id: ordinary-user, role: internal_user}], teams: [{team_id: team-red, team_alias: Red Team}]}
+compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

@@ -1,0 +1,81 @@
+task: B822
+deviations:
+  - what: >-
+      POST /v1/access_group, PUT /v1/access_group/{access_group_id}, DELETE /v1/access_group/{access_group_id}
+      and their /v1/unified_access_group aliases answer 404 {"detail":"Not Found"} on the production router:
+      betterlite's route admission does not list these paths, so the route-match gate refuses them before
+      authentication. The handlers are mounted and are reached through the router's direct mount, which is
+      how the native tests and the b822 oracle helper call them.
+    why: >-
+      route_match.rs and management_routes.rs are outside this task's scope; they belong to the tasks
+      that own route admission. The access-group write routes cannot be listed there from here.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/access_group_endpoints.py#L508-L577
+  - what: >-
+      The post-commit cache work of create, PUT and DELETE writes nothing: no shared user_api_key_cache
+      exists, so the access-group cache entry, the per-team and per-key cache patches and the DELETE
+      invalidation are not performed. The database rows are committed first and the effects are ordered
+      the way LiteLLM runs them, so the omission leaves stale cache entries only in a deployment that
+      also has no shared key cache, which betterlite does not have yet.
+    why: >-
+      ServerState carries no shared auth cache; B819 owns the access-group cache and the tasks that
+      wire it into Shared hand it to these routes. Until then the cache effects are no-ops rather than
+      invented globals, and the native tests pin the order with a journal.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/access_group_endpoints.py#L561-L575
+  - what: >-
+      DELETE does not detach the deleted group from config-declared agents: the production wiring builds
+      an empty AgentRegistry, where LiteLLM deregisters and re-registers the agents returned from
+      global_agent_registry. Agent rows are still detached in the database through B2340.
+    why: >-
+      ServerState and Shared carry no SharedAgents yet, so crates/betterlite-server/src/routes/access_group_write/effects.rs
+      has no registry to mutate; B8610 and B8612 own the shared agent snapshot and the wiring that hands
+      it to these routes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/access_group_endpoints.py#L379-L393
+  - what: >-
+      A create or PUT response labels a config-declared MCP server or agent as null: the production
+      wiring passes an empty AgentRegistry and an empty config-server map to the display-name batch,
+      where LiteLLM passes global_agent_registry and global_mcp_server_manager.config_mcp_servers.
+      Database MCP servers, agents and keys still resolve through the display-name store.
+    why: >-
+      Same gap as the read routes in docs/deviations/B821.yaml: the shared registry and MCP server
+      snapshot do not exist in Shared yet, and B8610/B8612/B9997 own the wiring that provides them.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/access_group_endpoints.py#L222-L223
+  - what: >-
+      A malformed create or PUT body answers 422 with {"detail":"<decoder message>"}, where FastAPI
+      answers 422 with a detail array of validation error objects for the same input.
+    why: >-
+      B821's request models decode natively and render one message per failure; the array shape is
+      FastAPI's pydantic error format, which betterlite does not port (docs/compatibility.md). The
+      status 422 and the field naming in the message are kept.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/access_group_endpoints.py#L508-L516
+  - what: >-
+      A PUT whose body carries an explicit null access_group_name is rejected before the row update
+      with the internal 500 envelope, where LiteLLM sends access_group_name=None to Prisma and lets the
+      non-null constraint error propagate through its catch. Both answer 500; the message differs.
+    why: >-
+      betterlite's update model keeps the name typed as a String, so a null name cannot reach the
+      store; the pipeline reports it as an internal failure instead of writing NULL. Description null
+      still reaches the database, as LiteLLM's does.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/access_group_endpoints.py#L620-L710
+  - what: >-
+      A create or PUT whose transaction store call fails on a database outage answers 500 with type
+      internal_server_error, where LiteLLM's global unhandled-exception handler answers 503 with type
+      no_db_connection and code 503 when the exception chain names a database outage. A create or PUT
+      failure outside an outage answers the same JSON body LiteLLM's global handler builds.
+    why: >-
+      create_response renders every Store failure as the handler's local internal envelope, so the
+      failure never reaches betterlite's unhandled-error projection
+      (crates/betterlite-server/src/error_handlers/unhandled.rs), where
+      betterlite_db::database_availability classifies the chain and builds the 503 no_db_connection
+      proxy exception with its message. A second copy of that projection in the write handler would
+      fork it. B821 records the same difference for the read routes; B3160 and B1726 record it for
+      theirs. DELETE answers its own 503 detail because LiteLLM's DELETE catch does.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2053-L2057
+  - what: >-
+      A write request that reaches the handler without an AuthContext answers 500 "Internal Server
+      Error"; LiteLLM has no such branch because user_api_key_auth always supplies the caller.
+    why: >-
+      betterlite's authentication layer attaches the context as a request extension; the branch is a
+      defensive fallback for a misconfigured router, matching the read routes' wiring. No request that
+      passes authentication reaches it.
+    link: ""
+kept_bugs: []

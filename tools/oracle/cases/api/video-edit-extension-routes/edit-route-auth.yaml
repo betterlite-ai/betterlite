@@ -1,0 +1,70 @@
+kind: http_scenario
+name: video-edit-route-auth
+config: |-
+  model_list:
+    - model_name: cinema
+      litellm_params:
+        model: openai/sora-2
+        api_base: "{{upstream}}"
+        api_key: sk-upstream
+      model_info: {id: film}
+  general_settings: {master_key: sk-test}
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: missing-key-videos-edits
+    request:
+      method: POST
+      path: /videos/edits
+      headers: {content-type: application/json}
+      body: {model: cinema, prompt: paint, video: {id: video_1}}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: wrong-key-videos-edits
+    request:
+      method: POST
+      path: /videos/edits
+      headers: {authorization: Bearer sk-wrong, content-type: application/json}
+      body: {model: cinema, prompt: paint, video: {id: video_1}}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: missing-key-v1-videos-edits
+    request:
+      method: POST
+      path: /v1/videos/edits
+      headers: {content-type: application/json}
+      body: {model: cinema, prompt: paint, video: {id: video_1}}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: wrong-key-v1-videos-edits
+    request:
+      method: POST
+      path: /v1/videos/edits
+      headers: {authorization: Bearer sk-wrong, content-type: application/json}
+      body: {model: cinema, prompt: paint, video: {id: video_1}}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: missing-key-videos-extensions
+    request:
+      method: POST
+      path: /videos/extensions
+      headers: {content-type: application/json}
+      body: {model: cinema, prompt: paint, video: {id: video_1}, seconds: "005"}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: wrong-key-videos-extensions
+    request:
+      method: POST
+      path: /videos/extensions
+      headers: {authorization: Bearer sk-wrong, content-type: application/json}
+      body: {model: cinema, prompt: paint, video: {id: video_1}, seconds: "005"}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: missing-key-v1-videos-extensions
+    request:
+      method: POST
+      path: /v1/videos/extensions
+      headers: {content-type: application/json}
+      body: {model: cinema, prompt: paint, video: {id: video_1}, seconds: "005"}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: wrong-key-v1-videos-extensions
+    request:
+      method: POST
+      path: /v1/videos/extensions
+      headers: {authorization: Bearer sk-wrong, content-type: application/json}
+      body: {model: cinema, prompt: paint, video: {id: video_1}, seconds: "005"}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

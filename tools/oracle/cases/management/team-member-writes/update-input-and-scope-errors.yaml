@@ -1,0 +1,68 @@
+name: team-member-update-input-and-scope-errors
+config: |
+  general_settings:
+    master_key: oracle-master-update-errors
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - user_id: member-1
+        user_email: member-1@example.com
+    teams:
+      - team_id: team-upd-errors
+        team_alias: Team Update Errors
+    scim:
+      teams:
+        - team_id: team-upd-errors
+          members_with_roles:
+            - user_id: member-1
+              role: user
+steps:
+  - request:
+      method: POST
+      path: /team/member_update
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-master-update-errors
+      body:
+        team_id: team-upd-errors
+        user_id: member-1
+        budget_duration: two weeks
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /detail/error
+          why: both servers reject the duration before the team lookup, but LiteLLM's message quotes the value while betterlite's names the parser failure, so only the status and the error envelope are pinned
+  - request:
+      method: POST
+      path: /team/member_update
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-master-update-errors
+      body:
+        team_id: team-absent
+        user_id: member-1
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /team/member_update
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-master-update-errors
+      body:
+        team_id: team-upd-errors
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /detail
+          why: both servers reject the body before the handler with 422; FastAPI's detail is a list of issue objects and betterlite's is the request contract's message, so the status is what this case pins

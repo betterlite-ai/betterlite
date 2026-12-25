@@ -1,0 +1,38 @@
+name: scim-discovery-resource-type-locations
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /scim/v2/ResourceTypes
+      headers: {Host: oracle.example, Authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /scim/v2/ResourceTypes/User
+      headers: {Host: oracle.example, Authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /scim/v2/ResourceTypes/Group
+      headers: {Host: oracle.example, Authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

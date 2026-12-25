@@ -1,14 +1,14 @@
 id: B4785
 milestone: M9 agents and mcp
 title: Create, replace, patch and delete registered agents
-status: todo
+status: done
 depends_on: [B4770, B4772, B4775, B4776, B4777, B4781, B4784, B4811, B7323, B732, B864]
 file: tasks/B4785-agent-write-routes.yaml
 covers:
   - "litellm/proxy/agent_endpoints/endpoints.py"
 parent: B141
 split_from: B141
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3948

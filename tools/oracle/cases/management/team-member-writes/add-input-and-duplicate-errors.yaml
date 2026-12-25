@@ -1,0 +1,96 @@
+name: team-member-add-input-and-duplicate-errors
+config: |
+  general_settings:
+    master_key: oracle-master-add-errors
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - user_id: outsider
+        user_email: outsider@example.com
+      - user_id: target
+        user_email: target@example.com
+    keys:
+      - token: sk-outsider
+        user_id: outsider
+        role: internal_user
+    teams:
+      - team_id: team-dup
+        team_alias: Team Dup
+    scim:
+      teams:
+        - team_id: team-dup
+          members_with_roles:
+            - user_id: target
+              role: user
+steps:
+  - request:
+      method: POST
+      path: /team/member_add
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-master-add-errors
+      body:
+        team_id: team-dup
+        member:
+          user_id: target
+          role: user
+        budget_duration: two weeks
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /detail/error
+          why: both servers reject the duration before any lookup, but LiteLLM's message quotes the value while betterlite's names the parser failure, so only the status and the error envelope are pinned
+  - request:
+      method: POST
+      path: /team/member_add
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-outsider
+      body:
+        team_id: team-dup
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /detail
+          why: both servers reject the body before the handler with 422; FastAPI's detail is a list of issue objects and betterlite's is the request contract's message, so the status is what this case pins
+  - request:
+      method: POST
+      path: /team/member_add
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-outsider
+      body:
+        team_id: team-dup
+        member:
+          user_id: target
+          role: user
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: both servers reject the duplicate before the permission check with the same type, param and code, but the message embeds a Python repr of the existing members that betterlite formats differently
+  - request:
+      method: POST
+      path: /team/member_add
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-outsider
+      body:
+        team_id: team-absent
+        member:
+          user_id: outsider
+          role: user
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

@@ -6,6 +6,7 @@ use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::passthrough::get_response_headers;
 use indexmap::IndexMap;
@@ -13,7 +14,6 @@ use serde::Serialize;
 
 use super::CatalogSource;
 use crate::api::proxy_endpoint_support::ModelNameCatalog;
-use crate::api::request_form::RequestFormError;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::json_error;
 use crate::management_effects::wrapper::default_management_auth;
@@ -21,6 +21,7 @@ use crate::mcp::oauth_routes::body_failure;
 use crate::mcp::oauth_routes::wire::header_text;
 use crate::pass_through_lifecycle::handler::ports::SseByteStream;
 use crate::passthrough_route_helpers::body::BodyReadError;
+use crate::request_form::RequestFormError;
 use crate::saml_entrypoints::error::internal_error;
 use crate::sso_login_entry::response as sso_response;
 use crate::sso_login_entry::response::detail;
@@ -112,11 +113,6 @@ impl IntoResponse for RouteFailure {
 #[derive(Serialize)]
 struct ErrorMessage {
     error: String,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: ErrorMessage,
 }
 
 // HTTPException(status_code=status, detail={"error": message}), the shape the gigachat and watsonx routes answer

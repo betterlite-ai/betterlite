@@ -2,12 +2,12 @@ use std::collections::BTreeMap;
 
 use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_oracle_helper_api::error::HelperError;
-use betterlite_server::mcp::catalog_guard::types::MCPTool;
-use betterlite_server::mcp::hook_payloads::GuardrailContext;
-use betterlite_server::mcp::search_handlers::types::{
+use betterlite_server_mcp::mcp::catalog_guard::types::MCPTool;
+use betterlite_server_mcp::mcp::hook_payloads::GuardrailContext;
+use betterlite_server_mcp::mcp::search_handlers::types::{
     AgentSearchOutcome, SearchOutcome, SkillSearchOutcome,
 };
-use betterlite_server::mcp::tool_search::identity::with_mcp_proxy_identity;
+use betterlite_server_mcp::mcp::tool_search::identity::with_mcp_proxy_identity;
 use serde::Deserialize;
 use serde_json::Value as Json;
 

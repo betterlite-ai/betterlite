@@ -1,0 +1,136 @@
+id: B10250
+title: Install the common-check collaborators behind the central checks
+description: >-
+  B10249's CentralPolicyChecks port runs B754's common_checks (auth_checks.py L922-L1297) by building a
+  `CommonChecksRule` per call and calling `auth_common_checks::prefetch`. It fills the caller's rows, team_lookup and
+  the tenant organizations and leaves every other collaborator at its Default. A Default collaborator skips the check
+  LiteLLM runs: end_user_budget None returns early (betterlite-auth auth_common_checks/budgets.rs L130), resources
+  None skips the vector store check (post.rs L46), team_org None skips the team organization context (post.rs L94),
+  user_alerts None drops the user budget alert (budgets.rs L215), pricing None leaves the unpriced-model block blind
+  (pre.rs L118), and view, provider, serving, grants and agent_access None narrow the model checks
+  (model_access.rs). This task builds every one of them from code already on main and puts them into the rule B10249
+  builds, in the same function. Each adapter forwards to the function named here; if one needs logic that function
+  lacks, stop and report blocked instead of writing it.
+
+
+  Where. Request-independent collaborators go into B10249's `CentralPorts` (crates/betterlite-server/src/state/central_auth_checks.rs
+  and state/central_auth_checks/), built once in its lazy builder over the same store, AuthCache, TeamLookup,
+  UserLookup and OrgLookup. The policy port in crates/betterlite-server/src/auth/central_auth_checks/ copies them
+  into each CommonChecksRule and its TeamBudgetRule, TenantBudgetRule and GrantRule.
+
+
+  Services server state does not hold yet. The router views (B8611's RouterViews) and the shared budget services
+  (B8481's BudgetServices, the one spend counter cache) reach server state only through Shared. Next to B10249's
+  `alerts` cell, add `router: OnceLock<Arc<RouterViews>>` and `budget: OnceLock<Arc<BudgetServices>>` to the central
+  Slot; the composition that owns those values sets each once. Read them at call time. An empty router cell, or a
+  RouterViews whose `current()` is None, answers as LiteLLM does with llm_router None. An empty budget cell makes every
+  spend read answer `SpendReadError::Unverifiable`, the 503 the tenant checks give today, so a budget that must be read
+  is refused, never skipped. Never build a second RouterViews or BudgetServices.
+
+
+  The collaborators.
+
+  pricing: a PricingCatalog over the router view. model_group_info, model_list and deployment_model_info forward to
+  the router methods RouterView already wraps (get_model_group_info, get_model_list and the deployment's model_info),
+  raw_cost_entry reads `state.shared.bundled_catalog`, and zero_cost_cache is None unless the router keeps one
+  (auth_checks.py L672-L690, user_api_key_auth.py L3205-L3221). Pass the same catalog to B10249's skip call.
+
+  view and provider: a DeploymentView built from the router view's deployments on each call (B747's view.rs), and
+  `CatalogProviderInference` over `state.shared.bundled_catalog` (can_key_call_model, auth_checks.py L4957-L5007).
+  The TeamBudgetRule gets the same two values, and global_model_aliases is config.sections.pre_call.model_alias_map.
+
+  grants and serving: B885's GrantSources forwards team_object to get_team_object, user_object to
+  get_user_object, project_object to get_project_object, organization to get_org_object over the OrgLookup,
+  membership to B2318's `MembershipLookup::get_team_membership` (auth_checks.py L2394), and budget_groups to the
+  access-group budget rows' registry read below. ServingGroups answers from the router view's model group. The
+  GrantRule sink is a per-request carrier the policy port reads back onto the token it returns, the way LiteLLM
+  stamps valid_token.matched_model_access_groups (L1108, L4953).
+
+  agent_access: `state.auth_model_grants.source`, the slot field B8646 fills with its RegistryAgentAccess; read it at
+  call time, never a second adapter.
+
+  end_user_budget: an EndUserBudgetPort that calls B739's `check_end_user_budget` with a B2321 `CurrentSpend` over the
+  budget cell's spend counter cache, B052's SpendCounterScope as the batch and a SpendCounterReseed over
+  SqlSpendCounterRows (auth_checks.py L1644-L1690). Map EndUserBudgetError the way B739's stage maps it.
+
+  team_org: a TeamOrganizationPort over CentralPorts' TeamLookup: get_team_object, then the team's
+  organization_id; an HTTPException-shaped TeamLookupError is TeamOrganizationFailure::Http and anything else Other
+  with its text (auth_checks.py L1251-L1261).
+
+  resources: a ResourceGrantPort that calls B749's `vector_store_access_check` with the database flag, B749's
+  postgres ObjectPermissionRows over the store, and selector None. LiteLLM reads registry ids only when
+  litellm.vector_store_registry is set (L6644-L6653), and no vector store registry is in server state yet.
+
+  Spend readers: one SpendReader over `CurrentSpend::get_current_spend` and the budget cell (proxy_server.py
+  L2797), used as the TenantBudgetRule reader and the TeamBudgetRule reader.
+
+  Budget rows: the tenant cache is AuthCache (B740's TagBudgetCache), tags and groups are B740's postgres BudgetRows
+  for TagTable and ModelAccessGroupBudgetRow (auth_checks.py L350 and the tag checks in L6401-L6611).
+  TeamBudgetRule's memberships is MembershipLookup, defaults is B739's DefaultBudgetLookup for the team member default
+  (L1512), and durations is ZoneDurations (betterlite-server-management team_limits/durations.rs).
+
+  Alerts: user_alerts, the tenant alerts, the team alerts and the member alerts forward to
+  `ProxyAlerts::budget_alerts` through B10249's alerts cell, each with the BudgetAlertKind LiteLLM passes at that call
+  site (user_budget L1166, team L6010, project L6179, organization L6386, the member alert in L5823-L5975), spawned on
+  the server TaskTracker. With the cell empty they send nothing and refuse nothing, as LiteLLM with alerting unset.
+
+
+  Tests. In state/central_auth_checks/tests.rs, tests named `collaborators_`: with no database and empty cells every
+  collaborator still exists, a spend read answers Unverifiable, and an alert is dropped; with a fake RouterViews and a
+  BudgetServices over B8481's in-memory engines set in the cells, pricing, view and serving answer from the router and
+  the end-user budget refuses an end user over its max_budget with LiteLLM's message; a PostgresFixture test seeds a
+  tag budget row, an access group budget row and an object permission row and reads each through its adapter. In
+  auth/central_auth_checks/tests.rs, tests named `common_rule_`: the rule the policy port builds has every Option
+  collaborator Some, and a team whose organization the port returns reaches the route check's body.
+scope:
+  paths:
+    - crates/betterlite-server/src/state/central_auth_checks.rs
+    - crates/betterlite-server/src/state/central_auth_checks/**
+    - crates/betterlite-server/src/auth/central_auth_checks.rs
+    - crates/betterlite-server/src/auth/central_auth_checks/**
+    - crates/betterlite-server/src/auth/budget_admission_handoff.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L922-L1297
+    why: common_checks, the order every collaborator here serves.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L1644-L1690
+    why: _check_end_user_budget behind end_user_budget.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L6625-L6660
+    why: vector_store_access_check and its registry None branch.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L5823-L6400
+    why: The team member, team, project and organization budget checks with their budget_alerts calls.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2797
+    why: get_current_spend behind the spend readers.
+dod:
+  - text: Every CommonChecksRule, TeamBudgetRule, TenantBudgetRule and GrantRule collaborator the policy port builds is a production value, and none is left at a skipping Default.
+    proof: [common-rule-tests]
+  - text: Each collaborator forwards to its named function, reads the router and budget services through the late cells, refuses an unreadable spend and drops an alert only when no alerts are installed.
+    proof: [collaborator-tests]
+  - text: The admission stages, the budget handoff and B052's pipeline still pass with the collaborators installed.
+    proof: [auth-regression]
+checks:
+  optional: []
+  commands:
+    - id: collaborator-tests
+      why: A collaborator is missing, skips its check, builds a second service or misreads a seeded row
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::central_auth_checks::tests::(.+::)?collaborators_/)'
+    - id: common-rule-tests
+      why: The policy port still leaves a collaborator at its Default
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^auth::central_auth_checks::tests::(.+::)?common_rule_/)'
+    - id: auth-regression
+      why: Installing the collaborators broke a stage, the handoff or the virtual key pipeline
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^auth::central_auth_checks::tests::(.+::)?common_rule_/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E '(test(/^auth::(auth_admission|central_auth_checks|auth_common_checks|budget_admission_handoff)::/) | test(/^state::central_auth_checks::/) | test(/^virtual_key_auth::/)) - test(/replays_the_/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The admission rule, the central-check ports and the policy port's rows: B10249."
+  - "RegistryAgentAccess, the AgentAccessSource the auth_model_grants slot holds: B8646 writes it; this task reads the slot."
+pitfalls:
+  - A second RouterViews, BudgetServices or ProxyAlerts splits the router, the spend counters or the alert dedupe; read the one in the cell.
+  - An empty budget cell must answer Unverifiable, never Ok(0); a zero spend lets every budget pass.
+  - get_team_membership's negative cache entry (B2318) must stay, or a member with no row is read from the database on every request.
+  - The skip call and the unpriced check must use the same PricingCatalog, or a free model skips the budget while the block calls it unpriced.
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

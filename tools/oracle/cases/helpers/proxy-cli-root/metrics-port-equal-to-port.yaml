@@ -1,0 +1,5 @@
+kind: helper
+name: metrics-port-equal-to-port
+call: {"b8375": {"operation": "metrics_port_equal_to_port", "args": ["--port", "4001", "--prometheus_metrics_port", "4001"], "env": {}}}
+env: {}
+compare: {ignore: []}

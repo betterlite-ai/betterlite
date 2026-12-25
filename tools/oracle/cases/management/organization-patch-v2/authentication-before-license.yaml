@@ -1,0 +1,24 @@
+name: organization-patch-v2-authentication-before-license
+config: |
+  general_settings:
+    master_key: oracle-master
+# Fixture-less case: the oracle boots it as its own group, and the MIT router must never see premium_user set.
+env: {ORACLE_CASE_GROUP: organization-patch-v2-authentication-before-license}
+request:
+  method: GET
+  path: /organization/list
+  headers:
+    Authorization: Bearer sk-not-a-real-key
+  body: null
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: >-
+        Status, type no_db_connection, null param and code "400" match LiteLLM; the message wording
+        belongs to B052's authentication stage on both servers. The v2 patch handler shares this
+        organization router, so an unauthenticated call is refused before the enterprise license
+        guard MIT turns on.

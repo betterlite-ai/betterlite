@@ -1,0 +1,19 @@
+kind: probe
+name: half-open-single-call
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      llm_classifier:
+        kind: llm
+        cooldown_millis: "2000"
+        prompt: ""
+        steps:
+          - {}
+          - {advance_ms: 2100, detach: true}
+          - {}
+          - {}
+        replies:
+          - {timeout: true}
+          - {timeout: true, hang: true}
+          - {tier: COMPLEX}

@@ -44,10 +44,10 @@ use crate::auth::auth_key_lookup::tests::{caller_through_key_stage, master_calle
 use crate::benchmark_aggregates::decode::DecodeError;
 use crate::benchmark_aggregates::row::SessionAggRow;
 use crate::benchmark_aggregates::window::{BenchmarkWindow, WindowError};
-use crate::plugin_routes::routes::Identity;
 use crate::routing::auto_router_read_api::configured_deployments;
 use crate::shadow_eval_lifecycle::access::require_admin;
 use crate::shadow_eval_validation::access::AdminRole;
+use betterlite_server_base::caller_identity::Identity;
 
 const HASH_A: &str = "hash-a";
 
@@ -702,7 +702,10 @@ fn configured(model_name: &str, model: Option<&str>) -> ModelDeployment {
             tpm: None,
             weight: None,
         },
-        model_info: ModelInfo { id: None },
+        model_info: ModelInfo {
+            id: None,
+            access_groups: Vec::new(),
+        },
     }
 }
 

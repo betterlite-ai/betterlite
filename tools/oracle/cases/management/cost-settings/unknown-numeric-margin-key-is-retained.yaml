@@ -1,0 +1,30 @@
+kind: helper
+name: unknown-numeric-margin-key-is-retained
+call:
+  b1650:
+    calls:
+      - method: PATCH
+        path: /config/cost_margin_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {openai: {percentage: 0.1, fixed_amount: 0.001, mode: 1}}
+        stored: {}
+      - method: PATCH
+        path: /config/cost_margin_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {openai: {unknown: 5}}
+        stored: {}
+      - method: GET
+        path: /config/cost_margin_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        stored: {litellm_settings: {cost_margin_config: {openai: {mode: 1.0, percentage: 0.1}}}}
+env: {}
+compare:
+  ignore: []

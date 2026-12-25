@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use betterlite_config::loader::EnvironmentLookup;
-use betterlite_config::sections::compatible_embedding_settings;
 use betterlite_config::sections::self_hosted_dispatch::Settings as SectionSettings;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::message_content::Message;
@@ -83,6 +82,4 @@ pub struct DispatchContext<'request> {
 pub struct EmbeddingContext<'request> {
     pub settings: DispatchSettings<'request>,
     pub environment: &'request dyn EnvironmentLookup,
-    pub compatible: &'request compatible_embedding_settings::Settings,
-    pub globals: &'request compatible_embedding_settings::Globals,
 }

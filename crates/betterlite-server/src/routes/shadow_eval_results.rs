@@ -6,11 +6,13 @@ use axum::extract::{Extension, OriginalUri, Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use betterlite_error::envelope::DetailBody;
 use chrono::Utc;
 use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
-use crate::plugin_routes::routes::{Identity, caller_identity};
+use crate::caller_identity::caller_identity;
+use crate::error_body::unauthenticated;
 use crate::shadow_eval_results::access::require_viewer;
 use crate::shadow_eval_results::error::ShadowResultsRouteError;
 use crate::shadow_eval_results::postgres::store_from_state;
@@ -19,18 +21,14 @@ use crate::shadow_eval_results::service::{get_shadow_eval_job, list_shadow_eval_
 use crate::shadow_eval_results::{DETAIL_PATH, LIST_PATH, START_PATH};
 use crate::shadow_result_aggregation::postgres::PgShadowResults;
 use crate::state::ServerState;
-use crate::tracing_routes::router::{ValidationBody, ValidationIssue, unauthenticated};
+use crate::tracing_routes::router::ValidationIssue;
+use betterlite_server_base::caller_identity::Identity;
 
 const VIEW_ACTION: &str = "view shadow evals";
 
 // what the listing and detail reads open, resolved once when the router is built
 struct ResultsState {
     store: Option<Arc<PgShadowResults>>,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -129,7 +127,7 @@ fn failure(error: &ShadowResultsRouteError) -> Response {
         msg,
     }) = error
     {
-        let body = ValidationBody {
+        let body = DetailBody {
             detail: vec![ValidationIssue {
                 kind,
                 loc: vec!["query".to_owned(), (*parameter).to_owned()],

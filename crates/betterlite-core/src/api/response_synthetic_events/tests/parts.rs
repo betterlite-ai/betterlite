@@ -4,11 +4,11 @@ use rstest::rstest;
 
 use super::*;
 
-#[test]
-fn refusal_parts_emit_delta_and_done() {
+#[tokio::test]
+async fn refusal_parts_emit_delta_and_done() {
     let output = r#"[{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":[{"type":"refusal","refusal":"nope"}]}]"#;
     let mut transformed = response(output);
-    let items = build(&mut transformed, None, 2);
+    let items = build(&mut transformed, None, 2).await;
     assert_eq!(
         kinds(&items),
         [
@@ -36,11 +36,11 @@ fn refusal_parts_emit_delta_and_done() {
     assert!(events_of(&items, "response.output_text.delta").is_empty());
 }
 
-#[test]
-fn reasoning_text_parts_emit_only_part_done() {
+#[tokio::test]
+async fn reasoning_text_parts_emit_only_part_done() {
     let output = r#"[{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":[{"type":"reasoning_text","reasoning":"why"}]}]"#;
     let mut transformed = response(output);
-    let items = build(&mut transformed, None, 2);
+    let items = build(&mut transformed, None, 2).await;
     assert_eq!(
         kinds(&items),
         [
@@ -59,11 +59,11 @@ fn reasoning_text_parts_emit_only_part_done() {
     );
 }
 
-#[test]
-fn unknown_part_types_emit_only_part_added() {
+#[tokio::test]
+async fn unknown_part_types_emit_only_part_added() {
     let output = r#"[{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":[{"type":"custom_part","x":1}]}]"#;
     let mut transformed = response(output);
-    let items = build(&mut transformed, None, 2);
+    let items = build(&mut transformed, None, 2).await;
     assert_eq!(
         kinds(&items),
         [
@@ -81,11 +81,11 @@ fn unknown_part_types_emit_only_part_added() {
     );
 }
 
-#[test]
-fn non_list_content_emits_no_part_events() {
+#[tokio::test]
+async fn non_list_content_emits_no_part_events() {
     let output = r#"[{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":"oops"}]"#;
     let mut transformed = response(output);
-    let items = build(&mut transformed, None, 2);
+    let items = build(&mut transformed, None, 2).await;
     assert_eq!(
         kinds(&items),
         [
@@ -100,8 +100,8 @@ fn non_list_content_emits_no_part_events() {
     assert_eq!(text(at(item_added, &["item", "content"])), "oops");
 }
 
-#[test]
-fn falsy_text_fields_become_empty_strings() {
+#[tokio::test]
+async fn falsy_text_fields_become_empty_strings() {
     let output = concat!(
         r#"[{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":["#,
         r#"{"type":"output_text","text":0},"#,
@@ -112,7 +112,7 @@ fn falsy_text_fields_become_empty_strings() {
         r#"{"type":"output_text","text":"x","annotations":0,"logprobs":null}]}]"#
     );
     let mut transformed = response(output);
-    let items = build(&mut transformed, None, 5);
+    let items = build(&mut transformed, None, 5).await;
     assert_eq!(deltas(&items, "response.output_text.delta"), ["x"]);
     let done_texts: Vec<String> = events_of(&items, "response.output_text.done")
         .iter()
@@ -133,8 +133,8 @@ fn falsy_text_fields_become_empty_strings() {
     assert_eq!(at(last_done, &["part", "annotations"]), &json("[]"));
 }
 
-#[test]
-fn truthy_text_fields_stringify_python_style() {
+#[tokio::test]
+async fn truthy_text_fields_stringify_python_style() {
     let output = concat!(
         r#"[{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":["#,
         r#"{"type":"output_text","text":123},"#,
@@ -145,7 +145,7 @@ fn truthy_text_fields_stringify_python_style() {
         r#"{"type":"reasoning_text","reasoning":9}]}]"#
     );
     let mut transformed = response(output);
-    let items = build(&mut transformed, None, 10);
+    let items = build(&mut transformed, None, 10).await;
     assert_eq!(
         deltas(&items, "response.output_text.delta"),
         ["123", "True", "[1, 2]", "{'a': 1}"]
@@ -158,11 +158,11 @@ fn truthy_text_fields_stringify_python_style() {
     assert_eq!(text(at(reasoning_done, &["part", "reasoning"])), "9");
 }
 
-#[test]
-fn unsupported_objects_project_to_empty_payloads() {
+#[tokio::test]
+async fn unsupported_objects_project_to_empty_payloads() {
     let output = r#"[{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":[7,"x"]}]"#;
     let mut transformed = response(output);
-    let items = build(&mut transformed, None, 2);
+    let items = build(&mut transformed, None, 2).await;
     let added = events_of(&items, "response.content_part.added");
     assert_eq!(added.len(), 2);
     assert_eq!(field(added[0], "part"), &json("{}"));
@@ -192,14 +192,15 @@ fn unsupported_objects_project_to_empty_payloads() {
     "resp_a",
     true
 )]
-fn missing_or_falsy_item_id_falls_back_to_response_id(
+#[tokio::test]
+async fn missing_or_falsy_item_id_falls_back_to_response_id(
     #[case] item: &str,
     #[case] expected_id: &str,
     #[case] has_id: bool,
 ) {
     let output = format!("[{item}]");
     let mut transformed = response(&output);
-    let items = build(&mut transformed, None, 5);
+    let items = build(&mut transformed, None, 5).await;
     let part_added = event_of(&items, "response.content_part.added");
     assert_eq!(text(field(part_added, "item_id")), expected_id);
     let delta = event_of(&items, "response.output_text.delta");
@@ -210,8 +211,8 @@ fn missing_or_falsy_item_id_falls_back_to_response_id(
     assert_eq!(has_key(field(item_done, "item"), "id"), has_id);
 }
 
-#[test]
-fn many_empty_parts_with_a_huge_item_id_exceed_the_event_budget() {
+#[tokio::test]
+async fn many_empty_parts_with_a_huge_item_id_exceed_the_event_budget() {
     let item_id = "i".repeat(64 * 1024);
     // 1500 parts pass the byte limit at three id copies each but not at two, so each charge counts
     let parts = vec![r#"{"type":"refusal","refusal":""}"#; 1_500].join(",");
@@ -219,34 +220,37 @@ fn many_empty_parts_with_a_huge_item_id_exceed_the_event_budget() {
         r#"[{{"type":"message","id":"{item_id}","status":"completed","role":"assistant","content":[{parts}]}}]"#
     );
     let mut transformed = response(&output);
-    let error =
-        build_synthetic_response_events(&mut transformed, None::<&FixedCost>, 1).unwrap_err();
+    let error = build_synthetic_response_events(&mut transformed, None::<&FixedCost>, 1)
+        .await
+        .unwrap_err();
     assert!(matches!(error, SyntheticEventsError::EventBudgetExceeded));
 }
 
-#[test]
-fn huge_reasoning_text_part_exceeds_the_event_budget() {
+#[tokio::test]
+async fn huge_reasoning_text_part_exceeds_the_event_budget() {
     let reasoning = "r".repeat(44 * 1024 * 1024);
     let output = format!(
         r#"[{{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":[{{"type":"reasoning_text","reasoning":"{reasoning}"}}]}}]"#
     );
     let mut transformed = response(&output);
-    let error =
-        build_synthetic_response_events(&mut transformed, None::<&FixedCost>, 1).unwrap_err();
+    let error = build_synthetic_response_events(&mut transformed, None::<&FixedCost>, 1)
+        .await
+        .unwrap_err();
     assert!(matches!(error, SyntheticEventsError::EventBudgetExceeded));
 }
 
-#[test]
-fn huge_response_fields_outside_the_output_exceed_the_event_budget() {
+#[tokio::test]
+async fn huge_response_fields_outside_the_output_exceed_the_event_budget() {
     let instructions = "i".repeat(90 * 1024 * 1024);
     let mut transformed = response_with("[]", &format!(r#","instructions":"{instructions}""#));
-    let error =
-        build_synthetic_response_events(&mut transformed, None::<&FixedCost>, 1).unwrap_err();
+    let error = build_synthetic_response_events(&mut transformed, None::<&FixedCost>, 1)
+        .await
+        .unwrap_err();
     assert!(matches!(error, SyntheticEventsError::EventBudgetExceeded));
 }
 
-#[test]
-fn part_done_annotations_follow_python_truthiness() {
+#[tokio::test]
+async fn part_done_annotations_follow_python_truthiness() {
     let parts = concat!(
         r#"{"type":"output_text","text":"hi","annotations":null},"#,
         r#"{"type":"output_text","text":"ho","annotations":[{"type":"url_citation","url":"https://example.test"}]}"#
@@ -255,7 +259,7 @@ fn part_done_annotations_follow_python_truthiness() {
         r#"[{{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":[{parts}]}}]"#
     );
     let mut transformed = response(&output);
-    let items = build(&mut transformed, None, 5);
+    let items = build(&mut transformed, None, 5).await;
     let done_parts = events_of(&items, "response.content_part.done");
     assert_eq!(
         at(done_parts[0], &["part", "annotations"]),
@@ -267,8 +271,8 @@ fn part_done_annotations_follow_python_truthiness() {
     );
 }
 
-#[test]
-fn indices_preserve_source_positions() {
+#[tokio::test]
+async fn indices_preserve_source_positions() {
     let output = concat!(
         r#"[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"f","arguments":"{}","status":"completed"},"#,
         r#"{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":["#,
@@ -276,7 +280,7 @@ fn indices_preserve_source_positions() {
         r#"{"type":"output_text","text":"x","annotations":[],"logprobs":null}]}]"#
     );
     let mut transformed = response(output);
-    let items = build(&mut transformed, None, 5);
+    let items = build(&mut transformed, None, 5).await;
     let fc_done = events_of(&items, "response.function_call_arguments.done");
     assert_eq!(integer(field(fc_done[0], "output_index")), 0);
     let parts = events_of(&items, "response.content_part.added");

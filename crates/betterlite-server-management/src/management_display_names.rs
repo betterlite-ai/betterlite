@@ -1,25 +1,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::future::Future;
-use std::time::Duration;
 
 use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _};
 use betterlite_db::auxiliary_repository::bindings::{AgentsTable, MCPServerTable};
 use betterlite_db::auxiliary_repository::repository::{
     PrismaClient, PrismaTableRepository, TableBinding, TableError,
 };
-use betterlite_db::database_refresh::handle::{PoolFuture, PoolTransport};
-use betterlite_db::database_replica::client::{Attribute, DatabaseClient, DatabaseLifecycle};
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
 use betterlite_db::key_hash::KeyHash;
 use betterlite_db::key_repository::table::TOKEN_TABLE_ATTRIBUTE;
 use betterlite_db::key_repository::{TokenRepositoryError, VerificationTokenRepository};
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::postgres_store::table_client::StoreTableClient;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
-use deadpool_postgres::Pool;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::ExposeSecret as _;
 use thiserror::Error;
 use tokio_postgres::Row;
 
@@ -148,7 +145,10 @@ async fn token_names(
     store: &PostgresStore,
     tokens: BTreeSet<String>,
 ) -> Result<BTreeMap<String, String>, DisplayNameError> {
-    let client = PostgresTokenClient { store };
+    let client = StoreTableClient {
+        store,
+        attributes: &[TOKEN_TABLE_ATTRIBUTE],
+    };
     let repository = VerificationTokenRepository {
         database: Some(WriterPinnedClient::Writer(&client)),
     };
@@ -199,74 +199,4 @@ fn row_name(row: &Row) -> Result<Option<(String, String)>, DisplayNameError> {
         .try_get("label")
         .map_err(|source| TableError::Database(backend(source)))?;
     Ok(label.map(|found| (id, found)))
-}
-
-// the token repository only reads through attribute(), so these lifecycle steps never run
-struct PostgresTokenClient<'db> {
-    store: &'db PostgresStore,
-}
-
-impl DatabaseLifecycle for PostgresTokenClient<'_> {
-    type Error = Infallible;
-
-    #[cfg_attr(test, mutants::skip)]
-    fn is_connected(&self) -> bool {
-        self.store.pool.is_some()
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    fn connect(&self, _timeout: Option<Duration>) -> PoolFuture<'_, (), Infallible> {
-        Box::pin(async { Ok(()) })
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    fn disconnect(&self, _timeout: Option<Duration>) -> PoolFuture<'_, (), Infallible> {
-        Box::pin(async { Ok(()) })
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    fn recreate<'database>(
-        &'database self,
-        _url: &'database SecretString,
-        _transport: Option<&'database PoolTransport>,
-        _expected_generation: Option<u64>,
-    ) -> PoolFuture<'database, bool, Infallible> {
-        Box::pin(async { Ok(false) })
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    fn start_refresh(&self) -> PoolFuture<'_, (), Infallible> {
-        Box::pin(async { Ok(()) })
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    fn stop_refresh(&self) -> PoolFuture<'_, (), Infallible> {
-        Box::pin(async { Ok(()) })
-    }
-}
-
-impl DatabaseClient for PostgresTokenClient<'_> {
-    type Attribute = Pool;
-
-    fn attribute(&self, name: &str) -> Result<Option<Attribute<Pool>>, Infallible> {
-        if name == TOKEN_TABLE_ATTRIBUTE {
-            return Ok(self.store.pool.clone().map(Attribute::Model));
-        }
-        Ok(None)
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    fn token_refresh_enabled(&self) -> bool {
-        false
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    fn token_label(&self) -> &'static str {
-        "database token"
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    fn minted_url(&self) -> Result<Option<SecretString>, Infallible> {
-        Ok(None)
-    }
 }

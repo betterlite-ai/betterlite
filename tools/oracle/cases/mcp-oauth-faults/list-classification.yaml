@@ -1,0 +1,34 @@
+kind: helper
+name: list-classification
+call:
+  b7970: {"operation": "list", "failure": {"kind": {"type": "timeout"}, "responses": []}, "suppress_challenge": false}
+calls:
+  - b7970: {"operation": "list", "failure": {"kind": {"type": "timeout"}, "responses": [{"status": 500, "www_authenticate": "wrong"}]}, "suppress_challenge": false}
+  - b7970: {"operation": "list", "failure": {"kind": {"type": "timeout"}, "responses": [{"status": 500, "www_authenticate": "wrong"}, {"status": 401, "www_authenticate": "right"}, {"status": 403, "www_authenticate": "later"}]}, "suppress_challenge": false}
+  - b7970: {"operation": "list", "failure": {"kind": {"type": "connection"}, "responses": []}, "suppress_challenge": false}
+  - b7970: {"operation": "list", "failure": {"kind": {"type": "connection"}, "responses": [{"status": 500, "www_authenticate": "wrong"}]}, "suppress_challenge": false}
+  - b7970: {"operation": "list", "failure": {"kind": {"type": "connection"}, "responses": [{"status": 500, "www_authenticate": "wrong"}, {"status": 401, "www_authenticate": "right"}, {"status": 403, "www_authenticate": "later"}]}, "suppress_challenge": false}
+  - b7970: {"operation": "list", "failure": {"kind": {"type": "http_timeout"}, "responses": []}, "suppress_challenge": false}
+  - b7970: {"operation": "list", "failure": {"kind": {"type": "http_timeout"}, "responses": [{"status": 500, "www_authenticate": "wrong"}]}, "suppress_challenge": false}
+  - b7970: {"operation": "list", "failure": {"kind": {"type": "http_timeout"}, "responses": [{"status": 500, "www_authenticate": "wrong"}, {"status": 401, "www_authenticate": "right"}, {"status": 403, "www_authenticate": "later"}]}, "suppress_challenge": false}
+  - b7970: {"operation": "list", "failure": {"kind": {"type": "http_transport"}, "responses": []}, "suppress_challenge": false}
+  - b7970: {"operation": "list", "failure": {"kind": {"type": "http_transport"}, "responses": [{"status": 500, "www_authenticate": "wrong"}]}, "suppress_challenge": false}
+  - b7970: {"operation": "list", "failure": {"kind": {"type": "http_transport"}, "responses": [{"status": 500, "www_authenticate": "wrong"}, {"status": 401, "www_authenticate": "right"}, {"status": 403, "www_authenticate": "later"}]}, "suppress_challenge": false}
+  - b7970: {"operation": "list", "failure": {"kind": {"type": "other"}, "responses": []}, "suppress_challenge": false}
+  - b7970: {"operation": "list", "failure": {"kind": {"type": "other"}, "responses": [{"status": 500, "www_authenticate": "wrong"}]}, "suppress_challenge": false}
+  - b7970: {"operation": "list", "failure": {"kind": {"type": "other"}, "responses": [{"status": 500, "www_authenticate": "wrong"}, {"status": 401, "www_authenticate": "right"}, {"status": 403, "www_authenticate": "later"}]}, "suppress_challenge": false}
+  - b7970: {"operation": "list", "failure": {"kind": {"type": "server_list", "tag": "internal", "status_code": 409}, "responses": []}, "suppress_challenge": false}
+  - b7970: {"operation": "list", "failure": {"kind": {"type": "server_list", "tag": "internal", "status_code": 409}, "responses": [{"status": 500, "www_authenticate": "wrong"}]}, "suppress_challenge": false}
+  - b7970: {"operation": "list", "failure": {"kind": {"type": "server_list", "tag": "internal", "status_code": 409}, "responses": [{"status": 500, "www_authenticate": "wrong"}, {"status": 401, "www_authenticate": "right"}, {"status": 403, "www_authenticate": "later"}]}, "suppress_challenge": false}
+  - b7970: {"operation": "list", "failure": {"kind": {"type": "upstream_auth", "status": 402}, "responses": []}, "suppress_challenge": false}
+  - b7970: {"operation": "list", "failure": {"kind": {"type": "upstream_auth", "status": 402}, "responses": [{"status": 500, "www_authenticate": "wrong"}]}, "suppress_challenge": false}
+  - b7970: {"operation": "list", "failure": {"kind": {"type": "upstream_auth", "status": 402}, "responses": [{"status": 500, "www_authenticate": "wrong"}, {"status": 401, "www_authenticate": "right"}, {"status": 403, "www_authenticate": "later"}]}, "suppress_challenge": false}
+  - b7970: {"operation": "list", "failure": {"kind": {"type": "upstream_auth", "status": 403}, "responses": []}, "suppress_challenge": false}
+  - b7970: {"operation": "list", "failure": {"kind": {"type": "upstream_auth", "status": 403}, "responses": [{"status": 500, "www_authenticate": "wrong"}]}, "suppress_challenge": false}
+  - b7970: {"operation": "list", "failure": {"kind": {"type": "upstream_auth", "status": 403}, "responses": [{"status": 500, "www_authenticate": "wrong"}, {"status": 401, "www_authenticate": "right"}, {"status": 403, "www_authenticate": "later"}]}, "suppress_challenge": false}
+  - b7970: {"operation": "list", "failure": {"kind": {"type": "other"}, "responses": [{"status": 500, "www_authenticate": null}, {"status": 403, "www_authenticate": "forbidden"}]}, "suppress_challenge": false}
+  - b7970: {"operation": "list", "failure": {"kind": {"type": "other"}, "responses": [{"status": 500, "www_authenticate": null}, {"status": 403, "www_authenticate": "forbidden"}]}, "suppress_challenge": true}
+  - b7970: {"operation": "list", "failure": {"kind": {"type": "other"}, "responses": [{"status": 401, "www_authenticate": null}]}, "suppress_challenge": false}
+env: {}
+compare:
+  ignore: []

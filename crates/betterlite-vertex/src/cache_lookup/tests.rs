@@ -466,16 +466,44 @@ fn cache_headers_carry_the_gemini_key() {
 
 #[test]
 fn cache_headers_apply_extras_last() {
+    let custom = "application/vnd.betterlite+json";
+    let extras = BTreeMap::from([
+        ("authorization".to_owned(), "Bearer override".to_owned()),
+        ("content-type".to_owned(), custom.to_owned()),
+    ]);
+    let headers = cache_headers(&native_target(), &extras).unwrap();
+    let mut values = headers.get_all(AUTHORIZATION).iter();
+    assert_eq!(values.next().unwrap(), "Bearer token-abc");
+    assert_eq!(values.next().unwrap(), "Bearer override");
+    assert!(values.next().is_none());
+    assert_eq!(headers.get(CONTENT_TYPE).unwrap(), custom);
+    assert_eq!(headers.get_all(CONTENT_TYPE).iter().count(), 2);
+}
+
+#[test]
+fn cache_headers_append_mixed_case_and_sensitive_extras() {
     let target = native_target();
-    let extras = BTreeMap::from([(
-        AUTHORIZATION.as_str().to_owned(),
-        "Bearer override".to_owned(),
-    )]);
+    let extras = BTreeMap::from([
+        ("X-Trace".to_owned(), "upper".to_owned()),
+        ("x-trace".to_owned(), "lower".to_owned()),
+        ("X-Databricks-Token".to_owned(), "dbx-sentinel".to_owned()),
+        ("X-MCP-Auth".to_owned(), "mcp-sentinel".to_owned()),
+    ]);
     let headers = cache_headers(&target, &extras).unwrap();
-    assert_eq!(
-        headers.get(AUTHORIZATION).unwrap().to_str().unwrap(),
-        "Bearer override"
-    );
+    let traces: Vec<_> = headers
+        .get_all("x-trace")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(traces, ["upper", "lower"]);
+    let databricks = headers.get("x-databricks-token").unwrap();
+    assert!(databricks.is_sensitive());
+    assert_eq!(databricks.to_str().unwrap(), "dbx-sentinel");
+    let mcp = headers.get("x-mcp-auth").unwrap();
+    assert!(mcp.is_sensitive());
+    assert_eq!(mcp.to_str().unwrap(), "mcp-sentinel");
+    let printed = format!("{headers:?}");
+    assert!(!printed.contains("sentinel"), "{printed}");
 }
 
 #[test]

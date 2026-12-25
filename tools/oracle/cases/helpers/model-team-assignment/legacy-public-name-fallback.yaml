@@ -1,0 +1,22 @@
+kind: helper
+name: model-team-assignment-legacy-public-name-fallback
+call:
+  model_team_assignment:
+    patch:
+      model_info: {team_id: team-1}
+    db_model:
+      model_id: model-1
+      model_name: gpt-3-legacy
+      litellm_params: {model: openai/gpt-3.5-turbo}
+      model_info: {team_id: team-1, team_public_model_name: null}
+calls:
+  - model_team_assignment:
+      patch:
+        model_name: gpt-3-legacy
+      db_model:
+        model_id: model-1
+        model_name: gpt-3-legacy
+        litellm_params: {model: openai/gpt-3.5-turbo}
+        model_info: {team_id: team-1}
+env: {}
+compare: {ignore: []}

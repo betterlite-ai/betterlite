@@ -85,6 +85,7 @@ pub(super) fn response_from_wire(
         usage: wire
             .usage
             .map_or_else(ChatUsage::default, |usage| ChatUsage {
+                passthrough: BTreeMap::new(),
                 prompt_tokens: usage.prompt.unwrap_or_default(),
                 completion_tokens: usage.completion.unwrap_or_default(),
                 total_tokens: usage.total.unwrap_or_default(),
@@ -118,6 +119,7 @@ fn message_from_wire(message: MessageWire) -> AssistantMessage {
         annotations: message.annotations,
         audio: message.audio,
         refusal: None,
+        reasoning_content: None,
         provider_specific_fields: MessageProviderFields::default(),
     }
 }

@@ -1,0 +1,17 @@
+name: wrong-manager-and-upstream-denial
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-wrong-manager-and-upstream-denial
+env: {"HCP_VAULT_ADDR": "{{upstream}}"}
+database:
+  seed:
+    users: []
+upstream: [{"status": 403, "headers": {"content-type": "application/json"}, "body": {"errors": ["denied"]}, "events": null}]
+steps:
+  - request: {"method": "POST", "path": "/config_overrides/hashicorp_vault/test_connection", "headers": {"Authorization": "Bearer oracle-wrong-manager-and-upstream-denial", "content-type": "application/json"}, "body": null}
+    compare: {"headers": [], "headers_present": [], "upstream_headers": ["x-vault-token", "x-vault-namespace"], "ignore": [{"pointer": "/detail", "why": "betterlite writes its own HTTPException message without credential-bearing upstream diagnostics"}]}
+  - request: {"method": "POST", "path": "/config_overrides/hashicorp_vault", "headers": {"Authorization": "Bearer oracle-wrong-manager-and-upstream-denial", "content-type": "application/json"}, "body": {"vault_token": "rejected-token"}}
+    compare: {"headers": [], "headers_present": [], "upstream_headers": [], "ignore": []}
+  - request: {"method": "POST", "path": "/config_overrides/hashicorp_vault/test_connection", "headers": {"Authorization": "Bearer oracle-wrong-manager-and-upstream-denial", "content-type": "application/json"}, "body": null}
+    compare: {"headers": [], "headers_present": [], "upstream_headers": ["x-vault-token", "x-vault-namespace"], "ignore": [{"pointer": "/detail", "why": "betterlite writes its own HTTPException message without credential-bearing upstream diagnostics"}]}

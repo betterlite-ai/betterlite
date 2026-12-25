@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use rstest::rstest;
 
 use crate::error::FixtureError;
@@ -331,6 +333,13 @@ fn boundary_key_metadata_seed() -> FixtureSeed {
             user_id: "alice".to_owned(),
             team_id: None,
             role: None,
+            blocked: None,
+            expires: None,
+            models: Vec::new(),
+            allowed_routes: Vec::new(),
+            access_group_ids: Vec::new(),
+            project_id: None,
+            metadata: BTreeMap::new(),
         })
         .collect();
     let finops = FinOpsSeed {

@@ -1,0 +1,60 @@
+name: bulk-create-mixed
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-test
+env: {ORACLE_CASE_GROUP: bulk-user-routes-bulk-create-mixed}
+upstream: []
+steps:
+- request:
+    method: POST
+    path: /management/v1/users/bulk
+    headers:
+      content-type: application/json
+      authorization: Bearer sk-test
+    body:
+      users:
+      - user_id: existing
+      - user_id: created
+        user_email: created@example.com
+        teams:
+        - team-a
+      - user_id: bad-team
+        teams:
+        - absent
+  compare:
+    headers:
+    - content-type
+    headers_present: []
+    upstream_headers: []
+    ignore:
+    - pointer: /data/0/error
+      why: Betterlite writes its own error detail.
+    - pointer: /data/2/error
+      why: Betterlite writes its own error detail.
+- request:
+    method: POST
+    path: /management/v1/users/bulk_delete
+    headers:
+      content-type: application/json
+      authorization: Bearer sk-test
+    body:
+      user_ids:
+      - created
+      - bad-team
+  compare:
+    headers:
+    - content-type
+    headers_present: []
+    upstream_headers: []
+    ignore:
+    - pointer: /data/1/error
+      why: Betterlite writes its own error detail.
+database:
+  seed:
+    dashboard:
+      logs: []
+    users:
+    - user_id: existing
+    teams:
+    - team_id: team-a

@@ -1,0 +1,122 @@
+id: B10296
+title: Startup response cache, router build and guardrail runtime boot
+description: >-
+  LiteLLM's load_config builds the response cache, then the router from the config's model list, and starts the
+  guardrails in two places. B8612, B8611, B10248, B8378 and B3683 merged each piece, but nothing composes them at
+  startup. This task writes those steps as functions B10298's start calls in LiteLLM's order: the cache and the router
+  in crates/betterlite/src/lifespan/router_boot.rs and lifespan/router_boot/**, the guardrails in
+  crates/betterlite/src/lifespan/guardrail_boot.rs and lifespan/guardrail_boot/** (the skeleton declares both modules).
+  None of them makes a shared value it is given.
+
+
+  Response cache. `boot_cache(...) -> Result<CacheBoot, RouterBootError>` makes B8612's `CacheRuntime::new(usage_redis,
+  attach, CacheRuntimeEnv { environment, wiring, router, enable_redis_auth_cache, clock })` with no semantic cache
+  deps, so the semantic cache types keep B4299's CacheTypeNotSupportedError until B8651 adds SemanticDeps on this call.
+  When litellm_settings.cache is true, resolve every os.environ/ string in the cache params through the secret lookup
+  and call `CacheRuntime::init_cache(&params)` (load_config L6355-L6377); the Redis it returns becomes the usage Redis,
+  as _set_redis_usage_cache does. `CacheBoot` holds the runtime, the usage Redis that won and one B4304
+  `Arc<CacheWriteTracker>`. This is the only response cache build at startup.
+
+
+  Router. `boot_router(...) -> Result<(), RouterBootError>` runs when a config file was loaded, in load_config order
+  (L6905-L6928): betterlite-server-ops deployment_checks `check_capability_limits` over the model list with B377's
+  unlicensed limit, then for each entry `check_max_agentic_loops`, `check_complexity_placement`,
+  `check_access_windows` and `pin_complexity_model_id`. A config that sets router_settings.plugins or a plugin in a
+  complexity_router_config stops startup with "no routing plugin support is installed for '<key>'" naming that key;
+  B363 replaces this refusal with B8587's resolve_routing_plugins and resolve_complexity_plugins. Then
+  `parse_search_tools(raw, secrets, environment)` (db_object_sync/search_tools/parse.rs) gives the config tools, and
+  `merge::router_entries(merge::merge_search_tools(&tools, &[]))` sets `parts.search_tools` (empty when there are
+  none), so GET /v1/search/tools sees the config tools even without a database. `parts` is B10248's
+  `RouterParts::from_config(&config, cache.slot.get().is_some())` and the install is
+  `handle.install(ProxyRouter::build(parts)?)`, the Router(...) call at L6992, after the cache so cache_responses
+  follows it. When a usage Redis won, call the router's `attach_redis` (L1400-L1413 and L7006-L7007). A check error
+  stops startup with its text. RouterParts and ProxyRouter come from betterlite-router-ports; move it from [dev-dependencies] to
+  [dependencies] in crates/betterlite/Cargo.toml unless B10288 already did.
+
+
+  Config claim. Main's loader refuses a config with a top-level `search_tools` list before boot_router runs: no section claims the key, and crates/betterlite-config/tests/fixtures/unsupported/agentcore_websearch_config_yaml/search_tools, bing_grounding_websearch_config_yaml/search_tools and websearch_interception_config_yaml/search_tools in the same folder record the refusal. Extend crates/betterlite-config/src/search_settings.rs: Raw gains the top-level `search_tools` and `general_settings.search_tools`, both `Option<JsonValue>` kept intact, and Settings carries them as `search_tools` and `general_search_tools` beside its other stored blocks. The boot keeps reading the tools through parse_search_tools over document.values, so the claim only has to stop the refusal and keep the values. Delete the three fixture files. With search_tools claimed, the loader goes on to refuse `litellm_settings.callbacks: ["websearch_interception"]` in all three configs, a name B9821 accepts in callback_settings.rs; so add an empty `litellm_settings.callbacks` file beside each deleted one, and the three fixture tests in crates/betterlite-config/tests/config_tests/mod.rs then expect exactly that refusal. Leave callback_settings and its names.rs alone: B9821 keeps the interception names out of CallbackName on purpose. The router_boot search tool YAML lists search_tools without that callback, so it loads. Add search_settings tests for both keys, absent and present, and load the router_boot config search tool tests through ConfigLoader from YAML with a top-level search_tools list instead of inject().
+
+
+  Guardrails. `boot_guardrails(...) -> Result<GuardrailBoot, GuardrailBootError>` builds B3682's
+  `GuardrailFactories::new` with B8665's `StoreToolPolicies` over the one `Arc<std::sync::Mutex<ToolPolicyRegistry>>`
+  and `AuthToolNames::new()`, adds the `Arc<ClassStore>` boot_guardrails takes (B8666's class port; B8613's
+  build_classes builds it) with `with_classes`, hands them to `InMemoryGuardrailHandler::new`, and wraps the handler and B3682's registry
+  over B10286's `DatabaseGuardrailRows` in one `Arc<GuardrailRuntime<DatabaseGuardrailRows>>`. The rows get the store
+  slot start made empty (the database opens after load_config) and a publish closure that reads the live usage Redis
+  from `CacheRuntime.usage` at each publish, since the coordination Redis is chosen later. Add betterlite-server-guardrails
+  to the [dependencies] of crates/betterlite/Cargo.toml for StoreToolPolicies and AuthToolNames. Two functions then run at
+  their own load_config positions: `start_legacy` calls `start_legacy_guardrails` at the initialize_guardrails
+  position (L6380-L6388), and `start_configured` calls `start_from_config` at the init_guardrails_v2 position
+  (L7008-L7018) and returns the `Arc<Vec<RouterGuardrail>>` for SharedGuardrails.router_list. GuardrailBoot holds the
+  runtime Arc. No hook ports are passed: the vendor kinds that need them answer NotBuilt in B8666 until B10300.
+
+
+  Tests in router_boot/tests.rs and guardrail_boot/tests.rs: cache true with an os.environ/ Redis password resolves it
+  before init_cache and the returned Redis wins; the router is installed after the cache with cache_responses true; a
+  failing deployment check stops startup before the router is installed; router_settings.plugins and a
+  complexity_router_config plugin each stop startup with the refusal naming their key; config search tools reach the
+  router without a database; attach_redis gets the usage Redis; and a configured guardrail is in the runtime's handler
+  after start_configured, with its router entry returned.
+scope:
+  paths:
+    - crates/betterlite/src/lifespan/router_boot.rs
+    - crates/betterlite/src/lifespan/router_boot/**
+    - crates/betterlite/src/lifespan/guardrail_boot.rs
+    - crates/betterlite/src/lifespan/guardrail_boot/**
+    - crates/betterlite-config/src/search_settings.rs
+    - crates/betterlite-config/src/search_settings/**
+    - crates/betterlite-config/tests/fixtures/unsupported/agentcore_websearch_config_yaml/search_tools
+    - crates/betterlite-config/tests/fixtures/unsupported/bing_grounding_websearch_config_yaml/search_tools
+    - crates/betterlite-config/tests/fixtures/unsupported/websearch_interception_config_yaml/search_tools
+    - crates/betterlite-config/tests/fixtures/unsupported/agentcore_websearch_config_yaml/litellm_settings.callbacks
+    - crates/betterlite-config/tests/fixtures/unsupported/bing_grounding_websearch_config_yaml/litellm_settings.callbacks
+    - crates/betterlite-config/tests/fixtures/unsupported/websearch_interception_config_yaml/litellm_settings.callbacks
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6355-L6388
+    why: The cache branch of load_config with the os.environ/ resolution, and initialize_guardrails.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6890-L7018
+    why: The deployment checks, the router built after the cache, the usage Redis hand-off and init_guardrails_v2.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5031-L5135
+    why: The deployment checks B8378 ports, run before the router exists.
+dod:
+  - text: boot_cache builds the one CacheRuntime, resolves the cache params and takes the usage Redis init_cache returns.
+    proof: [router-boot]
+  - text: boot_router runs the deployment checks, refuses routing plugins, sets the config search tools, installs the router after the cache and attaches the usage Redis.
+    proof: [router-boot]
+  - text: boot_guardrails builds one GuardrailRuntime over DatabaseGuardrailRows and starts the legacy and configured guardrails at their positions.
+    proof: [guardrail-boot]
+  - text: The loader accepts a top-level and a general_settings search_tools list, search_settings keeps both, the three search_tools fixtures are gone and those configs stop only at litellm_settings.callbacks, and the router_boot search tool tests load their config through ConfigLoader.
+    proof: [config-search-tools, router-boot]
+checks:
+  optional: [mutants]
+  commands:
+    - id: router-boot
+      why: the router is built before the cache, a deployment check or the plugin refusal is skipped, the search tools are missing, or attach_redis gets the wrong client
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::router_boot::/)'
+    - id: guardrail-boot
+      why: the guardrail runtime is built twice, a configured guardrail is not loaded, or the router list is lost
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::guardrail_boot::/)'
+    - id: config-search-tools
+      why: the loader still refuses search_tools, search_settings drops a list, or a websearch fixture config does not load
+      run: >-
+        cargo nextest run --locked -p betterlite-config --no-tests=fail
+        -E 'test(/^search_settings::/) | test(/^test_cases::(agentcore_websearch|bing_grounding_websearch|websearch_interception)_config$/)'
+
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Resolving routing and complexity plugins in place of the refusal: B363. The semantic cache deps: B8651."
+  - "The vendor guardrail hook ports and the MCP JWT signer slot handed to them: B10300. GuardrailClasses: B8613."
+  - "Calling these in order and holding the values in Started: B10298."
+  - "Hashing deployment ids in the config file's key order (review finding 5): the loaded document sorts its keys, and B10367 keeps the file's order and updates the startup id test."
+  - "Router construction's own access window check against TimeZoneDatabase::from_env() in proxy_router/construction.rs (review finding 4): B10368 passes boot_router's zone database through RouterParts."
+  - "Accepting websearch_interception in litellm_settings.callbacks and deleting the three litellm_settings.callbacks fixtures this task adds: B9821."
+pitfalls:
+  - "pin_complexity_model_id must run on the raw params before B363 swaps plugin paths for loaded handles, or B8381's later reconcile hashes different params and evicts the deployment."
+  - "The usage Redis can come from the coordination block, the database block or the response cache backend; attach_redis must get whichever won, after init_cache, or rate limits and the router use different clients."
+  - "Installing the router before init_cache gives it cache_responses false even when litellm_settings.cache is true."
+review_level: security
+budget:
+  max_changed_lines: 1700
+  max_new_expects: 0

@@ -1,0 +1,24 @@
+kind: helper
+name: user-fields-org-admin-and-team-projections
+call:
+  user_fields:
+    calls:
+      - {function: fetch_teams, user_id: user-1, teams: [team-a, team-b]}
+      - {function: fetch_teams, user_id: user-1, teams: null}
+      - {function: fetch_teams, user_id: user-1, teams: []}
+      - {function: team_from_list, teams: [{team_id: team-1, team_alias: first}, {team_id: team-2}], team_id: team-1}
+      - {function: team_from_list, teams: [{team_id: team-1, team_alias: first}, {team_id: team-1, team_alias: second}], team_id: team-1}
+      - {function: team_from_list, teams: [{team_id: team-1}], team_id: team-9}
+      - {function: team_from_list, teams: null, team_id: team-1}
+      - function: org_admin
+        user: {user_id: user-1, organization_memberships: [{user_id: user-1, organization_id: org-1, user_role: org_admin, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z"}]}
+        organization_id: org-1
+      - function: org_admin
+        user: {user_id: user-1, organization_memberships: [{user_id: user-1, organization_id: org-1, user_role: org_admin, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z"}]}
+        organization_id: org-2
+      - {function: org_admin, user: null, organization_id: org-1}
+      - function: org_admin
+        user: {user_id: user-2, organization_memberships: [{user_id: user-2, organization_id: org-1, user_role: internal_user, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z"}]}
+        organization_id: org-1
+env: {}
+compare: {ignore: []}

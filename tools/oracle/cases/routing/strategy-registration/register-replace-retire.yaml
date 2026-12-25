@@ -1,0 +1,78 @@
+kind: probe
+name: strategy-registration-register-replace-retire
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      strategy_registration:
+        model_list:
+          - model_name: tiered
+            litellm_params:
+              model: auto_router/complexity_router
+              complexity_router_config:
+                tiers: {SIMPLE: small, MEDIUM: middle}
+            model_info: {id: c1}
+          - model_name: qr
+            litellm_params:
+              model: auto_router/quality_router
+              quality_router_config:
+                available_models: []
+                default_model: fb
+            model_info: {id: q1}
+          - model_name: bandit
+            litellm_params:
+              model: auto_router/adaptive_router
+              adaptive_router_config:
+                available_models: [small, middle]
+            model_info: {id: a1}
+          - model_name: small
+            litellm_params: {model: openai/gpt-4o-mini, api_key: sk-probe}
+            model_info: {id: s1}
+          - model_name: middle
+            litellm_params: {model: openai/gpt-4o, api_key: sk-probe}
+            model_info: {id: m1}
+        steps:
+          # an edited tier pool rebuilds the router under the same slot with its new default model
+          - upsert:
+              model_name: tiered
+              litellm_params:
+                model: auto_router/complexity_router
+                complexity_router_config:
+                  tiers: {SIMPLE: small, MEDIUM: [other, middle]}
+              model_info: {id: c1}
+          # an unchanged deployment changes nothing
+          - upsert:
+              model_name: qr
+              litellm_params:
+                model: auto_router/quality_router
+                quality_router_config:
+                  available_models: []
+                  default_model: fb
+              model_info: {id: q1}
+          # a regular deployment that shares a router's name never releases the router
+          - upsert:
+              model_name: tiered
+              litellm_params: {model: openai/gpt-4o-mini, api_key: sk-probe}
+              model_info: {id: r1}
+          - delete: r1
+          - delete: q1
+          - delete: a1
+          # the same name comes back under ordered tags
+          - upsert:
+              model_name: qr
+              litellm_params:
+                model: auto_router/quality_router
+                tags: [b, a]
+                quality_router_config:
+                  available_models: []
+                  default_model: tagged
+              model_info: {id: q2}
+          - upsert:
+              model_name: qr
+              litellm_params:
+                model: auto_router/quality_router
+                quality_router_config:
+                  available_models: []
+                  default_model: untagged
+              model_info: {id: q3}
+          - delete: c1

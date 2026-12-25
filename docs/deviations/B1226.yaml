@@ -1,0 +1,15 @@
+task: B1226
+deviations:
+  - what: "A teams mapping iterates its keys in sorted order, not the order the YAML wrote them, so a mapping value adds the default teams in a different order."
+    why: "The shared config record keeps object keys in a BTreeMap. Every team is still added and enrollment adds them concurrently, so the memberships that result are the same; string_and_mapping_iteration proves the sorted order."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L416-L421
+  - what: "A failed default team emits none of _add_user_to_team's debug or error logs; add_new_user_to_default_team discards the failure without logging it."
+    why: "Enrollment passes user_email, role and budget to B790's adder boundary, which _add_user_to_team cannot carry, so it builds the request itself and B790's logging wrapper is not on this path. enrollment_does_not_add_failure_logging proves no log is added, and enrollment_partial_failure_retains_success proves the other teams keep their writes."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L354-L410
+  - what: "A malformed homogeneous teams list (a dict with a missing or non-string team_id, a null or invalid user_role, or a non-numeric max_budget_in_team) and a teams value that cannot be iterated fail the config load. LiteLLM accepts the config and raises NewUserRequestTeam validation or TypeError only when a user is created."
+    why: "The config boundary converts the teams value once and propagates the failure from there, so betterlite refuses the config instead of starting and failing every later user creation. malformed_record_fails and noniterable_teams_fails prove the load-time failure."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L418-L428
+kept_bugs:
+  - what: "gather(return_exceptions=True) hides every default-team failure from the user creation that triggered it, so a user can be created without being a member of a configured default team."
+    why: "A working setup sees user creation succeed even when a team is missing or the add fails, and raising would turn an existing success into an error. enrollment_partial_failure_retains_success and enrollment_persists_through_the_membership_service prove the successful team is kept and the failure is discarded."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L467

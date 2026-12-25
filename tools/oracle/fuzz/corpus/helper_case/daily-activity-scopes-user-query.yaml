@@ -1,0 +1,8 @@
+kind: helper
+name: daily-activity-scopes-user-query-seed
+call:
+  b3094:
+    function: user_query
+    query: {start_date: null, end_date: null, model: null, api_key: null, user_id: "", timezone: 480, include_current_utc_day: true}
+env: {}
+compare: {ignore: []}

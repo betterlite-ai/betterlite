@@ -1,0 +1,13 @@
+[
+  "{",
+  [
+    {
+      "type": "json_invalid",
+      "loc": [
+        "body",
+        1
+      ],
+      "msg": "JSON decode error"
+    }
+  ]
+]

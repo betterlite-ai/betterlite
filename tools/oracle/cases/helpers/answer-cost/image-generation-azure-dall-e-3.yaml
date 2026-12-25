@@ -1,0 +1,22 @@
+kind: helper
+name: answer-cost-image-generation-azure-dall-e-3
+call:
+  b10468:
+    model_cost:
+      azure/standard/1024-x-1024/dall-e-3: {input_cost_per_pixel: 0.0000000381469, litellm_provider: azure, mode: image_generation, output_cost_per_token: 0.0}
+    model: azure/standard/1024-x-1024/dall-e-3
+    call_type: image_generation
+    answer: {created: 1700000000, data: [{url: "https://example.invalid/1.png"}, {url: "https://example.invalid/2.png"}], size: 1024x1024, quality: standard, _hidden_params: {}}
+    cache_hit: null
+    custom_llm_provider: azure
+    base_model: null
+    optional_params: {}
+    custom_pricing: false
+    prompt: ""
+    standard_built_in_tools_params: null
+    router_model_id: null
+    data_residency: null
+    vertex_location: null
+    region_name: null
+env: {}
+compare: {ignore: []}

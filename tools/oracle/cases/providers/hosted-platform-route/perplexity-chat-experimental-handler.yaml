@@ -1,0 +1,34 @@
+name: hosted-perplexity-chat-experimental-handler
+config: |
+  model_list:
+    - model_name: pplx
+      litellm_params:
+        model: perplexity/sonar
+        api_base: "{{upstream}}"
+        api_key: oracle-pplx-key
+  router_settings: {num_retries: 0}
+env: {EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER: "true"}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master}
+  body: {model: pplx, messages: [{role: user, content: "What is new?"}]}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: pplx-experimental
+      object: chat.completion
+      created: 1700000000
+      model: sonar
+      choices: [{index: 0, message: {role: assistant, content: "A result [1]."}, finish_reason: stop}]
+      citations: [https://example.com/news]
+      usage: {prompt_tokens: 3, completion_tokens: 4, total_tokens: 7, citation_tokens: 1, num_search_queries: 1, search_context_size: low}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /id, why: LiteLLM and betterlite mint response ids independently.}
+    - {pointer: /created, why: LiteLLM and betterlite timestamp responses independently.}
+    - {pointer: /choices/0/message/provider_specific_fields, why: "betterlite's shared message type always writes the refusal holder, and LiteLLM writes it only when the reply carries a refusal."}

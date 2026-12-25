@@ -1,0 +1,11 @@
+name: cyberark-config-routes
+config: ""
+env: {}
+upstream: []
+steps:
+  - request: {"method": "POST", "path": "/config_overrides/cyberark", "headers": {"content-type": "application/json"}, "body": {"cyberark_api_base": "https://conjur.example.com", "cyberark_api_key": "oracle-api-key"}}
+    compare: {"headers": [], "headers_present": [], "upstream_headers": [], "ignore": []}
+  - request: {"method": "GET", "path": "/config_overrides/cyberark", "headers": {}, "body": null}
+    compare: {"headers": [], "headers_present": [], "upstream_headers": [], "ignore": []}
+  - request: {"method": "POST", "path": "/config_overrides/cyberark/test_connection", "headers": {}, "body": null}
+    compare: {"headers": [], "headers_present": [], "upstream_headers": [], "ignore": []}

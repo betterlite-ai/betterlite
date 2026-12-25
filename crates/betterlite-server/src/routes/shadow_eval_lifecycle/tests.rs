@@ -18,20 +18,17 @@ use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::judge_primitives::provider_qualified::ProviderCache;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
-use betterlite_models::resolution::ResolutionContext;
 use chrono::{Duration, Utc};
-use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::ExposeSecret;
 
 use super::{
-    LifecycleState, UnbuiltJudgeSdk, identity_of_caller, lifecycle_response, lifecycle_state,
-    start_deps, start_route, stop_route, store_from_state,
+    LifecycleState, identity_of_caller, lifecycle_response, lifecycle_state, start_deps,
+    start_route, stop_route, store_from_state,
 };
 use crate::auth::auth_identity::AuthContext;
-use crate::judge_targets::call::JudgeCall;
-use crate::judge_targets::sdk::JudgeSdk as _;
+use crate::judge_targets::resolution::JudgeResolution;
 use crate::routes::tests::state_for;
 use crate::shadow_eval_job_loading::jobs::ShadowEvalDirection;
 use crate::shadow_eval_lifecycle::body::ShadowBodyError;
@@ -76,21 +73,9 @@ fn caller(user_id: &str, roles: &[Role]) -> Extension<AuthContext> {
 fn state() -> Arc<LifecycleState> {
     Arc::new(LifecycleState {
         store: None,
-        api_key: None,
-        api_base: None,
+        globals: GlobalCredentials::default(),
         anthropic: AnthropicSettings::default(),
     })
-}
-
-fn judge_call() -> JudgeCall {
-    JudgeCall {
-        model: "judge-model".to_owned(),
-        messages: Vec::new(),
-        num_retries: 0,
-        fallbacks: None,
-        drop_params: false,
-        params: IndexMap::new(),
-    }
 }
 
 fn configured_config(lookup: BTreeMap<String, String>) -> Config {
@@ -170,19 +155,6 @@ fn lifecycle_response_maps_every_error_code() {
 }
 
 #[tokio::test]
-async fn the_unbuilt_judge_sdk_refuses_a_call() {
-    let error = UnbuiltJudgeSdk
-        .acompletion(judge_call())
-        .await
-        .err()
-        .unwrap();
-    assert_eq!(
-        error.message,
-        "start-time validation never dispatches a judge call"
-    );
-}
-
-#[tokio::test]
 async fn store_from_state_builds_a_store_from_the_configured_url() {
     let state = state_for(&configured_config(BTreeMap::new()));
     assert!(store_from_state(&state).is_some());
@@ -223,26 +195,36 @@ fn lifecycle_state_carries_the_configured_credentials_into_start_validation(
     assert_eq!(settings.anthropic_version, ANTHROPIC_VERSION);
     assert!(state.store.is_some());
     assert_eq!(
-        state.api_key.as_ref().map(ExposeSecret::expose_secret),
+        state
+            .globals
+            .api_key
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
         Some("sk-resource-key")
     );
-    assert_eq!(state.api_base.as_deref(), Some("https://resource.example"));
+    assert_eq!(
+        state.globals.api_base.as_deref(),
+        Some("https://resource.example")
+    );
+    carried_credentials(&state, want_key, want_token);
+}
+
+// The start validation reads the same credentials the lifecycle state was built from.
+fn carried_credentials(state: &LifecycleState, want_key: Option<&str>, want_token: Option<&str>) {
     let mut bundled = BundledCatalog::default();
     let catalog = bundled.get();
-    let no_names = BTreeSet::new();
-    let environment = BTreeMap::new();
-    let resolution = ResolutionContext {
-        catalog: catalog.as_ref(),
-        known_model_names: &no_names,
-        custom_providers: &no_names,
-        environment: &environment,
+    let resolution = JudgeResolution {
+        catalog,
+        known_model_names: BTreeSet::new(),
+        custom_providers: BTreeSet::new(),
+        environment: BTreeMap::new(),
         registry: JSONProviderRegistry::load(),
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::default(),
     };
+    let context = resolution.context();
     let cache = ProviderCache::default();
-    let sdk = UnbuiltJudgeSdk;
-    let deps = start_deps(&state, &sdk, &resolution, &cache);
+    let deps = start_deps(state, &context, &cache);
     let carried = deps.credentials.settings;
     assert_eq!(
         carried.api_key.as_ref().map(ExposeSecret::expose_secret),

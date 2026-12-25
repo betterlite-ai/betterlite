@@ -1,0 +1,138 @@
+kind: http_scenario
+name: file-read-route-headers-and-errors
+config: |-
+  model_list:
+    - model_name: routed
+      litellm_params:
+        model: openai/gpt-routed
+        api_base: "{{upstream}}/v1"
+        api_key: routed-key
+      model_info:
+        id: routed-id
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: success-headers
+    request:
+      method: GET
+      path: /v1/files/file-a
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: file-a
+          object: file
+          bytes: 3
+          created_at: 1
+          filename: a.txt
+          purpose: assistants
+    compare:
+      headers: [content-type, x-litellm-key-spend, x-litellm-model-id, x-litellm-cache-key, x-litellm-model-api-base]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: upstream-not-found
+    request:
+      method: GET
+      path: /v1/files/file-missing
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 404
+        headers:
+          content-type: application/json
+        body:
+          error:
+            message: The file was not found
+            type: invalid_request_error
+            param: file_id
+            code: "404"
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: upstream-unauthorized
+    request:
+      method: GET
+      path: /files/file-locked
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 401
+        headers:
+          content-type: application/json
+        body:
+          error:
+            message: Incorrect API key provided
+            type: authentication_error
+            param: null
+            code: invalid_api_key
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: list-upstream-bad-request
+    request:
+      method: GET
+      path: /v1/files
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 400
+        headers:
+          content-type: application/json
+        body:
+          error:
+            message: Invalid purpose
+            type: invalid_request_error
+            param: purpose
+            code: invalid_purpose
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: list-unknown-provider
+    request:
+      method: GET
+      path: /v1/files?custom_llm_provider=zzz
+      headers:
+        authorization: Bearer sk-test
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: retrieve-unsupported-provider
+    request:
+      method: GET
+      path: /v1/files/file-a?custom_llm_provider=groq
+      headers:
+        authorization: Bearer sk-test
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: list-unsupported-provider
+    request:
+      method: GET
+      path: /v1/files?custom_llm_provider=groq
+      headers:
+        authorization: Bearer sk-test
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

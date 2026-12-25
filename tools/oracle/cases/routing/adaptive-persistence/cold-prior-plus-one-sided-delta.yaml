@@ -1,0 +1,15 @@
+kind: probe
+name: adaptive-persistence-cold-prior-plus-one-sided-delta
+probes:
+  - clock: {unix_millis: 1000000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      adaptive_persistence:
+        router_name: probe
+        available_models: [fast, smart]
+        rows:
+          - {request_type: code_generation, model_name: fast, alpha: "2.5", beta: "0"}
+        steps:
+          - kind: load
+          - kind: dump
+compare: {ignore: []}

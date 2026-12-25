@@ -1,0 +1,13 @@
+kind: helper
+name: stream-log-assembly-plain-object-on-chat-call-type
+call:
+  b9840:
+    step: assemble
+    stream: true
+    call_type: completion
+    result:
+      status: completed
+      id: unrelated
+env: {}
+compare:
+  ignore: []

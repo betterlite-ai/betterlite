@@ -1,0 +1,71 @@
+kind: http_scenario
+name: audio-multipart-and-binary
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: voice
+      litellm_params: {model: mistral/voxtral-mini-tts-2603, api_base: "{{upstream}}/v1", api_key: mistral-key}
+    - model_name: transcribe
+      litellm_params: {model: mistral/voxtral-mini-latest, api_base: "{{upstream}}/v1", api_key: mistral-key}
+    - model_name: hear
+      litellm_params: {model: xai/grok-stt, api_base: "{{upstream}}/v1", api_key: xai-key}
+env: {}
+steps:
+  - name: voxtral-speech
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {model: voice, input: hello, voice: alloy, response_format: wav}
+    upstream: &audio [{status: 200, headers: {content-type: application/json}, body: {audio_data: YXVkaW8=}}]
+    compare: &binary {headers: [content-type], upstream_headers: [authorization, content-type], body: whole, ignore: []}
+  - name: voxtral-short
+    request:
+      method: POST
+      path: /audio/speech
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {model: voice, input: hello, voice: alloy, response_format: wav}
+    upstream: *audio
+    compare: *binary
+  - name: voxtral-transcription
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers: {authorization: Bearer oracle-master}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: transcribe}
+          - {name: language, text: en}
+          - &file {name: file, filename: clip.mp3, content_type: audio/mpeg, text: audio-bytes}
+    upstream: &words [{status: 200, headers: {content-type: application/json}, body: {text: hello, language: en}}]
+    compare: &form {body: whole, headers: [content-type], upstream_headers: [authorization, content-type], ignore: []}
+  - name: grok-transcription
+    request:
+      method: POST
+      path: /audio/transcriptions
+      headers: {authorization: Bearer oracle-master}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: hear}
+          - {name: language, text: en}
+          - *file
+    upstream: *words
+    compare: *form
+  - name: grok-drop-params-forwards-prompt-as-extra
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers: {authorization: Bearer oracle-master}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: hear}
+          - {name: language, text: en}
+          - {name: drop_params, text: "true"}
+          - {name: prompt, text: context}
+          - *file
+    upstream: *words
+    compare: *form

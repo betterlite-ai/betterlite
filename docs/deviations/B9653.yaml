@@ -21,4 +21,7 @@ deviations:
   - what: 'An initialize result whose protocolVersion is outside the SDK''s four handshake versions fails with rmcp''s ServiceError::UnexpectedResponse ("Unexpected response type"), where the SDK raises RuntimeError("Unsupported protocol version from the server: ...").'
     why: Same SdkError limitation; the check still runs after the initialize response and before the result is adopted or notifications/initialized is sent, so the caller sees SessionError::Runtime and the server sees no initialized notification.
     link: https://github.com/modelcontextprotocol/python-sdk/blob/v2.3.0/src/mcp/client/session.py#L666-L667
+  - what: An integer in structuredContent or in the outputSchema that fits neither u64 nor i64 is checked as a rounded 64-bit float, where the SDK's jsonschema compares Python ints exactly.
+    why: serde_json 1.0.157 fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650, the second a stack overflow any parsed body can trigger. jsonschema up to 0.64.1 does not build against it with its arbitrary-precision feature, so the feature stays off until a jsonschema release carries its fix.
+    link: https://github.com/modelcontextprotocol/python-sdk/blob/v2.3.0/src/mcp/client/session.py#L1118-L1183
 kept_bugs: []

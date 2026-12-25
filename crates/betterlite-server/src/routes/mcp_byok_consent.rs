@@ -11,6 +11,7 @@ use axum::response::{Html, IntoResponse as _, Response};
 use axum::routing::get;
 use betterlite_auth::auth_key_lookup::KeyAuthenticator;
 use betterlite_core::api::request_form::values::FormParts;
+use betterlite_error::envelope::DetailBody;
 use betterlite_mcp::byok_consent::ConsentError;
 use betterlite_mcp::byok_consent::get::{DEFAULT_CODE_CHALLENGE_METHOD, GetQuery, authorize_get};
 use betterlite_mcp::byok_consent::post::{Accepted, PostForm, authorize_post};
@@ -20,10 +21,11 @@ use betterlite_mcp::session_admission::auth::SessionAuthError;
 use chrono::Utc;
 use secrecy::SecretString;
 
-use crate::api::request_form::{
-    DetailBody, FORM_CONTENT_TYPES, ValidationBody, last_value, read_form, validation_body,
+use crate::request_form::{
+    FORM_CONTENT_TYPES, ValidationDetail, last_value, read_form, validation_body,
 };
 use crate::state::ServerState;
+use crate::state::auth_key_lookup::InstalledKeys;
 
 pub(crate) const AUTHORIZE_PATH: &str = "/v1/mcp/oauth/authorize";
 // FastAPI's declaration order decides the order of the 422 entries.
@@ -38,10 +40,15 @@ struct ConsentState {
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
+    let installed: Arc<dyn KeyAuthenticator> = Arc::new(InstalledKeys {
+        state: Arc::clone(state),
+    });
+    let authenticator: Option<Arc<dyn KeyAuthenticator>> =
+        state.auth_resource_grants.database.then_some(installed);
     router_with(Arc::new(ConsentState {
         codes: AuthCodeStore::new(),
         master_key: state.config.general_settings.master_key.clone(),
-        authenticator: state.auth_key_lookup.authenticator.clone(),
+        authenticator,
     }))
 }
 
@@ -136,7 +143,7 @@ fn query_from(query: Option<&str>) -> GetQuery {
     parsed
 }
 
-fn post_form(parts: &FormParts) -> Result<PostForm, ValidationBody> {
+fn post_form(parts: &FormParts) -> Result<PostForm, DetailBody<Vec<ValidationDetail>>> {
     let missing: Vec<&'static str> = REQUIRED_FIELDS
         .iter()
         .copied()

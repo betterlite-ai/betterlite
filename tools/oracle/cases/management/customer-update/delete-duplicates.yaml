@@ -1,0 +1,47 @@
+name: customer-update-delete-duplicates
+config: |
+  general_settings:
+    master_key: oracle-master-delete-duplicates
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  - request:
+      method: POST
+      path: /customer/new
+      headers:
+        Authorization: Bearer oracle-master-delete-duplicates
+      body:
+        user_id: dup-delete-a
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /customer/new
+      headers:
+        Authorization: Bearer oracle-master-delete-duplicates
+      body:
+        user_id: dup-delete-b
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # The count is over distinct rows while the message keeps every requested id, duplicates included.
+  - request:
+      method: POST
+      path: /customer/delete
+      headers:
+        Authorization: Bearer oracle-master-delete-duplicates
+      body:
+        user_ids: [dup-delete-a, dup-delete-b, dup-delete-a]
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

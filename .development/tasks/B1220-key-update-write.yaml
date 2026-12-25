@@ -78,6 +78,8 @@ scope:
     - crates/betterlite-server-management/Cargo.toml
     - crates/betterlite-server-management/src/key_update_write/fixtures.rs
     - crates/betterlite-server-management/src/key_update_write/fixtures/**
+    - crates/betterlite-db/src/key_user_writes.rs
+    - crates/betterlite-db/src/key_user_writes/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L2698-L2911

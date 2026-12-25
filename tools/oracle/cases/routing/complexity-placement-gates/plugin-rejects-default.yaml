@@ -1,0 +1,39 @@
+kind: probe
+name: plugin-rejects-default
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      complexity_placement_gates:
+        gate: modality
+        modality_routing: true
+        modality_pin_override: false
+        plugins: true
+        plan_mode_min_tier: null
+        tiers:
+          SIMPLE: text-model
+        default_model: vision-default
+        deployments:
+          - {group: text-model, model: null, supports_vision: false}
+          - {group: vision-default, model: null, supports_vision: true}
+        vision: {}
+        resolved:
+          - {role: user, content: [{type: image_url}]}
+        native_input: null
+        request_kwargs: {}
+        fit: {facts: {}, needed: null}
+        response:
+          model: text-model
+          routing_decision:
+            router_model_name: probe
+            router_type: complexity
+            routed_model: text-model
+            cause: heuristic_scorer
+            conversation_continuing: true
+            tier: SIMPLE
+          session_affinity_ttl_seconds: null
+        answers: {}
+compare:
+  ignore:
+    - pointer: /output/complexity_placement_gates/error/message
+      why: betterlite words the 400 itself, the status and type are the parity point

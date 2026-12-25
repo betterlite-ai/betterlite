@@ -1,0 +1,12 @@
+kind: helper
+name: soniox-sync-client
+call:
+  speech_provider_dispatch:
+    function: soniox_sync_client
+    asynchronous: false
+    client: http_handler
+    headers: null
+    config: null
+    max_retries: 3
+env: {}
+compare: {ignore: []}

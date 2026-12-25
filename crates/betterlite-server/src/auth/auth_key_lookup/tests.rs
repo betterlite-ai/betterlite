@@ -11,35 +11,36 @@ use axum::extract::Extension;
 use axum::http::{Request, StatusCode, header};
 use axum::routing::post;
 use betterlite_auth::auth_identity::records::{
-    EndUserIdentity, OrganizationIdentity, ProjectIdentity, TeamIdentity, UserIdentity,
+    EndUserIdentity, OrganizationIdentity, ProjectIdentity, TeamIdentity,
 };
-use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType, Role, TeamRole};
+use betterlite_auth::auth_identity::roles::{PrincipalType, Role, TeamRole};
 use betterlite_auth::auth_key_lookup::error::KeyLookupError;
 use betterlite_auth::auth_key_lookup::{KeyAuthenticator, KeyLookupOutcome};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
-use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_failures::deadline::DbLookupError;
 use betterlite_db::database_faults::{DbError, ErrorType};
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use secrecy::{ExposeSecret as _, SecretString};
 use tower::ServiceExt as _;
 
-use crate::auth::auth_identity::{AuthBackend, AuthContext, INSTALLED_STAGES, dispatch};
-use crate::auth::parse_key_header;
+use crate::auth::auth_identity::{AuthBackend, INSTALLED_STAGES, dispatch};
+use crate::auth::{resolver_for, stage_input};
 use crate::auth_context::testing::MASTER_TEXT;
 pub(crate) use crate::auth_context::testing::master_caller;
+use crate::key_headers::parse_key_header;
 use crate::management_admins::scope::AdminCaller;
 use crate::routes;
 use crate::routes::tests::state_for;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_server_base::auth_context::testing::HASHED_KEY;
+pub(crate) use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 
-use super::KeyLookupStageInput;
+use super::{KeyLookupStageInput, Slot};
 
 const CHAT_ROUTE: &str = "/v1/chat/completions";
 const COMPLIANCE_ROUTE: &str = "/compliance/eu-ai-act";
 const PRESENTED: &str = "sk-virtual-key";
-const HASHED_KEY: &str = "hashed-key";
 
 #[derive(Clone, Copy)]
 enum Answer {
@@ -102,9 +103,8 @@ async fn mark_called(Extension(reached): Extension<Arc<AtomicBool>>) -> &'static
 }
 
 fn application(config: &Config, authenticator: Arc<dyn KeyAuthenticator>) -> Router {
-    routes::router(
+    routes::tests::router(
         state_for(config),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(CHAT_ROUTE, post(mark_called)),
         Router::new(),
     )
@@ -136,7 +136,7 @@ async fn run_request(authenticator: Arc<dyn KeyAuthenticator>) -> (StatusCode, S
 fn stage_is_registered() {
     assert!(INSTALLED_STAGES.contains(&AuthBackend::AuthKeyLookup));
     let state = state_for(&config());
-    assert!(state.auth_key_lookup.authenticator.is_none());
+    assert!(Slot::composed(&state.auth_key_lookup).is_none());
 }
 
 #[tokio::test]
@@ -211,6 +211,8 @@ fn stage_input_debug_redacts_keys() {
         presented: Some(SecretString::from("sk-presented-secret".to_owned())),
         authenticator: None,
         master_key: Some(SecretString::from("master-key-secret".to_owned())),
+        state: None,
+        route: "/v1/chat/completions".to_owned(),
     };
     let text = format!("{input:?}");
     assert!(text.contains("presented: true"));
@@ -276,50 +278,13 @@ fn master_input_before_lookup() {
         .header(header::AUTHORIZATION, "Bearer master")
         .body(Body::empty())
         .unwrap();
-    let super::StageInput::MasterKey(Some(key)) = super::master_stage_input(&request, None) else {
+    let resolver = resolver_for(&request);
+    let Ok(super::StageInput::MasterKey(Some(key))) =
+        stage_input(AuthBackend::MasterKey, &request, None, &resolver, None)
+    else {
         panic!("the master stage extracts an unprocessed credential");
     };
     assert_eq!(key.expose_secret(), "master");
-}
-
-pub(crate) fn caller_through_key_stage(fields: &str) -> AuthContext {
-    let decoded: BTreeMap<String, JsonData> =
-        serde_json::from_str(fields).expect("the key fields are a JSON object");
-    let auth = UserAPIKeyAuth::construct(AuthInput::Dict(decoded)).expect("the key fixture builds");
-    super::key_context(&KeyLookupOutcome {
-        auth,
-        hashed_token: HASHED_KEY.to_owned(),
-    })
-}
-
-#[test]
-fn key_context_fills_the_key_user() {
-    let principal = caller_through_key_stage(
-        r#"{"key_name":"key-name","key_alias":"alias-1","user_id":"u1","user_email":"u1@example.com","team_id":"t1"}"#,
-    )
-    .principal;
-    assert_eq!(
-        principal.user,
-        Some(UserIdentity {
-            id: "u1".to_owned(),
-            external_id: None,
-            user_name: None,
-            email: Some("u1@example.com".to_owned()),
-            display_name: None,
-        })
-    );
-    assert_eq!(principal.subject, "u1");
-    assert_eq!(principal.principal_type, PrincipalType::Human);
-    assert_eq!(principal.auth_method, AuthMethod::ApiKey);
-    assert!(principal.issuer.is_none());
-    assert!(principal.scopes.is_empty());
-    assert_eq!(principal.credential_ref.key_id, None);
-    assert_eq!(
-        principal.credential_ref.token_id.as_deref(),
-        Some(HASHED_KEY)
-    );
-    assert_eq!(principal.teams.len(), 1);
-    assert_eq!(principal.teams[0].id, "t1");
 }
 
 #[test]

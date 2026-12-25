@@ -1,0 +1,44 @@
+name: model-create-success
+config: |
+  general_settings:
+    master_key: oracle-master
+# The deployment is deliberately inactive for this pod's environment, so the liveness verdict stays
+# quiet on the pod that did not reconcile it; betterlite's serving reload is not wired yet (B841 owns
+# the verdict) and the model is stored exactly as LiteLLM stores it.
+env:
+  STORE_MODEL_IN_DB: "true"
+  LITELLM_ENVIRONMENT: production
+request:
+  method: POST
+  path: /model/new
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    model_name: oracle-created-alias
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_key: sk-oracle-provider-key
+    model_info:
+      supported_environments: [staging]
+upstream: []
+# The create writes a row, so both gateways get LiteLLM's pinned migration history; no model row and
+# no config deployment exists before the request.
+database:
+  seed:
+    dashboard: {logs: []}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /model_id
+      why: both gateways mint a fresh deployment id, so the uuid differs
+    - pointer: /litellm_params
+      why: both seal every string parameter with their own salt key, so the ciphertext differs
+    - pointer: /model_info/id
+      why: model_info carries the same freshly minted deployment id, which differs between gateways
+    - pointer: /created_at
+      why: LiteLLM echoes the row's database default; betterlite answers null until a read returns it
+    - pointer: /updated_at
+      why: LiteLLM echoes the row's database default; betterlite answers null until a read returns it

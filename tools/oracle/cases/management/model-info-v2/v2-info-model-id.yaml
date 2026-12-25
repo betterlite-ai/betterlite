@@ -1,0 +1,41 @@
+name: v2-info-model-id
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: first
+      litellm_params:
+        model: openai/first-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-first}
+    - model_name: second
+      litellm_params:
+        model: openai/second-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-second}
+env: {}
+database: {seed: {}}
+upstream: []
+steps:
+  # one row, counted as one page of one
+  - request:
+      method: GET
+      path: /v2/model/info?modelId=id-first
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /v2/model/info?modelId=ghost
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  # an empty modelId still takes the by-id branch
+  - request:
+      method: GET
+      path: /v2/model/info?modelId=
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::future::ready;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use betterlite_config::sections::logging_privacy::Settings;
@@ -254,13 +254,14 @@ fn fixture(state: LoggingState) -> Fixture {
     let builder_arc = Arc::clone(&builder);
     let payload_builder: Arc<dyn StandardPayloadBuilder> = builder_arc;
     let callbacks = Arc::new(OwnedSuccessHandler {
-        registry: Arc::new(registry(&logger)),
+        registry: Arc::new(RwLock::new(registry(&logger))),
         payload_builder,
         stream_assembler: Arc::new(NoStreams),
         clock: Arc::new(FixedClock(time())),
         excluded_fields: Vec::new(),
         known_callback: Arc::new(|_name: &str| false),
         privacy: Settings::default(),
+        cost: None,
     });
     Fixture {
         host: InteractionLoggingObject {

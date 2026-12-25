@@ -1,0 +1,31 @@
+name: hosted-fireworks-chat-stream
+config: |
+  model_list:
+    - model_name: fw
+      litellm_params:
+        model: fireworks_ai/accounts/fireworks/models/llama-v3p1-8b-instruct
+        api_base: "{{upstream}}"
+        api_key: oracle-fireworks-key
+  router_settings: {num_retries: 0}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master}
+  body: {model: fw, messages: [{role: user, content: hi}], stream: true}
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"fw-1","object":"chat.completion.chunk","created":1700000000,"model":"accounts/fireworks/models/llama-v3p1-8b-instruct","choices":[{"index":0,"delta":{"role":"assistant","content":"hello"},"finish_reason":null}]}'
+      - '{"id":"fw-1","object":"chat.completion.chunk","created":1700000000,"model":"accounts/fireworks/models/llama-v3p1-8b-instruct","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '[DONE]'
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /0/id, why: Stream ids are generated independently.}
+    - {pointer: /0/created, why: Stream timestamps are generated independently.}
+    - {pointer: /1/id, why: Stream ids are generated independently.}
+    - {pointer: /1/created, why: Stream timestamps are generated independently.}

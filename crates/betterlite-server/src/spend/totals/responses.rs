@@ -1,7 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_error::envelope::{DetailBody, ErrorObject, ErrorResponse, WireField};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -26,11 +26,6 @@ pub(super) const INTERNAL_ERROR: InternalErrorBody = InternalErrorBody {
 #[derive(Serialize)]
 struct DetailMessage {
     error: String,
-}
-
-#[derive(Serialize)]
-struct DetailBody<Detail> {
-    detail: Detail,
 }
 
 #[derive(Serialize)]

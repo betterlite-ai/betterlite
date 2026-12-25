@@ -1,0 +1,45 @@
+# A model name and a deployment id resolve to the same configured deployment, whose row the database lacks.
+name: tag-writes-create-model-id-and-name
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: shared-name
+      litellm_params:
+        model: openai/gpt-4o
+        api_key: oracle-key
+      model_info:
+        id: deployment-1
+env: {}
+upstream: []
+database:
+  seed: {}
+steps:
+  - request:
+      method: POST
+      path: /tag/new
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        name: by-name
+        models: [shared-name]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /tag/new
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        name: by-id
+        models: [deployment-1]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

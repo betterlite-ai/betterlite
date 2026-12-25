@@ -1,0 +1,47 @@
+name: team-activity-deleted-user-left-join
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: team-activity-deleted-user-left-join}
+request:
+  method: GET
+  path: "/team/spend/by_user?team_ids=team-red&start_date=2024-01-10&end_date=2024-01-10"
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+database:
+  seed:
+    users: [{user_id: alice, user_email: alice@example.com}]
+    keys: [{token: sk-alice-token, user_id: alice, team_id: team-red}]
+    teams: [{team_id: team-red, team_alias: Red}]
+    dashboard:
+      logs:
+        - request_id: req-deleted-user
+          call_type: acompletion
+          start_time: "2024-01-10 12:00:00"
+          end_time: "2024-01-10 12:00:01"
+          key_index: 0
+          user: deleted-user
+          team_id: team-red
+          status: success
+          spend: 1.0
+          prompt_tokens: 1
+          completion_tokens: 1
+          total_tokens: 2
+        - request_id: req-null-user
+          call_type: acompletion
+          start_time: "2024-01-10 13:00:00"
+          end_time: "2024-01-10 13:00:01"
+          key_index: 0
+          team_id: team-red
+          status: success
+          spend: 2.0
+          prompt_tokens: 2
+          completion_tokens: 2
+          total_tokens: 4
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

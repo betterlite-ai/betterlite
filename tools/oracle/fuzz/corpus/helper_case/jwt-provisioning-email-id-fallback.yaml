@@ -1,0 +1,9 @@
+kind: helper
+name: jwt-provisioning-email-id-fallback-seed
+call:
+  jwt_provisioning:
+    fields: {user_email_jwt_field: email}
+    claims: {email: a@example.com}
+    user: {user_id: user-1, user_email: a@example.com}
+env: {}
+compare: {ignore: []}

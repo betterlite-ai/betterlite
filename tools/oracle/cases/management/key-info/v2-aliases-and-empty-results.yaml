@@ -1,0 +1,32 @@
+kind: helper
+name: key-info-v2-aliases-and-empty-results
+call:
+  b778:
+    route: v2
+    caller: {role: proxy_admin, api_key: sk-admin, user_id: admin-1}
+    key: null
+    keys: null
+    key_aliases: [alias-a]
+    live: null
+    deleted: null
+    rows:
+      - {token: hash-alias, user_id: owner-1, key_alias: alias-a}
+    alias_rows:
+      - {token: hash-alias, user_id: owner-1, key_alias: alias-a}
+    windows: {}
+    model_spend: {}
+calls:
+  - b778:
+      route: v2
+      caller: {role: proxy_admin, api_key: sk-admin, user_id: admin-1}
+      key: null
+      keys: null
+      key_aliases: [missing]
+      live: null
+      deleted: null
+      rows: []
+      alias_rows: []
+      windows: {}
+      model_spend: {}
+env: {}
+compare: {ignore: []}

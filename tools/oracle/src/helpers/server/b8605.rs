@@ -1,8 +1,8 @@
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::stream_cleanup::marks::mark_request_disconnected;
-use betterlite_server::stream_cleanup::model::{client_named_model, later_chunk_model};
+use betterlite_server_inference::stream_cleanup::marks::mark_request_disconnected;
+use betterlite_server_inference::stream_cleanup::model::{client_named_model, later_chunk_model};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]

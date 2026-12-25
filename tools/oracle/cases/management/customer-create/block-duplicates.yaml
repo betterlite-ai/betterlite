@@ -1,0 +1,31 @@
+name: customer-create-block-duplicates
+config: |
+  general_settings:
+    master_key: oracle-master-block-duplicates
+env: {}
+# /customer/block answers 500 for every non-empty list in LiteLLM, whose response model calls .get on the
+# Prisma row, so the block write is compared through the same handler's hidden alias without a response model.
+request:
+  method: POST
+  path: /end_user/block
+  headers:
+    Authorization: Bearer oracle-master-block-duplicates
+  body:
+    user_ids: [dup-block, dup-block]
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /blocked_users/0/litellm_budget_table
+      why: the hidden alias has no response model, so an unpopulated relation comes from Prisma's row dump rather than the typed response model
+    - pointer: /blocked_users/0/object_permission
+      why: the hidden alias has no response model, so an unpopulated relation comes from Prisma's row dump rather than the typed response model
+    - pointer: /blocked_users/1/litellm_budget_table
+      why: the hidden alias has no response model, so an unpopulated relation comes from Prisma's row dump rather than the typed response model
+    - pointer: /blocked_users/1/object_permission
+      why: the hidden alias has no response model, so an unpopulated relation comes from Prisma's row dump rather than the typed response model

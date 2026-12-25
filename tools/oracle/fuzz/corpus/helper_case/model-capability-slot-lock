@@ -1,0 +1,18 @@
+kind: helper
+name: model-capability-slot-slot-lock
+call:
+  model_capability_slot:
+    scenario: success
+env: {}
+compare: {ignore: []}
+calls:
+  - model_capability_slot: {scenario: missing_team}
+  - model_capability_slot: {scenario: missing_catalog}
+  - model_capability_slot: {scenario: team_denied}
+  - model_capability_slot: {scenario: dependency_denied}
+  - model_capability_slot: {scenario: create_conflict}
+  - model_capability_slot: {scenario: update}
+  - model_capability_slot: {scenario: stale}
+  - model_capability_slot: {scenario: foreign_owner}
+  - model_capability_slot: {scenario: foreign_team}
+  - model_capability_slot: {scenario: missing_row}

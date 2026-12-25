@@ -1,8 +1,8 @@
 #![cfg(test)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::error::Error;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
@@ -10,16 +10,8 @@ use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_db::budget_permission_rows::LiteLLMObjectPermissionTable;
 use betterlite_models::decisions::Json;
-use betterlite_redis::redis_cache::RedisCache;
-use betterlite_redis::redis_cache::connect::{RedisCacheOptions, connect};
 use betterlite_redis::redis_client_reuse::breaker::{BreakerAdmission, BreakerOpen};
 use betterlite_redis::redis_client_reuse::breaker_gate::BreakerGate;
-use betterlite_redis::redis_client_reuse::service_event::ServiceEvent;
-use betterlite_redis::redis_client_reuse::service_hooks::ServiceHooks;
-use betterlite_redis::redis_client_reuse::store::RedisClientStore;
-use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
-use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
-use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_redis::request_batch::scope::request_redis_batch_scope;
 
 use super::fixtures;
@@ -31,54 +23,16 @@ use crate::auth_prefetch::orchestrator::AdmissionCounterBinding;
 use crate::auth_prefetch::permission::lookup::ObjectPermissionCache;
 use crate::auth_prefetch::redis_rows::{PrefetchRedis as _, RedisRows, RedisRowsError};
 use crate::spend_counter_batch::scope::SpendCounterScope;
+use crate::test_support::{RecordingGate, dead_redis};
 
 const CLOCK_SECONDS: f64 = 1000.0;
 const MANAGEMENT_TTL: f64 = 600.0;
 const FALLBACK_TTL: f64 = 45.0;
-const DEAD_REDIS: &str = r#"{"host":"127.0.0.1","port":1}"#;
-
-struct NoHooks;
-
-impl ServiceHooks for NoHooks {
-    fn success(&self, _event: &ServiceEvent) {}
-
-    fn failure(&self, _event: &ServiceEvent, _error: &(dyn Error + Send + Sync)) {}
-}
 
 struct OpenGate;
 
 impl BreakerGate for OpenGate {
     fn enter(&self, _name: &'static str) -> Result<BreakerAdmission, BreakerOpen> {
-        Ok(BreakerAdmission::from(0))
-    }
-
-    fn exit(&self, _admission: BreakerAdmission) {}
-
-    fn record_failure(&self, _error: &(dyn Error + Send + Sync)) {}
-
-    fn swallowed(&self, _admission: &BreakerAdmission, _error: &(dyn Error + Send + Sync)) {}
-}
-
-#[derive(Default)]
-struct RecordingGate {
-    calls: Mutex<Vec<&'static str>>,
-}
-
-impl RecordingGate {
-    fn calls(&self) -> Vec<&'static str> {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-}
-
-impl BreakerGate for RecordingGate {
-    fn enter(&self, name: &'static str) -> Result<BreakerAdmission, BreakerOpen> {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(name);
         Ok(BreakerAdmission::from(0))
     }
 
@@ -103,26 +57,6 @@ fn real_cache(default_in_memory_ttl: Option<f64>) -> AuthCache<DualCache<LocalMe
         redis_delete_chunk_size: MAX_REDIS_BATCH_CACHE_SIZE,
     };
     gateway_cache(memory(), memory(), None, settings, FALLBACK_TTL)
-}
-
-async fn dead_redis(gate: Arc<dyn BreakerGate>) -> RedisCache {
-    let overrides: RedisOverrides =
-        serde_json::from_str(DEAD_REDIS).expect("the override fixture builds");
-    let options = RedisCacheOptions {
-        overrides,
-        family: RedisCacheFamily::Standalone,
-        namespace: None,
-        default_ttl: 60,
-        redis_flush_size: None,
-        default_major_version: 7,
-        factory: Arc::new(LiveClientFactory::new(None)),
-        store: Arc::new(RedisClientStore::new()),
-        hooks: Arc::new(NoHooks),
-        gate,
-    };
-    connect(options, &BTreeMap::<String, String>::new())
-        .await
-        .expect("the dead client builds")
 }
 
 fn permission_model(permission_id: &str) -> LiteLLMObjectPermissionTable {

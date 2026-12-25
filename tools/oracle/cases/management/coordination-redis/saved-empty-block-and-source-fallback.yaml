@@ -1,0 +1,28 @@
+kind: helper
+name: saved-empty-block-and-source-fallback
+call:
+  b1653:
+    calls:
+      - method: get
+        persisted_row:
+          coordination_redis: {}
+        file_general_settings:
+          coordination_redis: {host: file-host}
+        environment: {REDIS_HOST: env-host}
+      - method: get
+        persisted_row: {other: 1}
+        file_general_settings:
+          coordination_redis: {host: file-host, port: 6380}
+        environment: {REDIS_HOST: env-host}
+      - method: get
+        environment: {REDIS_HOST: env-host}
+env:
+  REDIS_HOST: env-host
+compare:
+  ignore:
+    - pointer: /value/calls/0/body/fields
+      why: "the field catalog belongs to B1652, so this route case leaves its metadata to the B1652 cases"
+    - pointer: /value/calls/1/body/fields
+      why: "the field catalog belongs to B1652, so this route case leaves its metadata to the B1652 cases"
+    - pointer: /value/calls/2/body/fields
+      why: "the field catalog belongs to B1652, so this route case leaves its metadata to the B1652 cases"

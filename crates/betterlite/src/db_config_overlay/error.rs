@@ -5,8 +5,8 @@ use betterlite_config::sections::{includes::IncludeError, settings::ConfigOwnedK
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::table_ops::rows::RowError;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
-use betterlite_server::plugin_routes::error::PluginError;
 use betterlite_server_management::bucket_config::error::BucketConfigError;
+use betterlite_server_ops::plugin_routes::error::PluginError;
 
 use crate::cleanup_schedule::error::CleanupScheduleError;
 use crate::config_boot::raw_secret_manager::RawSecretManagerError;

@@ -18,9 +18,10 @@ pub trait FailurePrice: Sync {
 }
 
 #[async_trait]
-impl<Calculator: ResponsesCostCalculator + Sync> FailurePrice for Calculator {
+impl<Calculator: ResponsesCostCalculator> FailurePrice for Calculator {
     async fn cost(&self, response: &ResponsesApiResponse) -> Option<Decimal> {
         self.response_cost(&CostTarget::Model(response))
+            .await
             .ok()
             .flatten()
     }

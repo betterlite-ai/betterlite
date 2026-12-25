@@ -1,0 +1,35 @@
+# general_settings.infer_model_from_keys only fills an empty key and team grant: a key
+# restricted to the first model still sees only the first deployment.
+name: model-info-v1-grants-infer-setting-restricted-grants-win
+config: |
+  general_settings:
+    master_key: oracle-master
+    infer_model_from_keys: true
+  model_list:
+    - model_name: first
+      litellm_params:
+        model: openai/first-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-first}
+    - model_name: second
+      litellm_params:
+        model: openai/second-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-second}
+env: {ORACLE_CASE_GROUP: model-info-v1-grants-infer-setting-restricted-grants-win}
+database:
+  seed:
+    users: [{user_id: member-owner}]
+    teams: [{team_id: team-a}]
+    memberships: [{user_id: member-owner, team_id: team-a}]
+    keys:
+      - {token: sk-member-token, user_id: member-owner, team_id: team-a, role: internal_user, models: [first]}
+upstream: []
+request:
+  method: GET
+  path: /model/info
+  headers: {authorization: Bearer sk-member-token}
+  body: null
+compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

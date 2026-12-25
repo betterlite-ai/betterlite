@@ -1,0 +1,82 @@
+id: B10354
+title: Failed /v1/responses calls log their failure on the request's state and run the proxy failure hook
+description: >-
+  LiteLLM's aresponses logs a failed call through the @client wrapper's except branch (utils.py L2208-L2224). The
+  create handler then runs ProxyLogging.post_call_failure_hook: directly for a ModifyResponseException before it
+  answers the blocked response, and through _handle_llm_api_exception for every other error, pre-call errors
+  included (response_api_endpoints/endpoints.py L300-L320 and L433-L459). A stream that breaks after it started runs
+  async_failure_handler and then the sync failure handler, once (responses/streaming_iterator.py L886-L940). A
+  background create (endpoints.py L280-L355) runs the same wrapper, so its failure is logged, but its task only
+  updates the polling state and runs no failure hook. betterlite's route does none of this: handler.rs's
+  dispatch_failure only renders the error; routes/responses.rs passes `failure: None`, so blocked.rs's
+  FailureReporter never runs; and B10349 leaves the core stream port's failure target empty. Paths without a crate
+  are under crates/betterlite-server/src/.
+
+
+  Call failures. When dispatch::execute fails, run B10353's call step on the request's state that B10349 keeps,
+  with the call's start and end times, then B10353's route step with the request data, and answer its replacement
+  and failure headers through the route's existing failure response. A pre-call error runs the route step with no
+  logging object. A background create that fails runs the call step only.
+
+
+  Blocked responses. FailureReporter (blocked.rs) holds its own `Arc<FailureHook>` today; building one beside the
+  hook B10341 installs would run a second copy with its own ports. Change it to run B10353's hook step, so it goes
+  through route_hooks::post_call_failure_hook over the server's ProxyLogging with the request's state, and have
+  routes/responses.rs install it in place of `failure: None`.
+
+
+  Streams. In api/responses_routes/stream/failure.rs, a target implements core's ResponsesStreamFailureTarget
+  (crates/betterlite-core/src/api/responses_stream_hooks/ports.rs) over the request's state: async_failure_handler
+  and failure_handler run betterlite-logging's handlers through B10353's exit. Set it as the failure port beside
+  B10349's success target, so the core hooks run it once when the stream breaks.
+
+
+  Tests. In api/responses_routes/tests/ (names start with `responses_failure_log_`), with a recording failure logger
+  and a recording proxy callback: an upstream 500 on a create reaches the logger once with the request's
+  litellm_call_id and the callback's failure hook once; a pre-call rejection reaches the hook once; a stream cut by an
+  upstream error after its first event logs one failure; a blocked response runs the hook once; a failed background
+  create logs once and runs no hook; a served create logs no failure.
+scope:
+  paths:
+    - crates/betterlite-server/src/routes/responses.rs
+    - crates/betterlite-server/src/api/responses_routes/blocked.rs
+    - crates/betterlite-server/src/api/responses_routes/dispatch.rs
+    - crates/betterlite-server/src/api/responses_routes/handler.rs
+    - crates/betterlite-server/src/api/responses_routes/processing.rs
+    - crates/betterlite-server/src/api/responses_routes/polling.rs
+    - crates/betterlite-server/src/api/responses_routes/stream.rs
+    - crates/betterlite-server/src/api/responses_routes/stream/**
+    - crates/betterlite-server/src/api/responses_routes/tests.rs
+    - crates/betterlite-server/src/api/responses_routes/tests/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L433-L459
+    why: The create handler's blocked and generic failure branches.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L280-L355
+    why: The background task logs through the wrapper and runs no failure hook.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/streaming_iterator.py#L886-L940
+    why: A broken responses stream runs the failure handlers once, async first.
+dod:
+  - text: A failed /v1/responses create, stream or blocked response logs its failure once on the request's state and runs post_call_failure_hook as LiteLLM does.
+    proof: [responses-failure-tests]
+  - text: A failed background create logs its failure and runs no failure hook.
+    proof: [responses-failure-tests]
+checks:
+  optional: []
+  commands:
+    - id: responses-failure-tests
+      why: a failed create, stream or blocked response logs no failure, logs twice, or skips the failure hook
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::tests::.*responses_failure_log_/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The failure exit: B10353. The failure hook and FailureLogging: B10344."
+  - "Success logging and the kept state: B10349. Deferred success logging: B10351."
+  - "The during-call, post-call success and headers hooks on this route: B10356."
+pitfalls:
+  - "Do not run the failure hook on the polling path; LiteLLM's background task only updates the polling state."
+  - "The core stream hooks run the failure target themselves; do not call it again from the cleanup path."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

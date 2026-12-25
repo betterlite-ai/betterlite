@@ -1,0 +1,19 @@
+task: B1207
+deviations:
+  - what: >-
+      A request body FastAPI rejects before the handler (a missing or non-string team_id, or
+      neither user_id nor user_email) answers 422 with a one-line detail string, where FastAPI
+      answers 422 with a list of issue objects.
+    why: >-
+      The route decodes through betterlite's member request contract and reports its message; the
+      rejection status and the handler's own 400/403 detail.error bodies are identical.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4660-L4711
+  - what: >-
+      A member-delete transaction that outlives the five second deadline rolls back with
+      betterlite's own "the team member delete transaction did not finish within 5 seconds"
+      message, instead of the text of LiteLLM's Prisma timeout exception.
+    why: >-
+      betterlite has no Prisma transaction wrapper, and no working setup can rely on the text
+      of the exception a timed-out transaction raises, so the row error names the deadline.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4198
+kept_bugs: []

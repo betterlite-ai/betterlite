@@ -46,6 +46,8 @@ pub struct AiohttpChatResponse {
     pub model: Option<String>,
     pub choices: Vec<AiohttpChoice>,
     pub system_fingerprint: Option<String>,
+    #[serde(skip_deserializing)]
+    pub service_tier: Option<String>,
     // LiteLLM copies no usage from the upstream, so the zero one it starts with stays
     #[serde(default, skip_deserializing)]
     pub usage: ChatUsage,

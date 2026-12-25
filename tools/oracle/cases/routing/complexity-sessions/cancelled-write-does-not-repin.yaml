@@ -1,0 +1,20 @@
+kind: probe
+name: cancelled-write-does-not-repin
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      complexity_sessions:
+        session_affinity: true
+        tiers:
+          SIMPLE: cheap-a
+        pins:
+          "complexity_router_session_affinity:v1:probe:unscoped:s1": {model: cheap-a, tier: SIMPLE}
+        steps:
+          - messages:
+              - {role: user, content: hello}
+            request_kwargs:
+              metadata: {session_id: s1}
+            cancel_writes: true
+compare:
+  ignore: []

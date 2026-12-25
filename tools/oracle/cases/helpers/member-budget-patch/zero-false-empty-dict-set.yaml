@@ -1,0 +1,13 @@
+kind: helper
+name: member-budget-patch-zero-false-empty-dict-set
+call:
+  member_budget_patch:
+    function: has_meaningful_budget_limit
+    values:
+      max_budget: {kind: scalar, value: 0}
+      tpm_limit: {kind: scalar, value: false}
+      budget_duration: {kind: scalar, value: ""}
+      model_max_budget: {kind: scalar, value: {}}
+      allowed_models: {kind: tuple, items: []}
+env: {}
+compare: {ignore: []}

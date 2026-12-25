@@ -1,0 +1,35 @@
+task: B089
+deviations:
+  - what: >-
+      A config carrying assistant_settings but no model_list answers this route with 500
+      {"error": "No models configured on proxy"}.
+    why: >-
+      betterlite reads an empty deployment list as llm_router None. LiteLLM's load_config builds a
+      Router for every config file it loads, even one with an empty model_list, and that router
+      serves the run from assistant_settings.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6992-L7003
+  - what: >-
+      Configured proxy callbacks see neither the entered run stream nor its failures, and the
+      success status update sends nothing.
+    why: >-
+      The hook operations belong to ProxyLogging (B8399); every RunHooks implementation on this
+      route is a pass-through until B8399 wires the real callbacks. With no callbacks configured,
+      LiteLLM's own hooks pass through too.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9296-L9321
+  - what: >-
+      A provider error answer whose body is not valid UTF-8 loses its text, so the message is
+      "Error code: <status>" alone.
+    why: >-
+      Rust strings are UTF-8 and the message is the only place the body text is used, where httpx
+      would decode those bytes with replacement characters. The status, type, param and code are
+      the same.
+    link: ""
+kept_bugs:
+  - what: >-
+      The streaming generator builds the error frame's code from the exception's status_code and
+      ignores its code attribute, so a provider error with a string code streams the HTTP status
+      while the same failure on the polling route carries the code attribute.
+    why: >-
+      A streaming client parses the frame's numeric code as the status, so a working setup relies
+      on the status_code form; the stream tests pin it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9334-L9341

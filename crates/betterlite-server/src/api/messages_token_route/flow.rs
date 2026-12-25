@@ -10,10 +10,11 @@ use betterlite_core::api::claude_gateway_policy::{
     ClaudeGatewayPolicyError, ensure_gateway_enabled,
 };
 use betterlite_core::api::messages_token_route::{
-    DetailBody, ErrorDetail, MessagesTokenRouteError, MessagesTokenRouteInput,
-    MessagesTokenRouteResult, project, proxy_exception_detail,
+    ErrorDetail, MessagesTokenRouteError, MessagesTokenRouteInput, MessagesTokenRouteResult,
+    project, proxy_exception_detail,
 };
 use betterlite_core::api::request_body::JsonObject as RequestBody;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_models::model_registration::JsonObject;

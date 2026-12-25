@@ -1,0 +1,35 @@
+name: v2-team-scope
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: first
+      litellm_params:
+        model: openai/first-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-first}
+    - model_name: second
+      litellm_params:
+        model: openai/second-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-second}
+env: {}
+database: {seed: {}}
+upstream: []
+steps:
+  # a team with no row in the database scopes the answer to nothing
+  - request:
+      method: GET
+      path: /v2/model/info?teamId=team-a
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  # a blank teamId skips the filter entirely
+  - request:
+      method: GET
+      path: /v2/model/info?teamId=%20%20
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

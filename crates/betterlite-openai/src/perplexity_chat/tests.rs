@@ -5,6 +5,7 @@ use std::fs;
 use std::io::Error as IoError;
 use std::path::PathBuf;
 
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::{Value, json};
@@ -628,4 +629,19 @@ fn non_list_existing_annotations_leave_the_reply_unchanged() {
         r#"{"choices":[{"message":{"role":"assistant","content":"[1]","annotations":"x"}}]}"#;
     let raw = fixture(r#"{"citations": ["https://a.example"]}"#);
     assert_eq!(enhanced_reply(reply, &raw.to_string()), fixture(reply));
+}
+
+const MODEL_CATALOG: &str = r#"{
+  "perplexity/capable-model": {"litellm_provider": "perplexity", "mode": "chat", "supports_web_search": true, "supports_reasoning": true},
+  "perplexity/plain-model": {"litellm_provider": "perplexity", "mode": "chat"}
+}"#;
+
+#[test]
+fn the_catalog_answers_the_perplexity_capabilities() {
+    let catalog =
+        ModelCatalog::parse(MODEL_CATALOG.as_bytes(), UnknownFields::Reject).expect("the catalog");
+    assert!(catalog.supports_reasoning("capable-model").unwrap());
+    assert!(!catalog.supports_reasoning("plain-model").unwrap());
+    assert!(catalog.supports_web_search("capable-model").unwrap());
+    assert!(!catalog.supports_web_search("plain-model").unwrap());
 }

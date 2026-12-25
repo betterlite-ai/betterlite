@@ -1,0 +1,65 @@
+# A patch without metadata keeps the stored metadata untouched; a metadata patch merges
+# with it under RFC 7386: other keys survive, a null deletes, nested objects recurse and
+# arrays and scalars replace. An explicit null replaces the whole stored value.
+name: team-merge-patch-metadata-presence-and-merge
+config: |
+  general_settings:
+    master_key: oracle-team-merge-patch-merge
+env: {}
+upstream: []
+database:
+  seed:
+    teams:
+      - team_id: team-1
+        team_alias: Team One
+        metadata:
+          keep: v1
+          cost_center: "1234"
+          nested: {a: 1, b: 2}
+steps:
+  - request:
+      method: PATCH
+      path: /team/team-1
+      headers: {authorization: Bearer oracle-team-merge-patch-merge, content-type: application/json}
+      body: {team_alias: Renamed}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: "each peer stamps the seeded team row with its own clock"}
+        - {pointer: /updated_at, why: "the update stamps each peer's own clock"}
+        - {pointer: /spend, why: "betterlite's decimal and LiteLLM's float spell an integral zero differently"}
+  - request:
+      method: PATCH
+      path: /team/team-1
+      headers: {authorization: Bearer oracle-team-merge-patch-merge, content-type: application/json}
+      body:
+        metadata:
+          keep: v2
+          cost_center: "5678"
+          deprecated: null
+          nested: {a: null, c: 3}
+          tags: [x, y]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: "each peer stamps the seeded team row with its own clock"}
+        - {pointer: /updated_at, why: "the update stamps each peer's own clock"}
+        - {pointer: /spend, why: "betterlite's decimal and LiteLLM's float spell an integral zero differently"}
+  - request:
+      method: PATCH
+      path: /team/team-1
+      headers: {authorization: Bearer oracle-team-merge-patch-merge, content-type: application/json}
+      body: {metadata: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: "each peer stamps the seeded team row with its own clock"}
+        - {pointer: /updated_at, why: "the update stamps each peer's own clock"}
+        - {pointer: /spend, why: "betterlite's decimal and LiteLLM's float spell an integral zero differently"}
+        - {pointer: /error/message, why: "LiteLLM's text is the Prisma engine's input-validation message for data.metadata: None, raised before any SQL runs; betterlite writes its own message, and this step pins the status, type, null param and code"}

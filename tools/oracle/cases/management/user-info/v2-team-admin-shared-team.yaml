@@ -1,0 +1,23 @@
+kind: helper
+name: v2-team-admin-shared-team
+call:
+  b791:
+    calls:
+      - endpoint: v2
+        caller: {user_id: carol, user_role: internal_user}
+        query: "user_id=dave"
+        database: true
+        users:
+          - {user_id: carol, user_email: carol@example.com, teams: [team-a]}
+          - {user_id: dave, user_email: dave@example.com, user_alias: davey, user_role: internal_user, spend: 3.0, models: [gpt-4], teams: [team-a]}
+        keys: []
+        teams:
+          - {team_id: team-a, team_alias: Alpha, members_with_roles: [{user_id: carol, role: admin}, {user_id: dave, role: user}], models: []}
+        admin_rows: null
+        listed_teams: []
+        listed_failure: null
+        master_key_hash: null
+        disable_master_key_return: false
+env: {}
+compare:
+  ignore: []

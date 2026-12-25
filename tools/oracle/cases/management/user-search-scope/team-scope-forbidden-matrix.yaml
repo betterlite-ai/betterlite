@@ -1,0 +1,50 @@
+# Every failing team branch answers its own 403 detail: unknown team, caller not an admin, a team with
+# no organization (including an empty string), and no team to resolve at all.
+kind: helper
+name: user-search-scope-team-scope-forbidden-matrix
+call:
+  b1203:
+    steps:
+      - caller: {user_id: alice}
+        settings: {scope_user_search_to_org: true}
+        memberships: []
+        teams: []
+        rows: []
+        params: {team_id: missing-team, page: 1, page_size: 50}
+      - caller: {user_id: alice}
+        settings: {scope_user_search_to_org: true}
+        memberships: []
+        teams:
+          - team_id: team-b
+            organization_id: org-b
+            members_with_roles:
+              - {user_id: bob, role: admin}
+        rows: []
+        params: {team_id: team-b, page: 1, page_size: 50}
+      - caller: {user_id: alice}
+        settings: {scope_user_search_to_org: true}
+        memberships: []
+        teams:
+          - team_id: team-n
+            members_with_roles:
+              - {user_id: alice, role: admin}
+        rows: []
+        params: {team_id: team-n, page: 1, page_size: 50}
+      - caller: {user_id: alice}
+        settings: {scope_user_search_to_org: true}
+        memberships: []
+        teams:
+          - team_id: team-empty
+            organization_id: ""
+            members_with_roles:
+              - {user_id: alice, role: admin}
+        rows: []
+        params: {team_id: team-empty, page: 1, page_size: 50}
+      - caller: {user_id: alice}
+        settings: {scope_user_search_to_org: true}
+        memberships: []
+        teams: []
+        rows: []
+        params: {page: 1, page_size: 50}
+env: {}
+compare: {ignore: []}

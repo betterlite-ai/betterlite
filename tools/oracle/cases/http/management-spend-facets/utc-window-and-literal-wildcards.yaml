@@ -1,0 +1,72 @@
+name: b1705-utc-window-and-literal-wildcards
+config: |
+  general_settings:
+    master_key: oracle-b1705-window
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: u1}]
+    keys:
+      - {token: sk-b1705-window-u1, user_id: u1, role: internal_user}
+    dashboard:
+      logs:
+        - {request_id: win-outside-low, call_type: acompletion, start_time: "2026-07-22 23:59:59.999", end_time: "2026-07-23 00:00:00.000", key_index: 0, user: u1, end_user: aaa-outside-low}
+        - {request_id: win-low, call_type: acompletion, start_time: "2026-07-23 00:00:00.000", end_time: "2026-07-23 00:00:01.000", key_index: 0, user: u1, end_user: alpha-in}
+        - {request_id: win-percent, call_type: acompletion, start_time: "2026-07-23 06:00:00.000", end_time: "2026-07-23 06:00:01.000", key_index: 0, user: u1, end_user: "100%match"}
+        - {request_id: win-percent-other, call_type: acompletion, start_time: "2026-07-23 07:00:00.000", end_time: "2026-07-23 07:00:01.000", key_index: 0, user: u1, end_user: "100xmatch"}
+        - {request_id: win-underscore, call_type: acompletion, start_time: "2026-07-23 08:00:00.000", end_time: "2026-07-23 08:00:01.000", key_index: 0, user: u1, end_user: "a_b"}
+        - {request_id: win-underscore-other, call_type: acompletion, start_time: "2026-07-23 09:00:00.000", end_time: "2026-07-23 09:00:01.000", key_index: 0, user: u1, end_user: "axb"}
+        - {request_id: win-high, call_type: acompletion, start_time: "2026-07-24 00:00:00.000", end_time: "2026-07-24 00:00:01.000", key_index: 0, user: u1, end_user: zulu-edge-high}
+        - {request_id: win-outside-high, call_type: acompletion, start_time: "2026-07-24 00:00:00.001", end_time: "2026-07-24 00:00:01.000", key_index: 0, user: u1, end_user: zzz-outside-high}
+steps:
+  - request:
+      method: GET
+      path: /management/v1/spend_logs/end_users?filter%5BstartTime%5D%5Bgte%5D=2026-07-23T00%3A00%3A00Z&filter%5BstartTime%5D%5Blte%5D=2026-07-24T00%3A00%3A00Z&page_size=100
+      headers: {authorization: Bearer oracle-b1705-window}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /management/v1/spend_logs/end_users?filter%5BstartTime%5D%5Bgte%5D=2026-07-23T00%3A00%3A00&filter%5BstartTime%5D%5Blte%5D=2026-07-24T00%3A00%3A00&page_size=100
+      headers: {authorization: Bearer oracle-b1705-window}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /management/v1/spend_logs/end_users?filter%5BstartTime%5D%5Bgte%5D=2026-07-23T02%3A00%3A00%2B02%3A00&filter%5BstartTime%5D%5Blte%5D=2026-07-24T02%3A00%3A00%2B02%3A00&page_size=100
+      headers: {authorization: Bearer oracle-b1705-window}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /management/v1/spend_logs/end_users?filter%5BstartTime%5D%5Bgte%5D=2026-07-23T00%3A00%3A00Z&filter%5BstartTime%5D%5Blte%5D=2026-07-24T00%3A00%3A00Z&q=%25
+      headers: {authorization: Bearer oracle-b1705-window}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /management/v1/spend_logs/end_users?filter%5BstartTime%5D%5Bgte%5D=2026-07-23T00%3A00%3A00Z&filter%5BstartTime%5D%5Blte%5D=2026-07-24T00%3A00%3A00Z&q=_
+      headers: {authorization: Bearer oracle-b1705-window}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

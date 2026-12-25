@@ -71,6 +71,7 @@ description: >-
 
 scope:
   paths:
+    - "crates/betterlite-server-management/src/key_delete/client.rs"
     - crates/betterlite-server-management/src/team_delete.rs
     - crates/betterlite-server-management/src/team_delete/**
     - crates/betterlite-server/Cargo.toml

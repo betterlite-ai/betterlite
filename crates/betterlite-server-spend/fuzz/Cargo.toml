@@ -1,0 +1,51 @@
+[package]
+name = "betterlite-server-spend-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata]
+cargo-fuzz = true
+[dependencies]
+betterlite-server-spend = { path = "..", features = ["testing"] }
+libfuzzer-sys = "0.4.9"
+rust_decimal.workspace = true
+
+[[bin]]
+name = "aggregate_activity_query"
+path = "fuzz_targets/aggregate_activity_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cost_management"
+path = "fuzz_targets/cost_management.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stream_usage_cost"
+path = "fuzz_targets/stream_usage_cost.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "usage_tool_arguments"
+path = "fuzz_targets/usage_tool_arguments.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vantage_body"
+path = "fuzz_targets/vantage_body.rs"
+test = false
+doc = false
+bench = false

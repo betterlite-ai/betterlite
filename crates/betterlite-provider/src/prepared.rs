@@ -30,12 +30,14 @@ use crate::compatible_providers::CompatiblePrepared;
 use crate::embedding_rerank_providers::EmbeddingRerankPrepared;
 use crate::foundry_dispatch::AzureAiPrepared;
 use crate::foundry_resource_dispatch::FoundryResourcePrepared;
+use crate::hosted_platform_dispatch::gateway::HostedPlatformPrepared;
 use crate::legacy_dispatch::LegacyPrepared;
 use crate::openai_assistant_dispatch::OpenAiAssistantPrepared;
 use crate::openai_dispatch::OpenAiPrepared;
 use crate::openai_media_dispatch::OpenAiMediaPrepared;
 use crate::openai_resource_dispatch::OpenAiResourcePrepared;
 use crate::operation::OperationError;
+use crate::provider::subscription::SubscriptionPrepared;
 use crate::regional_host_dispatch::gateway::RegionalPrepared;
 use crate::self_hosted_dispatch::SelfHostedPrepared;
 use crate::studio_dispatch::GeminiPrepared;
@@ -107,6 +109,8 @@ pub enum PreparedRequest {
     VertexService(VertexServicePrepared),
     VertexEmbedding(VertexEmbeddingPrepared),
     Regional(RegionalPrepared),
+    HostedPlatform(Box<HostedPlatformPrepared>),
+    Subscription(SubscriptionPrepared),
 }
 
 // The prepared calls that hold an HTTP request; this one match is where a new prepared variant has to be placed
@@ -133,7 +137,8 @@ impl PreparedRequest {
             | Self::AzureMedia(_) | Self::AzureResource(_) | Self::FoundryResource(_) | Self::BedrockChat(_)
             | Self::BedrockOther(_) | Self::BedrockServices(_) | Self::BedrockImage(_) | Self::BedrockAgent(_)
             | Self::BedrockInteractive(_) | Self::VertexPartner(_) | Self::VertexMedia(_) | Self::VertexService(_)
-            | Self::VertexEmbedding(_) | Self::Regional(_) => PreparedKind::Other,
+            | Self::VertexEmbedding(_) | Self::Regional(_) | Self::HostedPlatform(_)
+            | Self::Subscription(_) => PreparedKind::Other,
         }
     }
 
@@ -148,6 +153,9 @@ impl PreparedRequest {
     }
 
     pub(crate) async fn send(&self, client: &ProxiedClient) -> Result<Upstream, OperationError> {
+        if let Self::HostedPlatform(prepared) = self {
+            return prepared.chat.send(client, prepared.stream).await;
+        }
         match self.kind() {
             PreparedKind::Chat(prepared) | PreparedKind::Embedding(prepared) => {
                 prepared.send(client, false).await

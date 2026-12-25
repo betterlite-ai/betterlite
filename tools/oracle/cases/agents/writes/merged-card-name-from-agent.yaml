@@ -1,0 +1,14 @@
+kind: helper
+name: merged-card-name-from-agent
+call:
+  b4785:
+    upstream:
+      protocolVersion: "1.0"
+      name: ""
+      url: http://upstream.test/a2a
+    agent_id: agent-1
+    proxy_base: https://proxy.example.com
+    agent_name: writer
+env: {}
+compare:
+  ignore: []

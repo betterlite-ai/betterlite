@@ -1,0 +1,51 @@
+kind: probe
+name: jev-classifier-parser-byte-bound
+compare:
+  expected_difference:
+    - pointer: /output/jev_classifier/outcomes/1/signals
+      reference:
+        - jev-classifier:cheap
+        - jev-confidence=0.900000
+        - tier-probability:cheap=0.900000
+        - tier-probability:deep=0.100000
+      rust:
+        - classifier-fallback:cheap
+      why: betterlite refuses a verdict body over its 1048576-byte parser bound, and an outside-byte body takes the pinned fallback path
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/jev_classifier.py#L109-L304
+    - pointer: /output/jev_classifier/outcomes/1/cause
+      reference: jev_classifier
+      rust: classifier_fallback
+      why: the oversize body is a classifier failure in betterlite, so the pinned fallback path supplies the tier
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L2244-L2252
+    - pointer: /output/jev_classifier/outcomes/1/verdict
+      reference:
+        label: cheap
+        probabilities: {cheap: "0.900000", deep: "0.100000"}
+        confidence: "0.900000"
+        model: jev-latest
+        cost: null
+        provider: typesafe
+      rust: null
+      why: LiteLLM validates the whole padded body with no byte bound, while betterlite stops before decoding past its bound
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/jev_classifier.py#L184
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      jev_classifier:
+        prompt: api
+        api_key: sk-config
+        api_base: https://typesafe.test
+        tiers: {cheap: [probe-cheap], deep: [probe-deep]}
+        tier_definitions:
+          - {name: cheap, description: small tasks}
+          - {name: deep, description: hard tasks}
+        fallback_tier: cheap
+        steps:
+          - {}
+          - {}
+        replies:
+          - body: '{"answers":{"tier":{"type":"choice","choice":"cheap","confidence":0.9,"probabilities":{"cheap":0.9,"deep":0.1}}}}'
+            pad_to_bytes: 1048576
+          - body: '{"answers":{"tier":{"type":"choice","choice":"cheap","confidence":0.9,"probabilities":{"cheap":0.9,"deep":0.1}}}}'
+            pad_to_bytes: 1048577

@@ -10,6 +10,7 @@ pub mod bitbucket;
 pub mod braintrust;
 pub mod clickhouse;
 pub mod cloudzero;
+pub mod connected;
 pub mod datadog_cost_management;
 pub mod datadog_llm_observability;
 pub mod datadog_metrics;
@@ -68,14 +69,13 @@ use betterlite_http::proxy::ProxiedClient;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use self::otel::{maybe::push_once, phoenix_auto, shared::SharedOtel};
-use self::pointfive::PointFiveStartup;
 use super::error::RegistryError;
 use crate::aws_credentials::AwsCredentials;
 use crate::callback_config::family::{conflicting_span_scope_error, cross_entry_family_error};
 use crate::callback_config::{CallbackVars, FeatureFlags};
 use crate::callback_config::{error::ValidationError, options::callback_config_error};
 use crate::callback_logger::{CallbackLogger, resolver::LoggerResolver};
-use crate::otel::{callbacks::agentops::AgentOpsCallback, logger_runtime::LoggerRuntime};
+use crate::otel::logger_runtime::LoggerRuntime;
 
 pub fn validate_callback_vars(
     callback_name: Option<&str>,
@@ -156,18 +156,6 @@ impl LoggerCatalog {
     #[must_use]
     pub fn with_runtime(mut self, runtime: Arc<LoggerRuntime>) -> Self {
         self.runtime = Some(runtime);
-        self
-    }
-
-    #[must_use]
-    pub fn with_agentops(mut self, callback: AgentOpsCallback) -> Self {
-        self.build = agentops::wrap(Arc::clone(&self.build), callback);
-        self
-    }
-
-    #[must_use]
-    pub fn with_pointfive(mut self, startup: PointFiveStartup) -> Self {
-        self.build = pointfive::wrap(Arc::clone(&self.build), startup);
         self
     }
 
@@ -314,7 +302,7 @@ macro_rules! dispatch_logger {
     };
 }
 
-// the OTel arms take the runtime and the in-memory list, the connected arm also takes its startup callback
+// the OTel arms take the runtime and the in-memory list, the connected arms also take their startup value
 dispatch_logger! {
     arms {
         Arize => arize, ArizePhoenix => arize_phoenix, LangfuseOtel => langfuse_otel,
@@ -322,7 +310,7 @@ dispatch_logger! {
         Newrelic => newrelic, Otel => otel, Signoz => signoz,
         Traceloop => traceloop, WeaveOtel => weave_otel,
     }
-    connected { Agentops => agentops, Pointfive => pointfive, }
+    connected { Agentops => agentops, Pointfive => pointfive, Zerobus => zerobus, }
     builders {
         Argilla => argilla, Athina => athina, AwsSqs => aws_sqs,
         AzureSentinel => azure_sentinel, AzureStorage => azure_storage,
@@ -347,7 +335,7 @@ dispatch_logger! {
         SendgridEmail => sendgrid_email, Sentry => sentry,
         Slack => slack, SmtpEmail => smtp_email,
         Supabase => supabase, Vantage => vantage,
-        Wandb => wandb, Zerobus => zerobus,
+        Wandb => wandb,
     }
     refused {
         Prometheus, Datadog, LitellmAgent, GenericApi, SampleCallback,

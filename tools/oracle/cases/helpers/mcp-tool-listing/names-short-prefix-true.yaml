@@ -1,0 +1,24 @@
+{
+  "kind": "helper",
+  "name": "mcp-tool-listing-names-short-prefix-true",
+  "call": {
+    "b8462": {
+      "kind": "names",
+      "server": {
+        "server_id": "s",
+        "name": "sample",
+        "transport": "http",
+        "url": "https://upstream.test/mcp",
+        "short_prefix": "chosen"
+      },
+      "add_prefix": true,
+      "status": 401,
+      "challenge": "Bearer realm=\"upstream\"",
+      "header": "WWW-Authenticate"
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

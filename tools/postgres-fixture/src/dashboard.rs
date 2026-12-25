@@ -1,13 +1,9 @@
 mod insert;
 pub mod payload;
-pub(crate) mod schema;
 mod tests;
 mod validate;
 
 use std::collections::BTreeSet;
-use std::io;
-use std::path::PathBuf;
-use std::str::Utf8Error;
 
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -25,6 +21,8 @@ const MAX_LOGS: usize = 256;
 pub struct DashboardSeed {
     #[serde(default)]
     pub logs: Vec<SpendLogSeed>,
+    #[serde(default)]
+    pub error_logs: Vec<ErrorLogSeed>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -51,6 +49,8 @@ pub struct SpendLogSeed {
     pub user: Option<String>,
     #[serde(default)]
     pub team_id: Option<String>,
+    #[serde(default)]
+    pub organization_id: Option<String>,
     #[serde(default)]
     pub end_user: Option<String>,
     #[serde(default)]
@@ -79,6 +79,21 @@ pub struct SpendLogSeed {
     pub response: Option<JsonPayload>,
     #[serde(default)]
     pub proxy_server_request: Option<JsonPayload>,
+}
+
+// LiteLLM_ErrorLogs: the pinned schema defaults every text column to an empty string
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ErrorLogSeed {
+    pub request_id: String,
+    pub start_time: String,
+    pub end_time: String,
+    #[serde(default)]
+    pub api_base: String,
+    #[serde(default)]
+    pub model_group: String,
+    #[serde(default)]
+    pub status_code: String,
 }
 
 #[derive(Debug, Error)]
@@ -129,39 +144,27 @@ pub enum DashboardFixtureError {
     },
     #[error("dashboard log row {row} has a negative request_duration_ms")]
     NegativeDuration { row: usize },
-    #[error("dashboard schema manifest {path} cannot be read: {source}")]
-    ManifestRead {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
-    #[error("dashboard schema manifest is not UTF-8: {source}")]
-    ManifestUtf8 {
-        #[source]
-        source: Utf8Error,
-    },
-    #[error("dashboard schema manifest digest {digest} is not the pinned digest")]
-    ManifestDigest { digest: String },
-    #[error("dashboard schema manifest line {line} is not a sha256 digest and filename")]
-    ManifestLine { line: usize },
-    #[error("dashboard schema filename {name:?} is outside the pinned sql directory")]
-    UnsafeFilename { name: String },
-    #[error("dashboard schema file {file} cannot be read: {source}")]
-    SqlRead {
-        file: String,
-        #[source]
-        source: io::Error,
-    },
-    #[error("dashboard schema file {file} digest {digest} is not the pinned digest")]
-    SqlDigest { file: String, digest: String },
-    #[error("dashboard schema file {file} is not UTF-8: {source}")]
-    SqlUtf8 {
-        file: String,
-        #[source]
-        source: Utf8Error,
-    },
     #[error("dashboard log row {row} failed to insert")]
     Insert {
+        row: usize,
+        #[source]
+        source: tokio_postgres::Error,
+    },
+    #[error("dashboard fixture has {count} error logs, more than the limit of {limit}")]
+    TooManyErrorLogs { count: usize, limit: usize },
+    #[error("dashboard error log row {row} repeats an earlier request_id")]
+    DuplicateErrorLogId { row: usize },
+    #[error(
+        "dashboard error log row {row} field {field} is {bytes} bytes, over the limit of {limit}"
+    )]
+    ErrorLogTextTooLong {
+        row: usize,
+        field: &'static str,
+        bytes: usize,
+        limit: usize,
+    },
+    #[error("dashboard error log row {row} failed to insert")]
+    ErrorLogInsert {
         row: usize,
         #[source]
         source: tokio_postgres::Error,
@@ -187,7 +190,7 @@ pub fn validate(
             return Err(DashboardFixtureError::DuplicateRequestId { row });
         }
     }
-    Ok(())
+    validate::validate_error_logs(&dashboard.error_logs)
 }
 
 pub async fn seed(
@@ -198,6 +201,9 @@ pub async fn seed(
     validate(dashboard, seed)?;
     for (row, log) in dashboard.logs.iter().enumerate() {
         insert::insert_log(client, row, log, seed).await?;
+    }
+    for (row, log) in dashboard.error_logs.iter().enumerate() {
+        insert::insert_error_log(client, row, log).await?;
     }
     Ok(())
 }

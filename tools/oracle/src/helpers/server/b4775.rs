@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 
 use betterlite_core::agents::json::AgentJson;
 use betterlite_redact::structured::SensitiveDataMasker;
-use betterlite_server::agent_credentials::params::parse_agent_litellm_params;
+use betterlite_server_mcp::agent_credentials::params::parse_agent_litellm_params;
 // ast-grep-ignore: no-long-names
-use betterlite_server::agent_credentials::redact::redact_sensitive_agent_litellm_params as redact_params;
+use betterlite_server_mcp::agent_credentials::redact::redact_sensitive_agent_litellm_params as redact_params;
 // ast-grep-ignore: no-long-names
-use betterlite_server::agent_credentials::restore::restore_redacted_litellm_params as restore_params;
+use betterlite_server_mcp::agent_credentials::restore::restore_redacted_litellm_params as restore_params;
 use serde::Deserialize;
 
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};

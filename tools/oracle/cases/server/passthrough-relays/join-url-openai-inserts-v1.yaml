@@ -1,0 +1,11 @@
+kind: helper
+name: passthrough-relays-join-url-openai-inserts-v1
+call:
+  b3628:
+    function: join_url
+    base: "https://api.openai.com/"
+    path: /models
+    provider: openai
+env: {}
+compare:
+  ignore: []

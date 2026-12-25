@@ -1,0 +1,82 @@
+kind: http_scenario
+name: file-read-route-managed-requirement
+config: |-
+  model_list:
+    - model_name: routed
+      litellm_params:
+        model: openai/gpt-routed
+        api_base: "{{upstream}}/v1"
+        api_key: routed-key
+      model_info:
+        id: routed-id
+  general_settings:
+    master_key: sk-test
+  litellm_settings:
+    require_managed_files: true
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: raw-id-rejected-on-plain-alias
+    request:
+      method: GET
+      path: /files/file-raw
+      headers:
+        authorization: Bearer sk-test
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: raw-id-rejected-on-v1-alias
+    request:
+      method: GET
+      path: /v1/files/file-raw
+      headers:
+        authorization: Bearer sk-test
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: managed-id-needs-a-hook
+    request:
+      method: GET
+      path: /v1/files/bGl0ZWxsbV9wcm94eTpmaWxlLW1hbmFnZWQ7dW5pZmllZF9pZCxmaWxlLW1hbmFnZWQ7dGFyZ2V0X21vZGVsX25hbWVzLHJvdXRlZA
+      headers:
+        authorization: Bearer sk-test
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: listing-is-still-permitted
+    request:
+      method: GET
+      path: /v1/files
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          object: list
+          data:
+            - id: file-a
+              object: file
+              bytes: 3
+              created_at: 1
+              filename: a.txt
+              purpose: assistants
+          has_more: false
+          first_id: file-a
+          last_id: file-a
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []

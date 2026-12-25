@@ -1,0 +1,26 @@
+kind: http_scenario
+name: content-open-failures
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+  environment_variables:
+    AZURE_API_BASE: "{{upstream}}"
+    AZURE_API_KEY: sk-azure
+    AZURE_API_VERSION: "2024-02-01"
+env: {}
+steps:
+  - name: a-raw-cloud-uri-fails-before-any-provider-call
+    request:
+      method: GET
+      path: /v1/files/gs://bucket/key/content
+      headers:
+        authorization: Bearer sk-test
+    upstream: []
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message

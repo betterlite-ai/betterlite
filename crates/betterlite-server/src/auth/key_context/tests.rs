@@ -231,9 +231,8 @@ fn request_to(reached: &Arc<AtomicBool>, body: &str) -> Request<Body> {
 }
 
 fn application(rule: Arc<KeyContextRule>) -> Router {
-    routes::router(
+    routes::tests::router(
         state_for(&config_with_master_key()),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),
     )

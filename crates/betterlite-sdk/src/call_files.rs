@@ -5,7 +5,9 @@ use betterlite_models::decisions::Json;
 
 use crate::call_setup::RequestMap;
 
+pub mod skill_files;
 mod tests;
+pub(crate) mod wire;
 
 const FILE_KEY: &str = "$file";
 const BLOB_KEY: &str = "blob";

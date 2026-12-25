@@ -1,0 +1,14 @@
+{
+  "kind": "helper",
+  "name": "mcp-ops-listing-tools-empty",
+  "call": {
+    "b8197": {
+      "kind": "tools",
+      "servers": []
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

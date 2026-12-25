@@ -1,0 +1,22 @@
+name: organization-activity-query-defaults-and-comma-ids
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: organization-activity-query-defaults-and-comma-ids}
+database:
+  seed:
+    dashboard: {logs: []}
+upstream: []
+# page and page_size stay absent, so the response metadata carries their defaults; the empty
+# segment between the commas and the untrimmed values reach both gates exactly as sent
+request:
+  method: GET
+  path: /organization/daily/activity?start_date=2024-01-01&end_date=2024-01-31&organization_ids=org-a,,%20org-b&exclude_organization_ids=org-c,org-d&model=gpt-4o&api_key=sk-team
+  headers: {Authorization: Bearer oracle-master}
+  body: null
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

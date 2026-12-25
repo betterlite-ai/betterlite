@@ -2,7 +2,7 @@ id: B9210
 milestone: M3 providers
 title: Together and Fireworks text completions, hosted rerank and Groq transcription through the gateway
 status: todo
-depends_on: [B10240, B083, B085, B8636, B5831, B5832, B5833, B5837, B6070, B1082, B2238]
+depends_on: [B10240, B038, B083, B085, B8636, B5831, B5832, B5833, B5837, B6070, B1082, B2238]
 file: tasks/B9210-hosted-platform-http.yaml
 covers: []
 parent: B041

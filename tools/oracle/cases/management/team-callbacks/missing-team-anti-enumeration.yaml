@@ -1,0 +1,41 @@
+kind: helper
+name: missing-team-anti-enumeration
+call:
+  b057:
+    calls:
+      # a proxy admin learns the team is unknown, on add as 400 and on delete as 404
+      - operation: add
+        database: true
+        team_id: team-9
+        team: null
+        caller: &proxy_admin {user_id: admin, user_role: proxy_admin, org_admin: false}
+        litellm_changed_by: null
+        callback: &langfuse {callback_name: langfuse, callback_type: success, callback_vars: {}}
+        refresh_fails: false
+      - operation: delete
+        database: true
+        team_id: team-9
+        team: null
+        caller: *proxy_admin
+        litellm_changed_by: null
+        callback: *langfuse
+        refresh_fails: false
+      # any other caller gets the same 403 either way, so the answer says nothing about the id
+      - operation: add
+        database: true
+        team_id: team-9
+        team: null
+        caller: &user {user_id: user-1, user_role: internal_user, org_admin: false}
+        litellm_changed_by: null
+        callback: *langfuse
+        refresh_fails: false
+      - operation: delete
+        database: true
+        team_id: team-9
+        team: null
+        caller: *user
+        litellm_changed_by: null
+        callback: *langfuse
+        refresh_fails: false
+env: {}
+compare: {ignore: []}

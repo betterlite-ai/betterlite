@@ -1,0 +1,25 @@
+name: auth-backend-dispatch-ordinary-bearer-fallthrough
+# enable_jwt_auth is on, but a bearer without JWT segments stays on the virtual-key path on both sides
+config: |
+  general_settings:
+    master_key: oracle-master
+    enable_jwt_auth: true
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer invalid-key
+  body:
+    model: oracle-model
+    messages:
+      - {role: user, content: hi}
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes its own message

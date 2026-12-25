@@ -192,6 +192,15 @@ fn team_all_explicit_fields_and_nullability(#[case] field: &str) {
     assert_eq!(row.fields.model_max_budget.0, None);
     assert_eq!(row.fields.allow_team_guardrail_config.0, None);
 }
+// Prisma reads a NULL required list column as [], so a row with NULL admins, members or models decodes
+#[test]
+fn team_null_roster_arrays_read_as_empty() {
+    let row = team(r#"{"team_id":"t","admins":null,"members":null,"models":null}"#);
+    assert!(row.fields.base.admins.is_empty());
+    assert!(row.fields.base.members.is_empty());
+    assert!(row.fields.base.models.is_empty());
+    assert_eq!(row, team(r#"{"team_id":"t"}"#));
+}
 #[test]
 fn inherited_prepass_runs_before_archive_fields() {
     let cached = invalid::<LiteLLMTeamTableCachedObj>(
@@ -594,7 +603,10 @@ async fn postgres_team_model_defaults_differ_from_sql() {
         fields.get("members_with_roles"),
         Some(&parse::<JsonData>("{}"))
     );
-    invalid::<LiteLLMTeamTable>(sql.get(0));
+    let null_row = team(sql.get(0));
+    assert!(null_row.fields.base.admins.is_empty());
+    assert!(null_row.fields.base.members.is_empty());
+    assert!(null_row.fields.base.models.is_empty());
     let stored = client.query_one(r#"SELECT row_to_json(team)::TEXT FROM "LiteLLM_TeamTable" team WHERE team_id = 'strings'"#, &[]).await.unwrap();
     let decoded = team(stored.get(0));
     assert_eq!(decoded.fields.spend, Some(Decimal::ZERO));

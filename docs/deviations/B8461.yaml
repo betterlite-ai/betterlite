@@ -1,0 +1,9 @@
+task: B8461
+deviations:
+  - what: Sampling and elicitation depend only on the server's allow flags.
+    why: The Rust SDK always provides both features; Python also checks installed SDK capabilities.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L1666-L1685
+  - what: Negative MCP client timeouts return a typed 400 error during client creation.
+    why: Rust durations cannot represent negative values; rejecting invalid configuration avoids a later transport failure.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L4372-L4374
+kept_bugs: []

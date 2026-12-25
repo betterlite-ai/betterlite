@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
-use std::io;
 use std::time::Duration;
+use std::{io, sync::Arc};
 
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -15,7 +15,6 @@ use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::completion_chat_bridge::answer;
 use betterlite_openai::stream::SseParser;
-use betterlite_openai::stream::chunk::Chunk;
 use betterlite_openai::text_completion_execution::{
     CompletionAnswer, CompletionCallAnswer, CompletionStreamAnswer,
 };
@@ -25,11 +24,15 @@ use betterlite_provider::anthropic_dispatch::AnthropicResult;
 use betterlite_provider::anthropic_dispatch::gateway::reply::AnthropicReply;
 use betterlite_provider::operation::OperationResult;
 use betterlite_provider::regional_host_dispatch::gateway::RegionalResult;
+use betterlite_provider::self_hosted_dispatch::SelfHostedResult;
+use betterlite_provider::vertex_dispatch::VertexAiResult;
+use betterlite_streaming::stream_chunk_shaping::records::StreamChunk as TextChunk;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 
 // ast-grep-ignore: no-long-names
 use crate::model_listing::response::model_dump_with_preserved_fields;
+use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
 use crate::routes::completions::streaming::pump::{FrameSource, Pump, next_frame};
 use crate::stream_chunks::serialize::serialize_chunk;
 use crate::stream_chunks::{ChunkKind, StreamChunk};
@@ -39,6 +42,8 @@ pub(super) struct RelaySource {
     pub(super) parser: SseParser,
     pub(super) model: String,
     pub(super) include_usage: bool,
+    pub(super) origin: Origin,
+    pub(super) executor: Arc<ChatExecutor>,
 }
 
 #[async_trait]
@@ -54,25 +59,33 @@ impl FrameSource<io::Error> for RelaySource {
                 return Ok(true);
             }
         };
-        let mut ended = false;
         for event in events {
             if event == b"[DONE]" {
                 pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
-                ended = true;
-                break;
+                return Ok(true);
             }
+            let redactor = &self.executor.redactor;
+            let sanitized = match Event::decode(&event, &self.model, &self.origin, Some(redactor))
+                .map_err(io::Error::other)?
+            {
+                Event::Failed(error) => {
+                    let text = String::from_utf8(error).map_err(io::Error::other)?;
+                    pending.push_back(Bytes::from(format!("data: {text}\n\n")));
+                    return Ok(true);
+                }
+                Event::Chunk(bytes) => bytes,
+            };
             if let Some(chunk) =
-                Chunk::parse(&event, &self.model, self.include_usage).map_err(io::Error::other)?
+                client_frame(&sanitized, &self.model, self.include_usage, &self.origin)?
             {
                 let text = serde_json::to_string(&chunk).map_err(io::Error::other)?;
                 pending.push_back(Bytes::from(format!("data: {text}\n\n")));
             }
         }
-        Ok(ended)
+        Ok(false)
     }
 }
 
-// The text provider's chunks rebuilt as chat chunks; B5366's text wrapper is the reverse direction.
 pub(super) struct TextSource {
     pub(super) stream: CompletionStream,
     pub(super) model: String,
@@ -84,50 +97,54 @@ impl FrameSource<HttpError> for TextSource {
     type Item = Bytes;
 
     async fn fill(&mut self, pending: &mut VecDeque<Bytes>) -> Result<bool, HttpError> {
-        text_frame(self, pending).await
+        let Some(item) = self.stream.next().await else {
+            pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
+            return Ok(true);
+        };
+        let chunk = item.map_err(|error| {
+            tracing::warn!(message = %error, "the text provider stream failed");
+            HttpError::Timeout
+        })?;
+        pending.extend(text_frame(&chunk, &self.model, self.include_usage)?);
+        Ok(false)
     }
 }
 
-async fn text_frame(
-    source: &mut TextSource,
-    pending: &mut VecDeque<Bytes>,
-) -> Result<bool, HttpError> {
-    let Some(item) = source.stream.next().await else {
-        pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
-        return Ok(true);
-    };
-    let chunk = item.map_err(|error| {
-        // the client reads a broken event stream as a truncated answer, the way LiteLLM's closes
-        tracing::warn!(message = %error, "the text provider stream failed");
-        HttpError::Timeout
-    })?;
-    let Some(value) = chat_chunk(&chunk, &source.model, source.include_usage).map_err(|error| {
+fn text_frame(
+    chunk: &TextChunk,
+    model: &str,
+    include_usage: bool,
+) -> Result<Option<Bytes>, HttpError> {
+    let framed = chat_chunk(chunk, model, include_usage).map_err(|error| {
         tracing::warn!(message = %error, "the text chunk could not be written");
         HttpError::Timeout
-    })?
-    else {
-        return Ok(false);
+    })?;
+    let Some(value) = framed else {
+        return Ok(None);
     };
     let text = serde_json::to_string(&value).map_err(|error| {
         tracing::warn!(message = %error, "the text chunk could not be written");
         HttpError::Timeout
     })?;
-    pending.push_back(Bytes::from(format!("data: {text}\n\n")));
-    Ok(false)
+    Ok(Some(Bytes::from(format!("data: {text}\n\n"))))
 }
 
 pub(super) fn relay_bytes(
     upstream: BoxStream<'static, Result<Vec<u8>, HttpError>>,
     request: &ChatRequest,
+    origin: Origin,
+    executor: Arc<ChatExecutor>,
 ) -> impl futures_util::Stream<Item = Result<Bytes, io::Error>> + use<> {
     let source = RelaySource {
         upstream,
+        origin,
+        executor,
         parser: SseParser::default(),
         model: request.model.clone().unwrap_or_default(),
         include_usage: request
             .stream_options
             .as_ref()
-            .is_some_and(|chosen| chosen.include_usage),
+            .is_some_and(|chosen| chosen.include_usage == Some(true)),
     };
     stream::unfold(Pump::new(source), next_frame)
 }
@@ -147,7 +164,7 @@ pub(super) fn answered_result(
             let include_usage = request
                 .stream_options
                 .as_ref()
-                .is_some_and(|chosen| chosen.include_usage);
+                .is_some_and(|chosen| chosen.include_usage == Some(true));
             let model = request.model.clone().unwrap_or_default();
             Ok(streamed_result(answer, model, include_usage))
         }
@@ -193,7 +210,6 @@ pub(super) fn streamed_result(
     })
 }
 
-// the adapter's answer in the shape the call asked for; the call rejects the other shape
 pub(super) enum AnthropicAnswer {
     Reply(ChatCompletionAnswer),
     Stream(ChatStreamAnswer),
@@ -224,12 +240,24 @@ pub(super) fn anthropic_answer(
     }
 }
 
-// The stream a chat call relays: the regional gateway's OpenAI frames or the provider's own body.
 pub(super) fn relayed_stream(
     result: OperationResult,
 ) -> Result<BoxStream<'static, Result<Vec<u8>, HttpError>>, ChatFailure> {
-    if let OperationResult::Regional(RegionalResult::Stream(frames)) = result {
+    if let OperationResult::Regional(RegionalResult::Stream(frames))
+    | OperationResult::SelfHosted(SelfHostedResult::Stream(frames)) = result
+    {
         return Ok(frames);
+    }
+    // A vertex frame ends the stream with its typed failure, logged here before the relay's abort.
+    if let OperationResult::VertexAi(VertexAiResult::Stream(frames)) = result {
+        return Ok(frames
+            .map(|frame| {
+                frame.map_err(|failure| {
+                    tracing::warn!(error = ?failure, "the vertex stream failed");
+                    HttpError::Timeout
+                })
+            })
+            .boxed());
     }
     let OperationResult::Stream(stream) = result else {
         return Err(ChatFailure::Mismatched);
@@ -237,7 +265,6 @@ pub(super) fn relayed_stream(
     Ok(stream.body_stream())
 }
 
-// LiteLLM's chat route dumps the ModelResponse with exclude_none and restores the nulls OpenAI still requires
 fn reply_body(reply: &AnthropicReply) -> Result<Vec<u8>, ChatFailure> {
     let original: JsonObject = serde_json::to_value(reply)
         .and_then(serde_json::from_value::<JsonObject>)
@@ -247,7 +274,6 @@ fn reply_body(reply: &AnthropicReply) -> Result<Vec<u8>, ChatFailure> {
     serde_json::to_vec(&body).map_err(|source| ChatFailure::Route(ChatError::Encode { source }))
 }
 
-// the model's own null fields go, a null inside a dictionary entry stays
 fn model_dump(body: &JsonObject) -> Result<JsonObject, ChatFailure> {
     let chunk = StreamChunk {
         body: body.clone(),
@@ -258,7 +284,6 @@ fn model_dump(body: &JsonObject) -> Result<JsonObject, ChatFailure> {
         .map_err(|source| ChatFailure::Route(ChatError::Encode { source }))
 }
 
-// the original choices line up by index, so a choice that is not an object still leaves an empty slot
 fn choice_objects(body: &JsonObject) -> Vec<JsonObject> {
     let Some(Json::List(choices)) = body.get("choices") else {
         return Vec::new();

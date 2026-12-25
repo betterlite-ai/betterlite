@@ -61,6 +61,8 @@ settings:
     - "**/fuzz/fuzz_targets/**"
     - "**/fuzz/corpus/**"
     - crates/betterlite-config/tests/fixtures/unsupported/**
+    - crates/betterlite-server/src/auth/route_match.rs
+    - crates/betterlite-server/src/auth/route_match/*.rs
   overlap_allowed:
     - deny.toml
     - "**/fuzz/.gitignore"
@@ -82,6 +84,7 @@ settings:
     - tools/oracle/cases/**
     - tools/oracle/litellm/uv.lock
     - packaging/terraform-provider/litellm/**
+    - packaging/terraform-provider/docs/**
     - packaging/terraform-provider/go.sum
     - ui/vscode-extension/package-lock.json
   scope_roots: [crates, docs, packaging, tools, ui]
@@ -244,11 +247,15 @@ optional:
     after_green: true
     run: |-
       set -eo pipefail
-      scratch="${GATE_LOG_DIR}/mutants-tmp"
+      # short: a test socket under TMPDIR must stay under the 108-byte sun_path limit
+      scratch="${GATE_LOG_DIR}/mt"
       rm -rf "${scratch}"
       mkdir -p "${scratch}"
       trap 'rm -rf "${scratch}"' EXIT
       git diff "${GATE_BASE}" -- '*.rs' ':(exclude)tools/oracle' ':(exclude,glob)**/fuzz/**' > "${GATE_LOG_DIR}/mutants.diff"
+      # a change with three mutants or fewer is tests or wiring, and its baseline builds on every shard cost more than they catch (Max, 12-23)
+      total=$(cargo mutants --in-diff "${GATE_LOG_DIR}/mutants.diff" --list --json --no-shuffle | jq length)
+      if (( total <= 3 )); then echo "${total} mutants in the change, so it is tests or wiring and mutants do not run (Max, 12-23)"; exit 0; fi
       tests=()
       selection=()
       if [[ -n ${GATE_MUTANTS_TESTS} ]]; then

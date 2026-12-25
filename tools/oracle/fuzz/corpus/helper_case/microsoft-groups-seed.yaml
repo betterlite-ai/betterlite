@@ -1,0 +1,14 @@
+kind: helper
+name: microsoft-groups-seed
+call:
+  microsoft_group_values:
+    function: graph_projection
+    page:
+      "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/memberOf?$skiptoken=page2"
+      value:
+        - "@odata.type": "#microsoft.graph.group"
+          id: group-1
+          displayName: Group One
+        - id: null
+env: {}
+compare: {ignore: []}

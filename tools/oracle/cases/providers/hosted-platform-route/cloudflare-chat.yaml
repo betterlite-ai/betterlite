@@ -1,0 +1,27 @@
+name: hosted-cloudflare-chat
+config: |
+  model_list:
+    - model_name: cf
+      litellm_params:
+        model: cloudflare/@cf/meta/llama-3.1-8b-instruct
+        api_base: "{{upstream}}/"
+        api_key: oracle-cf-key
+  router_settings: {num_retries: 0}
+env: {CLOUDFLARE_ACCOUNT_ID: account-123}
+request:
+  method: POST
+  path: /openai/deployments/cf/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master}
+  body: {model: cf, messages: [{role: user, content: hi}]}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: cf-reply, object: chat.completion, created: 1700000000, model: "@cf/meta/llama-3.1-8b-instruct", choices: [{index: 0, message: {role: assistant, content: hello}, finish_reason: stop}]}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /id, why: Response ids are generated independently.}
+    - {pointer: /created, why: Response timestamps are generated independently.}
+    - {pointer: /choices/0/message/provider_specific_fields, why: "betterlite's shared message type always writes the refusal holder, and LiteLLM writes it only when the reply carries a refusal."}

@@ -1,0 +1,28 @@
+{
+  "kind": "helper",
+  "name": "mcp-upstream-grant-bridging-lifetime-python-float-text",
+  "call": {
+    "b4666": {
+      "function": "classify_lifetime",
+      "values": [
+        " 12 ",
+        "1_0",
+        "1e3",
+        "1.2_5",
+        "\t+1.5\n",
+        "\u000b12\u000b",
+        "1__0",
+        "1_.0",
+        "_10",
+        "10_",
+        "1e_3",
+        "0x10",
+        ""
+      ]
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

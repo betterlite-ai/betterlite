@@ -1,0 +1,84 @@
+kind: http_scenario
+name: rerank-auth-and-hooks
+config: |-
+  model_list:
+    - model_name: cohere/rerank-english-v3.0
+      litellm_params:
+        model: cohere/rerank-english-v3.0
+        api_base: "{{upstream}}"
+        api_key: oracle-cohere-key
+  environment_variables:
+    COHERE_API_BASE: "{{upstream}}"
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env:
+  COHERE_API_KEY: oracle-cohere-key
+setup:
+  users:
+    - user_id: user-1
+  keys:
+    - token: sk-seeded
+      user_id: user-1
+steps:
+  - name: absent-key-is-rejected
+    request:
+      method: POST
+      path: /v1/rerank
+      headers:
+        content-type: application/json
+      body:
+        model: cohere/rerank-english-v3.0
+        query: q
+        documents: [a, b]
+    upstream: []
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: invalid-key-is-rejected
+    request:
+      method: POST
+      path: /v1/rerank
+      headers:
+        authorization: Bearer sk-not-a-key
+        content-type: application/json
+      body:
+        model: cohere/rerank-english-v3.0
+        query: q
+        documents: [a, b]
+    upstream: []
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: a-seeded-key-reaches-the-provider
+    request:
+      method: POST
+      path: /v1/rerank
+      headers:
+        authorization: Bearer sk-seeded
+        content-type: application/json
+        x-litellm-call-id: rerank-seeded-request
+      body:
+        model: cohere/rerank-english-v3.0
+        query: q
+        documents: [a, b]
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: provider-id
+          results:
+            - {index: 1, relevance_score: 0.2, document: {text: b}}
+            - {index: 0, relevance_score: 0.9}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+      body: whole

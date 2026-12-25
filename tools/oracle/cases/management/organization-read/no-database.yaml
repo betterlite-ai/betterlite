@@ -1,0 +1,39 @@
+kind: helper
+name: organization-read-no-database
+call:
+  b1212:
+    scenarios:
+      - route: list
+        database: false
+        role: proxy_admin
+        user_id: null
+        query: null
+        body: null
+        memberships: []
+        organizations: []
+        organization: null
+        caller_user: null
+      - route: info_get
+        database: false
+        role: proxy_admin
+        user_id: null
+        query: organization_id=o1
+        body: null
+        memberships: []
+        organizations: []
+        organization: null
+        caller_user: null
+      - route: info_post
+        database: false
+        role: proxy_admin
+        user_id: null
+        query: null
+        body:
+          organizations: [o1]
+        memberships: []
+        organizations: []
+        organization: null
+        caller_user: null
+env: {}
+compare:
+  ignore: []

@@ -10,8 +10,8 @@ use betterlite_core::api::request_body::{
 };
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use crate::api::request_body::read_request_body;
 use crate::mcp::oauth_routes::body_failure;
+use crate::request_body::read_request_body;
 
 pub(crate) enum RequestJson {
     Object(JsonMap),

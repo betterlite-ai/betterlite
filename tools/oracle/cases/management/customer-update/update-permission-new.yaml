@@ -1,0 +1,40 @@
+name: customer-update-permission-new
+config: |
+  general_settings:
+    master_key: oracle-master-update-permission-new
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  - request:
+      method: POST
+      path: /customer/new
+      headers:
+        Authorization: Bearer oracle-master-update-permission-new
+      body:
+        user_id: permission-new-customer
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # A customer with no permission row gets one upserted under a fresh id before the customer row links it.
+  - request:
+      method: POST
+      path: /customer/update
+      headers:
+        Authorization: Bearer oracle-master-update-permission-new
+      body:
+        user_id: permission-new-customer
+        object_permission:
+          mcp_servers: [server-2]
+          vector_stores: [store-1]
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: both sides fail while decoding the stored tool permissions, and each runtime words its decode failure differently

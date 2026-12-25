@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -103,7 +103,7 @@ fn owned_handler(
     snapshots: &Arc<Mutex<Vec<Logged>>>,
 ) -> Result<Arc<OwnedSuccessHandler>, Box<HelperError>> {
     Ok(Arc::new(OwnedSuccessHandler {
-        registry: Arc::new(CallbackRegistry::new(10)),
+        registry: Arc::new(RwLock::new(CallbackRegistry::new(10))),
         payload_builder: Arc::new(SnapshotBuilder {
             snapshots: Arc::clone(snapshots),
         }),
@@ -114,6 +114,7 @@ fn owned_handler(
         excluded_fields: Vec::new(),
         known_callback: Arc::new(|_name: &str| false),
         privacy: Settings::default(),
+        cost: None,
     }))
 }
 

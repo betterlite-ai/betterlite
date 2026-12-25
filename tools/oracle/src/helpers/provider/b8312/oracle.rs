@@ -4,11 +4,9 @@ use betterlite_context::chat_config_selection::tags::ChatConfigTag;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_oracle_helper_api::helper::HelperResult;
-use secrecy::ExposeSecret as _;
 use serde::Deserialize;
-use serde_json::json;
 
-use super::fixtures::calls::{chat_call, embedding_call, input_failure};
+use super::fixtures::calls::{chat_call, embedding_call, gigachat_credentials, input_failure};
 use super::fixtures::views::{dashscope_view, minimax_chat_view, nlp_cloud_view, volcengine_view};
 
 // the litellm globals, the request values and the variables each arm falls back to
@@ -33,12 +31,12 @@ pub(crate) fn run(case: &Case) -> HelperResult {
         "minimax_chat" => minimax_chat_view(case),
         "nlp_cloud_chat" => nlp_cloud_view(case),
         "gigachat_chat" => {
-            let key = chat_call(case, ChatConfigTag::GigaChat, "gigachat")?.api_key;
-            Ok(json!({"credentials": key.map(|secret| secret.expose_secret().to_owned())}))
+            let passed = chat_call(case, ChatConfigTag::GigaChat, "gigachat")?.api_key;
+            gigachat_credentials(case, passed.as_ref())
         }
         "gigachat_embedding" => {
-            let key = embedding_call(case, ProviderId::Gigachat)?.api_key;
-            Ok(json!({"credentials": key.map(|secret| secret.expose_secret().to_owned())}))
+            let passed = embedding_call(case, ProviderId::Gigachat)?.api_key;
+            gigachat_credentials(case, passed.as_ref())
         }
         "volcengine_embedding" => volcengine_view(case),
         "dashscope_embedding" => dashscope_view(case),

@@ -1,6 +1,8 @@
 pub mod batch_records;
+pub mod chat_params;
 pub mod file_contracts;
 pub mod file_provider_selection;
+pub mod fine_tuning_dispatch;
 pub mod image_contracts;
 pub mod image_edit_http;
 pub mod image_generation_http;
@@ -10,6 +12,7 @@ pub mod realtime_provider_configs;
 pub mod realtime_websocket_session;
 pub mod rerank_contracts;
 pub mod rerank_http;
+pub mod rerank_operations;
 pub mod responses_provider_contract;
 pub mod speech_http;
 pub mod speech_provider_contract;

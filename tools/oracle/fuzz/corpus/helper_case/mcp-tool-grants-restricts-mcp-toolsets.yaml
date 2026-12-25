@@ -1,0 +1,1 @@
+{"kind": "helper", "name": "mcp-tool-grants-restricts-mcp-toolsets", "call": {"b4672": {"function": "restricts", "permission": {"object_permission_id": "own", "mcp_servers": [], "mcp_toolsets": ["inherited"], "mcp_tool_permissions": {}, "mcp_access_groups": []}}}, "env": {}, "compare": {"ignore": []}}

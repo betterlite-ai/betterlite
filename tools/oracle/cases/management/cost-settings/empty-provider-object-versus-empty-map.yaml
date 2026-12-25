@@ -1,0 +1,32 @@
+kind: helper
+name: empty-provider-object-versus-empty-map
+call:
+  b1650:
+    calls:
+      - method: PATCH
+        path: /config/cost_margin_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {openai: {}}
+        stored: {}
+      - method: PATCH
+        path: /config/cost_discount_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {}
+        stored: {litellm_settings: {cost_discount_config: {openai: 0.5}}}
+      - method: PATCH
+        path: /config/cost_margin_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {}
+        stored: {litellm_settings: {cost_margin_config: {global: 0.05}}}
+env: {}
+compare:
+  ignore: []

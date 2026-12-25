@@ -1,0 +1,34 @@
+kind: helper
+name: daily-activity-export-export-type-daily-with-keys
+call:
+  b3098:
+    calls:
+      - method: GET
+        path: /user/daily/activity/export
+        query:
+          start_date: '2024-01-01'
+          end_date: '2024-01-02'
+          export_type: daily_with_keys
+        caller:
+          user_id: admin
+          user_role: proxy_admin
+        rows:
+          - date: '2024-01-01'
+            entity_id: alice
+            entity_alias: Alice
+            api_key: sk-1
+            key_alias: null
+            user_id: alice
+            user_email: null
+            model: gpt-4o
+            spend: 0.5
+            flat_cost: 2.75
+            prompt_tokens: 10
+            completion_tokens: 5
+            api_requests: 1
+            successful_requests: 1
+            failed_requests: 0
+            cache_read_input_tokens: 0
+            cache_creation_input_tokens: 0
+env: {}
+compare: {ignore: []}

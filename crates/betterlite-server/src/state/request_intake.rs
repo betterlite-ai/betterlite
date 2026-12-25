@@ -1,12 +1,110 @@
-use crate::state::shared::Shared;
-use betterlite_config::types::Config;
+use std::sync::{Arc, PoisonError, RwLock};
 
-pub struct Slot;
+use betterlite_config::sections::request_headers::Settings as HeadersSettings;
+use betterlite_config::types::Config;
+use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::request_intake::error::RequestIntakeError;
+use betterlite_core::api::request_intake::input::{RequestIntakeInput, RequestIntakeResult};
+use betterlite_core::api::request_intake::pipeline::RequestIntake;
+use betterlite_core::api::request_intake::settings::{
+    IntakeClock, IntakeFlag, IntakeObserver, IntakeSettings, IntakeSettingsContext, IntakeSetup,
+    NoopObserver, PlaintextDecryption, SystemClock,
+};
+use betterlite_core::api::request_model_overrides::RequestModelOverridesService;
+use betterlite_core::api::request_setup_options::{
+    RandomSessionIds, RequestSetupOptions, RequestSetupSettings,
+};
+use betterlite_policy::attachment::AttachmentRegistry;
+use betterlite_policy::registry::PolicyRegistry;
+
+use crate::state::shared::Shared;
+
+pub struct Slot {
+    settings: IntakeSettings,
+    request_headers: HeadersSettings,
+    setup: IntakeSetup,
+    overrides: RequestModelOverridesService,
+    policies: PolicyRegistry,
+    attachments: AttachmentRegistry,
+    clock: RwLock<Arc<dyn IntakeClock>>,
+    observer: RwLock<Arc<dyn IntakeObserver>>,
+}
 
 impl Slot {
     #[must_use]
-    pub const fn new(_config: &Config, _shared: &Shared) -> Self {
-        // the state owner fills this slot
-        Self
+    pub fn new(config: &Config, shared: &Shared) -> Self {
+        let settings = IntakeSettings::from_section(
+            &config.sections.request_intake,
+            &IntakeSettingsContext {
+                // the proxy hands the callable its general_settings dict on every request
+                general_settings_supplied: IntakeFlag(true),
+                drop_params_configured: IntakeFlag(config.litellm_settings.drop_params.is_some()),
+                // no OpenTelemetry logging object is wired into this state yet
+                otel_enabled: IntakeFlag(false),
+                forward_traceparent: IntakeFlag(
+                    config.sections.request_headers.forward_traceparent,
+                ),
+            },
+            ApiLimits::default(),
+        );
+        let setup = RequestSetupOptions {
+            settings: RequestSetupSettings {
+                callback_disabling: config.sections.request_setup_options.callback_disabling,
+                missing_session_id: config
+                    .sections
+                    .request_metadata_safety
+                    .missing_session_id
+                    .clone(),
+                otel_v2_enabled: false,
+                default_team_settings: Vec::new(),
+                allowed_hosts: Vec::new(),
+            },
+            session_ids: RandomSessionIds,
+            decryption: PlaintextDecryption,
+            environment: shared.environment.clone(),
+        };
+        Self {
+            settings,
+            request_headers: config.sections.request_headers.clone(),
+            setup,
+            overrides: RequestModelOverridesService::default(),
+            policies: PolicyRegistry::default(),
+            attachments: AttachmentRegistry::default(),
+            clock: RwLock::new(Arc::new(SystemClock)),
+            observer: RwLock::new(Arc::new(NoopObserver)),
+        }
+    }
+
+    pub fn run(
+        &self,
+        input: RequestIntakeInput,
+    ) -> Result<RequestIntakeResult, RequestIntakeError> {
+        let clock = self.clock.read().unwrap_or_else(PoisonError::into_inner);
+        let observer = self.observer.read().unwrap_or_else(PoisonError::into_inner);
+        RequestIntake {
+            settings: &self.settings,
+            request_headers: &self.request_headers,
+            setup: &self.setup,
+            overrides: &self.overrides,
+            policies: &self.policies,
+            attachments: &self.attachments,
+            clock: clock.as_ref(),
+            observer: observer.as_ref(),
+        }
+        .run(input)
+    }
+
+    pub fn set_observer(&self, observer: Arc<dyn IntakeObserver>) {
+        *self
+            .observer
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = observer;
+    }
+
+    pub fn set_clock(&self, clock: Arc<dyn IntakeClock>) {
+        match self.clock.write() {
+            Ok(mut guard) => *guard = clock,
+            Err(poisoned) => *poisoned.into_inner() = clock,
+        }
     }
 }

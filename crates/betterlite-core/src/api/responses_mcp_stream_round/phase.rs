@@ -1,0 +1,247 @@
+use betterlite_models::controls::json_value::JsonValue;
+use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse;
+use betterlite_openai::api::responses_objects::ResponsesApiResponse;
+
+use crate::api::responses_handler::streams::AsyncResponsesEventStream;
+// ast-grep-ignore: no-long-names
+use crate::api::responses_mcp_tool_selection::extract_tool_calls_from_response as extract_calls;
+use crate::api::responses_provider_selection::ParameterMap;
+use crate::api::responses_stream_hooks::events::{nested_response, nested_response_mut};
+
+use super::compose::ComposeOps as _;
+use super::error::{RoundError, StreamError};
+use super::events::has_type;
+use super::input::BaseIterator;
+use super::log::{RoundDiagnostic, RoundLevel};
+use super::provider::{InitialAnswer, ProviderStream};
+use super::round::ResponsesMcpStreamRound;
+use super::step::{Composition, Phase, RoundEvent, RoundStep};
+
+pub(crate) trait PhaseOps {
+    async fn handle_initial_response_phase(&mut self) -> Result<Option<RoundStep>, RoundError>;
+    async fn pull_initial_event(
+        &mut self,
+        stream: &mut dyn AsyncResponsesEventStream<Error = StreamError>,
+    ) -> Result<Option<RoundStep>, RoundError>;
+    fn cache_initial_response_id(&mut self, event: &ResponsesAPIStreamingResponse);
+    async fn process_base_iterator_chunk(&mut self) -> Result<Option<RoundStep>, RoundError>;
+    fn finish_stream_round(&mut self) -> RoundStep;
+    fn start_tool_round(&mut self, response: Box<ResponsesApiResponse>) -> RoundStep;
+    fn repair_response_id(&mut self, event: &mut ResponsesAPIStreamingResponse);
+    fn compose_step(
+        &mut self,
+        event: ResponsesAPIStreamingResponse,
+    ) -> Result<Option<RoundStep>, RoundError>;
+    async fn create_initial_stream(&mut self);
+    fn install_initial_stream(&mut self, stream: ProviderStream);
+    fn record_non_streaming(&mut self);
+    fn record_initial_error(&mut self, error: &StreamError);
+}
+
+impl PhaseOps for ResponsesMcpStreamRound {
+    async fn handle_initial_response_phase(&mut self) -> Result<Option<RoundStep>, RoundError> {
+        if self.base_iterator.is_none() {
+            self.create_initial_stream().await;
+        }
+        let Some(mut base) = self.base_iterator.take() else {
+            if self.mcp_discovery_events.is_empty() {
+                self.phase = Phase::Finished;
+                return Ok(Some(RoundStep::Finished));
+            }
+            self.phase = Phase::McpDiscovery;
+            return Ok(None);
+        };
+        let mut keep_base = true;
+        let outcome = match &mut base {
+            BaseIterator::Stream(stream) => self.pull_initial_event(stream.as_mut()).await,
+            BaseIterator::Complete(complete) => {
+                let whole = Box::new(complete.as_ref().clone());
+                let step = self.start_tool_round(whole);
+                keep_base = match &step {
+                    RoundStep::Emit(_) | RoundStep::ExecuteTools(_) => true,
+                    RoundStep::Finished => !self.should_auto_execute,
+                };
+                Ok(Some(step))
+            }
+        };
+        if keep_base {
+            self.base_iterator = Some(base);
+        }
+        outcome
+    }
+
+    async fn pull_initial_event(
+        &mut self,
+        stream: &mut dyn AsyncResponsesEventStream<Error = StreamError>,
+    ) -> Result<Option<RoundStep>, RoundError> {
+        let Some(pending) = stream.next_event().await else {
+            return Ok(Some(self.finish_stream_round()));
+        };
+        let event = pending?;
+        self.cache_initial_response_id(&event);
+        if !self.initial_events_emitted && has_type(&event, "response.output_item.added")? {
+            self.initial_events_emitted = true;
+            self.phase = Phase::McpDiscovery;
+        }
+        self.compose_step(event)
+    }
+
+    fn cache_initial_response_id(&mut self, event: &ResponsesAPIStreamingResponse) {
+        if self.cached_response_id.is_none()
+            && let Some(response) = nested_response(event)
+        {
+            let id = response.id.clone();
+            self.cached_response_id = Some(id.clone());
+            self.log.record(RoundDiagnostic {
+                level: RoundLevel::Debug,
+                message: format!("Cached response ID: {id}"),
+            });
+        }
+    }
+
+    async fn process_base_iterator_chunk(&mut self) -> Result<Option<RoundStep>, RoundError> {
+        let Some(mut base) = self.base_iterator.take() else {
+            return Ok(Some(self.finish_stream_round()));
+        };
+        let next = match &mut base {
+            BaseIterator::Stream(stream) => stream.next_event().await,
+            BaseIterator::Complete(_) => None,
+        };
+        self.base_iterator = Some(base);
+        let Some(pending) = next else {
+            return Ok(Some(self.finish_stream_round()));
+        };
+        let mut event = pending?;
+        self.repair_response_id(&mut event);
+        self.compose_step(event)
+    }
+
+    fn finish_stream_round(&mut self) -> RoundStep {
+        self.phase = Phase::Finished;
+        RoundStep::Finished
+    }
+
+    fn start_tool_round(&mut self, response: Box<ResponsesApiResponse>) -> RoundStep {
+        if !self.should_auto_execute {
+            self.phase = Phase::Finished;
+            return RoundStep::Finished;
+        }
+        self.collected_response = Some(response.clone());
+        if extract_calls(&response).is_empty() {
+            self.tool_results_for_response = false;
+            self.phase = Phase::Finished;
+            return RoundStep::Finished;
+        }
+        self.phase = Phase::ToolExecution;
+        RoundStep::ExecuteTools(response)
+    }
+
+    fn repair_response_id(&mut self, event: &mut ResponsesAPIStreamingResponse) {
+        let Some(cached) = self.cached_response_id.clone() else {
+            let current = nested_response(event).map(|response| response.id.clone());
+            if let Some(found) = current.filter(|id| !id.is_empty()) {
+                self.cached_response_id = Some(found);
+            }
+            return;
+        };
+        if cached.is_empty() {
+            return;
+        }
+        let Some(current) = nested_response(event).map(|response| response.id.clone()) else {
+            return;
+        };
+        if current == cached {
+            return;
+        }
+        self.log.record(RoundDiagnostic {
+            level: RoundLevel::Debug,
+            message: format!("Updating response ID from {current} to {cached}"),
+        });
+        if let Some(response) = nested_response_mut(event) {
+            response.id = cached;
+        }
+    }
+
+    fn compose_step(
+        &mut self,
+        event: ResponsesAPIStreamingResponse,
+    ) -> Result<Option<RoundStep>, RoundError> {
+        match self.compose_round_chunk(event)? {
+            Composition::Emit(composed) => Ok(Some(RoundStep::Emit(RoundEvent::Base(*composed)))),
+            Composition::ExecuteTools(response) => Ok(Some(RoundStep::ExecuteTools(response))),
+            Composition::Suppressed => Ok(None),
+        }
+    }
+
+    async fn create_initial_stream(&mut self) {
+        let mut params = self.original_request_params.clone();
+        params.insert(String::from("stream"), JsonValue::Bool(true));
+        let tools_count = tool_count(&params);
+        self.log.record(RoundDiagnostic {
+            level: RoundLevel::Debug,
+            message: format!("Making LLM call with {tools_count} tools"),
+        });
+        match self.provider.create_initial(&params).await {
+            Ok(InitialAnswer::Stream(stream)) => self.install_initial_stream(stream),
+            Ok(InitialAnswer::Complete(_response)) => self.record_non_streaming(),
+            Err(error) => self.record_initial_error(&error),
+        }
+    }
+
+    fn install_initial_stream(&mut self, stream: ProviderStream) {
+        if let Some(model) = stream.model {
+            self.model = model;
+        }
+        if let Some(metadata) = stream.litellm_metadata {
+            self.litellm_metadata = metadata;
+        }
+        if let Some(provider) = stream.custom_llm_provider {
+            self.custom_llm_provider = Some(provider);
+        }
+        self.log.record(RoundDiagnostic {
+            level: RoundLevel::Debug,
+            message: format!("Created base iterator: {}", stream.label),
+        });
+        self.base_iterator = Some(BaseIterator::Stream(stream.stream));
+    }
+
+    fn record_non_streaming(&mut self) {
+        self.log.record(RoundDiagnostic {
+            level: RoundLevel::Warning,
+            message: String::from("Got non-streaming response: ResponsesAPIResponse"),
+        });
+        self.base_iterator = None;
+        self.phase = Phase::Finished;
+    }
+
+    fn record_initial_error(&mut self, error: &StreamError) {
+        self.log.record(RoundDiagnostic {
+            level: RoundLevel::Error,
+            message: format!(
+                "Error creating initial response iterator: {}",
+                error.message
+            ),
+        });
+        self.log.record(RoundDiagnostic {
+            level: RoundLevel::Traceback,
+            message: error.message.clone(),
+        });
+        self.base_iterator = None;
+        self.initial_creation_error = Some(error.clone());
+        self.stream_error = Some(error.clone());
+    }
+}
+
+fn tool_count(params: &ParameterMap) -> usize {
+    match params.get("tools") {
+        Some(JsonValue::Array(items)) => items.len(),
+        None
+        | Some(
+            JsonValue::Null
+            | JsonValue::Bool(_)
+            | JsonValue::Number(_)
+            | JsonValue::Text(_)
+            | JsonValue::Object(_),
+        ) => 0,
+    }
+}

@@ -1,0 +1,28 @@
+{
+  "kind": "helper",
+  "name": "mcp-ops-auth-byok-stored",
+  "call": {
+    "b8196": {
+      "operation": "byok",
+      "server": {
+        "server_id": "one",
+        "name": "one",
+        "alias": "first",
+        "transport": "http",
+        "auth_type": "none",
+        "is_byok": true
+      },
+      "servers": [],
+      "per_server": null,
+      "fallback": null,
+      "oauth": null,
+      "raw": null,
+      "credential": "stored",
+      "user": "user"
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

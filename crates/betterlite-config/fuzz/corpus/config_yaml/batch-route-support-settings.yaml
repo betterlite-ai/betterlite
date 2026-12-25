@@ -1,0 +1,3 @@
+litellm_settings:
+  api_key: sk-seed-api-key
+  openai_key: sk-seed-openai-key

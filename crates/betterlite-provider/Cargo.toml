@@ -9,6 +9,7 @@ publish.workspace = true
 testing = []
 
 [dependencies]
+async-stream = "0.3.6"
 async-trait = "0.1.92"
 aws-lc-rs = "1.18.2"
 aws-smithy-async = "=1.3.1"
@@ -31,12 +32,14 @@ betterlite-openai = { path = "../betterlite-openai" }
 betterlite-paths = { path = "../betterlite-paths" }
 betterlite-prompts = { path = "../betterlite-prompts" }
 betterlite-redact = { path = "../betterlite-redact" }
+betterlite-reporting = { path = "../betterlite-reporting" }
 betterlite-sdk = { path = "../betterlite-sdk" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-streaming = { path = "../betterlite-streaming" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
 betterlite-vertex = { path = "../betterlite-vertex" }
 chrono.workspace = true
+futures-executor = "0.3.34"
 futures-util = { version = "0.3.34", default-features = false, features = ["async-await", "std"] }
 hex.workspace = true
 http = "1.5.0"
@@ -54,6 +57,8 @@ serde_json = { version = "1.0.154", features = ["arbitrary_precision", "raw_valu
 serde_path_to_error = "0.1.20"
 serde_repr = "0.1.21"
 serde_with = { version = "3.24.0", default-features = false, features = ["alloc", "macros"] }
+sha2.workspace = true
+subtle.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
@@ -64,11 +69,13 @@ zeroize = "1.9.1"
 
 [dev-dependencies]
 betterlite-http-fixture = { path = "../../tools/http-fixture" }
+betterlite-secret-managers = { path = "../betterlite-secret-managers", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 google-cloud-speech-v2 = "=1.15.0"
 mutants = "0.0.4"
 rstest = "=0.27.0"
 serde-saphyr = "2.0.0"
+tempfile = "3.27.0"
 tokio = { workspace = true, features = ["io-util", "net", "test-util"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }

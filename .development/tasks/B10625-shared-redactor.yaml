@@ -1,0 +1,234 @@
+id: B10625
+title: The pre-call step, the route builders and the request paths take the server's one Redactor instead of compiling the secret patterns again
+description: >-
+  main has had no complete scheduled test run since 12-21 01:13 UTC: the betterlite-server test shard took 117 of its
+  120 minutes in run https://github.com/betterlite-ai/betterlite/actions/runs/50706060736 and was cancelled at 120
+  minutes in run https://github.com/betterlite-ai/betterlite/actions/runs/50950752696. In the profiled test
+  api::vector_search_routes::tests::admin_before_database::case_1_create (15.3 s in a debug build) routes::router took
+  11.75 s, 8.6 s of it in the stub_router! macro (crates/betterlite-server/src/routes.rs:157). One cause is
+  Redactor::new (crates/betterlite-redact/src/secret.rs:25). It compiles LiteLLM's secret regexes, about 150 ms a call
+  in a debug build, and betterlite-server calls it in 23 production places: at mount time in most route builders, and
+  on every request in the production pre-call step, since app/inference/pre_call.rs builds a PreCallStep per call. This
+  task hands the server's one Redactor to every site outside state/ and server/. It is a refactor with no change a
+  client sees, and the same rebuilds cost startup time and request latency in production.
+
+
+  The one value. server/chat_setup.rs already compiles one into ChatExecutor.redactor, and ServerState::new receives
+  that executor. Derive Clone on Redactor (secret.rs) and on the two structs it holds, SecretPatterns
+  (secret/pattern.rs) and InternalPatterns (secret/internal.rs); put `#[derive(Clone)]` on the line directly above
+  `pub struct Redactor {`. regex::Regex's clone shares the compiled program through an Arc and only starts an empty
+  cache pool, so a clone compiles nothing. ServerState (crates/betterlite-server/src/state.rs) gets
+  `pub redactor: Arc<Redactor>` after `executor`, built in ServerState::new as
+  `Arc::new(Redactor::clone(&executor.redactor))` in a let before the struct literal moves executor. ServerState::new keeps its signature (about 60 callers, and no
+  `ServerState {` literal in crates/ or tools/oracle), the field cannot fail, and Shared gets no field. Paths below are
+  under crates/betterlite-server/src.
+
+
+  How a site takes it. Where the holder keeps an Arc, Arc::clone(&state.redactor). Where the callee only reads a
+  &Redactor, a borrow. Redactor::clone only where a struct owns a Redactor by value: EvalRunCreateList and
+  ResponsesLifecycle (betterlite-core), AnthropicMessagesHost (betterlite-provider), VideoContentCaller
+  (betterlite-core), the ChatExecutor that completion_target's direct_executor fills, routes/chat.rs's ErrorLayer and
+  completion_target's Client. Those lower-crate structs keep their field types.
+
+
+  The pre-call step. PreCallStep's redactor field (pre_call_step.rs) turns from `Result<Redactor, RedactionError>` into
+  `Arc<Redactor>`, and call_logging.rs and guardrail_phase.rs read `&step.redactor` with no error branch. Without the
+  Redactor::new, PreCallStep::new would only build the struct, so it goes: the four fields become pub(crate) and its
+  callers write the literal (app/inference/pre_call.rs with `Arc::clone(&self.state.redactor)`, and the three
+  fixtures in pre_call_step/tests.rs). PreCallStep::standalone(settings, redactor) takes it and writes the literal
+  with NoLoggers. The production standalone callers pass the server's: api/responses_read_routes/state.rs,
+  api/vector_search_routes.rs, routes/responses_input_tokens.rs, routes/file_content.rs, routes/anthropic_messages.rs
+  (its pre_call_step takes the redactor beside the config), api/image_routes.rs's standalone_step(config,
+  model_defaults, redactor) from both calls in routes/image.rs, and api/file_read_route/production.rs's state(config,
+  shared, redactor) from routes/file_read.rs.
+
+
+  The route builders. routes/anthropic_messages.rs hands `Some(Arc::clone(&state.redactor))` to
+  SharedStreamGenerator::standalone. routes/anthropic_messages/gateway.rs's GatewayParts.redactor becomes
+  `Arc<Redactor>`, so bridge.rs's failure_context returns its FailureContext without a Result and service.rs's
+  dispatch_with reads it without an error branch; gateway/host.rs's anthropic_host clones it into
+  AnthropicMessagesHost, and GatewaySetupError::Redactor goes. routes/callback_replay/build.rs's replayer(config,
+  redactor) takes it from callback_replay.rs, and StateError::Redaction goes. routes/chat.rs's ErrorLayer::new(redactor)
+  takes it: chat_routes_with_call_id keeps its signature and clones calls.executor.redactor, and
+  routes/chat/prompt_execution.rs's chat_state clones state.redactor. routes/video_content_remix.rs's caller clones
+  server.redactor. api/eval_run_create_list_routes/sdk.rs's service returns the Service itself, Routes.service in
+  eval_run_create_list_routes.rs holds it without a Result, and reply.rs's Failure::Redaction goes with its 500 arm.
+  app/inference/completion_target.rs clones state.redactor into Client, direct_executor clones the server executor's
+  Redactor into the ChatExecutor it fills, and SetupError::Redaction goes. proxy_logging/translations/registry.rs's
+  Diagnostics takes Arc::clone(&state.redactor); TranslationsError::Redactor stays because silent_hooks still returns
+  a RedactionError.
+
+
+  The request paths. api/responses_read_routes/processor.rs's new_redactor goes: processor/read.rs clones
+  processor.state.redactor into the read lifecycle and processor/write.rs borrows it. The cache test write:
+  cache_routes/live.rs's SlotCache and CacheHandle get `pub redactor: Arc<Redactor>`, add_test_key(cache, clock,
+  redactor) passes it on, test_write.rs writes its VerboseHooks literal inline with it, and CacheAdminError::TestWrite
+  (cache_routes/admin.rs) goes. The pass-through lifecycle: PassThroughDeps (request_prep/prepare.rs) and WebSocketDeps
+  (websocket.rs) get `pub redactor: Arc<Redactor>`; request_prep's close_call and log_pre_call take a &Redactor from
+  RequestPrep's deps, websocket/setup.rs's log_pre_call borrows relay.deps.redactor and its redactor_error goes, and
+  websocket/call_log.rs's build_call_log takes a &Redactor that websocket/success.rs's finish_success hands through
+  success_job. LoggingFailure::Redactor (request_prep/errors.rs) goes, and handler/tests/collaborators.rs's fixture
+  unwraps its own Redactor. None of these three structs has a production literal on main: B8650 will build SlotCache
+  and B8640 PassThroughDeps and the WebSocketRelay, both from state.redactor.
+
+
+  Tests. In crates/betterlite-redact/src/secret/tests.rs, `a_cloned_redactor_redacts_like_its_source` is an rstest
+  with a case for redact_string on "Bearer abcdefghij1234567890" and one for redact_internal_details on a text with a
+  traceback; each case clones a Redactor and asserts the clone and its source both give the expected text. In
+  crates/betterlite-server-ops/src/pre_call_step/tests/redaction.rs, `step_logs_through_the_redactor_it_is_given` builds a
+  step over `Redactor::new(64)` and runs a body whose user field holds "sk-abcdefghijklmnopqrstuvwxyz"; the debug log
+  keeps the key, while step_redacts_the_logged_body shows the default length redacts it. Use the user field: an
+  api_key field matches a second pattern whatever the length. Fixtures that already hold a ServerState pass
+  Arc::clone(&state.redactor); the others build one Redactor in the fixture. Every touched module's tests still pass.
+
+
+  What the architect reads after merge, from the PASS durations in the PR's CI log: case_1_create of
+  admin_before_database and every test that builds routes::router drop by about 2 s in a debug build, since the builders
+  lose 16 Redactor::new calls between them. The stub_router builders: anthropic_messages 4, image 2, file_read 2
+  (file_read and file_content), and callback_replay, responses_read, responses_input_tokens, cursor_responses_compat
+  (its ErrorLayer), prompt_tools (the prompt execution's ErrorLayer) and video_content_remix 1 each; app::mount's
+  vector_search and eval run routes 1 each.
+scope:
+  paths:
+  - crates/betterlite-redact/src/secret.rs
+  - crates/betterlite-redact/src/secret/pattern.rs
+  - crates/betterlite-redact/src/secret/internal.rs
+  - crates/betterlite-redact/src/secret/tests.rs
+  - crates/betterlite-server/src/state.rs
+  - crates/betterlite-server-ops/src/pre_call_step.rs
+  - crates/betterlite-server-ops/src/pre_call_step/step.rs
+  - crates/betterlite-server-ops/src/pre_call_step/call_logging.rs
+  - crates/betterlite-server-ops/src/pre_call_step/guardrail_phase.rs
+  - crates/betterlite-server-ops/src/pre_call_step/tests.rs
+  - crates/betterlite-server-ops/src/pre_call_step/tests/redaction.rs
+  - crates/betterlite-server/src/app/inference/pre_call.rs
+  - crates/betterlite-server/src/api/image_routes.rs
+  - crates/betterlite-server/src/api/image_routes/tests.rs
+  - crates/betterlite-server/src/routes/image.rs
+  - crates/betterlite-server/src/api/vector_search_routes.rs
+  - crates/betterlite-server/src/api/file_read_route/production.rs
+  - crates/betterlite-server/src/routes/file_read.rs
+  - crates/betterlite-server/src/routes/responses_input_tokens.rs
+  - crates/betterlite-server/src/routes/responses_input_tokens/tests.rs
+  - crates/betterlite-server/src/routes/file_content.rs
+  - crates/betterlite-server/src/api/file_content_route/tests/support.rs
+  - crates/betterlite-server/src/api/eval_mutation_routes/tests.rs
+  - crates/betterlite-server/src/api/eval_read_create_routes/tests.rs
+  - crates/betterlite-server/src/api/eval_run_create_list_routes.rs
+  - crates/betterlite-server/src/api/eval_run_create_list_routes/sdk.rs
+  - crates/betterlite-server/src/api/eval_run_create_list_routes/reply.rs
+  - crates/betterlite-server/src/api/eval_run_create_list_routes/tests.rs
+  - crates/betterlite-server/src/api/responses_read_routes/state.rs
+  - crates/betterlite-server/src/api/responses_read_routes/processor.rs
+  - crates/betterlite-server/src/api/responses_read_routes/processor/read.rs
+  - crates/betterlite-server/src/api/responses_read_routes/processor/write.rs
+  - crates/betterlite-server/src/api/responses_read_routes/tests/harness.rs
+  - crates/betterlite-server/src/app/inference/completion_target.rs
+  - crates/betterlite-server-ops/src/cache_routes/admin.rs
+  - crates/betterlite-server-ops/src/cache_routes/live.rs
+  - crates/betterlite-server-ops/src/cache_routes/live/tests.rs
+  - crates/betterlite-server-ops/src/cache_routes/test_write.rs
+  - crates/betterlite-server-ops/src/cache_routes/test_write/tests.rs
+  - crates/betterlite-server-ops/src/pass_through_lifecycle/request_prep/errors.rs
+  - crates/betterlite-server-ops/src/pass_through_lifecycle/request_prep/flow.rs
+  - crates/betterlite-server-ops/src/pass_through_lifecycle/request_prep/logging.rs
+  - crates/betterlite-server-ops/src/pass_through_lifecycle/request_prep/prepare.rs
+  - crates/betterlite-server-ops/src/pass_through_lifecycle/request_prep/tests/support.rs
+  - crates/betterlite-server-ops/src/pass_through_lifecycle/handler/tests/support.rs
+  - crates/betterlite-server-ops/src/pass_through_lifecycle/handler/tests/collaborators.rs
+  - crates/betterlite-server-ops/src/pass_through_lifecycle/websocket.rs
+  - crates/betterlite-server-ops/src/pass_through_lifecycle/websocket/call_log.rs
+  - crates/betterlite-server-ops/src/pass_through_lifecycle/websocket/setup.rs
+  - crates/betterlite-server-ops/src/pass_through_lifecycle/websocket/success.rs
+  - crates/betterlite-server-ops/src/pass_through_lifecycle/websocket/tests/support.rs
+  - crates/betterlite-server/src/proxy_logging/translations/registry.rs
+  - crates/betterlite-server/src/routes/anthropic_messages.rs
+  - crates/betterlite-server/src/routes/anthropic_messages/gateway.rs
+  - crates/betterlite-server/src/routes/anthropic_messages/gateway/bridge.rs
+  - crates/betterlite-server/src/routes/anthropic_messages/gateway/host.rs
+  - crates/betterlite-server/src/routes/anthropic_messages/gateway/service.rs
+  - crates/betterlite-server/src/routes/callback_replay.rs
+  - crates/betterlite-server/src/routes/callback_replay/build.rs
+  - crates/betterlite-server/src/routes/callback_replay/tests.rs
+  - crates/betterlite-server/src/routes/chat.rs
+  - crates/betterlite-server/src/routes/chat/prompt_execution.rs
+  - crates/betterlite-server/src/routes/chat/tests/unknown_model_cases.rs
+  - crates/betterlite-server/src/routes/chat/streaming/tests.rs
+  - crates/betterlite-server/src/routes/video_content_remix.rs
+  lint_tables: false
+references:
+- why: Redactor and Redactor::new, the compile every site repeats today.
+  url: https://github.com/betterlite-ai/betterlite/blob/b27b4a344457b123618d0300332dedb20ae4a936/crates/betterlite-redact/src/secret.rs#L18-L32
+- why: ServerState::new, where the clone of the executor's Redactor joins the state.
+  url: https://github.com/betterlite-ai/betterlite/blob/b27b4a344457b123618d0300332dedb20ae4a936/crates/betterlite-server/src/state.rs#L168-L190
+- why: The production pre-call step builds a PreCallStep, and so a Redactor, on every request.
+  url: https://github.com/betterlite-ai/betterlite/blob/b27b4a344457b123618d0300332dedb20ae4a936/crates/betterlite-server/src/app/inference/pre_call.rs#L100-L117
+- why: PreCallStep::new and standalone, the Redactor::new every builder with a pre-call step pays.
+  url: https://github.com/betterlite-ai/betterlite/blob/b27b4a344457b123618d0300332dedb20ae4a936/crates/betterlite-server-ops/src/pre_call_step/step.rs#L36-L69
+- why: regex-automata's Regex clone at the locked 0.4.18, an Arc clone of the compiled program and a new empty cache pool.
+  url: https://docs.rs/regex-automata/0.4.18/src/regex_automata/meta/regex.rs.html#1916-1928
+- why: The scheduled run whose server shard took 117 of its 120 minutes.
+  url: https://github.com/betterlite-ai/betterlite/actions/runs/50706060736
+dod:
+- text: >-
+    Redactor, SecretPatterns and InternalPatterns derive Clone, and a cloned Redactor redacts a secret and drops a
+    traceback exactly like its source.
+  proof: [redact-clone]
+- text: >-
+    ServerState holds `pub redactor: Arc<Redactor>`, built in ServerState::new from a clone of the executor's Redactor,
+    with no Redactor::new in state.rs and ServerState::new's signature unchanged.
+  proof: [server-redactor]
+- text: >-
+    PreCallStep holds an `Arc<Redactor>` its builders hand in, PreCallStep::new is gone, standalone takes the redactor,
+    the step logs through the redactor it was given, and no pre-call step file or production caller calls
+    Redactor::new.
+  proof: [pre-call-step]
+- text: >-
+    The anthropic messages routes and gateway, callback replay, the chat ErrorLayer, the prompt execution, video
+    content remix, the eval run routes, completion_target and the translation registry take the server's Redactor, and
+    none of their files calls Redactor::new.
+  proof: [route-builders]
+- text: >-
+    The responses read processor, the cache test write and the pass-through request prep and WebSocket relay take the
+    server's Redactor through their deps, and none of their files calls Redactor::new.
+  proof: [request-paths]
+checks:
+  optional: []
+  commands:
+  - id: redact-clone
+    why: Redactor cannot be cloned, or a clone redacts differently from its source.
+    run: grep -B1 -E '^pub struct Redactor \{' crates/betterlite-redact/src/secret.rs | grep -q 'derive(Clone)' && cargo nextest run --locked -p betterlite-redact --no-tests=fail -E 'test(/^secret::tests::a_cloned_redactor_redacts_like_its_source::/)' && cargo nextest run --locked -p betterlite-redact --no-tests=fail -E 'test(/^secret::/)'
+  - id: server-redactor
+    why: ServerState does not hold the executor's Redactor, or ServerState::new compiles a second one.
+    run: grep -qE '^    pub redactor:[[:space:]]Arc<Redactor>,$' crates/betterlite-server/src/state.rs && grep -q 'Redactor::clone(&executor.redactor)' crates/betterlite-server/src/state.rs && test -z "$(grep -n 'Redactor::new' crates/betterlite-server/src/state.rs)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::tests::/)'
+  - id: pre-call-step
+    why: A pre-call step still compiles its own Redactor, ignores the one it was given, or one of its callers broke.
+    run: test -z "$(grep -n 'Redactor::new' crates/betterlite-server-ops/src/pre_call_step.rs crates/betterlite-server-ops/src/pre_call_step/step.rs crates/betterlite-server-ops/src/pre_call_step/call_logging.rs crates/betterlite-server-ops/src/pre_call_step/guardrail_phase.rs crates/betterlite-server/src/app/inference/pre_call.rs crates/betterlite-server/src/api/responses_read_routes/state.rs crates/betterlite-server/src/api/vector_search_routes.rs crates/betterlite-server/src/routes/responses_input_tokens.rs crates/betterlite-server/src/routes/file_content.rs crates/betterlite-server/src/api/image_routes.rs crates/betterlite-server/src/routes/image.rs crates/betterlite-server/src/api/file_read_route/production.rs crates/betterlite-server/src/routes/file_read.rs)" && test -z "$(grep -n 'fn new(' crates/betterlite-server-ops/src/pre_call_step/step.rs)" && grep -qE 'redactor:[[:space:]]Arc<Redactor>,$' crates/betterlite-server-ops/src/pre_call_step.rs && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^pre_call_step::tests::redaction::step_logs_through_the_redactor_it_is_given$/)' && cargo nextest run --locked -p betterlite-server -p betterlite-server-ops --no-tests=fail -E 'test(/^pre_call_step::/) | test(/^app::inference::pre_call::/) | test(/^api::responses_read_routes::/) | test(/^api::vector_search_routes::/) | test(/^routes::responses_input_tokens::/) | test(/^api::file_content_route::/) | test(/^api::image_routes::/) | test(/^api::file_read_route::/) | test(/^api::eval_mutation_routes::/) | test(/^api::eval_read_create_routes::/) | test(/^api::eval_run_create_list_routes::/)'
+  - id: route-builders
+    why: A route builder still compiles its own Redactor, or a test of a changed builder broke.
+    run: test -z "$(grep -n 'Redactor::new' crates/betterlite-server/src/routes/anthropic_messages.rs crates/betterlite-server/src/routes/anthropic_messages/gateway.rs crates/betterlite-server/src/routes/anthropic_messages/gateway/host.rs crates/betterlite-server/src/routes/anthropic_messages/gateway/bridge.rs crates/betterlite-server/src/routes/anthropic_messages/gateway/service.rs crates/betterlite-server/src/routes/callback_replay.rs crates/betterlite-server/src/routes/callback_replay/build.rs crates/betterlite-server/src/routes/chat.rs crates/betterlite-server/src/routes/chat/prompt_execution.rs crates/betterlite-server/src/routes/video_content_remix.rs crates/betterlite-server/src/api/eval_run_create_list_routes.rs crates/betterlite-server/src/api/eval_run_create_list_routes/sdk.rs crates/betterlite-server/src/api/eval_run_create_list_routes/reply.rs crates/betterlite-server/src/app/inference/completion_target.rs crates/betterlite-server/src/proxy_logging/translations/registry.rs)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::anthropic_messages::/) | test(/^routes::callback_replay::/) | test(/^routes::chat::/) | test(/^routes::prompt_tools::/) | test(/^routes::video_content_remix::/) | test(/^api::eval_run_create_list_routes::/) | test(/^app::inference::completion_target::/) | test(/^app::admin::usage_chat::/) | test(/^proxy_logging::translations::/) | test(/^server::chat_setup::provider_call::/) | test(/^api::request_intake::/) | test(/^routes::tests::/)'
+  - id: request-paths
+    why: A request path still compiles a Redactor per request, a deps struct lacks the shared one, or a test of those paths broke.
+    run: test -z "$(grep -n 'Redactor::new' crates/betterlite-server/src/api/responses_read_routes/processor.rs crates/betterlite-server/src/api/responses_read_routes/processor/read.rs crates/betterlite-server/src/api/responses_read_routes/processor/write.rs crates/betterlite-server-ops/src/cache_routes/admin.rs crates/betterlite-server-ops/src/cache_routes/live.rs crates/betterlite-server-ops/src/cache_routes/test_write.rs crates/betterlite-server-ops/src/pass_through_lifecycle/request_prep/errors.rs crates/betterlite-server-ops/src/pass_through_lifecycle/request_prep/flow.rs crates/betterlite-server-ops/src/pass_through_lifecycle/request_prep/logging.rs crates/betterlite-server-ops/src/pass_through_lifecycle/request_prep/prepare.rs crates/betterlite-server-ops/src/pass_through_lifecycle/websocket.rs crates/betterlite-server-ops/src/pass_through_lifecycle/websocket/call_log.rs crates/betterlite-server-ops/src/pass_through_lifecycle/websocket/setup.rs crates/betterlite-server-ops/src/pass_through_lifecycle/websocket/success.rs)" && test "$(grep -cE '^    pub redactor:[[:space:]]Arc<Redactor>,$' crates/betterlite-server-ops/src/cache_routes/live.rs)" -eq 2 && grep -qE '^    pub redactor:[[:space:]]Arc<Redactor>,$' crates/betterlite-server-ops/src/pass_through_lifecycle/request_prep/prepare.rs && grep -qE '^    pub redactor:[[:space:]]Arc<Redactor>,$' crates/betterlite-server-ops/src/pass_through_lifecycle/websocket.rs && cargo nextest run --locked -p betterlite-server -p betterlite-server-ops --no-tests=fail -E 'test(/^api::responses_read_routes::/) | test(/^cache_routes::/) | test(/^pass_through_lifecycle::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "state/auth_errors.rs, state/auth_key_validation.rs and state/end_user_identity.rs: their Redactor::new runs inside ServerState::new's slots, the state_for part the architect plans later."
+  - "server/chat_setup.rs and server/logging_start.rs: chat_setup.rs's build stays the server's one compile, and logging_start.rs is startup wiring; both belong to the same later step."
+  - "alerting/bindings/failure_alerts.rs: fill_failure_alerts first runs from the binary's lifespan (crates/betterlite/src/lifespan/startup/loading.rs, held by started B10396) before any ServerState exists, so a shared value needs the lifespan to build or receive the Redactor; left for the later startup step."
+  - "shared_ports/secrets/azure.rs: AzurePieces::build runs per Azure token fetch under production_secret_lookup, made in the binary's lifespan and the CLI before any ServerState exists (B8651 holds the file); left for the later startup step."
+  - "Redactor::new inside lower crates, such as betterlite-streaming's silent_hooks under translation_registry and the provider runtimes the state slots build: not part of this server gap."
+  - "ChatCalls::new, the BundledCatalog sites and runtime_counter: B10624. ProxyRouter::build in app/inference/pre_call.rs and routes/video_content_remix.rs: B10626."
+  - "Building SlotCache, PassThroughDeps and the WebSocketRelay in production: B8650 and B8640 do it and fill the new redactor field from state.redactor."
+pitfalls:
+  - "Never add Redactor::new to ServerState::new: it runs in every state fixture, so a second compile there adds about 150 ms to every server test. Clone the executor's."
+  - "Do not change ServerState::new's signature or add a field to Shared; about 60 callers build the state through new, and Shared is a struct literal in 28 places."
+  - "Leave the ChatCalls::new, BundledCatalog, runtime_counter and ProxyRouter::build lines in completion_target.rs, gateway.rs, gateway/host.rs, prompt_execution.rs, pre_call.rs and video_content_remix.rs as they are: B10624 and B10626 change them, and either may land first."
+  - "chat_routes_with_call_id keeps its signature: about 17 callers, most of them tests, and calls.executor already holds the Redactor."
+  - "routes/chat/streaming/tests.rs counts exactly 1000 lines, the test file limit, so give its ErrorLayer::new the redactor of the file's own executor_for(&config_for(\"\")) helper instead of adding an import line."
+  - "A function that can no longer fail returns its plain value (clippy::unnecessary_wraps): eval sdk::service and bridge.rs's failure_context. A function left only building a struct literal goes, and its callers write the literal: PreCallStep::new and test_write.rs's test_hooks."
+  - "Delete an error variant only when nothing produces it any more: TranslationsError::Redactor stays for silent_hooks, and completion_target's CompletionError keeps its variants."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

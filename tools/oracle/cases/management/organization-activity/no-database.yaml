@@ -1,0 +1,17 @@
+name: organization-activity-no-database
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: organization-activity-no-database}
+upstream: []
+request:
+  method: GET
+  path: /organization/daily/activity
+  headers: {Authorization: Bearer oracle-master}
+  body: null
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

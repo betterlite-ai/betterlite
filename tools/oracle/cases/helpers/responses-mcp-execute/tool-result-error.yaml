@@ -1,0 +1,6 @@
+kind: helper
+name: tool-result-error
+call:
+  responses_mcp_execute: {"tool_server_map": {"weather-lookup": "weather"}, "tool_calls": [{"id": "call-1", "name": "weather-lookup", "arguments": "{}"}], "response": {"content": [{"type": "text", "text": "tool error"}], "isError": true}, "status": null}
+env: {}
+compare: {ignore: []}

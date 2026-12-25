@@ -1,0 +1,30 @@
+{
+  "kind": "helper",
+  "name": "mcp-access-attribution-user-own-grant-wins",
+  "call": {
+    "b4671": {
+      "function": "attribution",
+      "server": "server",
+      "sources": [
+        {
+          "team_id": "team",
+          "org_id": "team-org",
+          "servers": [
+            "server"
+          ]
+        },
+        {
+          "team_id": null,
+          "org_id": "home",
+          "servers": [
+            "server"
+          ]
+        }
+      ]
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

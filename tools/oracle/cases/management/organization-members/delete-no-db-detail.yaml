@@ -1,0 +1,20 @@
+kind: helper
+name: organization-members-delete-no-db-detail
+call:
+  b828:
+    endpoint: delete
+    database: false
+    caller:
+      user_id: null
+      user_role: proxy_admin
+    seed:
+      organizations: []
+      users: []
+      memberships: []
+      budgets: []
+    request:
+      organization_id: org-1
+      user_id: u1
+env: {}
+compare:
+  ignore: []

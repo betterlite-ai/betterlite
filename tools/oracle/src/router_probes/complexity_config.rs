@@ -6,6 +6,7 @@ use betterlite_config::sections::tier_definitions as tier_section;
 use betterlite_router::complexity_config::checks::{Checks, Declared, Feature, StallWindow};
 use betterlite_router::complexity_config::{Resolved, resolve};
 use betterlite_router::tier_definitions::checks::{ClassifierFallback, ClassifierKind};
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
 
@@ -37,7 +38,7 @@ impl Eq for Payload {}
 #[serde(deny_unknown_fields)]
 struct TiersInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    tier_models: Option<BTreeMap<String, tier_section::TierPool>>,
+    tier_models: Option<IndexMap<String, tier_section::TierPool>>,
 }
 
 // the classifier kinds LiteLLM configures from this probe's keys; the other kinds reach the checks through the unit tests

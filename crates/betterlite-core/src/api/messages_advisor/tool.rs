@@ -1,0 +1,92 @@
+use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
+use secrecy::SecretString;
+
+use super::super::messages_native_execute::error::MessagesExecuteError;
+use super::super::messages_native_execute::seams::ADVISOR_TOOL_TYPE;
+use super::error::raised;
+use super::wire::{Wire, owned, secret_field, tool_field};
+
+pub const ADVISOR_MAX_USES: i64 = 5;
+pub const ADVISOR_TOOL_DESCRIPTION: &str = concat!(
+    "Consult a highly intelligent advisor model when you need expert guidance, ",
+    "want to verify your reasoning, or face a complex decision. ",
+    "Describe your question or challenge clearly in the 'question' field.",
+);
+const MODEL_MISSING: &str =
+    "advisor tool definition must include a 'model' field specifying the advisor model";
+
+// One advisor_20260301 tool, read field by field from the tool it arrives in.
+pub struct AdvisorConfig {
+    pub(crate) model: Option<Wire<String>>,
+    pub(crate) max_uses: Option<Wire<i64>>,
+    pub(crate) api_key: Option<Wire<SecretString>>,
+    pub(crate) api_base: Option<Wire<String>>,
+}
+
+// t.get("type") == ANTHROPIC_ADVISOR_TOOL_TYPE, with each field read from the tool object.
+pub(crate) fn tool_config(tool: &Json) -> Option<AdvisorConfig> {
+    let Json::Object(fields) = tool else {
+        return None;
+    };
+    let kind = tool_field::<String>(fields.get("type"));
+    if !matches!(&kind, Some(Wire::Value(value)) if value.as_str() == ADVISOR_TOOL_TYPE) {
+        return None;
+    }
+    Some(AdvisorConfig {
+        model: tool_field(fields.get("model")),
+        max_uses: tool_field(fields.get("max_uses")),
+        api_key: secret_field(fields.get("api_key")),
+        api_base: tool_field(fields.get("api_base")),
+    })
+}
+
+// advisor_tool.get("model") or "", refused when the tool names no model.
+pub fn advisor_model(config: &AdvisorConfig) -> Result<String, MessagesExecuteError> {
+    match owned(config.model.as_ref(), "model", "a string")? {
+        Some(value) if !value.is_empty() => Ok(value),
+        Some(_) | None => Err(raised("ValueError", MODEL_MISSING.to_owned())),
+    }
+}
+
+// Every advisor tool becomes the synthetic function tool the provider understands.
+#[must_use]
+pub fn executor_tools(tools: &[Json]) -> Vec<Json> {
+    tools
+        .iter()
+        .map(|tool| {
+            if tool_config(tool).is_some() {
+                synthetic_advisor_tool()
+            } else {
+                tool.clone()
+            }
+        })
+        .collect()
+}
+
+#[must_use]
+pub fn synthetic_advisor_tool() -> Json {
+    let mut question = IndexMap::new();
+    question.insert("type".to_owned(), Json::Text("string".to_owned()));
+    question.insert(
+        "description".to_owned(),
+        Json::Text("The question or challenge you want guidance on.".to_owned()),
+    );
+    let mut properties = IndexMap::new();
+    properties.insert("question".to_owned(), Json::Object(question));
+    let mut schema = IndexMap::new();
+    schema.insert("type".to_owned(), Json::Text("object".to_owned()));
+    schema.insert("properties".to_owned(), Json::Object(properties));
+    schema.insert(
+        "required".to_owned(),
+        Json::List(vec![Json::Text("question".to_owned())]),
+    );
+    let mut tool = IndexMap::new();
+    tool.insert("name".to_owned(), Json::Text("advisor".to_owned()));
+    tool.insert(
+        "description".to_owned(),
+        Json::Text(ADVISOR_TOOL_DESCRIPTION.to_owned()),
+    );
+    tool.insert("input_schema".to_owned(), Json::Object(schema));
+    Json::Object(tool)
+}

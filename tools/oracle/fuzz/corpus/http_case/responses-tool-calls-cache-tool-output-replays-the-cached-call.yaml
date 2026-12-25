@@ -1,0 +1,9 @@
+name: responses-tool-calls-cache-tool-output-replays-the-cached-call
+config: ""
+env: {}
+upstream: []
+steps:
+  - request: {"method": "POST", "path": "/v1/responses", "headers": {"authorization": "Bearer oracle-master", "content-type": "application/json"}, "body": {"model": "claude-bridge", "input": "What is the weather in Paris?", "max_output_tokens": 64, "tools": [{"type": "function", "name": "lookup", "description": "Look up the weather in a city", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}]}}
+    compare: {"headers": ["content-type"], "headers_present": [], "upstream_headers": [], "ignore": []}
+  - request: {"method": "POST", "path": "/v1/responses", "headers": {"authorization": "Bearer oracle-master", "content-type": "application/json"}, "body": {"model": "claude-bridge", "input": [{"type": "function_call_output", "call_id": "toolu_1", "output": "sunny"}], "max_output_tokens": 64}}
+    compare: {"headers": ["content-type"], "headers_present": [], "upstream_headers": [], "ignore": []}

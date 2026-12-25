@@ -1,0 +1,64 @@
+# The caller administers org-a and is only a member of org-b. Naming org-b on either
+# org-admin route answers LiteLLM's user_role denial before any handler or team write runs.
+# The key is granted both routes, so the organization check answers on both steps.
+name: organization-route-policy-cross-org-denied
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+env: {ORACLE_CASE_GROUP: organization-route-policy-cross-org-denied}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: alice}
+      - {user_id: bob}
+    keys:
+      - {token: sk-alice, user_id: alice, role: internal_user, allowed_routes: [/organization/member_add, /team/new]}
+    budgets:
+      - {budget_id: budget-a, user_id: alice}
+      - {budget_id: budget-b, user_id: alice}
+    finops:
+      organizations:
+        - {organization_id: org-a, organization_alias: Org A, budget_id: budget-a, created_by: alice, updated_by: alice}
+        - {organization_id: org-b, organization_alias: Org B, budget_id: budget-b, created_by: alice, updated_by: alice}
+    organization_memberships:
+      - {user_id: alice, organization_id: org-a, user_role: org_admin}
+      - {user_id: alice, organization_id: org-b, user_role: internal_user}
+steps:
+  # an org-admin-only route naming the organization the caller only belongs to
+  - request:
+      method: POST
+      path: /organization/member_add
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-alice
+      body:
+        organization_id: org-b
+        member: {user_id: bob, role: internal_user}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message.
+  # the same body on team creation, whose organization must make the caller its org admin
+  - request:
+      method: POST
+      path: /team/new
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-alice
+      body:
+        organization_id: org-b
+        team_alias: team-x
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message.

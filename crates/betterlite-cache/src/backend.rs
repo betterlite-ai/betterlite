@@ -3,6 +3,7 @@ pub mod memory;
 #[path = "backend/tests.rs"]
 mod tests;
 
+use std::error::Error;
 use std::num::TryFromIntError;
 use std::time::TryFromFloatSecsError;
 
@@ -22,6 +23,12 @@ pub type Ttl = Option<f64>;
 
 #[derive(Debug, Error)]
 pub enum BackendError {
+    #[error("failed to {operation}")]
+    Adapter {
+        operation: &'static str,
+        #[source]
+        source: Box<dyn Error + Send + Sync>,
+    },
     #[error("the {0} operation is not implemented by this cache backend")]
     Unsupported(&'static str),
     #[error("the cache operation failed")]

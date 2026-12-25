@@ -1,0 +1,13 @@
+name: scim-discovery-unknown-field
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /scim/v2/Schemas/urn:ietf:params:scim:schemas:core:2.0:User
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+schema_uri: urn:ietf:params:scim:schemas:core:2.0:User
+compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

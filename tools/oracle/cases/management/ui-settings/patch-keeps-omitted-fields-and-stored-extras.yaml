@@ -1,0 +1,20 @@
+kind: helper
+name: ui-settings-patch-keeps-omitted-fields-and-stored-extras
+call:
+  b1660:
+    database: true
+    row_present: true
+    stored: '{"enable_chat_ui": true, "extra_unknown": {"nested": [1]}}'
+    yaml: {}
+    store_model_in_db: true
+    ptu_env: null
+    steps:
+      - action: patch
+        body:
+          disable_agents_for_internal_users: true
+        role: proxy_admin
+      - action: get
+        body: {}
+        role: proxy_admin
+env: {}
+compare: {ignore: []}

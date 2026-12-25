@@ -1,0 +1,47 @@
+name: policy-config-http-unattached-config
+config: |
+  general_settings: {master_key: oracle-master}
+  guardrails:
+    - guardrail_name: privacy
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: false
+        api_base: "{{upstream}}"
+  policies:
+    standalone:
+      guardrails:
+        add: [privacy]
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /policy/info/standalone
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /policy/info/missing
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /policy/test
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {team_alias: support, key_alias: internal-a, model: chat, tags: [trusted]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

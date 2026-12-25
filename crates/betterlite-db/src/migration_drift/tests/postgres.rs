@@ -2,7 +2,7 @@
 async fn postgres_pinned_rows() {
     let templates = vec![
         catalog_statements(&PACKAGED_CATALOGS).unwrap(),
-        litellm_statements(),
+        pinned_schema::statements().await.unwrap(),
     ];
     Box::pin(with_databases(templates, |mut databases| async move {
         let live = databases.remove(0);

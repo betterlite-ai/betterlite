@@ -1,0 +1,121 @@
+id: B10487
+title: Mount the vector store file routes with their production state
+description: >-
+  LiteLLM serves the attached-file API on POST and GET /v1/vector_stores/{vector_store_id}/files, GET, POST and DELETE
+  /v1/vector_stores/{vector_store_id}/files/{file_id}, GET /v1/vector_stores/{vector_store_id}/files/{file_id}/content
+  and the same paths without /v1 (vector_store_files_endpoints/endpoints.py L455-L1086). B1076 (api/vector_file_routes)
+  and B1081 (api/vector_file_mutation_routes) built the handlers and export `routes(state)`, and B10486 built the
+  processing value, but nothing builds their `VectorFileRoutesState` or mounts them: today the paths fall into
+  vector_search_routes' `/v1/vector_stores/{*tail}` wildcard and answer 404. This task builds the state, mounts both
+  routers and takes the HTTP cases the route tasks could not run at their own gates. Paths without a crate are under
+  crates/betterlite-server/src/.
+
+
+  State. Module app::inference::vector_files::mount (vector_files/mount.rs and mount/**, declared in vector_files.rs).
+  Build one VectorFileRoutesState when the routes are mounted, with production values only:
+  the catalog and grants routes/file_content.rs builds for the file content route (file_content_route's ConfigCatalog
+  from the config and ContentGrants::Configured with auth_model_patterns.max_recurse_depth); managed_files None and
+  require_managed_files from config.sections.file_upload_options, as routes/file_content.rs sets them, since the
+  managed files hook is litellm_enterprise's; the store registry, the database flag, the managed store rows, the
+  object permission lookup, the team loader, the UI session teams and the managed store cache from vector_search_routes'
+  `Stores` (api/vector_search_routes/registry.rs implements ManagedVectorStoreRows and ObjectPermissionLookup for it
+  and holds the TeamLookup and UserLookup), shared with the vector store routes rather than built twice, so a store
+  the vector store routes register is the one the file routes see; B10486's `VectorFileProcessor::new(state, &calls)`
+  over B8631's `router_calls(state)`, the one shared RouterCalls; and ProcessorSettings with the version
+  app::inference::mount already passes the vector store routes. `VectorEndpointTables` (B1061) has no production impl:
+  write it in mount/tables.rs over the endpoint table each provider's vector store config and vector store file config
+  answer (betterlite-provider api/vector_store_contracts/config.rs and api/vector_file_contracts/config.rs
+  `endpoints_by_type`), selected per tag the way the SDK selects the config, so a key with allowed_vector_store_indexes
+  is checked as LiteLLM's is_allowed_to_call_vector_store_files_endpoint checks it (vector_store_endpoints/utils.py
+  L505-L560). The mutation routes get the request body settings and ApiLimits::default.
+
+
+  Mount. The vector store routes register `/v1/vector_stores/{*tail}` and `/vector_stores/{*tail}` for every method,
+  and matchit 0.8 refuses a `{vector_store_id}` route beside that catch-all (routes/team_logging_controls.rs notes the
+  same refusal for `/team/{*rest}`), so the file routers cannot be merged as their own routes. Build the two file
+  routers once, merged into one `Router` with their state, and hand it to vector_search_routes: its wildcard handler
+  sends a request whose decoded path ends in `/files` or has `/files/` after the store id to that router as a tower
+  service, with the request unchanged (method, path, extensions, body), and keeps every other path on today's
+  branches, the 405 the search path answers for a wrong method included. The file paths still sit inside the same
+  auth layers, since the wildcard does. If sharing Stores needs vector_search_routes::routes to take it, change that signature and its one caller.
+
+
+  Tests in app::inference::vector_files::mount::tests over a ServerState without a database from a config whose
+  model_list has group vs-group on a betterlite_http_fixture mock: each of the twelve path and method pairs reaches its file
+  handler through the wildcard; GET /v1/vector_stores/vs_a and POST /v1/vector_stores/vs_a/search still reach the
+  vector store routes; a key whose metadata allows only read on index vs_a gets 403 on a file create and passes a file
+  list; the tables answer OpenAI's read and write endpoints for the OpenAI tags.
+
+
+  HTTP cases in tools/oracle/cases/vector-files/wiring/, kind http_scenario, each with general_settings master_key
+  sk-test, no database, environment_variables OPENAI_API_BASE "{{upstream}}/v1" and OPENAI_API_KEY sk-env, and a fixed
+  x-litellm-call-id per step. attached-file-lifecycle.yaml: POST /v1/vector_stores/vs_a/files with file_id file_a,
+  GET /v1/vector_stores/vs_a/files, GET /v1/vector_stores/vs_a/files/file_a, GET
+  /v1/vector_stores/vs_a/files/file_a/content, POST /v1/vector_stores/vs_a/files/file_a with attributes and DELETE
+  /v1/vector_stores/vs_a/files/file_a, the mock answering OpenAI's records; compare status, content-type, the body
+  and the upstream path, method, authorization and body. attached-file-short-paths.yaml: the same create and list on
+  /vector_stores/vs_a/files. attached-file-model-routes.yaml: a config row vs-group `{model:
+  openai/text-embedding-3-small, api_base: "{{upstream}}/config/v1", api_key: sk-config}` and a create with model
+  vs-group, which goes to that deployment. attached-file-provider-error.yaml: the mock answers 404 on a retrieve;
+  compare status, error.type, error.code and the call id header. attached-file-no-key.yaml: a create without a key
+  answers LiteLLM's 401 body with no upstream request.
+scope:
+  paths:
+    - crates/betterlite-server/src/app/inference/vector_files.rs
+    - crates/betterlite-server/src/app/inference/vector_files/mount.rs
+    - crates/betterlite-server/src/app/inference/vector_files/mount/**
+    - crates/betterlite-server/src/app/inference.rs
+    - crates/betterlite-server/src/api/vector_search_routes.rs
+    - crates/betterlite-server/src/api/vector_search_routes/registry.rs
+    - tools/oracle/cases/vector-files/wiring/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_files_endpoints/endpoints.py#L455-L1086
+    why: The six routes, their paths with and without /v1, and their methods.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_endpoints/utils.py#L505-L560
+    why: is_allowed_to_call_vector_store_files_endpoint reads the provider's file endpoint table, which the tables impl answers.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/vector_store_files/transformation.py#L44-L62
+    why: OpenAI's read and write file endpoint table.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/base_llm/vector_store/transformation.py#L431-L432
+    why: A config with no table of its own answers empty read and write lists.
+dod:
+  - text: >-
+      The twelve attached-file path and method pairs answer through B1076's and B1081's handlers with production state and B10486's
+      processing, and the vector store routes beside them answer as before.
+    proof: [mount-tests, oracle]
+  - text: VectorEndpointTables has a production impl over the providers' endpoint tables, so index permissions apply.
+    proof: [mount-tests]
+  - text: The vector store, vector search and vector file route tests still pass.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: mount-tests
+      why: A file path still answers the vector store 404, the state is incomplete, or index permissions are not read.
+      run: >-
+        test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/vector-files/wiring)"
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::vector_files::mount::tests::/)'
+    - id: regressions
+      why: Sharing Stores or the mount changed a vector store or vector file route.
+      run: >-
+        grep -q 'impl VectorEndpointTables for' crates/betterlite-server/src/app/inference/vector_files/mount/tables.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::vector_store_routes::/) | test(/^api::vector_search_routes::/) | test(/^api::vector_file_routes::/) | test(/^api::vector_file_mutation_routes::/) | test(/^app::inference::vector_files::/)'
+oracle_cases:
+  - tools/oracle/cases/vector-files/wiring/attached-file-lifecycle.yaml
+  - tools/oracle/cases/vector-files/wiring/attached-file-short-paths.yaml
+  - tools/oracle/cases/vector-files/wiring/attached-file-model-routes.yaml
+  - tools/oracle/cases/vector-files/wiring/attached-file-provider-error.yaml
+  - tools/oracle/cases/vector-files/wiring/attached-file-no-key.yaml
+deviations: []
+out_of_scope:
+  - "The processing value: B10486. The SDK calls, executors and route-type lists: B10485. The handlers, id resolution and access checks: B1075, B1076 and B1081, on main."
+  - "user_config on file create and update: B10433, through the call steps B10486 builds."
+pitfalls:
+  - "file_content_route's ConfigCatalog answers ProxyException as its error, which the file routes' bounds require; the batch and file read catalogs answer Infallible and do not fit."
+  - "Build the state once at mount; the routes take it as an Arc and every request shares it."
+  - "The content route answers a download with its own headers; compare content-type in the cases rather than the whole header set."
+  - "Keep the file routes inside the same auth layers as the vector store routes; the Authenticated extractor reads the AuthContext they put in the request."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

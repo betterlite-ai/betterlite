@@ -2,8 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use axum::Router;
@@ -30,14 +28,14 @@ use super::flow::{client_call_id, typed_body};
 use super::{
     COUNT_TOKENS_PATH, EVENT_LOGGING_PATH, GATEWAY_COUNT_TOKENS_PATH, MessagesTokenRouteState,
 };
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 
 const AUTHORIZATION: &str = "Bearer oracle-master";
 const WRONG_AUTHORIZATION: &str = "Bearer sk-not-the-master";
 
-const MISSING_AUTH_BODY: &str = r#"{"error":{"message":"the API key is not valid","type":"auth_error","param":"None","code":"401"}}"#;
-const INVALID_AUTH_BODY: &str = r#"{"error":{"message":"the API key is not valid","type":"no_db_connection","param":null,"code":"400"}}"#;
+const MISSING_AUTH_BODY: &str = r#"{"error":{"message":"Authentication Error, No api key passed in.","type":"auth_error","param":"None","code":"401"}}"#;
+const INVALID_AUTH_BODY: &str = r#"{"error":{"message":"No connected db.","type":"no_db_connection","param":null,"code":"400"}}"#;
 const MISSING_MODEL_BODY: &str = r#"{"detail":{"error":"model parameter is required"}}"#;
 const MISSING_MESSAGES_BODY: &str = r#"{"detail":{"error":"messages parameter is required"}}"#;
 const GATEWAY_DISABLED_BODY: &str = r#"{"detail":"Claude Code gateway is not enabled"}"#;
@@ -85,12 +83,7 @@ fn openai_config(address: SocketAddr, disabled: bool) -> Config {
 }
 
 fn application(configuration: &Config) -> Router {
-    router(
-        state_for(configuration),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
+    router(state_for(configuration), Router::new(), Router::new())
 }
 
 // a request the auth stage never saw, so the handler reads the stream itself

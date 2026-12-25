@@ -4,12 +4,12 @@ use axum::response::{IntoResponse, Response};
 use betterlite_core::api::claude_plugin_policy::{ClaudePluginPolicyError, PluginErrorDetail};
 use betterlite_core::api::claude_plugin_write::ClaudePluginWriteFailure;
 use betterlite_db::auxiliary_repository::repository::TableError;
-use serde::Serialize;
+use betterlite_error::envelope::DetailBody;
 use thiserror::Error;
 
 use crate::auth::failures::body_too_large_response;
 use crate::error_body::{AuthenticationFailure, authentication_error};
-use crate::search_tool_routes::body::BodyError;
+use betterlite_server_base::json_body::BodyError;
 
 // the causes a write can hit after the request passes validation; the source stays in the type
 #[derive(Debug, Error)]
@@ -66,11 +66,6 @@ impl IntoResponse for ClaudePluginWriteError {
             ),
         }
     }
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: PluginErrorDetail,
 }
 
 fn policy_response(error: &ClaudePluginPolicyError) -> Response {

@@ -1,0 +1,9 @@
+model_list:
+  - model_name: gpt-4o
+    litellm_params:
+      model: openai/gpt-4o
+litellm_settings:
+  public_model_groups:
+    - gpt-4o
+general_settings:
+  infer_model_from_keys: true

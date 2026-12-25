@@ -1,0 +1,72 @@
+kind: helper
+name: duplicate-tool-names
+call:
+  responses_mcp_selection:
+    settings:
+      separator: "-"
+      short_prefix_enabled: false
+      disable_user_agent_tags: false
+      extra_spend_tag_headers: []
+    servers: []
+    database: false
+    toolset_found: []
+    toolset_errors: {}
+    permissions: {}
+    permission_error: null
+    tools:
+      - type: mcp
+        server_url: litellm_proxy
+    fetched_tools:
+      - name: alpha-echo
+        description: first alpha echo
+        inputSchema: null
+      - name: alpha-echo
+        description: duplicate alpha echo
+        inputSchema: null
+      - name: ""
+        description: empty name
+        inputSchema: null
+      - name: beta-search
+        description: first beta search
+        inputSchema: null
+      - name: beta-search
+        description: duplicate beta search
+        inputSchema: null
+    allowed_servers: [only-server]
+    resolved_toolset_ids: []
+    resolved_mcp_servers: []
+    permission_context: null
+    parent_request: null
+calls:
+  - responses_mcp_selection:
+      settings:
+        separator: "-"
+        short_prefix_enabled: false
+        disable_user_agent_tags: false
+        extra_spend_tag_headers: []
+      servers: []
+      database: false
+      toolset_found: []
+      toolset_errors: {}
+      permissions: {}
+      permission_error: null
+      tools:
+        - type: mcp
+          server_url: litellm_proxy
+      fetched_tools:
+        - name: alpha-echo
+          description: first alpha echo
+          inputSchema: null
+        - name: alpha-echo
+          description: duplicate alpha echo
+          inputSchema: null
+        - name: beta-search
+          description: first beta search
+          inputSchema: null
+      allowed_servers: [srv-a, srv-b]
+      resolved_toolset_ids: []
+      resolved_mcp_servers: []
+      permission_context: null
+      parent_request: null
+env: {}
+compare: {ignore: []}

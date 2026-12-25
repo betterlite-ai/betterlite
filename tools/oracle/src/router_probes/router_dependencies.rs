@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::strategy_router_kind::{StrategyRouterKind, classify_strategy_router_model};
 use betterlite_server_base::router_dependencies::config_write::validate_config_write;
 use betterlite_server_base::router_dependencies::dependencies::strategy_router_dependencies;
 use betterlite_server_base::router_dependencies::predicates::{
@@ -10,9 +11,6 @@ use betterlite_server_base::router_dependencies::predicates::{
 };
 use betterlite_server_base::router_dependencies::validation::{
     validate_config_placement, validate_model_write,
-};
-use betterlite_server_base::router_dependencies::{
-    StrategyRouterKind, classify_strategy_router_model,
 };
 use serde::{Deserialize, Serialize};
 

@@ -1,0 +1,30 @@
+kind: helper
+name: team-member-budgets-result-errors
+call:
+  team_member_budgets:
+    op: result
+    reference:
+      user_id: user-9
+    user_id: null
+    error: null
+    budgets: {}
+    team_default_max_budget: null
+calls:
+  - team_member_budgets:
+      op: result
+      reference:
+        user_email: a@example.com
+      user_id: u1
+      error: Duplicate member in request
+      budgets: {}
+      team_default_max_budget: null
+  - team_member_budgets:
+      op: result
+      reference:
+        user_id: u2
+      user_id: u2
+      error: Team budget write rejected
+      budgets: {}
+      team_default_max_budget: 10.0
+env: {}
+compare: {ignore: []}

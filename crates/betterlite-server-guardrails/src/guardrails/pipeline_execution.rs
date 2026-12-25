@@ -6,13 +6,14 @@ use betterlite_auth::identity_store::principal::{Projection, principal_from_key}
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_policy::pipeline::json_value::JsonValue as PolicyJsonValue;
 use betterlite_policy::pipeline::{GuardrailPipeline, PipelineMode};
 
-use crate::failure_hook::lift::call_type_name;
+use crate::guardrail_dispatch::ports::CallerToolCalls;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::guardrails::hook_execution::execute::HookExecution;
@@ -31,7 +32,7 @@ mod tests;
 pub struct PipelineCall<'call> {
     pub data: &'call mut JsonMap,
     pub key: &'call UserAPIKeyAuth,
-    pub call_type: CallType,
+    pub call_type: HookCallType,
     pub event_hook: PipelineMode,
     pub raw_snapshot: Option<&'call JsonMap>,
     pub response: Option<&'call JsonValue>,
@@ -42,6 +43,8 @@ pub struct PipelineCall<'call> {
 pub struct PipelineExecution {
     pub executor: Arc<PipelineExecutor>,
     pub hooks: Arc<HookExecution>,
+    // B10604's one tool-call store, read through the view of the key the call authenticated
+    pub tool_calls: Arc<dyn CallerToolCalls>,
 }
 
 // LiteLLM passes data itself as the step input while there is no response, and a copy carrying it otherwise
@@ -51,6 +54,7 @@ struct PipelineRun<'run> {
     data: &'run mut JsonMap,
     current: Option<&'run JsonValue>,
     principal: &'run Principal,
+    tool_calls: &'run Arc<DualLocalCache>,
     call_type: &'run str,
     snapshot: Option<&'run RequestData>,
     hooks: &'run HookExecution,
@@ -67,9 +71,9 @@ impl PipelineExecution {
         if pipelines.is_empty() {
             return Ok(None);
         }
-        let call_type_text = call_type_name(call.call_type)
-            .ok_or_else(|| ProxyHookError::Other("the call type has no LiteLLM name".to_owned()))?;
+        let call_type_text = call.call_type.name();
         let principal = request_principal(call.key);
+        let tool_calls = self.tool_calls.for_key(Some(call.key));
         let snapshot = call.raw_snapshot.map(to_request_data).transpose()?;
         let original = call.response;
         let mut current = original.cloned();
@@ -83,7 +87,8 @@ impl PipelineExecution {
                 data: &mut *call.data,
                 current: current.as_ref(),
                 principal: &principal,
-                call_type: &call_type_text,
+                tool_calls: &tool_calls,
+                call_type: call_type_text,
                 snapshot: snapshot.as_ref(),
                 hooks: self.hooks.as_ref(),
                 callbacks: call.callbacks,
@@ -104,6 +109,7 @@ impl PipelineExecution {
             data,
             current,
             principal,
+            tool_calls,
             call_type,
             snapshot,
             hooks,
@@ -117,6 +123,7 @@ impl PipelineExecution {
                 mode: pipeline.mode,
                 data: &mut payload,
                 user_api_key_dict: principal,
+                tool_calls,
                 call_type,
                 policy_name,
                 raw_request_snapshot: snapshot,

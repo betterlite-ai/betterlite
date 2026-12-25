@@ -1,0 +1,17 @@
+name: scim-discovery-full-core-schema-list
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+request:
+  method: GET
+  path: /scim/v2/Schemas
+  headers: {Host: oracle.example, Authorization: Bearer oracle-master}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

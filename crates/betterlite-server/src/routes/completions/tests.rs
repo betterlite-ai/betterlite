@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::str;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -29,13 +28,14 @@ use super::bridge::{ChatChunks, ChunkUsage};
 use super::routes;
 use crate::route_read_through::ModelReadThrough;
 use crate::routes::completions::streaming::pump::FrameSource as _;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
 
 mod anthropic;
+mod call_hooks;
 mod hosted;
 mod regional;
 mod self_hosted;
@@ -607,6 +607,50 @@ async fn a_chat_deployment_streams_the_text_shape() {
     );
 }
 
+// an explicit text-completion-codestral provider selects the FIM adapter even when the model is unprefixed
+#[tokio::test]
+async fn an_explicit_codestral_provider_reaches_the_fim_adapter() {
+    let wire = r#"{"id":"cmpl-fixed","created":42,"choices":[{"index":0,"message":{"content":"hi"},"finish_reason":"stop"}]}"#;
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let source = format!(
+        "model_list:\n  - model_name: fim-model\n    litellm_params: {{model: codestral-latest, custom_llm_provider: text-completion-codestral, api_base: 'http://{address}/fill', api_key: codestral-key}}\n"
+    );
+    let state = state_for(&config(&source));
+    let answered = answered(
+        state,
+        listener,
+        "/v1/completions",
+        r#"{"model":"fim-model","prompt":"before","suffix":"after"}"#,
+        (200, wire),
+    )
+    .await;
+    assert_eq!(answered.status, StatusCode::OK);
+    assert_eq!(answered.body.object.as_deref(), Some("text_completion"));
+    assert_eq!(answered.body.model.as_deref(), Some("fim-model"));
+    assert_eq!(
+        answered
+            .body
+            .choices
+            .first()
+            .and_then(|choice| choice.text.as_deref()),
+        Some("hi")
+    );
+    // the FIM adapter posts its Codestral body straight at the configured base with the configured key
+    assert!(answered.sent.starts_with("POST /fill"), "{}", answered.sent);
+    assert!(
+        answered.sent.contains("Bearer codestral-key"),
+        "{}",
+        answered.sent
+    );
+    assert!(
+        answered.sent.contains(r#""model":"codestral-latest""#)
+            && answered.sent.contains(r#""suffix":"after""#),
+        "{}",
+        answered.sent
+    );
+}
+
 #[tokio::test]
 async fn error_bodies_carry_the_call_id_when_the_setting_is_on() {
     let enabled = call_with_call_id_in_body(r#"{"model":"text-model","prompt":[]}"#, true).await;
@@ -670,14 +714,7 @@ async fn auth_required() {
         "general_settings: {{master_key: oracle-master}}\nmodel_list:\n  - model_name: text-model\n    litellm_params: {{model: openai/gpt-3.5-turbo-instruct, api_base: 'http://{address}/v1', api_key: oracle-key}}\n"
     );
     let state = state_for(&config(&source));
-    let application = || {
-        router(
-            Arc::clone(&state),
-            Arc::new(AtomicBool::new(false)),
-            Router::new(),
-            Router::new(),
-        )
-    };
+    let application = || router(Arc::clone(&state), Router::new(), Router::new());
     let body = r#"{"model":"text-model","prompt":"hi"}"#;
     let unauthorized = application()
         .oneshot(
@@ -688,7 +725,7 @@ async fn auth_required() {
         )
         .await
         .expect("response");
-    assert_missing_key_is_internal_server_error(unauthorized).await;
+    assert_missing_key_is_the_authentication_error(unauthorized).await;
     // the authorized call reaches the provider, so its future runs beside the fake provider
     let authorized = application().oneshot(
         Request::post("/v1/completions")
@@ -702,13 +739,13 @@ async fn auth_required() {
     assert!(sent.starts_with("POST /v1/completions "), "{sent}");
 }
 
-// LiteLLM raises a plain exception for a key it never got, and its server answers that with FastAPI's 500 text
-async fn assert_missing_key_is_internal_server_error(response: Response) {
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+// the authentication pipeline wraps a key it never got into LiteLLM's 401 auth_error
+async fn assert_missing_key_is_the_authentication_error(response: Response) {
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     let body = to_bytes(response.into_body(), 1 << 20).await.expect("body");
     assert_eq!(
         str::from_utf8(&body).expect("utf8 body"),
-        "Internal Server Error"
+        r#"{"error":{"message":"Authentication Error, No api key passed in.","type":"auth_error","param":"None","code":"401"}}"#
     );
 }
 

@@ -3,7 +3,7 @@ use betterlite_mcp::credential_contracts::auth_config::oauth::{
 };
 use betterlite_mcp::credential_contracts::header_carrier::HeaderCarrier;
 use betterlite_mcp::credential_contracts::token_endpoint_auth::TokenEndpointAuthMethod;
-use betterlite_server::mcp::outbound_credentials::token_exchanger::ExchangeTokenResponse;
+use betterlite_server_mcp::mcp::outbound_credentials::token_exchanger::ExchangeTokenResponse;
 use secrecy::SecretString;
 use serde::Deserialize;
 

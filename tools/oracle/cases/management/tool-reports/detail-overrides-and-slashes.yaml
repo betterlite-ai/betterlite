@@ -1,0 +1,96 @@
+# A team-scoped block becomes an override on the detail read, and slash names travel through the path converter and back out in the not-found text.
+name: tool-reports-detail-overrides-and-slashes
+config: |
+  general_settings:
+    master_key: oracle-b1607-detail
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: owner1}
+    teams:
+      - {team_id: team-a, team_alias: Team A}
+    dashboard: {logs: []}
+    dashboard_governance:
+      tools:
+        - {tool_id: tool-a, tool_name: "dir/sub tool"}
+        - {tool_id: tool-b, tool_name: "files/read", output_policy: trusted}
+steps:
+  - request:
+      method: POST
+      path: /v1/tool/policy
+      headers:
+        authorization: Bearer oracle-b1607-detail
+        content-type: application/json
+      body:
+        tool_name: dir/sub tool
+        input_policy: blocked
+        team_id: team-a
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/tool/dir/sub%20tool/detail
+      headers: {authorization: Bearer oracle-b1607-detail}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /overrides/0/override_id
+          why: each gateway creates its own object permission row, so the id differs while the scope it describes is the same.
+  - request:
+      method: GET
+      path: /v1/tool/dir/sub%20tool
+      headers: {authorization: Bearer oracle-b1607-detail}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/tool/files/read/detail
+      headers: {authorization: Bearer oracle-b1607-detail}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/tool/files/read
+      headers: {authorization: Bearer oracle-b1607-detail}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/tool/absent/tool/detail
+      headers: {authorization: Bearer oracle-b1607-detail}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/tool/files/missing
+      headers: {authorization: Bearer oracle-b1607-detail}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

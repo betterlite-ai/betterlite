@@ -1,0 +1,49 @@
+kind: helper
+name: user-activity-admin-other-user
+call:
+  b798:
+    calls:
+      - function: endpoint
+        caller: {user_id: root, user_role: proxy_admin}
+        user_id: bob
+        start_date: "2024-01-01"
+        end_date: "2024-01-31"
+        model: null
+        api_key: null
+        page: 1
+        page_size: 50
+        timezone: null
+        include_current_utc_day: false
+        database: true
+        failure: null
+        records: []
+      - function: endpoint
+        caller: {user_id: vee, user_role: proxy_admin_viewer}
+        user_id: bob
+        start_date: "2024-01-01"
+        end_date: "2024-01-31"
+        model: null
+        api_key: null
+        page: 1
+        page_size: 50
+        timezone: null
+        include_current_utc_day: false
+        database: true
+        failure: null
+        records: []
+      - function: endpoint
+        caller: {user_id: root, user_role: proxy_admin}
+        user_id: bob
+        start_date: "2024-01-01"
+        end_date: "2024-01-31"
+        model: gpt-4o
+        api_key: sk-filtered
+        page: 2
+        page_size: 10
+        timezone: 480
+        include_current_utc_day: true
+        database: true
+        failure: null
+        records: []
+env: {}
+compare: {ignore: []}

@@ -3,28 +3,18 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_core::api::model_credentials::CredentialLookupError;
 use betterlite_core::api::vector_endpoint_access::error::VectorEndpointAccessError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_exception::ProxyException;
 use http::{HeaderName, HeaderValue};
 use serde::Serialize;
 
 use crate::api::vector_file_resolution::error::VectorFileResolutionError;
-use crate::auth::auth_resource_grants::denial_response;
-
-// HTTPException's plain detail envelope
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
-}
+use crate::error_body::denial_response;
 
 // ProxyModelNotFoundError and the router check carry {"error": <text>} as their detail
 #[derive(Serialize)]
 struct NestedDetail {
     error: String,
-}
-
-#[derive(Serialize)]
-struct NestedDetailBody {
-    detail: NestedDetail,
 }
 
 // the proxy's unhandled-exception body: message and type only
@@ -53,7 +43,7 @@ fn nested_detail_response(status: u16, detail: &str) -> Response {
     let nested = NestedDetail {
         error: detail.to_owned(),
     };
-    (code, Json(NestedDetailBody { detail: nested })).into_response()
+    (code, Json(DetailBody { detail: nested })).into_response()
 }
 
 pub(crate) fn internal_error() -> Response {

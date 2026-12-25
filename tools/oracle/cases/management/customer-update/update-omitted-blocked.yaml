@@ -1,0 +1,37 @@
+name: customer-update-omitted-blocked
+config: |
+  general_settings:
+    master_key: oracle-master-update-omitted-blocked
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  - request:
+      method: POST
+      path: /customer/new
+      headers:
+        Authorization: Bearer oracle-master-update-omitted-blocked
+      body:
+        user_id: omitted-blocked-customer
+        blocked: true
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # blocked is absent from the patch, so the stored true stays.
+  - request:
+      method: POST
+      path: /customer/update
+      headers:
+        Authorization: Bearer oracle-master-update-omitted-blocked
+      body:
+        user_id: omitted-blocked-customer
+        alias: kept-blocked
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

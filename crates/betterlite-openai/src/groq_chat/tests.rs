@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
@@ -54,7 +55,14 @@ fn answer(lookup: Lookup, name: &'static str, model: &str) -> Result<bool, Capab
         Lookup::Fail => Err(CapabilityError {
             name,
             model: model.to_owned(),
-            message: String::from("the catalog is unavailable"),
+            source: {
+                use betterlite_models::lookup::info::ModelInfoError;
+
+                ModelInfoError::Unmapped {
+                    model: model.to_owned(),
+                    provider: String::from("groq"),
+                }
+            },
         }),
     }
 }
@@ -832,4 +840,49 @@ fn delta_reasoning_becomes_reasoning_content() {
     assert_eq!(delta.reasoning_content.as_deref(), Some("thinking"));
     let value = serde_json::to_value(delta).expect("the delta JSON");
     assert!(value.get("reasoning").is_none());
+}
+
+const CAPABILITY_MODELS: &str = r#"{
+  "groq/capable-model": {"litellm_provider": "groq", "mode": "chat", "supports_web_search": true, "supports_reasoning": true, "supports_response_schema": true},
+  "groq/plain-model": {"litellm_provider": "groq", "mode": "chat"}
+}"#;
+
+const BROKEN_LOOKUP_RULE: &str = r#"{
+  "fallback_generalizations": {"rules": [
+    {"pattern": "unmapped-model", "model_info": {"max_input_tokens": "lots"}}
+  ]}
+}"#;
+
+#[test]
+fn the_catalog_answers_the_groq_capabilities() {
+    let catalog = ModelCatalog::parse(CAPABILITY_MODELS.as_bytes(), UnknownFields::Reject)
+        .expect("the catalog");
+    assert!(
+        catalog
+            .supports_web_search("capable-model", "groq")
+            .unwrap()
+    );
+    assert!(!catalog.supports_web_search("plain-model", "groq").unwrap());
+    assert!(catalog.supports_reasoning("capable-model", "groq").unwrap());
+    assert!(!catalog.supports_reasoning("plain-model", "groq").unwrap());
+    assert!(
+        catalog
+            .supports_response_schema("capable-model", "groq")
+            .unwrap()
+    );
+    assert!(
+        !catalog
+            .supports_response_schema("plain-model", "groq")
+            .unwrap()
+    );
+}
+
+#[test]
+fn a_failed_groq_lookup_names_the_capability() {
+    let catalog = ModelCatalog::parse(BROKEN_LOOKUP_RULE.as_bytes(), UnknownFields::Reject)
+        .expect("the catalog");
+    let error = catalog
+        .supports_web_search("unmapped-model", "groq")
+        .expect_err("the lookup fails");
+    assert_eq!(error.name, "supports_web_search");
 }

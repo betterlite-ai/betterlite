@@ -3,11 +3,11 @@ use std::collections::BTreeMap;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::settings_services::config::{SettingsConfigError, settings_block};
-use betterlite_server::settings_services::error::SettingsSchemaError;
-use betterlite_server::settings_services::projection::settings_with_schema;
-use betterlite_server::settings_services::records::SettingsRecord;
-use betterlite_server::settings_services::schema::{RootSchema, root_schema};
+use betterlite_server_ops::settings_services::config::{SettingsConfigError, settings_block};
+use betterlite_server_ops::settings_services::error::SettingsSchemaError;
+use betterlite_server_ops::settings_services::projection::settings_with_schema;
+use betterlite_server_ops::settings_services::records::SettingsRecord;
+use betterlite_server_ops::settings_services::schema::{RootSchema, root_schema};
 use serde::Deserialize;
 use serde_json::Value;
 

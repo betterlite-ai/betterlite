@@ -1,0 +1,16 @@
+name: dashboard-static-ui-slash-location-and-query
+config: |
+  model_list: []
+  general_settings: {master_key: oracle-master}
+env:
+  LITELLM_UI_PATH: tools/oracle/fixtures/dashboard-static/ready
+upstream: []
+steps:
+  - request: {method: GET, path: '/ui?next=abc', headers: {Host: dashboard.test}, body: null}
+    compare: {headers: [content-type, location, allow], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: '/ui/login?next=%2Fhome', headers: {Host: dashboard.test}, body: null}
+    compare: {headers: [content-type, location, allow], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: '/_next', headers: {Host: dashboard.test}, body: null}
+    compare: {headers: [content-type, location, allow], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: '/litellm-asset-prefix/_next', headers: {Host: dashboard.test}, body: null}
+    compare: {headers: [content-type, location, allow], headers_present: [], upstream_headers: [], ignore: []}

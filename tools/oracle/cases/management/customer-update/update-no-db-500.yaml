@@ -1,0 +1,20 @@
+name: customer-update-no-db
+config: |
+  general_settings:
+    master_key: oracle-master-update-no-db
+# No database fixture: the update handler raises Not connected to DB! before its first read.
+env:
+  ORACLE_CASE_GROUP: customer-update-update-no-db
+request:
+  method: POST
+  path: /customer/update
+  headers:
+    Authorization: Bearer oracle-master-update-no-db
+  body:
+    user_id: no-db-update-customer
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

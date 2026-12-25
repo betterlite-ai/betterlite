@@ -1,0 +1,50 @@
+kind: helper
+name: authentication
+call:
+  b939:
+    calls:
+      # the endpoint's key dependency admits an authenticated request to every mounted alias
+      - operation: compact
+        path: /v1/responses/compact
+        body: {model: gpt-4o, input: Hello}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: {object: response.compaction, output: []}
+        compact_failure: false
+      - operation: compact
+        path: /responses/compact
+        body: {model: gpt-4o, input: Hello}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: {object: response.compaction, output: []}
+        compact_failure: false
+      - operation: compact
+        path: /openai/v1/responses/compact
+        body: {model: gpt-4o, input: Hello}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: {object: response.compaction, output: []}
+        compact_failure: false
+      - operation: input_tokens
+        path: /v1/responses/input_tokens
+        body: {model: gpt-4o, input: Hello}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+      - operation: input_tokens
+        path: /responses/input_tokens
+        body: {model: gpt-4o, input: Hello}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+      - operation: input_tokens
+        path: /openai/v1/responses/input_tokens
+        body: {model: gpt-4o, input: Hello}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+env: {}
+compare: {ignore: []}

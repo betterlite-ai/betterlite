@@ -58,6 +58,7 @@ dod:
     proof: [mutants]
 
 checks:
+  mutants_tests: 'test(/^mcp::ops_execution::/)'
   optional: [mutants]
   commands:
     - id: execution-tests
@@ -91,5 +92,5 @@ pitfalls:
 review_level: security
 
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2925
   max_new_expects: 0

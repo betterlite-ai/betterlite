@@ -51,7 +51,7 @@ impl TierPool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TierSet {
     pub definitions: Option<Vec<TierDefinition>>,
-    pub pools: BTreeMap<String, TierPool>,
+    pub pools: IndexMap<String, TierPool>,
     pub labels: BTreeMap<ComplexityTier, String>,
     pub non_reasoning: bool,
     pub fallback: Option<String>,
@@ -163,4 +163,14 @@ pub(crate) fn label_for(labels: &BTreeMap<ComplexityTier, String>, tier: Complex
         Some(label) if !label.trim().is_empty() => label.trim(),
         Some(_) | None => tier.name(),
     }
+}
+
+// _build_routing_decision's tier_label: only the built-in set carries display labels
+pub(crate) fn tier_label<'set>(set: &'set TierSet, tier: Option<&Tier>) -> Option<&'set str> {
+    let named = tier?;
+    if set.definitions.is_some() {
+        return None;
+    }
+    let built_in = ComplexityTier::built_in(named.name())?;
+    Some(label_for(&set.labels, built_in))
 }

@@ -1,6 +1,7 @@
 pub mod callbacks;
 pub mod correlation;
 pub mod events;
+pub mod parked_stream;
 pub mod pricing;
 pub mod types;
 pub mod updates;
@@ -21,10 +22,11 @@ use std::time::Duration;
 use thiserror::Error;
 
 use self::correlation::{CorrelationOwnership, CorrelationSetup, apply_correlation};
+use self::parked_stream::{ParkedAssembled, ParkedStream};
 use self::types::{
     CallbackPolicy, CostState, DeferredLogging, DynamicCallbacks, Messages, RequestLoggingFlags,
 };
-use crate::callback_logger::event::GuardrailRequestSnapshot;
+use crate::callback_logger::event::{GuardrailRequestSnapshot, UpstreamRequest};
 use crate::otel::proxy_runtime::slot::{ACTIVE_REQUEST_SLOT, RequestSlot};
 
 mod tests;
@@ -83,6 +85,8 @@ pub struct LoggingState {
     pub model_call_details: IndexMap<String, Json>,
     // LiteLLM's model_call_details["httpx_response"], which B9840 reads and which cannot live in the JSON map
     pub httpx_response: Option<UpstreamResponse>,
+    // the outbound request LiteLLM keeps in httpx_response.request, paired with the response for the prompt-cache observer
+    pub upstream_request: Option<UpstreamRequest>,
     pub response_timing_metrics: IndexMap<String, f64>,
     pub message_copy_duration_ms: f64,
     pub callback_duration_ms: f64,
@@ -101,6 +105,8 @@ pub struct LoggingState {
     pub shadow_eval_request_snapshot: Option<Arc<GuardrailRequestSnapshot>>,
     pub correlation: CorrelationOwnership,
     pub deferred: DeferredLogging,
+    // boxed, since callers move LoggingState into futures that clippy's large_futures caps at 16384 bytes
+    pub parked: Box<ParkedStream>,
     pub callback_policy: CallbackPolicy,
     // the request's OTel slot, captured once so the four logging handlers can re-enter it off the request task
     pub request_slot: Option<Arc<RequestSlot>>,
@@ -174,6 +180,7 @@ impl LoggingState {
             cost: CostState::default(),
             custom_llm_provider: None,
             httpx_response: None,
+            upstream_request: None,
             response_timing_metrics: IndexMap::new(),
             message_copy_duration_ms: copy_ms,
             callback_duration_ms: 0.0,
@@ -190,9 +197,22 @@ impl LoggingState {
             streamed_anthropic_message_id: None,
             shadow_eval_request_snapshot: None,
             deferred: DeferredLogging::default(),
+            parked: Box::default(),
             callback_policy: init.callback_policy,
             request_slot: ACTIVE_REQUEST_SLOT.try_with(Arc::clone).ok(),
         })
+    }
+
+    // CustomStreamWrapper parks instead of scheduling only while post-call guardrails armed a completion
+    pub fn park_assembled(&mut self, response: Json, cache_hit: Option<bool>) -> bool {
+        if self.parked.on_complete.is_none() {
+            return false;
+        }
+        self.parked.assembled = Some(ParkedAssembled {
+            response,
+            cache_hit,
+        });
+        true
     }
 }
 

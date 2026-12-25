@@ -22,6 +22,40 @@ fn moderations_moderation_tests_behavior(#[case] source: &str, #[case] expected:
     assert_eq!(settings.moderation_model.as_deref(), expected);
 }
 
+#[rstest]
+#[case::absent("{}", None, None)]
+#[case::completion("general_settings: {completion_model: gpt-4o}", Some("gpt-4o"), None)]
+#[case::image(
+    "general_settings: {image_generation_model: dall-e-3}",
+    None,
+    Some("dall-e-3")
+)]
+#[case::both(
+    "general_settings: {completion_model: gpt-4o, image_generation_model: dall-e-3}",
+    Some("gpt-4o"),
+    Some("dall-e-3")
+)]
+#[case::nulls(
+    "general_settings: {completion_model: null, image_generation_model: null}",
+    None,
+    None
+)]
+fn inference_defaults_load(
+    #[case] source: &str,
+    #[case] completion: Option<&str>,
+    #[case] image: Option<&str>,
+) {
+    let settings = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(source)
+    .unwrap()
+    .sections
+    .moderation_model;
+    assert_eq!(settings.completion_model.as_deref(), completion);
+    assert_eq!(settings.image_generation_model.as_deref(), image);
+}
+
 #[test]
 fn the_moderation_model_rejects_wrong_types() {
     let error = ConfigLoader {

@@ -1,0 +1,103 @@
+kind: http_scenario
+name: update-body-id-is-not-overwritten
+config: |-
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    api_base: "{{upstream}}/v1"
+    api_key: sk-provider
+  vector_store_registry:
+    - vector_store_name: managed
+      litellm_params:
+        vector_store_id: registered
+        custom_llm_provider: openai
+        api_base: "{{upstream}}/managed"
+        api_key: sk-registered
+env: {}
+steps:
+  - name: short
+    request:
+      method: POST
+      path: /vector_stores/vs_path
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: store-short}
+      body: {vector_store_id: vs_body, name: renamed, metadata: {tag: x}}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: vs_body, object: vector_store, name: renamed}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type, openai-beta]
+      ignore:
+        - {pointer: /upstream/0/body/metadata/endpoint, why: B8804 adds the proxy URL with a different port on each peer}
+        - {pointer: /upstream/0/body/metadata/litellm_api_version, why: B8804 adds the proxy version}
+        - {pointer: /upstream/0/body/metadata/requester_ip_address, why: B8804 adds the client address}
+        - {pointer: /upstream/0/body/metadata/user_agent, why: B8804 adds the client user agent}
+        - {pointer: /upstream/0/body/metadata/user_api_key, why: B8804 adds the authenticated key label}
+        - {pointer: /upstream/0/body/metadata/user_api_key_hash, why: B8804 adds the authenticated key hash}
+        - {pointer: /upstream/0/body/metadata/user_api_key_request_route, why: B8804 adds the authenticated route}
+        - {pointer: /upstream/0/body/metadata/user_api_key_user_id, why: B8804 adds the authenticated user ID}
+  - name: versioned
+    request:
+      method: POST
+      path: /v1/vector_stores/vs_path
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: store-versioned}
+      body: {vector_store_id: vs_body, name: renamed, metadata: {tag: x}}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: vs_body, object: vector_store, name: renamed}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type, openai-beta]
+      ignore:
+        - {pointer: /upstream/0/body/metadata/endpoint, why: B8804 adds the proxy URL with a different port on each peer}
+        - {pointer: /upstream/0/body/metadata/litellm_api_version, why: B8804 adds the proxy version}
+        - {pointer: /upstream/0/body/metadata/requester_ip_address, why: B8804 adds the client address}
+        - {pointer: /upstream/0/body/metadata/user_agent, why: B8804 adds the client user agent}
+        - {pointer: /upstream/0/body/metadata/user_api_key, why: B8804 adds the authenticated key label}
+        - {pointer: /upstream/0/body/metadata/user_api_key_hash, why: B8804 adds the authenticated key hash}
+        - {pointer: /upstream/0/body/metadata/user_api_key_request_route, why: B8804 adds the authenticated route}
+        - {pointer: /upstream/0/body/metadata/user_api_key_user_id, why: B8804 adds the authenticated user ID}
+  - name: absent
+    request:
+      method: POST
+      path: /vector_stores/vs_path
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: store-absent}
+      body: {name: renamed}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: vs_path, object: vector_store, name: renamed}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type, openai-beta]
+      ignore:
+        - {pointer: /upstream/0/body/metadata, why: "No caller metadata was supplied. B8804 installs the preparer that adds proxy metadata including the per-process endpoint."}
+  - name: override
+    request:
+      method: POST
+      path: /v1/vector_stores/registered
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: store-override}
+      body: {vector_store_id: vs_body, name: renamed, metadata: {tag: x}}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: registered, object: vector_store, name: renamed}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type, openai-beta]
+      ignore:
+        - {pointer: /upstream/0/body/metadata/endpoint, why: B8804 adds the proxy URL with a different port on each peer}
+        - {pointer: /upstream/0/body/metadata/litellm_api_version, why: B8804 adds the proxy version}
+        - {pointer: /upstream/0/body/metadata/requester_ip_address, why: B8804 adds the client address}
+        - {pointer: /upstream/0/body/metadata/user_agent, why: B8804 adds the client user agent}
+        - {pointer: /upstream/0/body/metadata/user_api_key, why: B8804 adds the authenticated key label}
+        - {pointer: /upstream/0/body/metadata/user_api_key_hash, why: B8804 adds the authenticated key hash}
+        - {pointer: /upstream/0/body/metadata/user_api_key_request_route, why: B8804 adds the authenticated route}
+        - {pointer: /upstream/0/body/metadata/user_api_key_user_id, why: B8804 adds the authenticated user ID}

@@ -1,0 +1,20 @@
+kind: helper
+name: model-block
+# The success contract with no user id in the caller record: the row's updated_by falls back to
+# litellm_proxy_admin_name on both sides.
+call:
+  b1214:
+    action: block
+    model_id: m1
+    store_model_in_db: true
+    caller: {user_id: null, is_proxy_admin: true}
+    row:
+      model_id: m1
+      model_name: m1
+      litellm_params: {model: openai/gpt-4o}
+      model_info: {id: m1, db_model: true}
+      blocked: false
+    router_ids: [m1]
+    reload: {still_desired: [m1], live_after: [m1]}
+env: {}
+compare: {ignore: []}

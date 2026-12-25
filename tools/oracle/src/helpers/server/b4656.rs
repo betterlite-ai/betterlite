@@ -6,7 +6,7 @@ mod token;
 
 use std::collections::VecDeque;
 
-use betterlite_server::mcp::outbound_credentials::{OAuthToken, TokenStoreUnavailable};
+use betterlite_server_mcp::mcp::outbound_credentials::{OAuthToken, TokenStoreUnavailable};
 use chrono::DateTime;
 use serde::Deserialize;
 use serde_json::Value;

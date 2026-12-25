@@ -1,0 +1,15 @@
+task: B4671
+deviations:
+  - what: MCP access uses injected typed stores and registry ports.
+    why: Existing grant, ceiling, lookup and budget implementations are reused without proxy globals.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/auth/user_api_key_auth_mcp.py#L1582
+  - what: Server unions preserve first-seen order; individual source sets and managed results are sorted.
+    why: Python set ordering is unspecified; deterministic output preserves the same permissions.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/auth/user_api_key_auth_mcp.py#L1734
+  - what: Delegated human reload uses the DelegatedHuman port and access flags load into immutable config.
+    why: Ports avoid a dependency cycle with TeamLimits; configuration changes require a reload.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/auth/managed_agent_access.py#L11
+  - what: Source copying and attribution have oracle cases; orchestration uses recorded Rust fakes.
+    why: HTTP coverage belongs to the task that mounts the MCP routes; trusted fixtures are feature-gated.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/auth/user_api_key_auth_mcp.py#L1803
+kept_bugs: []

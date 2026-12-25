@@ -1,0 +1,24 @@
+kind: helper
+name: messages_mcp-empty-tools-seed
+call:
+  messages_mcp:
+    call:
+      model: claude-test
+      max_tokens: 64
+      messages:
+        - role: user
+          content: "Say hello."
+    replies:
+      - type: message
+        role: assistant
+        content:
+          - type: text
+            text: hello
+        stop_reason: end_turn
+    response:
+      content:
+        - type: text
+          text: unused
+      isError: false
+env: {}
+compare: {ignore: []}

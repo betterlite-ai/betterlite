@@ -10,7 +10,7 @@ use betterlite_core::api::request_body::{RequestBodyError, RequestBodyInput};
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use crate::api::request_body::read_request_body;
+use crate::request_body::read_request_body;
 
 // _read_request_body picks its branch from the lowercased content-type header
 fn headers(headers: &HeaderMap) -> BTreeMap<String, String> {

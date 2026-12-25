@@ -1,0 +1,6 @@
+cmultipart/form-data; boundary=b
+--b
+Content-Disposition: form-data; name="file"; filename="logo.jpeg"
+
+BYTES
+--b--

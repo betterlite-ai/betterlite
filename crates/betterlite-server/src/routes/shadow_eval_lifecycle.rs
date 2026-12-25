@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 use std::iter::repeat_with;
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
@@ -12,8 +11,8 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_config::loader::startup::process_environment;
+use betterlite_error::envelope::DetailBody;
 use betterlite_models::catalog::BundledCatalog;
-use betterlite_models::decisions::Json as JsonValue;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::judge_primitives::provider_qualified::ProviderCache;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
@@ -22,16 +21,13 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_secret_managers::secret_helpers::SecretManagerReadState;
 use betterlite_secret_managers::secret_types::SecretAccessMode;
 use chrono::Utc;
-use secrecy::SecretString;
-use serde::Serialize;
 use uuid::Uuid;
 
 use crate::auth::auth_identity::AuthContext;
+use crate::caller_identity::caller_identity;
 use crate::cost_estimate_route::deployments::DeploymentSet;
-use crate::judge_targets::call::JudgeCall;
-use crate::judge_targets::error::JudgeDispatchError;
-use crate::judge_targets::sdk::JudgeSdk;
-use crate::plugin_routes::routes::{Identity, caller_identity};
+use crate::error_body::unauthenticated;
+use crate::judge_targets::resolution::JudgeResolution;
 use crate::shadow_eval_lifecycle::access::require_writer;
 use crate::shadow_eval_lifecycle::body::decode_shadow_body;
 use crate::shadow_eval_lifecycle::error::LifecycleError;
@@ -43,7 +39,7 @@ use crate::shadow_eval_results::{START_PATH, STOP_PATH};
 use crate::shadow_eval_validation::request::StartShadowEvalRequest;
 use crate::shadow_eval_validation::router_view::{AnthropicCredentials, ShadowEvalRouter};
 use crate::state::ServerState;
-use crate::tracing_routes::router::unauthenticated;
+use betterlite_server_base::caller_identity::Identity;
 
 // the database and the configured-deployment view start-time validation reads, resolved once when the router is built
 struct LifecycleDeps {
@@ -54,26 +50,8 @@ struct LifecycleDeps {
 // what start-time model resolution and validation read, resolved once when the router is built
 struct LifecycleState {
     store: Option<Arc<LifecycleDeps>>,
-    api_key: Option<SecretString>,
-    api_base: Option<String>,
+    globals: GlobalCredentials,
     anthropic: AnthropicSettings,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
-}
-
-// start-time validation resolves models without dispatching a judge call, so the judge sdk answers only there
-struct UnbuiltJudgeSdk;
-
-#[async_trait]
-impl JudgeSdk for UnbuiltJudgeSdk {
-    async fn acompletion(&self, _call: JudgeCall) -> Result<JsonValue, JudgeDispatchError> {
-        Err(JudgeDispatchError {
-            message: "start-time validation never dispatches a judge call".to_owned(),
-        })
-    }
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -88,7 +66,6 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
 // the route's own state construction, which the test drives so a field mapped to its default fails it
 fn lifecycle_state(state: &Arc<ServerState>) -> LifecycleState {
     let credentials = &state.config.sections.anthropic_credentials;
-    let sdk = &state.config.sections.resource_sdk_settings;
     LifecycleState {
         store: store_from_state(state).map(|store| {
             Arc::new(LifecycleDeps {
@@ -104,8 +81,7 @@ fn lifecycle_state(state: &Arc<ServerState>) -> LifecycleState {
                     .ok(),
             })
         }),
-        api_key: sdk.api_key.clone(),
-        api_base: sdk.api_base.clone(),
+        globals: GlobalCredentials::from(&state.config),
         anthropic: AnthropicSettings {
             api_key: credentials.api_key.clone(),
             auth_token: credentials.auth_token.clone(),
@@ -221,26 +197,19 @@ async fn start_job(
 ) -> Result<ShadowJobResponse, LifecycleError> {
     let mut bundled = BundledCatalog::default();
     let catalog = bundled.get();
-    let no_names = BTreeSet::new();
     let environment = process_environment();
-    let resolution = ResolutionContext {
-        catalog: catalog.as_ref(),
-        known_model_names: &no_names,
-        custom_providers: &no_names,
-        environment: &environment,
+    let resolution = JudgeResolution {
+        catalog,
+        known_model_names: BTreeSet::new(),
+        custom_providers: BTreeSet::new(),
+        environment,
         registry: JSONProviderRegistry::load(),
         policies: ProviderPolicies::default(),
-        globals: GlobalCredentials {
-            api_key: state.api_key.clone(),
-            api_base: state.api_base.clone(),
-            xai_key: None,
-            inception_key: None,
-            lemonade_key: None,
-        },
+        globals: state.globals.clone(),
     };
+    let context = resolution.context();
     let cache = ProviderCache::default();
-    let sdk = UnbuiltJudgeSdk;
-    let deps = start_deps(state, &sdk, &resolution, &cache);
+    let deps = start_deps(state, &context, &cache);
     let mut ids = repeat_with(Uuid::new_v4);
     let mut call = StartCall {
         caller,
@@ -256,7 +225,6 @@ static INFERRED_PROVIDER: fn(&str) -> Option<String> = |_model| None;
 // the router view start validation reads: the configured deployments, or none when the config could not be indexed
 fn start_deps<'deps>(
     state: &'deps LifecycleState,
-    sdk: &'deps dyn JudgeSdk,
     resolution: &'deps ResolutionContext<'deps>,
     cache: &'deps ProviderCache,
 ) -> StartDeps<'deps> {
@@ -272,12 +240,11 @@ fn start_deps<'deps>(
         });
     StartDeps {
         router,
-        sdk,
         cache,
         resolution,
         credentials: AnthropicCredentials {
             anthropic_key: None,
-            api_key: state.api_key.as_ref(),
+            api_key: state.globals.api_key.as_ref(),
             settings: &state.anthropic,
             secret_state: SecretManagerReadState {
                 client_exists: false,

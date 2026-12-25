@@ -124,6 +124,7 @@ pub mod sso_resolution;
 pub mod sso_types;
 pub mod subject_state;
 pub mod team_budget_admission;
+pub(crate) mod test_support;
 pub mod tiering;
 pub mod toolset_scope;
 pub mod trusted_network;

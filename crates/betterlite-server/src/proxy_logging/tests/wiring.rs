@@ -15,16 +15,19 @@ use betterlite_core::api::file_batch_guardrails::record_json::{RecordJson, Recor
 use betterlite_core::api::messages_stream_logging::seams::ReportedFailure;
 use betterlite_core::api::messages_stream_logging::slots::{HookFailure, PostCallFailureHook as _};
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_error::proxy_exception::ProxyException;
+use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_models::prompt_contracts::PromptManagementClient;
 use betterlite_models::prompt_spec::PromptSpec;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_prompts::orchestration::prompt_orchestration::ChatCompletionPrompt;
-use betterlite_rate_limit::request_stash::RequestStashSlot;
+use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
+use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
 use futures_util::future::BoxFuture;
 use rstest::rstest;
 
-use super::{build, default_parts, fake_logger, key, stub_callback};
+use super::{build, default_parts, key, stub_callback};
 use crate::api::proxy_endpoint_support::{
     DisconnectRelease, ParallelLimiterHook, ParallelLimiterHooks as _,
 };
@@ -33,16 +36,40 @@ use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{
     HttpException, ModifiedResponseError, ProxyHookError, SensitiveRouteError,
 };
-use crate::guardrails::callback_caps::traits::ProxyCallback;
+use crate::guardrails::callback_caps::traits::{
+    GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback, ProxyCallbackSource,
+};
 use crate::guardrails::pre_call_hook::prompt::{PromptCompile, PromptTemplates};
-use crate::passthrough::EndpointType;
+use crate::proxy_logging::adapters::limiter::V3LimiterCallbacks;
+use crate::proxy_logging::adapters::limiter::shared::CLASS_NAME;
+use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
+use crate::proxy_logging::adapters::limiter::testing_support::fake_limiter;
 use crate::proxy_logging::adapters::{LimiterCallbackFactory, LimiterCallbacks, LimiterHookSet};
 use crate::proxy_logging::ports::batch::{
     BatchHookError, GuardrailsOnlyPreCallAdapter, GuardrailsOnlyPreCallPort,
 };
 use crate::proxy_logging::ports::{LimiterReleasePort, LoggingPostCallFailure};
-use crate::proxy_logging::state::{FailureCall, ProxyCallbackSource, callbacks, route_hooks};
+use crate::proxy_logging::state::{
+    CallbackEntry, FailureCall, ProxyLoggingError, callbacks, install_semantic_filter,
+    installed_semantic_filter, route_hooks,
+};
 use crate::proxy_logging::testing;
+
+#[tokio::test]
+async fn the_semantic_filter_slot_installs_once_and_keeps_the_first() {
+    let harness = testing::proxy_logging().expect("the test logging builds");
+    let logging = &harness.logging;
+    assert!(installed_semantic_filter(logging).is_none());
+    let slot = Arc::new(SemanticFilterSlot::default());
+    install_semantic_filter(logging, Arc::clone(&slot)).unwrap();
+    assert!(installed_semantic_filter(logging).is_some_and(|held| Arc::ptr_eq(held, &slot)));
+    let second = install_semantic_filter(logging, Arc::new(SemanticFilterSlot::default()));
+    assert!(matches!(
+        second,
+        Err(ProxyLoggingError::SemanticFilterAlreadyInstalled)
+    ));
+    assert!(installed_semantic_filter(logging).is_some_and(|held| Arc::ptr_eq(held, &slot)));
+}
 
 #[tokio::test]
 async fn pre_call_hook_forwards_to_the_installed_service() {
@@ -54,7 +81,7 @@ async fn pre_call_hook_forwards_to_the_installed_service() {
         &harness.logging,
         &principal,
         Some(data.clone()),
-        CallType::Acompletion,
+        HookCallType::Known(CallType::Acompletion),
         EndpointType::Generic,
     )
     .await
@@ -76,7 +103,7 @@ async fn during_call_hook_forwards_to_the_installed_service() {
         &harness.logging,
         &mut data,
         &principal,
-        CallType::Acompletion,
+        HookCallType::Known(CallType::Acompletion),
     )
     .await
     .expect_err("the answered error comes back");
@@ -87,7 +114,10 @@ async fn during_call_hook_forwards_to_the_installed_service() {
             detail: "slow down".to_owned(),
         }
     );
-    assert_eq!(harness.hooks.calls().during, vec![CallType::Acompletion]);
+    assert_eq!(
+        harness.hooks.calls().during,
+        vec![HookCallType::Known(CallType::Acompletion)]
+    );
 }
 
 #[tokio::test]
@@ -524,6 +554,7 @@ impl DisconnectRelease for ReleaseHandler {
     fn release_on_disconnect(
         &self,
         _principal: &UserAPIKeyAuth,
+        _call_id: Option<&str>,
     ) -> impl Future<Output = Result<(), Self::Failure>> + Send {
         ready(Ok(()))
     }
@@ -540,52 +571,55 @@ fn disconnect_release_port_selects_the_v3_limiter() {
     assert!(older.parallel_request_limiter().is_none());
 }
 
-struct FakeLimiter;
-
 struct RecordingLimiterFactory {
-    seen: Mutex<Vec<(Arc<FakeLimiter>, Arc<RequestStashSlot>)>>,
+    factory: V3LimiterCallbacks,
+    seen: Mutex<Vec<(Arc<RateLimitPreCallHook>, Arc<RequestStashes>)>>,
 }
 
-impl RecordingLimiterFactory {
-    fn record(&self, limiter: &Arc<FakeLimiter>, stash: &Arc<RequestStashSlot>) {
-        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
-        seen.push((Arc::clone(limiter), Arc::clone(stash)));
-    }
-}
-
-impl LimiterCallbackFactory<FakeLimiter> for RecordingLimiterFactory {
-    fn build(&self, limiter: &Arc<FakeLimiter>, stash: &Arc<RequestStashSlot>) -> LimiterCallbacks {
-        self.record(limiter, stash);
-        LimiterCallbacks {
-            success: fake_logger("limiter_success"),
-            failure: fake_logger("limiter_failure"),
-            proxy_hook: stub_callback("limiter_hook"),
-        }
+impl LimiterCallbackFactory<RateLimitPreCallHook> for RecordingLimiterFactory {
+    fn build(
+        &self,
+        limiter: &Arc<RateLimitPreCallHook>,
+        stashes: &Arc<RequestStashes>,
+    ) -> LimiterCallbacks {
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((Arc::clone(limiter), Arc::clone(stashes)));
+        self.factory.build(limiter, stashes)
     }
 }
 
 #[test]
 fn limiter_callbacks_share_one_instance_and_request_stash() {
+    let fake = fake_limiter();
     let factory = RecordingLimiterFactory {
+        factory: V3LimiterCallbacks {
+            batch_store: fake.batch_store,
+            window_size: 60,
+        },
         seen: Mutex::new(Vec::new()),
     };
-    let limiter = Arc::new(FakeLimiter);
-    let stash = Arc::new(RequestStashSlot::default());
-    let set = LimiterHookSet::assemble(&factory, Arc::clone(&limiter), Arc::clone(&stash));
+    let limiter = fake.hook;
+    let stashes = Arc::new(RequestStashes::default());
+    let set = LimiterHookSet::assemble(&factory, Arc::clone(&limiter), Arc::clone(&stashes));
     assert!(Arc::ptr_eq(&set.limiter, &limiter));
-    assert!(Arc::ptr_eq(&set.stash, &stash));
-    assert_eq!(set.callbacks.success.callback_name(), "limiter_success");
-    assert_eq!(set.callbacks.failure.callback_name(), "limiter_failure");
-    assert_eq!(set.callbacks.proxy_hook.class_name(), "limiter_hook");
+    assert!(Arc::ptr_eq(&set.stashes, &stashes));
+    let shared = &set.callbacks.release.shared;
+    assert!(Arc::ptr_eq(&shared.limiter, &limiter));
+    assert!(Arc::ptr_eq(&shared.stashes, &stashes));
+    assert_eq!(set.callbacks.success.callback_name(), CLASS_NAME);
+    assert_eq!(set.callbacks.failure.callback_name(), CLASS_NAME);
+    assert_eq!(set.callbacks.proxy_hook.class_name(), CLASS_NAME);
     let seen = factory
         .seen
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
     assert_eq!(seen.len(), 1);
-    let (recorded_limiter, recorded_stash) = seen.first().expect("the factory was asked");
+    let (recorded_limiter, recorded_stashes) = seen.first().expect("the factory was asked");
     assert!(Arc::ptr_eq(recorded_limiter, &limiter));
-    assert!(Arc::ptr_eq(recorded_stash, &stash));
+    assert!(Arc::ptr_eq(recorded_stashes, &stashes));
 }
 
 struct ToggleSource {
@@ -621,4 +655,95 @@ async fn callback_sources_are_asked_on_every_listing() {
         listed.first().map(|callback| callback.class_name()),
         Some("dynamic")
     );
+}
+
+struct GuardProbe;
+
+#[async_trait]
+impl ProxyCallback for GuardProbe {
+    fn overrides(&self) -> HookOverrides {
+        let mut hooks = HookOverrides::default();
+        hooks.request.pre_call = true;
+        hooks
+    }
+
+    fn class_name(&self) -> &'static str {
+        "guard"
+    }
+
+    fn is_base_logger(&self) -> bool {
+        false
+    }
+
+    fn enforces_request_content(&self) -> bool {
+        true
+    }
+
+    fn use_native_lifecycle_hooks(&self) -> bool {
+        true
+    }
+
+    fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
+        None
+    }
+
+    async fn pre_call(
+        &self,
+        _principal: &UserAPIKeyAuth,
+        _data: &mut JsonMap,
+        _call_type: HookCallType,
+    ) -> Result<PreCallReturn, ProxyHookError> {
+        Ok(PreCallReturn::Text("checked".to_owned()))
+    }
+}
+
+struct GuardSource(Mutex<Vec<Arc<dyn ProxyCallback>>>);
+
+impl ProxyCallbackSource for GuardSource {
+    fn callbacks(&self) -> BoxFuture<'_, Vec<Arc<dyn ProxyCallback>>> {
+        Box::pin(ready(self.0.lock().unwrap().clone()))
+    }
+}
+
+#[tokio::test]
+async fn guardrail_source_keeps_hooks() {
+    let logging = build(default_parts());
+    logging
+        .callbacks
+        .write()
+        .unwrap()
+        .push(CallbackEntry::Built(stub_callback("built")));
+    callbacks::add_proxy_callbacks(
+        &logging,
+        Arc::new(ToggleSource {
+            enabled: AtomicBool::new(true),
+        }),
+    );
+    let guard: Arc<dyn ProxyCallback> = Arc::new(GuardProbe);
+    let source = Arc::new(GuardSource(Mutex::new(vec![Arc::clone(&guard)])));
+    callbacks::add_guardrail_callbacks(&logging, Arc::<GuardSource>::clone(&source));
+    let listed = callbacks::callbacks(&logging).await;
+    assert_eq!(
+        listed
+            .iter()
+            .map(|item| item.class_name())
+            .collect::<Vec<_>>(),
+        ["built", "guard", "dynamic"]
+    );
+    let callback = &listed[1];
+    assert!(Arc::ptr_eq(callback, &guard));
+    assert!(callback.overrides().request.pre_call);
+    assert_eq!(
+        callback
+            .pre_call(
+                &key(),
+                &mut JsonMap::new(),
+                HookCallType::Known(CallType::Acompletion)
+            )
+            .await
+            .unwrap(),
+        PreCallReturn::Text("checked".to_owned())
+    );
+    source.0.lock().unwrap().clear();
+    assert_eq!(callbacks::callbacks(&logging).await.len(), 2);
 }

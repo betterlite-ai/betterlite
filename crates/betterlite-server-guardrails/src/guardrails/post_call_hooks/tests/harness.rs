@@ -13,7 +13,7 @@ use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
 use betterlite_core::guardrails::streaming_rewrite::traits::{
     ApplySurface, HookSurface, PostCallSurface,
 };
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
@@ -38,6 +38,7 @@ use tracing_subscriber::fmt::{MakeWriter, fmt};
 use super::super::PostCallServices;
 use super::super::chunk::{A2aText, StreamTranslation, StreamTranslationSource};
 use super::support::CallLog;
+use crate::guardrail_dispatch::tests::test_ports::keyed_store;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::guardrails::hook_execution::execute::{
@@ -62,7 +63,7 @@ use crate::guardrails::unified_guardrail::recorder::MetadataGuardrailRecorder;
 
 #[derive(Clone)]
 pub(crate) struct UnifiedSeen {
-    pub(crate) call_type: CallType,
+    pub(crate) call_type: HookCallType,
     pub(crate) response: JsonValue,
 }
 
@@ -586,6 +587,7 @@ impl Harness {
             pipelines: Arc::new(PipelineExecution {
                 executor: Arc::new(executor),
                 hooks: Arc::new(hooks),
+                tool_calls: keyed_store(),
             }),
             deferral: Arc::<FakeDeferral>::clone(&self.deferral),
             deployments,

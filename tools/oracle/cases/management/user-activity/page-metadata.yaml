@@ -1,0 +1,26 @@
+name: user-activity-page-metadata
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: user-activity-page-metadata}
+request:
+  method: GET
+  path: /user/daily/activity?start_date=2024-01-01&end_date=2024-01-31&page=2&page_size=1
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: alice}]
+    keys: [{token: sk-alice-token, user_id: alice}]
+    daily_usage:
+      - {table: user, id: page-a, entity_id: null, date: "2024-01-14", key_index: 0, model: gpt-4o, model_group: gpt-4o, custom_llm_provider: openai, spend: "1.0", prompt_tokens: 10, completion_tokens: 5, api_requests: 1, successful_requests: 1}
+      - {table: user, id: page-b, entity_id: null, date: "2024-01-15", key_index: 0, model: gpt-4o, model_group: gpt-4o, custom_llm_provider: openai, spend: "2.0", prompt_tokens: 20, completion_tokens: 10, api_requests: 2, successful_requests: 2}
+      - {table: user, id: page-c, entity_id: null, date: "2024-01-16", key_index: 0, model: gpt-4o, model_group: gpt-4o, custom_llm_provider: openai, spend: "3.0", prompt_tokens: 30, completion_tokens: 15, api_requests: 3, successful_requests: 3}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

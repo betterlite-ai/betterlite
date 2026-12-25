@@ -9,23 +9,22 @@ publish.workspace = true
 autotests = false
 
 [features]
-saml = ["betterlite-auth/saml"]
-testing = ["betterlite-server-base/testing", "betterlite-server-management/testing", "betterlite-server-passthrough/testing"]
+saml = ["betterlite-auth/saml", "betterlite-server-management/saml"]
+testing = ["betterlite-server-base/testing", "betterlite-server-management/testing", "betterlite-server-mcp/testing", "betterlite-server-ops/testing", "betterlite-server-passthrough/testing", "betterlite-server-spend/testing"]
 
 [dependencies]
-aes = "0.9.3"
-aho-corasick = "1.1.5"
+arc-swap = "1.9.2"
 async-stream = "0.3.6"
 async-trait = "0.1.92"
-aws-config = { version = "=1.12.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
-aws-credential-types = "=1.3.1"
-axum = { workspace = true, features = ["query"] }
+axum = { workspace = true, features = ["query", "ws"] }
 base64 = "0.23.1"
+betterlite-a2a = { path = "../betterlite-a2a" }
 betterlite-analytics = { path = "../betterlite-analytics" }
 betterlite-anthropic = { path = "../betterlite-anthropic" }
 betterlite-auth = { path = "../betterlite-auth" }
 betterlite-azure = { path = "../betterlite-azure" }
 betterlite-bedrock = { path = "../betterlite-bedrock" }
+betterlite-billing = { path = "../betterlite-billing" }
 betterlite-cache = { path = "../betterlite-cache" }
 betterlite-config = { path = "../betterlite-config" }
 betterlite-context = { path = "../betterlite-context" }
@@ -36,7 +35,7 @@ betterlite-error = { path = "../betterlite-error" }
 betterlite-foundry = { path = "../betterlite-foundry" }
 betterlite-guardrails = { path = "../betterlite-guardrails" }
 betterlite-http = { path = "../betterlite-http" }
-betterlite-lens = { path = "../betterlite-lens" }
+betterlite-interactions = { path = "../betterlite-interactions" }
 betterlite-logging = { path = "../betterlite-logging" }
 betterlite-mcp = { path = "../betterlite-mcp" }
 betterlite-models = { path = "../betterlite-models" }
@@ -56,55 +55,49 @@ betterlite-redis = { path = "../betterlite-redis" }
 betterlite-reporting = { path = "../betterlite-reporting" }
 betterlite-roi = { path = "../betterlite-roi" }
 betterlite-router = { path = "../betterlite-router" }
+betterlite-router-ports = { path = "../betterlite-router-ports" }
 betterlite-sdk = { path = "../betterlite-sdk" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-semantic = { path = "../betterlite-semantic" }
 betterlite-server-base = { path = "../betterlite-server-base" }
 betterlite-server-guardrails = { path = "../betterlite-server-guardrails" }
+betterlite-server-inference = { path = "../betterlite-server-inference" }
 betterlite-server-management = { path = "../betterlite-server-management" }
+betterlite-server-mcp = { path = "../betterlite-server-mcp" }
+betterlite-server-ops = { path = "../betterlite-server-ops" }
 betterlite-server-passthrough = { path = "../betterlite-server-passthrough" }
+betterlite-server-spend = { path = "../betterlite-server-spend" }
 betterlite-streaming = { path = "../betterlite-streaming" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
-betterlite-tracing = { path = "../betterlite-tracing" }
 betterlite-transcribe = { path = "../betterlite-transcribe" }
 betterlite-vertex = { path = "../betterlite-vertex" }
 bytes = "1.12.1"
-caseless = "0.2.2"
-cbc = { version = "0.2.1", features = ["alloc"] }
 chrono = { workspace = true, features = ["clock"] }
+cookie = "0.18.3"
 deadpool-postgres.workspace = true
-encoding_rs = "0.8.42"
+fancy-regex = "0.19.2"
 form_urlencoded = "1.2.2"
-futures-channel = { version = "0.3.34", features = ["sink"] }
-futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "async-await", "sink"] }
-garde = { version = "0.23.0", default-features = false, features = ["derive", "regex", "rust_decimal"] }
-getrandom = "0.4.3"
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "async-await", "sink", "std"] }
 hex.workspace = true
-hmac = "0.13.0"
 http = "1.5.0"
 http-body = "1.1.0"
+httpdate = "1.0.3"
 hyper-util = { workspace = true, features = ["server-auto", "tokio", "service"] }
-icu_properties = "2.4.0"
 indexmap = { version = "2.14.2", features = ["serde"] }
-jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
+jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-always", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 jsonwebtoken = { version = "11.1.0", default-features = false, features = ["aws_lc_rs"] }
-mime_guess = { version = "2.0.5", default-features = false }
 multipart-rs = "0.2.3"
 num-traits = "0.2.19"
 opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }
-pem = "4.0.0"
+opentelemetry-http = { version = "0.33.1", default-features = false }
+opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["testing", "trace"] }
 percent-encoding.workspace = true
 phf.workspace = true
-pkcs8 = { version = "0.11.0", default-features = false }
 pyo3 = { version = "0.30.1", default-features = false }
-quick-xml.workspace = true
 rand = { version = "0.10.3", default-features = false, features = ["std_rng", "sys_rng"] }
 redis.workspace = true
-regex.workspace = true
-rmcp = { version = "=3.9.0", default-features = false, features = ["server"] }
 rust_decimal.workspace = true
-rustix = { version = "1.1.6", features = ["fs"] }
 secrecy = { workspace = true, features = ["serde"] }
 serde.workspace = true
 serde-saphyr.workspace = true
@@ -112,7 +105,6 @@ serde_json = { version = "1.0.154", features = ["arbitrary_precision", "raw_valu
 serde_path_to_error = "0.1.20"
 serde_with = { version = "3.24.0", default-features = false, features = ["alloc", "macros"] }
 sha2.workspace = true
-soft-canonicalize = "0.5.6"
 speedate = "0.18.0"
 strum = { version = "0.28.0", features = ["derive"] }
 subtle.workspace = true
@@ -120,29 +112,34 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tokio-postgres = { workspace = true, features = ["with-chrono-0_4", "with-serde_json-1"] }
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
-tower = { workspace = true, features = ["timeout"] }
-tower-http = { version = "0.6.11", features = ["cors"] }
+tower = { workspace = true, features = ["timeout", "util"] }
+tower-http = { version = "0.6.11", features = ["catch-panic", "cors", "fs"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 url = "2.5.8"
 uuid.workspace = true
 
 [dev-dependencies]
+aws-lc-rs = "1.19.0"
+betterlite-auth = { path = "../betterlite-auth", features = ["mcp-test-fixtures"] }
 betterlite-db = { path = "../betterlite-db", features = ["fixtures"] }
 betterlite-http-fixture = { path = "../../tools/http-fixture" }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 betterlite-redis-fixture = { path = "../../tools/redis-fixture" }
 betterlite-router = { path = "../betterlite-router", features = ["testing"] }
+betterlite-secret-managers = { path = "../betterlite-secret-managers", features = ["testing"] }
 betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-server-base = { path = "../betterlite-server-base", features = ["testing"] }
+betterlite-server-inference = { path = "../betterlite-server-inference", features = ["testing"] }
 betterlite-server-management = { path = "../betterlite-server-management", features = ["testing"] }
+betterlite-server-mcp = { path = "../betterlite-server-mcp", features = ["testing"] }
+betterlite-server-ops = { path = "../betterlite-server-ops", features = ["testing"] }
 betterlite-server-passthrough = { path = "../betterlite-server-passthrough", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
+betterlite-tracing = { path = "../betterlite-tracing" }
 clap = { version = "4.6.7", features = ["derive", "env"] }
 mutants = "0.0.4"
-opentelemetry-http = { version = "0.33.1", default-features = false }
-opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["testing", "trace"] }
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 rstest = "=0.27.0"
 rustls = { workspace = true, features = ["std", "tls12"] }
@@ -159,12 +156,25 @@ name = "logging_integration"
 path = "tests/logging_integration.rs"
 
 [[test]]
+name = "outage_api_base"
+path = "src/alerting/runtime/tests/api_base.rs"
+
+[[test]]
 name = "ptu_job"
 path = "tests/ptu_job.rs"
 
+# B4784's model list agent rows live next to the handlers they extend; autotests is off, so each suite is declared
 [[test]]
-name = "public_endpoints_resource_hubs"
-path = "src/public_endpoints/resource_hubs/routes.rs"
+name = "model_management_agent_rows"
+path = "src/routes/model_management/model_list_agent_rows.rs"
+
+[[test]]
+name = "model_info_v2_agent_rows"
+path = "src/routes/model_info_v2/model_list_agent_rows.rs"
+
+[[test]]
+name = "preview_request"
+path = "fuzz/fuzz_targets/preview_request/tests.rs"
 
 [lints]
 workspace = true

@@ -1,7 +1,7 @@
 id: B10138
 milestone: M4 keys, spend and management
 title: Daily activity route scope, database lookups and key search records
-status: todo
+status: done
 depends_on: [B729, B815, B3090, B3092, B3094, B3095, B8400]
 file: tasks/B10138-daily-activity-common.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/types/proxy/management_endpoints/common_daily_activity.py"
 parent: B074
 split_from: B3096
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3910

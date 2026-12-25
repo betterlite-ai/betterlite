@@ -1,0 +1,23 @@
+# An explicit null budget_duration stays in model_fields_set while the omitted one never enters it.
+kind: helper
+name: tag-writes-budget-duration-null
+call:
+  b1603:
+    body:
+      name: tag-null
+      budget_duration: null
+calls:
+  - b1603:
+      body:
+        name: tag-omitted
+  - b1603:
+      body:
+        name: tag-value
+        budget_duration: "1d"
+        max_budget: 12.5
+        tpm_limit: 100
+        model_max_budget:
+          gpt-4o: 3
+env: {}
+compare:
+  ignore: []

@@ -1,0 +1,48 @@
+kind: probe
+name: client-managed-compaction
+probes:
+  - clock: {unix_millis: 1700000000123, monotonic_millis: 42000}
+    samples: []
+    operation:
+      router_compaction:
+        recursive: false
+        model: parent-model
+        messages:
+          - {role: system, content: "sys"}
+          - {role: user, content: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+          - {role: assistant, content: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+          - {role: user, content: "latest question"}
+        extra: {context_management: {edits: [{type: compact_20260112}]}}
+        target_window: 400
+        target_output: 100
+        compactor_model: claude-sonnet-4-6
+        compactor_window: 200000
+        compactor_output: 64000
+        native: [claude-sonnet-4-6]
+        summary: "brief recap"
+        trigger_ratio: 0.75
+        max_tokens: 1024
+        timeout_seconds: 30.0
+  - clock: {unix_millis: 1700000000123, monotonic_millis: 42000}
+    samples: []
+    operation:
+      router_compaction:
+        recursive: false
+        model: parent-model
+        messages:
+          - {role: system, content: "sys"}
+          - {role: user, content: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+          - {role: assistant, content: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+          - {role: user, content: "latest question"}
+        extra: {previous_response_id: resp_1}
+        target_window: 400
+        target_output: 100
+        compactor_model: claude-sonnet-4-6
+        compactor_window: 200000
+        compactor_output: 64000
+        native: [claude-sonnet-4-6]
+        summary: "brief recap"
+        trigger_ratio: 0.75
+        max_tokens: 1024
+        timeout_seconds: 30.0
+compare: {ignore: []}

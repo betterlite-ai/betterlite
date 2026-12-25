@@ -1,0 +1,36 @@
+# A non-null org filter and a search that match no rows answer [] rather than an invalid-target error.
+kind: helper
+name: user-search-scope-no-matching-users
+call:
+  b1203:
+    steps:
+      - caller: {user_id: alice}
+        settings: {}
+        memberships: []
+        teams: []
+        rows: []
+        params: {page: 1, page_size: 50}
+      - caller: {user_id: alice}
+        settings: {}
+        memberships: []
+        teams: []
+        rows: []
+        params: {search: zed, page: 1, page_size: 50}
+      - caller: {user_id: alice}
+        settings: {scope_user_search_to_org: true}
+        memberships: [{organization_id: org-a}]
+        teams: []
+        rows: []
+        params: {page: 1, page_size: 50}
+      - caller: {user_id: alice}
+        settings: {scope_user_search_to_org: true}
+        memberships: []
+        teams:
+          - team_id: team-a
+            organization_id: org-a
+            members_with_roles:
+              - {user_id: alice, role: admin}
+        rows: []
+        params: {team_id: team-a, page: 1, page_size: 50}
+env: {}
+compare: {ignore: []}

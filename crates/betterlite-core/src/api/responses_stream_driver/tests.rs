@@ -42,6 +42,7 @@ use crate::api::response_synthetic_events::estimate::{
 use crate::api::response_synthetic_events::stamping::{CostTarget, ResponsesCostCalculator};
 use crate::api::responses_stream_events::{
     BaseStreamStateInput, LoggingSnapshot, ResponsesApiBase, ResponsesEventTransform, StreamTimes,
+    base_stream_state,
 };
 use crate::api::responses_stream_hooks::ResponsesStreamHooks;
 use crate::api::responses_stream_hooks::ports::{
@@ -167,24 +168,29 @@ impl ResponsesEventTransform for DecodingTransform {
 
 struct NoTokenization;
 
+#[async_trait]
 impl UsageTokenization for NoTokenization {
     type Error = io::Error;
 
-    fn messages(&self, _request: &EstimateRequest<'_>) -> Result<Vec<Json>, Self::Error> {
+    async fn messages(&self, _request: &EstimateRequest<'_>) -> Result<Vec<Json>, Self::Error> {
         Ok(Vec::new())
     }
 
-    fn count(&self, _request: TokenCountRequest<'_>) -> Result<i64, Self::Error> {
+    async fn count(&self, _request: TokenCountRequest<'_>) -> Result<i64, Self::Error> {
         Ok(0)
     }
 }
 
 struct NoCost;
 
+#[async_trait]
 impl ResponsesCostCalculator for NoCost {
     type Error = io::Error;
 
-    fn response_cost(&self, _target: &CostTarget<'_>) -> Result<Option<Decimal>, Self::Error> {
+    async fn response_cost(
+        &self,
+        _target: &CostTarget<'_>,
+    ) -> Result<Option<Decimal>, Self::Error> {
         Ok(None)
     }
 }
@@ -567,7 +573,7 @@ impl Fixture {
         )
     }
 
-    fn synthetic<'run>(
+    async fn synthetic<'run>(
         &'run self,
         hooks: &'run ResponsesStreamHooks<'run>,
         cache_hit: Option<bool>,
@@ -575,31 +581,30 @@ impl Fixture {
     ) -> SyntheticStream<'run> {
         let response: ResponsesApiResponse =
             serde_json::from_str(RESPONSE_FIXTURE).expect("the response fixture decodes");
-        SyntheticStream::build(
-            response,
-            &SyntheticSetup {
-                state: BaseStreamStateInput {
-                    model: "gpt-4o",
-                    custom_llm_provider: Some("openai"),
-                    litellm_metadata: None,
-                    request_data: None,
-                    call_type: Some("responses"),
-                    logging: LoggingSnapshot::read(&self.logging),
-                    headers: &self.headers,
-                    api_base: &self.api_base,
-                    times: StreamTimes {
-                        now: timestamp(START),
-                        created_timestamp: CREATED_AT,
-                    },
-                    max_streaming_duration_seconds: None,
-                },
-                hooks,
-                cache_hit,
-                persist_before_logging,
+        let state = base_stream_state(&BaseStreamStateInput {
+            model: "gpt-4o",
+            custom_llm_provider: Some("openai"),
+            litellm_metadata: None,
+            request_data: None,
+            call_type: Some("responses"),
+            logging: LoggingSnapshot::read(&self.logging),
+            headers: &self.headers,
+            api_base: &self.api_base,
+            times: StreamTimes {
+                now: timestamp(START),
+                created_timestamp: CREATED_AT,
             },
-            Some(&self.calculator),
-        )
-        .expect("the synthetic events build")
+            max_streaming_duration_seconds: None,
+        });
+        let setup = SyntheticSetup {
+            state,
+            hooks,
+            cache_hit,
+            persist_before_logging,
+        };
+        SyntheticStream::build(response, setup, Some(&self.calculator))
+            .await
+            .expect("the synthetic events build")
     }
 }
 
@@ -986,4 +991,5 @@ async fn a_prefetched_source_yields_each_payload_once_then_ends() {
     assert!(source.next_payload().await.is_none());
 }
 
+mod pending;
 mod terminal;

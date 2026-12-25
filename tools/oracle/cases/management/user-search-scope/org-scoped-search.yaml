@@ -1,0 +1,38 @@
+# Every membership org goes into one in-list, in stored order and with duplicates; with no memberships
+# a missing caller user falls back to the team.
+kind: helper
+name: user-search-scope-org-scoped-search
+call:
+  b1203:
+    steps:
+      - caller: {user_id: alice}
+        settings: {scope_user_search_to_org: true}
+        memberships:
+          - {organization_id: org-a}
+          - {organization_id: org-b}
+        teams: []
+        rows:
+          - {user_id: u1, user_email: a@example.com}
+          - {user_id: u2, user_email: null}
+        params: {page: 1, page_size: 50}
+      - caller: {user_id: alice}
+        settings: {scope_user_search_to_org: true}
+        memberships: [{organization_id: org-a}]
+        teams: []
+        rows:
+          - {user_id: ann-1, user_email: ann@example.com}
+        params: {user_id: ann, user_email: example.com, search: ann, page: 2, page_size: 10}
+      - caller: {user_id: alice}
+        settings: {scope_user_search_to_org: true}
+        memberships: [{organization_id: ignored-org}]
+        user_missing: true
+        teams:
+          - team_id: team-a
+            organization_id: org-a
+            members_with_roles:
+              - {user_id: alice, role: admin}
+        rows:
+          - {user_id: u4, user_email: null}
+        params: {team_id: team-a, page: 1, page_size: 25}
+env: {}
+compare: {ignore: []}

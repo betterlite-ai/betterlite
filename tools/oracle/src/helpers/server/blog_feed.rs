@@ -3,13 +3,15 @@ use std::time::Duration;
 
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::public_endpoints::blog_feed::BlogFeed;
-use betterlite_server::public_endpoints::blog_feed::local::BundledBlogPosts;
-use betterlite_server::public_endpoints::blog_feed::testing::{
+use betterlite_server_ops::public_endpoints::blog_feed::BlogFeed;
+use betterlite_server_ops::public_endpoints::blog_feed::local::BundledBlogPosts;
+use betterlite_server_ops::public_endpoints::blog_feed::testing::{
     FixedClock, RecordingWarnings, Script,
 };
-use betterlite_server::public_endpoints::blog_feed::warnings::{FeedWarning, validate_blog_posts};
-use betterlite_server::public_endpoints::blog_feed_parser::{BlogPost, parse_rss_to_posts};
+use betterlite_server_ops::public_endpoints::blog_feed::warnings::{
+    FeedWarning, validate_blog_posts,
+};
+use betterlite_server_ops::public_endpoints::blog_feed_parser::{BlogPost, parse_rss_to_posts};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::runtime::Builder;

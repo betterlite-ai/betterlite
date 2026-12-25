@@ -47,10 +47,10 @@ description: >-
   composition budget 230 implementation, 220 tests and 180 HTTP/fuzz material, cap 700.
 scope:
   paths:
-    - crates/betterlite-server/src/settings_api.rs
-    - crates/betterlite-server/src/settings_api/**
-    - crates/betterlite-server/src/callback_metadata_routes.rs
-    - crates/betterlite-server/src/callback_metadata_routes/**
+    - crates/betterlite-server-ops/src/settings_api.rs
+    - crates/betterlite-server-ops/src/settings_api/**
+    - crates/betterlite-server-ops/src/callback_metadata_routes.rs
+    - crates/betterlite-server-ops/src/callback_metadata_routes/**
     - crates/betterlite-server-management/src/user_banner_routes.rs
     - crates/betterlite-server-management/src/user_banner_routes/**
     - crates/betterlite-server-management/fuzz/Cargo.toml
@@ -84,10 +84,10 @@ checks:
   commands:
     - id: settings-composition-tests
       why: A settings bundle is missing, mounted twice or given the wrong authentication policy.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^settings_api::/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^settings_api::/)'
     - id: callback-metadata-tests
       why: Callback metadata is mistaken for active registration or credentials appear in its response.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^callback_metadata_routes::/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^callback_metadata_routes::/)'
     - id: user-banner-tests
       why: Banner edits lose publication identity or permit unauthorized writes.
       run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^user_banner_routes::/) - test(replays_the_user_banner_input_corpus)'

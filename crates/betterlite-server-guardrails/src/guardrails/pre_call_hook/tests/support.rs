@@ -10,6 +10,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_records::error::GuardrailSpanError;
 use betterlite_guardrails::guardrail_records::record::{
@@ -264,7 +265,7 @@ pub(crate) fn request(
     logging: Option<&mut LoggingState>,
 ) -> PreCallRequest<'_> {
     PreCallRequest {
-        call_type,
+        call_type: HookCallType::Known(call_type),
         mode,
         endpoint_type: EndpointType::OpenAi,
         logging,
@@ -339,7 +340,7 @@ impl ProxyCallback for FakeCallback {
         &self,
         _user_api_key_dict: &UserAPIKeyAuth,
         data: &mut JsonMap,
-        _call_type: CallType,
+        _call_type: HookCallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
         self.act(data)
     }
@@ -352,7 +353,7 @@ impl EndpointPreCallHook for FakeCallback {
         &self,
         _user_api_key_dict: &UserAPIKeyAuth,
         data: &mut JsonMap,
-        _call_type: CallType,
+        _call_type: HookCallType,
         endpoint_type: EndpointType,
     ) -> Result<PreCallReturn, ProxyHookError> {
         self.log

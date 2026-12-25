@@ -3,7 +3,7 @@ title: Prove proxy rate limits across admission, callbacks and HTTP
 description: >-
   Finish the rate-limit umbrella with integration evidence. The function audit leaves no live limiter
   algorithm to implement: B3030 through B3055 and B5660 already own them. B3055 reaches the default
-  limiter from a server hook, B8399 installs the default hooks, B8749 installs the two named dynamic
+  limiter from a server hook, B10298 installs the default limiter B10316 to B10319 build, B8749 installs the two named dynamic
   callbacks, B8803 supplies the production chat pre-call and B8804 supplies it to Messages. B9250
   supplies the legacy, dynamic and session HTTP cases that this final task runs alongside its own. Their
   helper and unit cases do not prove that the same request state survives admission, logging,

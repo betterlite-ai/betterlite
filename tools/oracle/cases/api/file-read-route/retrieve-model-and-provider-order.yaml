@@ -1,0 +1,200 @@
+kind: http_scenario
+name: file-read-route-model-and-provider-order
+config: |-
+  model_list:
+    - model_name: routed
+      litellm_params:
+        model: openai/gpt-routed
+        api_base: "{{upstream}}/v1"
+        api_key: routed-key
+      model_info:
+        id: routed-id
+    - model_name: other
+      litellm_params:
+        model: openai/gpt-other
+        api_base: "{{upstream}}/v1"
+        api_key: other-key
+      model_info:
+        id: other-id
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: path-provider-wins
+    request:
+      method: GET
+      path: /openai/v1/files/file-a?custom_llm_provider=zzz
+      headers:
+        authorization: Bearer sk-test
+        custom-llm-provider: zzz
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: file-a
+          object: file
+          bytes: 3
+          created_at: 1
+          filename: a.txt
+          purpose: assistants
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: header-provider-wins-over-query
+    request:
+      method: GET
+      path: /v1/files/file-b?custom_llm_provider=zzz
+      headers:
+        authorization: Bearer sk-test
+        custom-llm-provider: openai
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: file-b
+          object: file
+          bytes: 3
+          created_at: 1
+          filename: a.txt
+          purpose: assistants
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: query-provider-wins-over-body
+    request:
+      method: GET
+      path: /v1/files/file-c?custom_llm_provider=openai
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body:
+        custom_llm_provider: zzz
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: file-c
+          object: file
+          bytes: 3
+          created_at: 1
+          filename: a.txt
+          purpose: assistants
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: body-provider-is-read
+    request:
+      method: GET
+      path: /v1/files/file-d
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body:
+        custom_llm_provider: zzz
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: embedded-model-routes-to-its-credentials
+    request:
+      method: GET
+      path: /v1/files/file-bGl0ZWxsbTpmaWxlLWFiYzttb2RlbCxyb3V0ZWQ
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: file-abc
+          object: file
+          bytes: 3
+          created_at: 1
+          filename: a.txt
+          purpose: assistants
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: query-model-routes
+    request:
+      method: GET
+      path: /v1/files/file-e?model=other
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: file-e
+          object: file
+          bytes: 3
+          created_at: 1
+          filename: a.txt
+          purpose: assistants
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: header-model-routes
+    request:
+      method: GET
+      path: /v1/files/file-g
+      headers:
+        authorization: Bearer sk-test
+        x-litellm-model: routed
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: file-g
+          object: file
+          bytes: 3
+          created_at: 1
+          filename: a.txt
+          purpose: assistants
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: query-model-wins-over-header
+    request:
+      method: GET
+      path: /v1/files/file-i?model=routed
+      headers:
+        authorization: Bearer sk-test
+        x-litellm-model: other
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: file-i
+          object: file
+          bytes: 3
+          created_at: 1
+          filename: a.txt
+          purpose: assistants
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []

@@ -1,5 +1,7 @@
 mod rest;
-use betterlite_config::spend_storage::{load_spend_storage_policy, runtime_max_prompt_length};
+use betterlite_config::spend_storage::{
+    load_spend_storage_policy, runtime_max_prompt_length, runtime_store_prompts,
+};
 use betterlite_logging::spend_bodies::SpendStoragePolicy;
 use betterlite_logging::spend_bodies::messages::storage_messages;
 use betterlite_logging::spend_bodies::request::{RequestKwargs, storage_request_body};
@@ -127,7 +129,10 @@ fn storage_policy(call: &StoragePolicyInput) -> HelperResult {
         .map(|snapshot| runtime_max_prompt_length(initial_length, snapshot.as_deref()))
         .collect::<Vec<_>>();
     Ok(json!({
-        "store_bodies": settings.store_prompts_in_spend_logs,
+        "store_bodies": runtime_store_prompts(
+            settings.store_prompts_in_spend_logs,
+            call.env_value.as_deref(),
+        ),
         "max_string_lengths": lengths,
     }))
 }

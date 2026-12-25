@@ -45,7 +45,7 @@ impl OidcClock for FixedClock {
 #[test]
 fn environment_secrets_reads_b8500_values() {
     let lookup = SecretLookup {
-        manager: None,
+        manager: Arc::default(),
         oidc_http: Arc::new(NoOidcHttp),
         azure_tokens: Arc::new(NoAzureTokens),
         clock: Arc::new(FixedClock),

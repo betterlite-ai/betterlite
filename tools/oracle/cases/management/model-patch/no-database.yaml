@@ -1,0 +1,20 @@
+kind: helper
+name: model-patch-no-database
+# With no database client patch_model stops at its first gate: HTTPException 500 whose detail.error is
+# CommonProxyErrors.db_not_connected_error, before the storage flag or any row is read.
+call:
+  b835:
+    stored: null
+    patch:
+      litellm_params: {temperature: 0.5}
+    user_id: admin-user
+    user_role: admin
+    database: disconnected
+    storage: enabled
+    config_model_ids: []
+    member: false
+    denial: allowed
+    reload: live
+    failure: none
+env: {}
+compare: {ignore: []}

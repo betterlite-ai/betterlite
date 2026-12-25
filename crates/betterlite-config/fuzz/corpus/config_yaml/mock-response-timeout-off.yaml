@@ -1,0 +1,13 @@
+model_list:
+  - model_name: absent-flag
+    litellm_params: {model: openai/gpt-4o, api_key: k}
+  - model_name: null-flag
+    litellm_params:
+      model: openai/gpt-4o
+      api_key: k
+      mock_timeout: null
+  - model_name: false-flag
+    litellm_params:
+      model: openai/gpt-4o
+      api_key: k
+      mock_timeout: false

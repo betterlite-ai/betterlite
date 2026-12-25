@@ -1,0 +1,23 @@
+kind: http_scenario
+name: model-prompt-preview-get-invalid-target
+config: |-
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {}
+steps:
+  # the tier_labels query is JSON text, and unparseable text is a 400 naming the parameter
+  - name: unparseable-label-json
+    request:
+      method: GET
+      path: /auto_router/classifier/default_prompt?context_window_size=3&tier_labels=not-json
+      headers:
+        authorization: Bearer oracle-master
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: "the JSONDecodeError text is the Python parser's own wording"
+      body: whole

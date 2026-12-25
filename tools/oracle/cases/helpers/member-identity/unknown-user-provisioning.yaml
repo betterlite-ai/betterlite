@@ -1,0 +1,12 @@
+kind: helper
+name: member-identity-unknown-user-provisioning
+call:
+  member_identity:
+    op: validate_member_user_id_provisioning
+    members:
+      - user_id: new-user
+        role: user
+    existing_user_ids: []
+    user_role: internal_user
+env: {}
+compare: {ignore: []}

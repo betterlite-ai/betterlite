@@ -1,0 +1,15 @@
+task: B054
+deviations:
+  - what: A custom auth hook that runs longer than 30 seconds is abandoned and the request answered with a 504 timeout_error, while LiteLLM awaits the callable for as long as it takes.
+    why: B165's Python bridge bounds every hook call with one shared deadline; a hung user callable would otherwise hold the request and its worker forever. The proxy answers the deadline the way an upstream timeout is answered, naming the 30 seconds in the message.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L1568-L1579
+  - what: The callable's request argument is a JSON object carrying headers, route and body (and api_key beside it), not the Starlette Request LiteLLM passes, so a hook that calls request.json(), request.url or request.method fails.
+    why: The hook crosses B165's JSON transport into a separate Python process, and a Starlette Request cannot cross it; the three request parts are the ones the auth stage can describe from what it owns at that point.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L1569
+  - what: A hook result that carries api_key instead of token is hashed into the token at construction, so an expired-key rejection masks the last four characters of the hash where LiteLLM, whose token stays null, sends an empty param.
+    why: betterlite stores a credential in its hashed form; UserAPIKeyAuth::construct (B052) writes the hash into token whenever api_key is present, and the expiry rejection reads token to abbreviate it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3815-L3818
+  - what: A hook result that carries api_key and a model_max_budget has its key per-model budget enforced, while LiteLLM skips that check because its token field is still null.
+    why: The same construction writes the hashed api_key into token, and the post-custom key budget gate requires a nonnull token, so the check that LiteLLM skips runs here.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3852-L3858
+kept_bugs: []

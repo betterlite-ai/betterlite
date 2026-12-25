@@ -1,0 +1,18 @@
+task: B790
+deviations:
+  - what: "The data.__dict__ branch of _strip_password_from_response is not ported, so a password kept on a non-dict object under data is not removed."
+    why: "JSON bodies carry only objects, which the dict branch already handles; __dict__ is Python instance state with no JSON analog, and docs/compatibility.md puts runtime-only shapes outside parity."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L206-L213
+  - what: "The email duplicate check reads through betterlite's case-insensitive email query, not Prisma find_first with equals plus the insensitive mode."
+    why: "Both peers match the same rows case-insensitively and conflict the same way, but with two spellings of one email the 409 names whichever row the unordered query returns; duplicate_email_casefold proves the stored spelling is used."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L278-L291
+kept_bugs:
+  - what: "_add_user_to_organizations discards every per-organization failure without logging, so a user can silently miss organizations while the request succeeds."
+    why: "A working setup sees a successful user creation; raising would turn an existing success into an error. org_failures_discarded proves it."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L351
+  - what: "_add_user_to_team swallows every HTTPException other than the known duplicate or missing-team case, logging an error and returning normally."
+    why: "A working setup never observes the failure; raising would fail requests LiteLLM completes. team_http_other_swallowed proves it."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L377-L390
+  - what: "_strip_password_from_response removes a password only at the top level or one data object deep; deeper nesting stays in the response."
+    why: "LiteLLM responses never nest a password deeper, and stripping at every depth would change the shared helper beyond what the proxy returns. strip_password_supported_shapes proves the shallow strip."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L208-L213

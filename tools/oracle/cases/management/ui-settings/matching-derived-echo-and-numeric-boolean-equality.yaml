@@ -1,0 +1,25 @@
+kind: helper
+name: ui-settings-matching-derived-echo-and-numeric-boolean-equality
+call:
+  b1660:
+    database: true
+    row_present: false
+    stored: null
+    yaml:
+      apply_user_budget_to_team_keys: true
+    store_model_in_db: true
+    ptu_env: ""
+    steps:
+      - action: patch
+        body:
+          enable_ptu_cost_attribution: 0
+          apply_user_budget_to_team_keys: 1
+        role: proxy_admin
+      - action: patch
+        body:
+          enable_ptu_cost_attribution: false
+          apply_user_budget_to_team_keys: true
+        role: proxy_admin
+env:
+  LITELLM_ENABLE_PTU_COST_ATTRIBUTION: ""
+compare: {ignore: []}

@@ -1,0 +1,138 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use axum::http::HeaderMap;
+use axum::http::request::Parts;
+use axum::response::Response;
+use betterlite_config::sections::detailed_timing::DetailedTiming;
+use betterlite_core::api::request_destination::RequestData;
+use betterlite_core::routes::CallType;
+use betterlite_models::decisions::Json;
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_server_base::auth_context::AuthContext;
+
+use crate::custom_headers::input::{KeyHeaderView, LoggingHeaderView};
+
+use super::error::DecisionsRouteError;
+
+// LiteLLM's route_type for each pair of paths, as the router's call type table names it
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecisionRoute {
+    SystemOne,
+    Decisions,
+}
+
+impl DecisionRoute {
+    #[must_use]
+    pub const fn call_type(self) -> CallType {
+        match self {
+            Self::SystemOne => CallType::Asystemone,
+            Self::Decisions => CallType::Adecisions,
+        }
+    }
+}
+
+pub struct PreparationInput<'call> {
+    pub caller: &'call AuthContext,
+    pub data: &'call RequestData,
+    pub request: &'call Parts,
+}
+
+pub struct PreCallInput<'call> {
+    pub caller: &'call AuthContext,
+    pub data: &'call RequestData,
+    pub route: DecisionRoute,
+}
+
+pub struct DispatchInput<'call> {
+    pub caller: &'call AuthContext,
+    pub data: &'call RequestData,
+    pub route: DecisionRoute,
+}
+
+// what preparation hands on: the data the pre-call hook gets, the call id its log row already has, and the key and version values the success headers read
+pub struct PreparedDecision {
+    pub data: RequestData,
+    pub call_id: String,
+    pub key: KeyHeaderView,
+    pub version: Option<String>,
+}
+
+// what dispatch answers with and the post-call hook hands on: the provider's response, the hidden params the success headers read, and the live logging view the router wrote the deployment into during dispatch
+pub struct DispatchAnswer {
+    pub response: Json,
+    pub hidden_params: JsonMap,
+    pub logging: Option<LoggingHeaderView>,
+}
+
+pub struct ExceptionInput<'call> {
+    pub caller: &'call AuthContext,
+    pub data: &'call RequestData,
+    pub error: DecisionsRouteError,
+}
+
+pub struct SuccessHookInput<'call> {
+    pub caller: &'call AuthContext,
+    pub data: &'call mut RequestData,
+    pub call_id: &'call str,
+    pub answer: &'call DispatchAnswer,
+}
+
+pub struct ResponseHeadersInput<'call> {
+    pub caller: &'call AuthContext,
+    pub data: &'call RequestData,
+    pub response: &'call Json,
+    pub request_headers: &'call HeaderMap,
+}
+
+// The two pre-dispatch stages keep one port so the state holds the handles B085's route state holds
+#[async_trait]
+pub trait DecisionPreparation: Send + Sync {
+    async fn prepare(
+        &self,
+        input: PreparationInput<'_>,
+    ) -> Result<PreparedDecision, DecisionsRouteError>;
+
+    async fn pre_call_hook(
+        &self,
+        input: PreCallInput<'_>,
+    ) -> Result<RequestData, DecisionsRouteError>;
+}
+
+#[async_trait]
+pub trait DecisionDispatch: Send + Sync {
+    async fn dispatch(
+        &self,
+        input: DispatchInput<'_>,
+    ) -> Result<DispatchAnswer, DecisionsRouteError>;
+}
+
+// B8394's post-call hooks over the dispatch answer with B8395's status write; B8634 implements it through B8399's ProxyLogging
+#[async_trait]
+pub trait DecisionHooks: Send + Sync {
+    // LiteLLM writes the success row before the post-call hook runs, so the route calls this first
+    fn update_request_status(&self, call_id: &str, status: &str);
+
+    async fn post_call_success_hook(
+        &self,
+        input: SuccessHookInput<'_>,
+    ) -> Result<DispatchAnswer, DecisionsRouteError>;
+
+    // ast-grep-ignore: no-long-names - LiteLLM's hook name
+    async fn post_call_response_headers_hook(&self, input: ResponseHeadersInput<'_>) -> HeaderMap;
+}
+
+// B8395's failure hook followed by B003's ProxyException serialization, shared by every failure path
+#[async_trait]
+pub trait SharedExceptionHandler: Send + Sync {
+    async fn answer(&self, input: ExceptionInput<'_>) -> Response;
+}
+
+#[derive(Clone)]
+pub struct DecisionsRouteState {
+    pub preparation: Arc<dyn DecisionPreparation>,
+    pub dispatch: Arc<dyn DecisionDispatch>,
+    pub hooks: Arc<dyn DecisionHooks>,
+    pub exception_handler: Arc<dyn SharedExceptionHandler>,
+    pub timing: DetailedTiming,
+}

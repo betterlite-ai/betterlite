@@ -24,8 +24,8 @@ description: >-
 
 scope:
   paths:
-    - crates/betterlite-server/src/public_endpoints/model_hub.rs
-    - crates/betterlite-server/src/public_endpoints/model_hub/**
+    - crates/betterlite-server-ops/src/public_endpoints/model_hub.rs
+    - crates/betterlite-server-ops/src/public_endpoints/model_hub/**
     - tools/oracle/cases/public/model-hub/**
     - tools/oracle/fuzz/corpus/http_case/model-hub-*
     - tools/oracle/helpers/b3193.py
@@ -76,7 +76,7 @@ checks:
     - id: model-hub-tests
       why: Model group population, health lookup, enrichment and exception handling are missing
         or incorrect.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^public_endpoints::model_hub::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^public_endpoints::model_hub_/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^public_endpoints::model_hub::/)' && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^public_endpoints::model_hub_/)'
     - id: model-hub-corpus
       why: The HTTP-case decoder does not replay new model-hub requests.
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/fuzz/corpus/http_case/model-hub-*)" && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_http_case_corpus)'

@@ -13,61 +13,97 @@ const MAX_TOTAL_BYTES: usize = 256 * 1024;
 const MAX_DESTINATION_BYTES: usize = 512;
 const MAX_COMPONENTS: usize = 8;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FixtureTree {
+    Config,
+    Files,
+}
+
+impl FixtureTree {
+    const fn field(self) -> &'static str {
+        match self {
+            Self::Config => "config_files",
+            Self::Files => "files",
+        }
+    }
+}
+
 #[derive(Debug, Error)]
-pub enum ConfigFixtureError {
-    #[error("config_files[{destination}] is not a relative file destination: {reason}")]
+pub enum FixtureTreeError {
+    #[error("{field}[{destination}] is not a relative file destination: {reason}")]
     UnsafeDestination {
+        field: &'static str,
         destination: String,
         reason: &'static str,
     },
-    #[error("config_files[{destination}] is {bytes} bytes, past the limit of {max}")]
+    #[error("{field}[{destination}] is {bytes} bytes, past the limit of {max}")]
     DestinationTooLong {
+        field: &'static str,
         destination: String,
         bytes: usize,
         max: usize,
     },
-    #[error("config_files declares {count} files, past the limit of {max}")]
-    TooManyFiles { count: usize, max: usize },
-    #[error("config_files[{destination}] is {bytes} bytes, past the limit of {max}")]
+    #[error("{field} declares {count} files, past the limit of {max}")]
+    TooManyFiles {
+        field: &'static str,
+        count: usize,
+        max: usize,
+    },
+    #[error("{field}[{destination}] is {bytes} bytes, past the limit of {max}")]
     BodyTooLarge {
+        field: &'static str,
         destination: String,
         bytes: usize,
         max: usize,
     },
-    #[error("config_files bodies total {bytes} bytes, past the limit of {max}")]
-    BodiesTooLarge { bytes: usize, max: usize },
-    #[error("config_files[{destination}] collides with the file {other}")]
-    Collision { destination: String, other: String },
+    #[error("{field} bodies total {bytes} bytes, past the limit of {max}")]
+    BodiesTooLarge {
+        field: &'static str,
+        bytes: usize,
+        max: usize,
+    },
+    #[error("{field}[{destination}] collides with the file {other}")]
+    Collision {
+        field: &'static str,
+        destination: String,
+        other: String,
+    },
     #[error(
         "config_files[{destination}] cannot set general_settings.litellm_license or environment_variables.LITELLM_LICENSE"
     )]
     License { destination: String },
 }
 
-pub(crate) fn validate(config_files: &BTreeMap<String, String>) -> Result<(), ConfigFixtureError> {
-    if config_files.len() > MAX_FILES {
-        return Err(ConfigFixtureError::TooManyFiles {
-            count: config_files.len(),
+pub(crate) fn validate(
+    tree: FixtureTree,
+    entries: &BTreeMap<String, String>,
+) -> Result<(), FixtureTreeError> {
+    if entries.len() > MAX_FILES {
+        return Err(FixtureTreeError::TooManyFiles {
+            field: tree.field(),
+            count: entries.len(),
             max: MAX_FILES,
         });
     }
     let mut total = 0_usize;
-    for (destination, body) in config_files {
-        check_destination(destination, body)?;
+    for (destination, body) in entries {
+        check_entry(tree, destination, body)?;
         total = total.saturating_add(body.len());
     }
     if total > MAX_TOTAL_BYTES {
-        return Err(ConfigFixtureError::BodiesTooLarge {
+        return Err(FixtureTreeError::BodiesTooLarge {
+            field: tree.field(),
             bytes: total,
             max: MAX_TOTAL_BYTES,
         });
     }
-    for destination in config_files.keys() {
-        let ancestor = config_files
+    for destination in entries.keys() {
+        let ancestor = entries
             .keys()
             .find(|other| destination.starts_with(&format!("{other}/")));
         if let Some(other) = ancestor {
-            return Err(ConfigFixtureError::Collision {
+            return Err(FixtureTreeError::Collision {
+                field: tree.field(),
                 destination: destination.clone(),
                 other: other.clone(),
             });
@@ -76,22 +112,34 @@ pub(crate) fn validate(config_files: &BTreeMap<String, String>) -> Result<(), Co
     Ok(())
 }
 
-fn check_destination(destination: &str, body: &str) -> Result<(), ConfigFixtureError> {
+fn check_entry(tree: FixtureTree, destination: &str, body: &str) -> Result<(), FixtureTreeError> {
     if destination.len() > MAX_DESTINATION_BYTES {
-        return Err(ConfigFixtureError::DestinationTooLong {
+        return Err(FixtureTreeError::DestinationTooLong {
+            field: tree.field(),
             destination: destination.to_owned(),
             bytes: destination.len(),
             max: MAX_DESTINATION_BYTES,
         });
     }
     if let Some(reason) = unsafe_reason(destination) {
-        return Err(ConfigFixtureError::UnsafeDestination {
+        return Err(FixtureTreeError::UnsafeDestination {
+            field: tree.field(),
+            destination: destination.to_owned(),
+            reason,
+        });
+    }
+    if tree == FixtureTree::Config
+        && let Some(reason) = config_file_reason(destination)
+    {
+        return Err(FixtureTreeError::UnsafeDestination {
+            field: tree.field(),
             destination: destination.to_owned(),
             reason,
         });
     }
     if body.len() > MAX_BODY_BYTES {
-        return Err(ConfigFixtureError::BodyTooLarge {
+        return Err(FixtureTreeError::BodyTooLarge {
+            field: tree.field(),
             destination: destination.to_owned(),
             bytes: body.len(),
             max: MAX_BODY_BYTES,
@@ -126,6 +174,10 @@ fn unsafe_reason(destination: &str) -> Option<&'static str> {
             None => return Some("it contains an empty component"),
         }
     }
+    None
+}
+
+fn config_file_reason(destination: &str) -> Option<&'static str> {
     let extension = Path::new(destination)
         .extension()
         .and_then(|value| value.to_str());
@@ -140,10 +192,10 @@ fn unsafe_reason(destination: &str) -> Option<&'static str> {
 
 pub(crate) fn write_tree(
     directory: &Path,
-    config_files: &BTreeMap<String, String>,
+    entries: &BTreeMap<String, String>,
     upstream: &str,
 ) -> Result<(), OracleError> {
-    for (destination, body) in config_files {
+    for (destination, body) in entries {
         let path = directory.join(destination);
         let parent = path.parent().unwrap_or(directory);
         fs::create_dir_all(parent).map_err(|source| OracleError::Filesystem {

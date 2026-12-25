@@ -22,6 +22,7 @@ description: >-
   Sizing: 29 LiteLLM lines, about 150 lines of service and error code and 300 lines of Postgres tests, with no oracle adapter, decoder or fuzz target. No oracle cases here: the service writes the database and reads the auth cache, so a helper adapter can't call it, and no route reaches it yet. B1638's DELETE cases and B1643's merge cases compare it over HTTP.
 scope:
   paths:
+    - "crates/betterlite-server-management/src/scim_access_reconciliation/membership.rs"
     - crates/betterlite-server-management/src/scim_user_delete.rs
     - crates/betterlite-server-management/src/scim_user_delete/**
   lint_tables: false

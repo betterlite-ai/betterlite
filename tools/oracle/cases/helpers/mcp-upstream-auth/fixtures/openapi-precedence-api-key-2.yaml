@@ -1,0 +1,766 @@
+{
+  "kind": "helper",
+  "name": "mcp-upstream-auth-openapi-precedence-api-key-2",
+  "call": {
+    "b8460": {
+      "server": {
+        "server_id": "one",
+        "name": "one",
+        "transport": "http",
+        "alias": "alias",
+        "auth_type": "api_key",
+        "extra_headers": [
+          "Authorization",
+          "X-Tenant"
+        ]
+      },
+      "headers": [
+        [
+          "authorization",
+          "Bearer inbound"
+        ],
+        [
+          "x-tenant",
+          "forwarded"
+        ]
+      ],
+      "header_name": "authorization",
+      "auth": null,
+      "oauth2": null,
+      "byok": "Basic exact",
+      "per_server": {},
+      "selected": null,
+      "subject": null,
+      "scope": null,
+      "materialized": null,
+      "failure_status": null
+    }
+  },
+  "calls": [
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "api_key",
+          "extra_headers": [
+            "Authorization",
+            "X-Tenant"
+          ]
+        },
+        "headers": [
+          [
+            "authorization",
+            "Bearer inbound"
+          ],
+          [
+            "x-tenant",
+            "forwarded"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": "Basic exact",
+        "per_server": {},
+        "selected": "",
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "api_key",
+          "extra_headers": [
+            "Authorization",
+            "X-Tenant"
+          ]
+        },
+        "headers": [
+          [
+            "authorization",
+            "Bearer inbound"
+          ],
+          [
+            "x-tenant",
+            "forwarded"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": "Basic exact",
+        "per_server": {},
+        "selected": "Token selected",
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "api_key",
+          "extra_headers": [
+            "Authorization",
+            "X-Tenant"
+          ]
+        },
+        "headers": [
+          [
+            "authorization",
+            "Bearer inbound"
+          ],
+          [
+            "x-tenant",
+            "forwarded"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": "Basic exact",
+        "per_server": {},
+        "selected": {},
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "api_key",
+          "extra_headers": [
+            "Authorization",
+            "X-Tenant"
+          ]
+        },
+        "headers": [
+          [
+            "authorization",
+            "Bearer inbound"
+          ],
+          [
+            "x-tenant",
+            "forwarded"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": "Basic exact",
+        "per_server": {},
+        "selected": {
+          "authorization": "Bearer selected",
+          "X-Tenant": "override"
+        },
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "api_key",
+          "extra_headers": [
+            "Authorization",
+            "X-Tenant"
+          ]
+        },
+        "headers": [
+          [
+            "authorization",
+            "Bearer inbound"
+          ],
+          [
+            "x-tenant",
+            "forwarded"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": "Basic exact",
+        "per_server": {},
+        "selected": {
+          "Authorization": ""
+        },
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "api_key",
+          "extra_headers": [
+            "Authorization",
+            "X-Tenant"
+          ]
+        },
+        "headers": [
+          [
+            "authorization",
+            "Bearer inbound"
+          ],
+          [
+            "x-tenant",
+            "forwarded"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": "Basic exact",
+        "per_server": {},
+        "selected": {
+          "X-Tenant": "extra"
+        },
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "api_key",
+          "extra_headers": [
+            "Authorization",
+            "X-Tenant"
+          ]
+        },
+        "headers": [
+          [
+            "authorization",
+            "Bearer inbound"
+          ],
+          [
+            "x-tenant",
+            "forwarded"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": "ApiKey exact",
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "api_key",
+          "extra_headers": [
+            "Authorization",
+            "X-Tenant"
+          ]
+        },
+        "headers": [
+          [
+            "authorization",
+            "Bearer inbound"
+          ],
+          [
+            "x-tenant",
+            "forwarded"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": "ApiKey exact",
+        "per_server": {},
+        "selected": "",
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "api_key",
+          "extra_headers": [
+            "Authorization",
+            "X-Tenant"
+          ]
+        },
+        "headers": [
+          [
+            "authorization",
+            "Bearer inbound"
+          ],
+          [
+            "x-tenant",
+            "forwarded"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": "ApiKey exact",
+        "per_server": {},
+        "selected": "Token selected",
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "api_key",
+          "extra_headers": [
+            "Authorization",
+            "X-Tenant"
+          ]
+        },
+        "headers": [
+          [
+            "authorization",
+            "Bearer inbound"
+          ],
+          [
+            "x-tenant",
+            "forwarded"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": "ApiKey exact",
+        "per_server": {},
+        "selected": {},
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "api_key",
+          "extra_headers": [
+            "Authorization",
+            "X-Tenant"
+          ]
+        },
+        "headers": [
+          [
+            "authorization",
+            "Bearer inbound"
+          ],
+          [
+            "x-tenant",
+            "forwarded"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": "ApiKey exact",
+        "per_server": {},
+        "selected": {
+          "authorization": "Bearer selected",
+          "X-Tenant": "override"
+        },
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "api_key",
+          "extra_headers": [
+            "Authorization",
+            "X-Tenant"
+          ]
+        },
+        "headers": [
+          [
+            "authorization",
+            "Bearer inbound"
+          ],
+          [
+            "x-tenant",
+            "forwarded"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": "ApiKey exact",
+        "per_server": {},
+        "selected": {
+          "Authorization": ""
+        },
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "api_key",
+          "extra_headers": [
+            "Authorization",
+            "X-Tenant"
+          ]
+        },
+        "headers": [
+          [
+            "authorization",
+            "Bearer inbound"
+          ],
+          [
+            "x-tenant",
+            "forwarded"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": "ApiKey exact",
+        "per_server": {},
+        "selected": {
+          "X-Tenant": "extra"
+        },
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "api_key",
+          "extra_headers": [
+            "Authorization",
+            "X-Tenant"
+          ]
+        },
+        "headers": [
+          [
+            "authorization",
+            "Bearer inbound"
+          ],
+          [
+            "x-tenant",
+            "forwarded"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": "Bearer exact",
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "api_key",
+          "extra_headers": [
+            "Authorization",
+            "X-Tenant"
+          ]
+        },
+        "headers": [
+          [
+            "authorization",
+            "Bearer inbound"
+          ],
+          [
+            "x-tenant",
+            "forwarded"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": "Bearer exact",
+        "per_server": {},
+        "selected": "",
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "api_key",
+          "extra_headers": [
+            "Authorization",
+            "X-Tenant"
+          ]
+        },
+        "headers": [
+          [
+            "authorization",
+            "Bearer inbound"
+          ],
+          [
+            "x-tenant",
+            "forwarded"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": "Bearer exact",
+        "per_server": {},
+        "selected": "Token selected",
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "api_key",
+          "extra_headers": [
+            "Authorization",
+            "X-Tenant"
+          ]
+        },
+        "headers": [
+          [
+            "authorization",
+            "Bearer inbound"
+          ],
+          [
+            "x-tenant",
+            "forwarded"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": "Bearer exact",
+        "per_server": {},
+        "selected": {},
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "api_key",
+          "extra_headers": [
+            "Authorization",
+            "X-Tenant"
+          ]
+        },
+        "headers": [
+          [
+            "authorization",
+            "Bearer inbound"
+          ],
+          [
+            "x-tenant",
+            "forwarded"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": "Bearer exact",
+        "per_server": {},
+        "selected": {
+          "authorization": "Bearer selected",
+          "X-Tenant": "override"
+        },
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "api_key",
+          "extra_headers": [
+            "Authorization",
+            "X-Tenant"
+          ]
+        },
+        "headers": [
+          [
+            "authorization",
+            "Bearer inbound"
+          ],
+          [
+            "x-tenant",
+            "forwarded"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": "Bearer exact",
+        "per_server": {},
+        "selected": {
+          "Authorization": ""
+        },
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "api_key",
+          "extra_headers": [
+            "Authorization",
+            "X-Tenant"
+          ]
+        },
+        "headers": [
+          [
+            "authorization",
+            "Bearer inbound"
+          ],
+          [
+            "x-tenant",
+            "forwarded"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": "Bearer exact",
+        "per_server": {},
+        "selected": {
+          "X-Tenant": "extra"
+        },
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    }
+  ],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

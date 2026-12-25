@@ -1,0 +1,25 @@
+kind: helper
+name: access-group-read-unknown-resource-null-label
+call:
+  b821:
+    calls:
+      - route: get
+        access_group_id: g1
+        caller: {user_id: viewer, user_role: proxy_admin_viewer}
+        database:
+          groups:
+            - access_group_id: g1
+              access_group_name: group-one
+              access_model_names: [model-a]
+              access_mcp_server_ids: [mcp-missing, mcp-missing]
+              access_agent_ids: [agent-missing]
+              assigned_team_ids: []
+              assigned_key_ids: [sk-missing]
+              created_at: "2020-01-01T00:00:00"
+              updated_at: "2020-01-01T00:00:00"
+          mcp_servers: []
+          agents: []
+          keys: []
+env: {}
+compare:
+  ignore: []

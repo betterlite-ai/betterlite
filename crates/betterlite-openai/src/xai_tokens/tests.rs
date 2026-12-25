@@ -5,7 +5,7 @@ use std::error::Error as _;
 use std::mem;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::{fs, io};
 
@@ -18,6 +18,7 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use tempfile::TempDir;
+use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tokio::task::yield_now;
 
 use super::codec::{
@@ -25,7 +26,7 @@ use super::codec::{
     decode_xai_oauth,
 };
 use super::error::XaiOauthError;
-use super::files::LocalFiles;
+use super::files::{FileAccess, LocalFiles};
 use super::rules::{DISCOVERY_URL, build_auth_record, is_expired, validate_xai_endpoint};
 use super::transport::Transport;
 use super::{Clock, XaiOauth};
@@ -91,9 +92,38 @@ impl Transport for Script {
     }
 }
 
+// two token services that share a transport record every attempt the lock let through
+impl Transport for Arc<Script> {
+    async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+        self.as_ref().send(request).await
+    }
+}
+
+struct RecordingFiles {
+    reads: Mutex<Vec<Vec<u8>>>,
+    read_done: Notify,
+}
+
+impl FileAccess for RecordingFiles {
+    async fn ensure_dir(&self, directory: &Path) -> io::Result<()> {
+        LocalFiles.ensure_dir(directory).await
+    }
+
+    async fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        let bytes = LocalFiles.read(path).await?;
+        self.reads.lock().unwrap().push(bytes.clone());
+        self.read_done.notify_one();
+        Ok(bytes)
+    }
+
+    async fn replace(&self, target: &Path, data: Vec<u8>) -> io::Result<()> {
+        LocalFiles.replace(target, data).await
+    }
+}
+
 struct Fixture {
     _dir: TempDir,
-    oauth: XaiOauth<LocalFiles, Fixed, Script>,
+    oauth: XaiOauth<RecordingFiles, Fixed, Script>,
 }
 
 impl Fixture {
@@ -109,7 +139,11 @@ impl Fixture {
             replies: Mutex::new(VecDeque::from(replies)),
             seen: Mutex::new(Vec::new()),
         };
-        let oauth = XaiOauth::new(settings, LocalFiles, Fixed, script, Duration::from_secs(5));
+        let files = RecordingFiles {
+            reads: Mutex::new(Vec::new()),
+            read_done: Notify::new(),
+        };
+        let oauth = XaiOauth::new(settings, files, Fixed, script, Duration::from_secs(5));
         let fixture = Self { _dir: dir, oauth };
         if let Some(text) = auth {
             fs::create_dir_all(fixture.oauth.auth_file.parent().unwrap()).unwrap();
@@ -180,6 +214,88 @@ async fn two_callers_observe_one_refresh() {
     assert_eq!(first.unwrap().expose_secret(), "new-access");
     assert_eq!(second.unwrap().expose_secret(), "new-access");
     assert_eq!(fixture.calls(), 1);
+    let stored = fixture.file();
+    let reads = fixture.oauth.files.reads.lock().unwrap().clone();
+    assert!(
+        reads
+            .iter()
+            .all(|read| read.as_slice() == STALE.as_bytes()
+                || read.as_slice() == stored.as_bytes())
+    );
+}
+
+struct LockedServices {
+    _dir: TempDir,
+    script: Arc<Script>,
+    first: XaiOauth<LocalFiles, Fixed, Arc<Script>>,
+    second: XaiOauth<LocalFiles, Fixed, Arc<Script>>,
+}
+
+fn locked_service(
+    settings: &Settings,
+    script: &Arc<Script>,
+    lock: Arc<AsyncMutex<()>>,
+) -> XaiOauth<LocalFiles, Fixed, Arc<Script>> {
+    XaiOauth::new(
+        settings.clone(),
+        LocalFiles,
+        Fixed,
+        Arc::clone(script),
+        Duration::from_secs(5),
+    )
+    .with_refresh_lock(lock)
+}
+
+fn services_under_one_lock() -> LockedServices {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = Settings {
+        token_dir: dir.path().join("xai").to_str().unwrap().to_owned(),
+        auth_file: "auth.json".to_owned(),
+        api_base: String::new(),
+        deployments: Vec::new(),
+    };
+    let auth_file = dir.path().join("xai").join("auth.json");
+    fs::create_dir_all(auth_file.parent().unwrap()).unwrap();
+    fs::write(&auth_file, STALE).unwrap();
+    let script = Arc::new(Script {
+        replies: Mutex::new(VecDeque::from([
+            Reply::Body(200, FRESH_REPLY),
+            Reply::Body(200, FRESH_REPLY),
+        ])),
+        seen: Mutex::new(Vec::new()),
+    });
+    let lock = Arc::new(AsyncMutex::new(()));
+    let first = locked_service(&settings, &script, Arc::clone(&lock));
+    let second = locked_service(&settings, &script, lock);
+    LockedServices {
+        _dir: dir,
+        script,
+        first,
+        second,
+    }
+}
+
+#[tokio::test]
+async fn services_sharing_the_runtime_lock_refresh_once() {
+    let services = services_under_one_lock();
+    let (first, second) = tokio::join!(
+        services.first.get_access_token(),
+        services.second.get_access_token()
+    );
+    assert_eq!(first.unwrap().expose_secret(), "new-access");
+    assert_eq!(second.unwrap().expose_secret(), "new-access");
+}
+
+#[tokio::test]
+async fn services_sharing_the_runtime_lock_exchange_once() {
+    let services = services_under_one_lock();
+    let (first, second) = tokio::join!(
+        services.first.get_access_token(),
+        services.second.get_access_token()
+    );
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(services.script.seen.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -189,11 +305,21 @@ async fn file_rewritten_while_waiting_skips_the_exchange() {
     let renewed =
         r#"{"access_token":"other-access","refresh_token":"other-refresh","expires_at":5000}"#;
     let (token, ()) = tokio::join!(fixture.oauth.get_access_token(), async {
-        fs::write(&fixture.oauth.auth_file, renewed).unwrap();
+        fixture.oauth.files.read_done.notified().await;
+        fixture
+            .oauth
+            .files
+            .replace(&fixture.oauth.auth_file, renewed.as_bytes().to_vec())
+            .await
+            .unwrap();
         drop(guard);
     });
     assert_eq!(token.unwrap().expose_secret(), "other-access");
     assert_eq!(fixture.calls(), 0);
+    let reads = fixture.oauth.files.reads.lock().unwrap().clone();
+    assert_eq!(reads.len(), 2);
+    assert_eq!(reads[0].as_slice(), STALE.as_bytes());
+    assert_eq!(reads[1].as_slice(), renewed.as_bytes());
 }
 
 #[tokio::test]

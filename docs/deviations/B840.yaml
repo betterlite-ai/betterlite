@@ -1,0 +1,10 @@
+task: B840
+deviations:
+  - what: >-
+      The tier_labels query JSON decoder rejects a payload over 1048576 bytes or nesting deeper than
+      64 JSON levels before any typed label policy runs, answering the 400 tier_labels failure.
+    why: >-
+      The decoder is a new outside-byte boundary fed straight from a query parameter, and without a
+      cap a hostile caller makes the proxy parse an unbounded document.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L2937-L2949
+kept_bugs: []

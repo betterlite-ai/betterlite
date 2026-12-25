@@ -1,0 +1,44 @@
+kind: helper
+name: input-validation
+call:
+  b939:
+    calls:
+      # absent and null input are the missing input rejection
+      - operation: input_tokens
+        path: /v1/responses/input_tokens
+        body: {model: gpt-4o}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+      - operation: input_tokens
+        path: /v1/responses/input_tokens
+        body: {model: gpt-4o, input: null}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+      # an empty string or list input is the one-of rejection, param null and code missing_required_parameter
+      - operation: input_tokens
+        path: /v1/responses/input_tokens
+        body: {model: gpt-4o, input: ""}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+      - operation: input_tokens
+        path: /v1/responses/input_tokens
+        body: {model: gpt-4o, input: []}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+      - operation: input_tokens
+        path: /openai/v1/responses/input_tokens
+        body: {model: gpt-4o, input: ""}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+env: {}
+compare: {ignore: []}

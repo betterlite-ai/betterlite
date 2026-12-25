@@ -1,7 +1,7 @@
 id: B1709
 milestone: M4 keys, spend and management
 title: Receive collector lines and replay trusted callback payloads
-status: todo
+status: done
 depends_on: [B003, B012, B051, B052, B198, B247, B250, B251, B710, B711, B712, B732, B860, B1707, B1708]
 file: tasks/B1709-spend-ingress.yaml
 covers:
@@ -10,7 +10,7 @@ covers:
   - "litellm/types/proxy/callback_logs_endpoints.py"
 parent: B069
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3815

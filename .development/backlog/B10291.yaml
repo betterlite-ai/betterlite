@@ -1,0 +1,13 @@
+id: B10291
+milestone: M8 platform
+title: Spend export port and the scheduled job bodies for the background jobs
+status: done
+depends_on: [B8372, B3067, B069, B10055]
+file: tasks/B10291-spend-exports-and-job-bodies.yaml
+covers: []
+parent: B8613
+split_from: B8613
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4085

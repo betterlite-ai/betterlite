@@ -26,8 +26,8 @@ fn assert_recorded_counts(counts: &[RecordedCount]) {
     assert!(counts[1].count_response_tokens);
 }
 
-#[test]
-fn estimate_usage_composes_input_and_output_counts() {
+#[tokio::test]
+async fn estimate_usage_composes_input_and_output_counts() {
     let tokenization = FixedTokenization::working();
     let request_input = json(r#""hello""#);
     let responses_api_request = json(r#"{"model":"gpt-4o","input":"hello"}"#);
@@ -37,7 +37,9 @@ fn estimate_usage_composes_input_and_output_counts() {
         responses_api_request: &responses_api_request,
         generated_text: "generated",
     };
-    let estimated = estimate_usage_from_text(&tokenization, &request).unwrap();
+    let estimated = estimate_usage_from_text(&tokenization, &request)
+        .await
+        .unwrap();
     assert_estimated_usage(&estimated);
     assert_eq!(
         tokenization.transforms(),
@@ -58,7 +60,8 @@ fn estimate_usage_safely_returns_none_and_logs() {
         responses_api_request: &responses_api_request,
         generated_text: "generated",
     };
-    let (estimated, logs) = capture(|| estimate_usage_safely(&tokenization, &request));
+    let (estimated, logs) =
+        capture(|| futures_executor::block_on(estimate_usage_safely(&tokenization, &request)));
     assert!(estimated.is_none());
     assert_eq!(logs.len(), 1);
     assert!(
@@ -78,7 +81,8 @@ fn estimate_usage_safely_returns_usage() {
         responses_api_request: &responses_api_request,
         generated_text: "generated",
     };
-    let (estimated, logs) = capture(|| estimate_usage_safely(&tokenization, &request));
+    let (estimated, logs) =
+        capture(|| futures_executor::block_on(estimate_usage_safely(&tokenization, &request)));
     assert_eq!(estimated.unwrap().total_tokens, 7);
     assert!(logs.is_empty());
 }

@@ -1,0 +1,17 @@
+kind: http_scenario
+name: elevenlabs-speech-aliases
+config: |-
+  model_list:
+    - model_name: voice
+      litellm_params: {model: elevenlabs/eleven_multilingual_v2, api_key: xi-key, api_base: "{{upstream}}"}
+  general_settings: {master_key: sk-test}
+env: {ELEVENLABS_API_KEY: xi-key}
+steps:
+  - name: versioned-speech
+    request: {method: POST, path: /v1/audio/speech, headers: {authorization: Bearer sk-test, content-type: application/json}, body: {model: voice, input: hello, voice: Rachel, response_format: pcm}}
+    upstream: [{status: 200, headers: {content-type: audio/mpeg}, body: audio-bytes}]
+    compare: {headers: [content-type], headers_present: [x-litellm-version], upstream_headers: [xi-api-key], body: whole, ignore: []}
+  - name: unversioned-speech
+    request: {method: POST, path: /audio/speech, headers: {authorization: Bearer sk-test, content-type: application/json}, body: {model: voice, input: hello, voice: Rachel, response_format: pcm}}
+    upstream: [{status: 200, headers: {content-type: audio/mpeg}, body: audio-bytes}]
+    compare: {headers: [content-type], headers_present: [x-litellm-version], upstream_headers: [xi-api-key], body: whole, ignore: []}

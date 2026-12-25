@@ -6,14 +6,14 @@ use axum::response::{IntoResponse, Response};
 use betterlite_auth::resolved_key::auth::AuthError;
 use betterlite_core::api::vector_store_access::error::VectorStoreAccessError;
 use betterlite_db::auxiliary_repository::repository::TableError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_models::decisions::Json as DecisionJson;
-use serde::Serialize;
 
 use super::query::QueryError;
 use crate::api::vector_management_boundaries::error::VectorManagementError;
 use crate::api::vector_management_boundaries::json::ManagementJsonError;
 use crate::management_rbac::FeatureAccessError;
-use crate::search_tool_routes::body::BodyError;
+use betterlite_server_base::json_body::BodyError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ManagementReadError {
@@ -56,11 +56,6 @@ pub enum ManagementReadError {
     Query(#[from] QueryError),
     #[error(transparent)]
     Request(#[from] BodyError),
-}
-
-#[derive(Serialize)]
-struct DetailBody<Detail> {
-    detail: Detail,
 }
 
 impl ManagementReadError {

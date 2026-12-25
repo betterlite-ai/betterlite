@@ -3,9 +3,9 @@ use std::num::{IntErrorKind, ParseIntError};
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use form_urlencoded::parse;
 use indexmap::IndexMap;
-use serde::Serialize;
 
 use crate::roi_connections::error::QueryIssue;
 
@@ -41,16 +41,11 @@ pub struct QueryFailure {
     pub detail: Vec<QueryIssue>,
 }
 
-#[derive(Serialize)]
-struct QueryFailureBody {
-    detail: Vec<QueryIssue>,
-}
-
 impl IntoResponse for QueryFailure {
     fn into_response(self) -> Response {
         (
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(QueryFailureBody {
+            Json(DetailBody {
                 detail: self.detail,
             }),
         )

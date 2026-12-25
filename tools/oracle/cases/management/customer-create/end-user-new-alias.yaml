@@ -1,0 +1,22 @@
+name: customer-create-end-user-new-alias
+config: |
+  general_settings:
+    master_key: oracle-master-end-user-new-alias
+env: {}
+request:
+  method: POST
+  path: /end_user/new
+  headers:
+    Authorization: Bearer oracle-master-end-user-new-alias
+  body:
+    user_id: alias-customer
+    alias: Alias One
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

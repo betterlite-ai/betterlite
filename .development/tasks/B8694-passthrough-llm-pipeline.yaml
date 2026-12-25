@@ -1,7 +1,7 @@
 id: B8694
 title: Passthrough reply shaping, exception mapping, LLM request pipeline and router hop wiring
 description: >-
-  The pass-through route tasks hand an LLM request to two ports and leave their production values open: B7324's `LlmRequestProcessor` and `ExceptionMapper` (behind `LlmPassthroughProcessor`), and B3618's `RouterPassthrough` (used by B3618's relay and B3627's vllm route). This task writes all three, so B8640 can fill the route deps. It also builds the parts of LiteLLM's ProxyBaseLLMRequestProcessing that only the passthrough route type runs after the upstream answers (reply shaping), and the exception mapping its callers wrap around it. Code goes in two places in crates/betterlite-server: the module `passthrough_reply` (crates/betterlite-server/src/passthrough_reply.rs and passthrough_reply/**) for reply shaping and exception mapping, and crates/betterlite-server/src/app/pass_through/llm_pipeline.rs with llm_pipeline/** (pipeline.rs, router_hop.rs, views.rs, tests.rs) for the pipeline, the router hop and the wiring. Every name stays at 30 characters or fewer.
+  The pass-through route tasks hand an LLM request to two ports and leave their production values open: B7324's `LlmRequestProcessor` and `ExceptionMapper` (behind `LlmPassthroughProcessor`), and B3618's `RouterPassthrough` (used by B3618's relay and B3627's vllm route). This task writes all three, so B8640 can fill the route deps. It also builds the parts of LiteLLM's ProxyBaseLLMRequestProcessing that only the passthrough route type runs after the upstream answers (reply shaping), and the exception mapping its callers wrap around it. Code goes in two places in crates/betterlite-server: the module `passthrough_reply` (crates/betterlite-server-passthrough/src/passthrough_reply.rs and passthrough_reply/**) for reply shaping and exception mapping, and crates/betterlite-server/src/app/pass_through/llm_pipeline.rs with llm_pipeline/** (pipeline.rs, router_hop.rs, views.rs, tests.rs) for the pipeline, the router hop and the wiring. Every name stays at 30 characters or fewer.
 
   Header merge. `merge_stream_headers(upstream: Option<&[(String, String)]>, custom: &[(String, String)]) -> Vec<(String, String)>` replaces _merge_passthrough_streaming_headers (L1698-L1725). Drop upstream headers whose lowercased name is transfer-encoding, content-encoding, set-cookie, connection, keep-alive, proxy-authenticate, proxy-authorization, te, trailer or upgrade, then lay the custom headers over the rest; a custom header wins on a case-sensitive name match, as a Python dict update does. No upstream headers gives the custom headers.
 
@@ -36,8 +36,8 @@ description: >-
   Tests. Reply shaping and errors in passthrough_reply/tests.rs with recording fakes for ReplyHooks and the de-anonymize hook and small real guardrail handles, and the recording ProxyLogging from B8399's proxy_logging::testing for the `errors_` group, which checks that each PassthroughFailure kind reaches handle_llm_api_exception as the matching LlmApiFailure. Groups: `merge_`, `dispatch_`, `buffered_`, `stream_`, `errors_`. Helper oracle cases cover merge_stream_headers, the one pure static in the reply code, with the operation b8694. The pipeline in llm_pipeline/tests.rs (`app::pass_through::llm_pipeline::tests`) with a real Router built from a two-deployment config.yaml against a local mock upstream where a route needs the router, and recording fakes for ProxyLogging where the merged type is a trait. Groups: `hop_` (RouterHop arguments, the three reply shapes and the two error kinds), `views_` (each view method and the blocked check), `pipeline_` (pre-call order, the GigaChat client, route choice reaching the router and the SDK call, streaming and buffered replies, the failure context) and `ports_` (built once, absent without a router).
 scope:
   paths:
-    - crates/betterlite-server/src/passthrough_reply.rs
-    - crates/betterlite-server/src/passthrough_reply/**
+    - crates/betterlite-server-passthrough/src/passthrough_reply.rs
+    - crates/betterlite-server-passthrough/src/passthrough_reply/**
     - crates/betterlite-server/src/app/pass_through/llm_pipeline.rs
     - crates/betterlite-server/src/app/pass_through/llm_pipeline/**
     - tools/oracle/cases/helpers/passthrough-reply/**
@@ -97,19 +97,19 @@ checks:
   commands:
     - id: merge-tests
       why: the streaming header merge keeps a hop header or loses a custom one
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_reply::tests::merge_/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_reply::tests::merge_/)'
     - id: dispatch-tests
       why: an event-stream dispatcher answers for the wrong provider or skips the de-anonymize hook
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_reply::tests::dispatch_/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_reply::tests::dispatch_/)'
     - id: buffered-tests
       why: the buffered reply runs when it should not, or rewrites the body wrongly
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_reply::tests::buffered_/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_reply::tests::buffered_/)'
     - id: stream-tests
       why: the stream reply buffers a stream it should relay, or picks the wrong headers or media type
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_reply::tests::stream_/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_reply::tests::stream_/)'
     - id: errors-tests
       why: a failure kind reaches handle_llm_api_exception as the wrong LlmApiFailure, or the mapper adds a step of its own
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_reply::tests::errors_/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_reply::tests::errors_/)'
     - id: hop-tests
       why: the router hop sends wrong arguments or maps a reply or error wrongly
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::pass_through::llm_pipeline::tests::hop_/)'

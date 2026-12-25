@@ -1,0 +1,44 @@
+kind: probe
+name: adaptive-feedback-signal-minimum-message-gate
+probes:
+  - clock: {unix_millis: 1000000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      adaptive_feedback:
+        router_name: probe
+        available_models: [fast, smart]
+        steps:
+          - kind: success
+            at_millis: 1000000000000
+            litellm_params: {metadata: {adaptive_router_chosen_model: fast}}
+            messages:
+              - {role: system, content: policy}
+              - {role: user, content: hello}
+              - {role: assistant, content: hi}
+            response: {content: "hello there"}
+          - kind: success
+            at_millis: 1000000000001
+            litellm_params: {metadata: {adaptive_router_chosen_model: fast}}
+            messages:
+              - {role: system, content: policy}
+              - {role: user, content: [{type: text, text: "hello there"}]}
+              - {role: assistant, content: null}
+              - {role: user, content: "write a python function to sort"}
+            response: {content: "def sort(): pass"}
+          - kind: success
+            at_millis: 1000000000002
+            litellm_params: {litellm_session_id: explicit, metadata: {adaptive_router_chosen_model: fast}}
+            messages:
+              - {role: user, content: hello}
+              - {role: assistant, content: hi}
+            response: {content: "hello there"}
+          - kind: success
+            at_millis: 1000000000003
+            litellm_params: {metadata: {session_id: unregistered}}
+            messages:
+              - {role: system, content: policy}
+              - {role: user, content: hello}
+              - {role: assistant, content: hi}
+              - {role: user, content: "write a python function to sort"}
+            response: {content: "def sort(): pass"}
+compare: {ignore: []}

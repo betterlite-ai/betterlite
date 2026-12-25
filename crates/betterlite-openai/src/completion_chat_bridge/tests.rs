@@ -216,6 +216,24 @@ fn a_client_usage_choice_is_kept_and_a_non_stream_sends_an_explicit_false() {
     );
 }
 
+// With general_settings.always_include_stream_usage off the proxy leaves an empty options object alone, so the text endpoint gets no usage request.
+#[test]
+fn an_empty_options_object_asks_for_no_usage() {
+    let empty = chat(
+        r#"{"model":"m","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{}}"#,
+    );
+    let built = text_request(
+        &unsupported("text-completion-openai/oracle-text"),
+        &empty,
+        "oracle-text",
+    )
+    .expect("request");
+    assert_eq!(
+        built.optional_params.get("stream_options"),
+        Some(&fixture(r#"{"include_usage": false}"#))
+    );
+}
+
 #[test]
 fn control_kwargs_and_internal_keys_stay_off_the_provider_body() {
     let request = chat(
@@ -293,6 +311,18 @@ fn the_text_logprob_choices_reach_the_chat_call() {
     assert!(!plain.passthrough.contains_key("logit_bias"));
     assert!(!plain.passthrough.contains_key("logprobs"));
     assert!(!plain.passthrough.contains_key("top_logprobs"));
+}
+
+#[test]
+fn the_guided_params_reach_the_chat_call_in_extra_body() {
+    let request = completion(r#"{"model":"m","prompt":"hi","guided_choice":["a","b"]}"#);
+    let chat = chat_request(&request).expect("chat");
+    assert_eq!(
+        chat.passthrough.get("extra_body"),
+        Some(&fixture(r#"{"guided_choice": ["a", "b"]}"#))
+    );
+    let plain = chat_request(&completion(r#"{"model":"m","prompt":"hi"}"#)).expect("chat");
+    assert!(!plain.passthrough.contains_key("extra_body"));
 }
 
 #[test]

@@ -119,6 +119,7 @@ pub mod static_eligibility;
 pub mod strategy;
 pub mod strategy_dispatch;
 pub mod strategy_registration;
+pub mod strategy_router_kind;
 pub mod tag_matchers;
 pub mod tag_routing;
 pub mod tier_artifact_predictor;

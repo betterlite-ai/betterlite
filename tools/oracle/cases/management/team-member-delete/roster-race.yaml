@@ -1,0 +1,126 @@
+name: team-member-delete-roster-race
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /team/member_delete
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    team_id: team-race
+    user_id: race-user
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - user_id: keys-user
+      - user_id: keys-other
+      - user_id: email-user
+        user_email: row@example.com
+      - user_id: race-user
+      - user_id: race-other
+      - user_id: stale-user
+      - user_id: stale-other
+      - user_id: rollback-user
+      - user_id: admin-user
+      - user_id: member-user
+      - user_id: caller-user
+      - user_id: absent-team-member
+      - user_id: validation-member
+    keys:
+      - token: sk-target
+        user_id: keys-user
+        team_id: team-keys
+      - token: sk-other
+        user_id: keys-other
+        team_id: team-keys
+      - token: sk-unrelated
+        user_id: caller-user
+    teams:
+      - team_id: team-keys
+      - team_id: team-email
+      - team_id: team-race
+      - team_id: team-stale
+      - team_id: team-rollback
+      - team_id: team-forbidden
+      - team_id: team-absent
+      - team_id: team-validation
+    memberships:
+      - user_id: keys-user
+        team_id: team-keys
+      - user_id: email-user
+        team_id: team-email
+      - user_id: race-user
+        team_id: team-race
+      - user_id: stale-user
+        team_id: team-stale
+    scim:
+      users:
+        - user_id: keys-user
+          teams: [team-keys]
+        - user_id: email-user
+          teams: [team-email]
+        - user_id: race-user
+          teams: [team-race]
+        - user_id: stale-user
+          teams: [team-stale]
+      teams:
+        - team_id: team-keys
+          members_with_roles:
+            - user_id: keys-user
+              role: user
+            - user_id: keys-other
+              role: user
+        - team_id: team-email
+          members_with_roles:
+            - user_email: row@example.com
+              role: user
+            - user_id: email-other
+              role: user
+        - team_id: team-race
+          members_with_roles:
+            - user_id: race-user
+              role: user
+            - user_id: race-other
+              role: user
+        - team_id: team-stale
+          members_with_roles:
+            - user_id: stale-other
+              role: user
+        - team_id: team-rollback
+          members_with_roles:
+            - user_id: rollback-user
+              role: user
+        - team_id: team-forbidden
+          members_with_roles:
+            - user_id: admin-user
+              role: admin
+            - user_id: member-user
+              role: user
+        - team_id: team-absent
+          members_with_roles:
+            - user_id: absent-team-member
+              role: user
+        - team_id: team-validation
+          members_with_roles:
+            - user_id: validation-member
+              role: user
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /created_at
+      why: the two fixtures seed their own rows at different instants
+    - pointer: /updated_at
+      why: the removal stamps each gateway's row at its own instant
+  expected_difference:
+    - pointer: /spend
+      reference: 0.0
+      rust: 0
+      why: LiteLLM's team spend is a float, so the seeded zero prints as 0.0, while betterlite reads the same zero from its DOUBLE PRECISION column as an exact decimal and prints 0
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L191

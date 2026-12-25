@@ -76,8 +76,8 @@ description: >-
   covered by native tests with a stub repository and by helper cases for the pure functions.
 scope:
   paths:
-    - crates/betterlite-server/src/daily_activity_export.rs
-    - crates/betterlite-server/src/daily_activity_export/**
+    - crates/betterlite-server-spend/src/daily_activity_export.rs
+    - crates/betterlite-server-spend/src/daily_activity_export/**
     - tools/oracle/cases/management/daily-activity-export/**
     - tools/oracle/cases/helpers/daily-activity-export/**
     - "tools/oracle/fuzz/corpus/helper_case/daily-activity-export-*"
@@ -140,22 +140,22 @@ checks:
   commands:
     - id: routes-tests
       why: the export route set, parameter validation, date check order, database check or headers are missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_export::tests::route_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_export::tests::route_/)'
     - id: filename-tests
       why: export_filename or content_disposition build another name than LiteLLM
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_export::tests::filename_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_export::tests::filename_/)'
     - id: csv-tests
       why: csv_cell or csv_row quote, terminate or guard cells differently from LiteLLM
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_export::tests::csv_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_export::tests::csv_/)'
     - id: encode-tests
       why: the CSV header, the JSON array framing or the field order of a row are wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_export::tests::encode_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_export::tests::encode_/)'
     - id: failure-tests
       why: repository errors before or after the first row are not handled and logged as LiteLLM does
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_export::tests::failure_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_export::tests::failure_/)'
     - id: limit-tests
       why: the row limit is missing, off by one, closes a truncated JSON array, or the stream buffers rows
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_export::tests::limit_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_export::tests::limit_/)'
     - id: helper-python
       why: strict oracle adapter lint or type checks fail
       run: >-

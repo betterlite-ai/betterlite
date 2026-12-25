@@ -1,0 +1,128 @@
+id: B10611
+title: Route admission moves into area modules, so a new route adds its line outside route_match.rs
+description: >-
+  crates/betterlite-server/src/auth/route_match.rs holds admit(), the allowlist the route-match stage checks before
+  auth: a path no table carries answers 404 {"detail":"Not Found"}, as Starlette answers an unmatched route. Every
+  route task appends a condition, and often a table, to admit(), and .development/checks.yaml lists the file under
+  always_in_scope so any task may (#4255). On 12-20 the file passed the 300-line limit and broke main; #4283 moved
+  three tables into route_match/tables.rs, and the root is back at 260 counted lines (the file-size check skips
+  `mod x;` lines). Three running branches add more: B073 `finops::PATHS`, B8672 `prompts::PATHS` (#4287) and B9767
+  `DISCOVER_PATH` (#4258).
+
+
+  This task moves admit()'s conditions and their tables into child modules of auth/route_match, one per area, so a
+  new route adds its line to its area module and the root stops growing. Nothing a client sees changes: every
+  condition is a pure check of the path (two of them also read the method), so admit() admits exactly the same
+  (path, method) pairs as before, and stage() is untouched.
+
+
+  Each area module has `pub(super) fn admits(route: &str) -> bool` (inference and agents also take `method: &str`)
+  and keeps its tables as private consts with the comments they carry today.
+  management.rs takes management_routes::management_routes(), auxiliary_routes::SELF_MANAGED_ROUTES,
+  management_routes::admin_viewer_routes(), app::management::KEYED_PATHS, CUSTOMER_WRITE_ROUTES and BUDGET_ROUTES
+  from tables.rs, TAG_ROUTE_PATHS, TEAM_FILTER_UI_PATH, team_models ADD_PATH and DELETE_PATH, the organization checks
+  (ORGANIZATION_CREATE_ROUTE, ORG_ADMIN_ONLY_ROUTES, ORGANIZATION_V2_PATCH_PATTERN), the credential paths through
+  `super::credential_routes::methods(route).is_some()`, and SCIM_ROUTES with SCIM_PLACEHOLDER_ROUTES.
+  models.rs takes MODEL_BLOCK_ROUTES, MODEL_DEPRECATION_ROUTES, MAKE_PUBLIC_PATH, USEFUL_LINKS_PATH, router_settings
+  ROUTE_PATHS, auto_router_read_api READ_PATHS and SHADOW_EVAL_ROUTES.
+  spend.rs takes the spend_facets PATHS, daily_activity_router::is_registered_path, CACHE_ACTIVITY_PATH and
+  ORGANIZATION_ACTIVITY_PATH (the organization daily activity report).
+  agents.rs takes TOOL_ROUTE_PATTERNS and classifier::is_mcp_discovery_route(route, Some(method)).
+  inference.rs takes classifier::is_llm_api_route, RESOURCE_ROUTE_PATTERNS from tables.rs,
+  super::vector_route(route, method) and EVENT_LOGGING_PATH.
+  operations.rs takes auxiliary_routes::INFO_ROUTES, AUTHENTICATED_HEALTH_PATHS, DEBUG_REPORT_PATH and
+  super::CALLBACK_LOGS_PATH.
+  admit() becomes one chain of the six admits calls under a one-line comment that a new route's admission goes into
+  its area module, and tables.rs goes away. A condition on main when you start that this list does not name (any of
+  the three above that merged first) goes into the area of its route: finops into spend, prompts into management,
+  agent discovery into agents. Every condition ends up in exactly one area.
+
+
+  The root keeps what other modules import or stage() uses, at the same paths: MAX_ROUTE_PATH_BYTES,
+  CALLBACK_LOGS_PATH, PUBLIC_HEALTH_PATHS, RouteMatchError with its IntoResponse, admit(), stage(), vector_route(),
+  RouteMatchAdmitted, decoded_route_path(), vector_auth() and the
+  `#[path = "../routes/credentials/admission.rs"] mod credential_routes;` mount. auth.rs, virtual_key_auth.rs,
+  routes/callback_replay.rs, routes/key_auth.rs and about twenty other modules import these by path, so none of them
+  moves. The root ends at 180 counted lines or fewer.
+
+
+  Tests. route_match/tests.rs gains an rstest `area_admission` at the end of the file with one case per moved
+  condition, about 35: each table, constant and predicate named above gets a path it admits, taken from that table
+  or constant (a template gets a filled-in segment), with the method the condition needs. Each case asserts that
+  the condition's area admits the path and that admit() does, so a condition dropped in the move fails its own
+  case. Examples: POST /customer/new for CUSTOMER_WRITE_ROUTES, POST /model/block for MODEL_BLOCK_ROUTES,
+  GET /global/activity/cache_hits for CACHE_ACTIVITY_PATH, GET /v1/mcp/server for MCP discovery, GET
+  /v1/models/gpt-4o for RESOURCE_ROUTE_PATTERNS, GET /health/backlog for AUTHENTICATED_HEALTH_PATHS. The existing
+  route_match tests and the admission tests in other modules pass unchanged.
+scope:
+  paths:
+    - crates/betterlite-server/src/auth/route_match.rs
+    - crates/betterlite-server/src/auth/route_match/tables.rs
+    - crates/betterlite-server/src/auth/route_match/management.rs
+    - crates/betterlite-server/src/auth/route_match/models.rs
+    - crates/betterlite-server/src/auth/route_match/spend.rs
+    - crates/betterlite-server/src/auth/route_match/agents.rs
+    - crates/betterlite-server/src/auth/route_match/inference.rs
+    - crates/betterlite-server/src/auth/route_match/operations.rs
+    - crates/betterlite-server/src/auth/route_match/tests.rs
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/pull/4283
+    why: The table move that brought route_match.rs back under the file size limit on 12-20, and the tables.rs this task dissolves.
+  - url: https://github.com/betterlite-ai/betterlite/pull/4255
+    why: The always_in_scope entry that lets every task add its route to admit().
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L328-L339
+    why: LiteLLMRoutes, the route tables betterlite_auth mirrors; the split reads them as they are.
+dod:
+  - text: >-
+      admit()'s conditions and tables live in the six area modules, tables.rs is gone, the root calls each area
+      once and holds no table check, and it is at most 180 counted lines.
+    proof: [split]
+  - text: Every moved condition has a case showing its area and admit() still admit a path it carries.
+    proof: [area-tests]
+  - text: The existing route_match tests and the admission tests of the other modules pass unchanged.
+    proof: [route-match-tests, admission-regressions]
+checks:
+  optional: []
+  commands:
+    - id: split
+      why: an area module is missing, tables.rs is still there, the root still checks tables, or it is over 180 counted lines
+      run: >-
+        test -f crates/betterlite-server/src/auth/route_match/management.rs
+        && test -f crates/betterlite-server/src/auth/route_match/models.rs
+        && test -f crates/betterlite-server/src/auth/route_match/spend.rs
+        && test -f crates/betterlite-server/src/auth/route_match/agents.rs
+        && test -f crates/betterlite-server/src/auth/route_match/inference.rs
+        && test -f crates/betterlite-server/src/auth/route_match/operations.rs
+        && test ! -e crates/betterlite-server/src/auth/route_match/tables.rs
+        && test "$(grep -c check_route_access crates/betterlite-server/src/auth/route_match.rs)" -eq 0
+        && test "$(grep -cvE '^(pub )?mod [a-z_]+;' crates/betterlite-server/src/auth/route_match.rs)" -le 180
+    - id: area-tests
+      why: the per-area admission test is missing or an area lost its paths
+      run: test -f crates/betterlite-server/src/auth/route_match/management.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^auth::route_match::tests::area_admission/)'
+    - id: route-match-tests
+      why: the split changed what the stage admits or answers
+      run: test -f crates/betterlite-server/src/auth/route_match/management.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^auth::route_match::/)'
+    - id: admission-regressions
+      why: a module whose tests call admit() or stage() now sees a different answer
+      run: >-
+        test -f crates/betterlite-server/src/auth/route_match/management.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail
+        -E 'test(/^app::management::tests::/) | test(/^routes::budget_api::tests::/) | test(/^routes::team_state::tests::/) | test(/^routes::team_models::tests::/) | test(/^routes::organization_members::engine::tests::/) | test(/^routes::access_group_read::tests::/) | test(/^routes::model_block::tests::/) | test(/^routes::tag_reads::tests::/) | test(/^management::v1::tests::/) | test(/^management::spend_facets::tests::/) | test(/^api::vector_search_routes::tests::/) | test(/^health_readiness::readiness_routes::tests::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "RouteMatchError's body: B10615 moves it to the shared detail body."
+  - "stage(), vector_auth() and the credential method errors: they stay as they are."
+  - "The always_in_scope entry for the area modules in .development/checks.yaml: the architect adds it."
+  - "betterlite_auth's route tables (crates/betterlite-auth management_routes, auxiliary_routes, route_match): read, not changed."
+pitfalls:
+  - "The no-one-line-functions hook refuses an area whose chain fits one rustfmt line: SCIM's two check_route_access calls come to 98 columns, so they sit in management, and spend's three checks fit too until ORGANIZATION_ACTIVITY_PATH joins them."
+  - "credential_routes::methods is pub(super) in routes/credentials/admission.rs, mounted from the root with a path relative to route_match.rs; keep the mount in the root, since stage() calls its method_error, and reach it from management.rs as super::credential_routes::methods."
+  - "vector_route stays in the root because stage() uses it to pick vector_auth; inference.rs calls super::vector_route rather than a copy."
+  - "is_mcp_discovery_route takes Option<&str>; pass Some(method) as admit() does today, or MCP server discovery stops being admitted."
+  - "B9093 (#4251) and B9767 (#4258) append to route_match/tests.rs; add area_admission at the end and leave the existing tests where they are."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -1,0 +1,66 @@
+kind: helper
+name: operation-errors
+call:
+  b767:
+    calls:
+      # each operation answers its own 500 detail when its table call fails
+      - route: create
+        body: {jwt_claim_name: role, jwt_claim_value: admin, key: sk-plain-key}
+        query: {}
+        rows: []
+        caller: &admin {user_id: admin-user, user_role: proxy_admin}
+        failure: create
+        failure_kind: database
+        cache_failure: false
+      - route: update
+        body: {id: m1, description: changed}
+        query: {}
+        rows: &rows
+          - {id: m1, jwt_issuer: "https://issuer.example", jwt_claim_name: role, jwt_claim_value: admin, token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", description: seed, is_active: true, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", created_by: seed, updated_by: seed}
+        caller: *admin
+        failure: find_unique
+        failure_kind: database
+        cache_failure: false
+      - route: update
+        body: {id: m1, description: changed}
+        query: {}
+        rows: *rows
+        caller: *admin
+        failure: update
+        failure_kind: database
+        cache_failure: false
+      - route: delete
+        body: {id: m1}
+        query: {}
+        rows: *rows
+        caller: *admin
+        failure: delete
+        failure_kind: database
+        cache_failure: false
+      - route: list
+        body: null
+        query: {}
+        rows: *rows
+        caller: *admin
+        failure: find_many
+        failure_kind: database
+        cache_failure: false
+      - route: list
+        body: null
+        query: {}
+        rows: *rows
+        caller: *admin
+        failure: count
+        failure_kind: database
+        cache_failure: false
+      - route: info
+        body: null
+        query: {id: m1}
+        rows: *rows
+        caller: *admin
+        failure: find_unique
+        failure_kind: database
+        cache_failure: false
+env: {}
+compare:
+  ignore: []

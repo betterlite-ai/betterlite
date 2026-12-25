@@ -1,0 +1,28 @@
+# A key granting openai/* on a wildcard deployment sees exactly the expanded provider
+# rows the grant names, not the wildcard row itself.
+name: model-info-v1-grants-restricted-wildcard-grant
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: "openai/gpt-4o-mini-2024*"
+      litellm_params:
+        model: "openai/gpt-4o-mini-2024*"
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-wildcard}
+env: {ORACLE_CASE_GROUP: model-info-v1-grants-restricted-wildcard-grant}
+database:
+  seed:
+    users: [{user_id: member-owner}]
+    teams: [{team_id: team-a}]
+    memberships: [{user_id: member-owner, team_id: team-a}]
+    keys:
+      - {token: sk-member-token, user_id: member-owner, team_id: team-a, role: internal_user, models: ["openai/*"]}
+upstream: []
+request:
+  method: GET
+  path: /model/info
+  headers: {authorization: Bearer sk-member-token}
+  body: null
+compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

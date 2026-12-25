@@ -1,14 +1,14 @@
 id: B948
 milestone: M5 api families
 title: Responses mcp selection
-status: todo
+status: done
 depends_on: [B171, B902, B1087, B4731, B6591, B10147]
 file: tasks/B948-responses-mcp-selection.yaml
 covers:
   - "litellm/responses/mcp/litellm_proxy_mcp_handler.py"
 parent: B080
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3710

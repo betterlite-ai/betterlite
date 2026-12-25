@@ -1,14 +1,14 @@
 id: B791
 milestone: M4 keys, spend and management
 title: User info and administrator projections
-status: todo
+status: done
 depends_on: [B001, B002, B003, B052, B720, B722, B723, B724, B732, B790, B800, B813, B860, B865, B2314, B2334, B8411, B2400, B3005, B10218]
 file: tasks/B791-user-info.yaml
 covers:
   - "litellm/proxy/management_endpoints/internal_user_endpoints.py"
 parent: B056
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3951

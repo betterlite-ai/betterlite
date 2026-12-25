@@ -1,0 +1,55 @@
+name: b8662-totals-team-alias-collision-and-rounded-total
+config: |
+  general_settings:
+    master_key: oracle-b8662-totals-teams
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: u1}]
+    teams:
+      - {team_id: team-a, team_alias: shared}
+      - {team_id: team-b, team_alias: shared}
+      - {team_id: team-c}
+    keys:
+      - {token: sk-b8662-totals-teams-u1, user_id: u1}
+    dashboard:
+      logs:
+        - {request_id: team-1, call_type: acompletion, start_time: "yesterday", end_time: "yesterday", key_index: 0, user: u1, team_id: team-a, spend: 0.0625}
+        - {request_id: team-2, call_type: acompletion, start_time: "yesterday", end_time: "yesterday", key_index: 0, user: u1, team_id: team-b, spend: 1.3125}
+        - {request_id: team-3, call_type: acompletion, start_time: "today", end_time: "today", key_index: 0, user: u1, team_id: team-a, spend: 2.125}
+        - {request_id: team-4, call_type: acompletion, start_time: "today", end_time: "today", key_index: 0, user: u1, team_id: team-c, spend: 0.5}
+        - {request_id: team-5, call_type: acompletion, start_time: "today", end_time: "today", key_index: 0, user: u1, spend: 0.125}
+        - {request_id: team-old, call_type: acompletion, start_time: "2024-01-05 10:00:00", end_time: "2024-01-05 10:00:01", key_index: 0, user: u1, team_id: team-b, spend: 32}
+steps:
+  - request:
+      method: GET
+      path: /global/spend/teams
+      headers: {authorization: Bearer oracle-b8662-totals-teams}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /teams, why: "LiteLLM lists a Python set here, so its order follows the process hash seed; daily_spend and total_spend_per_team carry the same aliases in a fixed order"}
+  - request:
+      method: GET
+      path: /global/spend
+      headers: {authorization: Bearer oracle-b8662-totals-teams}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/logs
+      headers: {authorization: Bearer oracle-b8662-totals-teams}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

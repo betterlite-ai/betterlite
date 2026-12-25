@@ -1,0 +1,11 @@
+kind: helper
+name: passthrough-relays-headers-beta-for-threads
+call:
+  b3628:
+    function: assemble_headers
+    api_key: sk-test
+    path: /v1/threads/r1
+    extra_headers: null
+env: {}
+compare:
+  ignore: []

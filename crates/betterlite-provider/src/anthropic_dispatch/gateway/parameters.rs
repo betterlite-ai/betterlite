@@ -16,6 +16,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_capability_predicates::CapabilityEnvironment;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_models::params::{ParameterMapping, ParameterPolicy};
+use betterlite_openai::openai_base_config::Headers;
 use http::HeaderMap;
 use indexmap::IndexMap;
 use secrecy::SecretString;
@@ -33,6 +34,7 @@ pub(crate) struct Sources<'context, 'catalog> {
         &'context mut CapabilityEnvironment<'catalog, NoDynamicMetadata, NoHfConfig>,
     pub(crate) catalogs: &'context CatalogSources<'catalog>,
     pub(crate) model: &'context str,
+    pub(crate) supplied_headers: Option<&'context Headers>,
 }
 
 pub(crate) struct MappedParameters {
@@ -48,7 +50,7 @@ pub(crate) async fn map(
     stream: bool,
 ) -> Result<MappedParameters, OperationError> {
     let mut fields = params;
-    let headers = take_headers(&mut fields)?;
+    let headers = take_headers(&mut fields, sources.supplied_headers);
     let extra_body = fields.shift_remove("extra_body");
     let (policy, call_drop) = parameter_policy(&fields, sources.deployment)?;
     if stream {
@@ -138,11 +140,14 @@ async fn effort(optional: &IndexMap<String, Json>, sources: &mut Sources<'_, '_>
 
 fn take_headers(
     fields: &mut IndexMap<String, JsonValue>,
-) -> Result<BTreeMap<String, SecretString>, OperationError> {
-    match fields.shift_remove("extra_headers") {
-        None | Some(JsonValue::Null) => Ok(BTreeMap::new()),
-        Some(value) => convert(value),
-    }
+    supplied: Option<&Headers>,
+) -> BTreeMap<String, SecretString> {
+    fields.shift_remove("extra_headers");
+    supplied
+        .into_iter()
+        .flatten()
+        .map(|(name, value)| (name.clone(), SecretString::from(value.clone())))
+        .collect()
 }
 
 // Provider-specific params go into optional_params at the top level, with nulls skipped.

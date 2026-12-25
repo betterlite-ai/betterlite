@@ -1,0 +1,6 @@
+task: B796
+deviations: []
+kept_bugs:
+  - what: An org_admin membership whose organization_id is empty removes organization filtering.
+    why: The task explicitly preserves the pinned membership-list and empty-filter behavior.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L2174-L2199

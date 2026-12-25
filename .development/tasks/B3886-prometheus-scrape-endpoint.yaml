@@ -38,13 +38,13 @@ description: >-
 
 scope:
   paths:
-    - crates/betterlite-server/src/prometheus_auth_middleware.rs
-    - crates/betterlite-server/src/prometheus_auth_middleware/tests.rs
+    - crates/betterlite-server-ops/src/prometheus_auth_middleware.rs
+    - crates/betterlite-server-ops/src/prometheus_auth_middleware/tests.rs
     - tools/oracle/helpers/b3886.py
     - tools/oracle/helpers/b3886/**
     - tools/oracle/src/helpers/prometheus/b3886.rs
     - tools/oracle/src/helpers/prometheus/b3886/**
-    - crates/betterlite-server/src/prometheus_auth_middleware/tests/**
+    - crates/betterlite-server-ops/src/prometheus_auth_middleware/tests/**
   lint_tables: false
 
 references:
@@ -81,10 +81,10 @@ checks:
   commands:
     - id: auth-middleware-tests
       why: PrometheusAuthMiddleware tests fail or do not exist
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^prometheus_auth_middleware::/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^prometheus_auth_middleware::/)'
     - id: mount-tests
       why: Prometheus endpoint mounting tests fail or do not exist
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^prometheus_auth_middleware::(.*::)?metrics_router/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^prometheus_auth_middleware::(.*::)?metrics_router/)'
 
 oracle_cases: []
 

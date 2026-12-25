@@ -67,6 +67,8 @@ description: >-
   Booted case from B9691: ui/model-forms/classifier-default-and-assembled-prompt replays the classifier prompt editor requests, GET /auto_router/classifier/default_prompt with context_window_size, tier_labels and classification_rubric and the POST to the same path, with the request shapes from B9691's task file.
 scope:
   paths:
+    - "crates/betterlite-server/src/auth/route_match/tests.rs"
+    - "crates/betterlite-server/src/auth/route_match.rs"
     - crates/betterlite-server-management/src/model_prompt_preview.rs
     - crates/betterlite-server-management/src/model_prompt_preview/**
     - crates/betterlite-server/Cargo.toml

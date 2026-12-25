@@ -1,0 +1,12 @@
+task: B611
+deviations:
+  - what: Bedrock Hugging Face templates are read from local files or custom_prompt_dict only; a missing instruct template fails with No chat template found before family dispatch, where LiteLLM downloads it from the Hub.
+    why: B2205 owns the local-only prompt acquisition and its no-download proof; whether Hugging Face downloads are supported is still Max's decision.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/prompt_templates/factory.py#L5266-L5309
+kept_bugs:
+  - what: An unknown provider's 404 message keeps LiteLLM's Bedrock Invoke HTTPX prefix and the literal backticked `<model>` in the suggested converse route instead of the model name.
+    why: A working setup may match the message text, and the pinned module produces it verbatim for every unknown provider.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/chat/invoke_transformations/base_invoke_transformation.py#L272-L277
+  - what: Titan keeps the whole inference copy inside textGenerationConfig, so a caller's inputText stays an unknown field there while the generated prompt is the outer inputText.
+    why: A working setup may pass inputText and rely on the generated prompt winning, and the pinned module writes the copy unchanged.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/chat/invoke_transformations/base_invoke_transformation.py#L247-L250

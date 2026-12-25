@@ -93,6 +93,12 @@ description: >-
   B10245 already wires this stage into the shared auth files as `AuthBackend::Credential(CredentialStage::BackendDispatch)`, with B052's slot as the body of BackendDispatchStep in crates/betterlite-server/src/auth/auth_backend_dispatch.rs. Fill BackendDispatchStep's CredentialStep methods (stage_input, prefetched, run_stage), its rule.rs and its tests.rs, keep the input and rule type names B052 and B10245 gave it with their Clone and Debug derives (CredentialInput names them), take the route, method, headers, query and body from StageRequest::read in auth/stage_request.rs when the stage needs them, and return failures as `StageFailure::Credential(CredentialStage::BackendDispatch, exception)`; the shared error mapping already answers them. Leave auth.rs, auth_identity.rs, auth_identity/stage_dispatch.rs, carried_context.rs, failures.rs, auth_errors.rs and auth_request_models/tests.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-server/src/auth/oauth_tokens.rs"
+    - "crates/betterlite-auth/src/auth_headers/mode.rs"
+    - "crates/betterlite-server/src/virtual_key_auth/lifecycle.rs"
+    - "crates/betterlite-server/src/virtual_key_auth/builder.rs"
+    - "crates/betterlite-server/src/auth/stage_request.rs"
+    - "crates/betterlite-server/src/auth/auth_identity/credential_stages.rs"
     - crates/betterlite-auth/src/auth_backend_dispatch.rs
     - crates/betterlite-auth/src/auth_backend_dispatch/**
     - crates/betterlite-server/src/state/auth_backend_dispatch.rs

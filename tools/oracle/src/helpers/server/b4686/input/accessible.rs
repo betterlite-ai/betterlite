@@ -1,4 +1,4 @@
-use betterlite_server::mcp::search_handlers::types::{AccessibleAgent, AccessibleSkill};
+use betterlite_server_mcp::mcp::search_handlers::types::{AccessibleAgent, AccessibleSkill};
 
 use super::{FromFixture, NamedInput};
 

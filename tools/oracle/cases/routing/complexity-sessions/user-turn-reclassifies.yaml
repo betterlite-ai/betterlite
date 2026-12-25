@@ -1,0 +1,24 @@
+kind: probe
+name: user-turn-reclassifies
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      complexity_sessions:
+        classification_mode: user_turn
+        tiers:
+          SIMPLE: cheap-a
+          MEDIUM: mid
+          COMPLEX: smart
+        pins:
+          "complexity_router_session_affinity:v1:probe:unscoped:s1": {model: cheap-a, tier: SIMPLE}
+        steps:
+          - messages:
+              - {role: user, content: a brand new ask}
+            request_kwargs:
+              metadata: {session_id: s1}
+            classified:
+              model: smart
+              decision: {cause: heuristic_scorer, tier: COMPLEX}
+compare:
+  ignore: []

@@ -1,0 +1,64 @@
+name: customer-update-null-and-zero-ignored
+config: |
+  general_settings:
+    master_key: oracle-master-update-null-zero
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  - request:
+      method: POST
+      path: /customer/new
+      headers:
+        Authorization: Bearer oracle-master-update-null-zero
+      body:
+        user_id: null-zero-customer
+        alias: before
+        blocked: true
+        max_budget: 7
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      numeric:
+        - pointer: /litellm_budget_table/max_budget
+          absolute_tolerance: 0
+          why: the integral float is written without a decimal point by PostgreSQL and with one by pydantic
+      ignore:
+        - pointer: /budget_id
+          why: both sides mint a fresh uuid for the created budget row
+        - pointer: /litellm_budget_table/budget_id
+          why: both sides mint a fresh uuid for the created budget row
+        - pointer: /litellm_budget_table/created_at
+          why: the budget row is created at a different instant in each run
+  # Nulls and a numeric zero never reach the patch, so alias, blocked and the budget stay as they were.
+  - request:
+      method: POST
+      path: /customer/update
+      headers:
+        Authorization: Bearer oracle-master-update-null-zero
+      body:
+        user_id: null-zero-customer
+        alias: null
+        max_budget: 0
+        budget_id: null
+        default_model: null
+        allowed_model_region: null
+        object_permission: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      numeric:
+        - pointer: /litellm_budget_table/max_budget
+          absolute_tolerance: 0
+          why: the integral float is written without a decimal point by PostgreSQL and with one by pydantic
+      ignore:
+        - pointer: /budget_id
+          why: both sides mint a fresh uuid for the created budget row
+        - pointer: /litellm_budget_table/budget_id
+          why: both sides mint a fresh uuid for the created budget row
+        - pointer: /litellm_budget_table/created_at
+          why: the budget row is created at a different instant in each run

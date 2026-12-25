@@ -236,7 +236,7 @@ fn client_context_key_presence_falsey_fields_and_copy() {
     let Cow::Borrowed(borrowed) = untouched else {
         panic!("an unstamped request data stays borrowed");
     };
-    assert!(ptr::eq(ptr::from_ref(borrowed), ptr::from_ref(&bare)));
+    assert!(ptr::addr_eq(ptr::from_ref(borrowed), ptr::from_ref(&bare)));
     let owned = with_client_context(&bare, Some(CLIENT_IP), None);
     assert!(matches!(owned, Cow::Owned(_)));
     assert_eq!(bare.len(), 1);

@@ -1,0 +1,37 @@
+kind: http_scenario
+name: key-delete-team-permission
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+env: {}
+steps:
+  - name: a-team-leader-deletes-a-team-key
+    request:
+      method: POST
+      path: /key/delete
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        litellm-changed-by: team-leader
+      body: {keys: [sk-team-key]}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message text, and the source diagnostic dump is a recorded deviation
+  - name: the-changed-by-header-does-not-change-the-permission-check
+    request:
+      method: POST
+      path: /key/delete
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {keys: [sk-team-key]}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message text, and the source diagnostic dump is a recorded deviation

@@ -1,0 +1,25 @@
+name: id-missing-400
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: first
+      litellm_params:
+        model: openai/first-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-first}
+    - model_name: second
+      litellm_params:
+        model: openai/second-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-second}
+env: {}
+request:
+  method: GET
+  path: /model/info?litellm_model_id=missing-id
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

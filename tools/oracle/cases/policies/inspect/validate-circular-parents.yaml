@@ -1,0 +1,28 @@
+name: policies-inspect-validate-circular-parents
+config: |
+  general_settings: {master_key: oracle-master}
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /policy/validate
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    policies:
+      alpha:
+        inherit: beta
+        guardrails:
+          add: [pii-mask]
+      beta:
+        inherit: alpha
+        guardrails:
+          add: [toxicity-check]
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /errors/0/message
+      why: LiteLLM joins the visited policies from a Python set, so the chain order in the message changes between processes.
+    - pointer: /errors/1/message
+      why: LiteLLM joins the visited policies from a Python set, so the chain order in the message changes between processes.

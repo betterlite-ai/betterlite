@@ -46,6 +46,7 @@ pub fn handle_cohere_response(
             annotations: None,
             audio: None,
             refusal: None,
+            reasoning_content: None,
             provider_specific_fields: MessageProviderFields::default(),
         },
         finish_reason: Some(finish_reason),
@@ -54,6 +55,7 @@ pub fn handle_cohere_response(
     }];
     response.usage = match result.chat_response.usage {
         Some(usage) => ChatUsage {
+            passthrough: BTreeMap::new(),
             prompt_tokens: usage.prompt_tokens,
             completion_tokens: usage.completion_tokens,
             total_tokens: usage.total_tokens,

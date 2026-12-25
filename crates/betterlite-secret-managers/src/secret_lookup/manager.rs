@@ -1,13 +1,17 @@
 use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock};
 
 use secrecy::SecretString;
 
 use super::SecretValue;
 use super::values::literal_value;
+use crate::secret_contracts::stored_keys::StoredKeyWriter;
 use crate::secret_read_dispatch::SecretManagerClient;
 use crate::secret_read_dispatch::get_secret_from_manager;
 use crate::secret_read_dispatch::settings::SecretManagerSettings;
 use crate::secret_types::{KeyManagementSystem, SecretAccessMode};
+
+pub type SharedManager = Arc<RwLock<Option<Arc<ManagerState>>>>;
 
 #[derive(Clone)]
 pub struct ManagerState {
@@ -16,6 +20,7 @@ pub struct ManagerState {
     pub system: Option<KeyManagementSystem>,
     pub access_mode: SecretAccessMode,
     pub hosted_keys: Option<Vec<String>>,
+    pub writer: Option<Arc<dyn StoredKeyWriter>>,
 }
 
 pub(super) fn read(

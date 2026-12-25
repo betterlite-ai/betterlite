@@ -1,0 +1,134 @@
+kind: http_scenario
+name: file-read-route-list-limits
+config: |-
+  model_list:
+    - model_name: routed
+      litellm_params:
+        model: openai/gpt-routed
+        api_base: "{{upstream}}/v1"
+        api_key: routed-key
+      model_info:
+        id: routed-id
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: limit-one-with-cursor
+    request:
+      method: GET
+      path: /v1/files?limit=1&after=f
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          object: list
+          data:
+            - id: file-a
+              object: file
+              bytes: 3
+              created_at: 1
+              filename: a.txt
+              purpose: assistants
+          has_more: false
+          first_id: file-a
+          last_id: file-a
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: limit-maximum-with-cursor
+    request:
+      method: GET
+      path: /v1/files?limit=10000&after=f
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          object: list
+          data:
+            - id: file-a
+              object: file
+              bytes: 3
+              created_at: 1
+              filename: a.txt
+              purpose: assistants
+          has_more: false
+          first_id: file-a
+          last_id: file-a
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: cursor-without-limit
+    request:
+      method: GET
+      path: /v1/files?after=f
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          object: list
+          data:
+            - id: file-a
+              object: file
+              bytes: 3
+              created_at: 1
+              filename: a.txt
+              purpose: assistants
+          has_more: false
+          first_id: file-a
+          last_id: file-a
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: limit-zero
+    request:
+      method: GET
+      path: /v1/files?limit=0
+      headers:
+        authorization: Bearer sk-test
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: limit-above-maximum
+    request:
+      method: GET
+      path: /files?limit=10001
+      headers:
+        authorization: Bearer sk-test
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: limit-not-an-integer
+    request:
+      method: GET
+      path: /v1/files?limit=abc
+      headers:
+        authorization: Bearer sk-test
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

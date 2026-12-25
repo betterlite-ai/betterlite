@@ -1,0 +1,5 @@
+litellm_settings:
+  ui_theme_config:
+    logo_url: null
+    logo_url_dark: ""
+    favicon_url: "   "

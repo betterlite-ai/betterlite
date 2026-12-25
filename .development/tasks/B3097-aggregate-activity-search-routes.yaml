@@ -77,8 +77,8 @@ description: >-
   This task has unit tests only. Its routes answer over HTTP once B8482 mounts them, so B8482 owns their HTTP oracle cases (tools/oracle/cases/management/daily-activity-aggregate/) and proves the defaults, bounds, date errors, access errors, missing credential and missing database over HTTP. Here native tests call the per-entity routes on a test router with fake dependencies for the parameter bounds, the route set per prefix, the date check flag per entity, scope denials and the dependency order, and cover summing, folding and error paths with a fake repository.
 scope:
   paths:
-    - crates/betterlite-server/src/aggregate_activity_routes.rs
-    - crates/betterlite-server/src/aggregate_activity_routes/**
+    - crates/betterlite-server-spend/src/aggregate_activity_routes.rs
+    - crates/betterlite-server-spend/src/aggregate_activity_routes/**
     - tools/oracle/helpers/b3097.py
     - tools/oracle/helpers/b3097/**
     - tools/oracle/src/helpers/server/b3097.rs
@@ -137,16 +137,16 @@ checks:
   commands:
     - id: route-tests
       why: the routes, their parameter bounds, the route set per prefix, the date check flag per entity, scope denials, the dependency order or the aggregated handler wiring are missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^aggregate_activity_routes::tests::route_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^aggregate_activity_routes::tests::route_/)'
     - id: search-tests
       why: the search handler, its early return, its scope copy or search_rows and fold_key_metrics are missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^aggregate_activity_routes::tests::search_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^aggregate_activity_routes::tests::search_/)'
     - id: sum-tests
       why: sum_metrics leaves out a field or adds in the wrong order
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^aggregate_activity_routes::tests::sum_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^aggregate_activity_routes::tests::sum_/)'
     - id: failure-tests
       why: errors are not turned into the 500 body and log line LiteLLM uses, or an HTTP error is wrapped
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^aggregate_activity_routes::tests::failure_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^aggregate_activity_routes::tests::failure_/)'
 oracle_cases: []
 deviations:
   - what: >-

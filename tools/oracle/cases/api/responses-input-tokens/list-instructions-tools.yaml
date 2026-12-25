@@ -1,0 +1,66 @@
+kind: helper
+name: list-instructions-tools
+call:
+  b939:
+    calls:
+      # a list input keeps its messages behind the instructions system message, and tools pass through
+      - operation: input_tokens
+        path: /v1/responses/input_tokens
+        body:
+          model: gpt-4o
+          input: [{role: user, content: hi}]
+          instructions: be brief
+          tools: [{type: function, function: {name: f}}]
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+      # an empty instructions string adds no system message
+      - operation: input_tokens
+        path: /v1/responses/input_tokens
+        body:
+          model: gpt-4o
+          input: [{role: user, content: hi}]
+          instructions: ""
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+      # a reasoning item's summary stays visible content for the count, not replayed reasoning
+      - operation: input_tokens
+        path: /v1/responses/input_tokens
+        body:
+          model: gpt-4o
+          input:
+            - type: reasoning
+              id: rs_1
+              summary: [{type: summary_text, text: thinking about it}]
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+      # the system message leads a string input's user message too
+      - operation: input_tokens
+        path: /v1/responses/input_tokens
+        body: {model: gpt-4o, input: Hello, instructions: be brief}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+      # tools stay as sent: an empty list stays a list, null stays null
+      - operation: input_tokens
+        path: /v1/responses/input_tokens
+        body: {model: gpt-4o, input: Hello, tools: []}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+      - operation: input_tokens
+        path: /v1/responses/input_tokens
+        body: {model: gpt-4o, input: Hello, tools: null}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+env: {}
+compare: {ignore: []}

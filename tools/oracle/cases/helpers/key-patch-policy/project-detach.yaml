@@ -1,0 +1,70 @@
+kind: helper
+name: key-patch-policy-project-detach
+call:
+  key_patch_policy:
+    entry: validate
+    request: {key: hashed, project_id: null}
+    existing:
+      token: hashed
+      user_id: owner
+      created_by: owner
+      project_id: p1
+    caller: {user_id: owner, user_role: null, team_id: null}
+    settings: null
+    teams: []
+    orgs: []
+    router: null
+    database: null
+    denies: []
+    normalize_mcp: null
+calls:
+  - key_patch_policy:
+      entry: validate
+      request: {key: hashed, project_id: p2}
+      existing:
+        token: hashed
+        user_id: owner
+        created_by: owner
+        project_id: p1
+      caller: {user_id: owner, user_role: null, team_id: null}
+      settings: null
+      teams: []
+      orgs: []
+      router: null
+      database: null
+      denies: []
+      normalize_mcp: null
+  - key_patch_policy:
+      entry: validate
+      request: {key: hashed, project_id: p1}
+      existing:
+        token: hashed
+        user_id: owner
+        created_by: owner
+        project_id: p1
+      caller: {user_id: owner, user_role: null, team_id: null}
+      settings: null
+      teams: []
+      orgs: []
+      router: null
+      database: null
+      denies: []
+      normalize_mcp: null
+  - key_patch_policy:
+      entry: validate
+      request: {key: hashed, models: null}
+      existing:
+        token: hashed
+        user_id: owner
+        created_by: owner
+        project_id: p1
+      caller: {user_id: owner, user_role: null, team_id: null}
+      settings: null
+      teams: []
+      orgs: []
+      router: null
+      database: null
+      denies: []
+      normalize_mcp: null
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,24 @@
+task: B3077
+deviations:
+  - what: A request body with a field name betterlite's models do not declare is rejected with 422 extra_forbidden, where pydantic ignores the extra field and the route proceeds.
+    why: B3079's VantageInitRequest and VantageSettingsUpdate carry deny_unknown_fields, and a typo in a settings body should not silently drop the update.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/proxy/vantage_endpoints.py#L11-L19
+  - what: A row whose stored fields are all null reads back as unconfigured, so GET returns the all-null view and PUT returns the 404 init hint, where LiteLLM sees a non-empty settings dict and reports status "configured" or updates it.
+    why: B3075's typed accessor maps a missing or null field to None and the routes cannot tell that row apart from an empty one; no working setup stores a row with every field null.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/vantage_endpoints.py#L169-L187
+  - what: When PUT updates a field whose stored credential is null, the other credential is re-written as an encrypted empty string, where LiteLLM passes the null through and stores it.
+    why: VantageSettingsWrite carries the credentials the settings row declares as strings, and the read side masks an empty credential the same way it masks LiteLLM's null.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/vantage_endpoints.py#L236-L246
+  - what: An update body that sets base_url to the empty string is accepted and stored, where LiteLLM's any([...]) truthiness check returns 400 "At least one field must be provided for update".
+    why: docs/compatibility.md says an explicit empty string is used as given rather than read as Python falsiness, so only absent and null fields count as unprovided.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/vantage_endpoints.py#L221-L225
+  - what: A request body with both credentials blank reports only the api_key issue, where pydantic reports one issue per invalid field.
+    why: B3079's TryFrom validation stops at the first rejected credential.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/proxy/vantage_endpoints.py#L21-L26
+  - what: Validation issues carry only type, loc and msg, and unparsable JSON reports loc ["body"] instead of FastAPI's ["body", 0] with its input, ctx and url fields.
+    why: The issue document is FastAPI's serialization of pydantic errors, not a LiteLLM type, and docs/compatibility.md stops parity at the types LiteLLM declares.
+    link: ""
+kept_bugs:
+  - what: DELETE removes the Vantage instances from the general callback list only; instances registered in the success, failure or async lists keep their registration and an already-bound scheduler job is not cancelled.
+    why: A working setup can rely on the other callback lists keeping their registrations, and the task's DoD copies this LiteLLM behaviour on purpose.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/vantage_endpoints.py#L560-L565

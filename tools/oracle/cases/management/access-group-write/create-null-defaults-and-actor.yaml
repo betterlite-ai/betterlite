@@ -1,0 +1,43 @@
+kind: helper
+name: access-group-write-create-null-defaults-and-actor
+call:
+  b822:
+    calls:
+      - route: create
+        caller: {user_id: maker, user_role: proxy_admin}
+        body:
+          access_group_name: nulls
+        database: {}
+      - route: create
+        caller: {user_id: maker, user_role: proxy_admin}
+        body:
+          access_group_name: rich
+          description: kept as given
+          access_model_names: [m2, m1, m2]
+          access_mcp_server_ids: [s1]
+          access_agent_ids: [a1]
+          assigned_team_ids: [t2, t1, t2]
+          assigned_key_ids: [k1]
+        database:
+          teams:
+            - team_id: t1
+              team_alias: Team One
+              access_group_ids: []
+            - team_id: t2
+              team_alias: Team Two
+              access_group_ids: []
+          keys:
+            - token: k1
+              key_alias: Key One
+              access_group_ids: []
+          agents:
+            - agent_id: a1
+              agent_name: Agent One
+              access_group_ids: []
+          mcp_servers:
+            - server_id: s1
+              alias: Search
+              server_name: search-server
+env: {}
+compare:
+  ignore: []

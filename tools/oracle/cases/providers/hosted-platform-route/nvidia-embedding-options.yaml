@@ -1,0 +1,27 @@
+name: hosted-nvidia-embedding-options
+config: |
+  model_list:
+    - model_name: nim-embed
+      litellm_params:
+        model: nvidia_nim/nvidia/nv-embedqa-e5-v5
+        api_base: "{{upstream}}"
+        api_key: oracle-nim-key
+    - model_name: together-embed
+      litellm_params:
+        model: together_ai/BAAI/bge-base-en-v1.5
+        api_base: "{{upstream}}"
+        api_key: oracle-together-key
+  router_settings: {num_retries: 0}
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {object: list, data: [{object: embedding, embedding: [0.1, 0.2], index: 0}], model: nvidia/nv-embedqa-e5-v5, usage: {prompt_tokens: 2, total_tokens: 2}}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {object: list, data: [{object: embedding, embedding: [0.3, 0.4], index: 0}], model: BAAI/bge-base-en-v1.5, usage: {prompt_tokens: 2, total_tokens: 2}}
+steps:
+  - request: {method: POST, path: /v1/embeddings, headers: {content-type: application/json, authorization: Bearer oracle-master}, body: {model: nim-embed, input: hi, input_type: query, truncate: END}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
+  - request: {method: POST, path: /v1/embeddings, headers: {content-type: application/json, authorization: Bearer oracle-master}, body: {model: together-embed, input: hi}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

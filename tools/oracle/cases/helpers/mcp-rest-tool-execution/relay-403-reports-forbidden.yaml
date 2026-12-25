@@ -1,0 +1,11 @@
+kind: helper
+name: "relay-403-reports-forbidden"
+call:
+  b4728:
+    status_code: 403
+    www_authenticate: null
+    server_name: alpha
+    base_url: "http://proxy:4000"
+    request_path: "/mcp-rest/tools/call"
+env: {}
+compare: {"ignore":[]}

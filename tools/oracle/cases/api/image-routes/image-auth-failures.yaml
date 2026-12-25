@@ -1,0 +1,167 @@
+kind: http_scenario
+name: image-auth-failures
+config: |-
+  model_list:
+    - model_name: image-model
+      litellm_params:
+        model: openai/dall-e-2
+        api_base: "{{upstream}}"
+        api_key: sk-image-model
+    - model_name: gpt-image-1
+      litellm_params:
+        model: openai/gpt-image-1
+        api_base: "{{upstream}}"
+        api_key: sk-gpt-image
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: generation-without-a-key-on-the-v1-alias
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {content-type: application/json}
+      body: {model: image-model, prompt: cat}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: generation-without-a-key-on-the-bare-alias
+    request:
+      method: POST
+      path: /images/generations
+      headers: {content-type: application/json}
+      body: {model: image-model, prompt: cat}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: generation-without-a-key-on-the-deployment-path
+    request:
+      method: POST
+      path: /openai/deployments/openai/dall-e-2/images/generations
+      headers: {content-type: application/json}
+      body: {prompt: cat}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: edit-without-a-key-on-the-v1-alias
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: gpt-image-1}
+          - {name: prompt, text: paint}
+          - {name: image, filename: a.png, content_type: image/png, text: abc}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: edit-without-a-key-on-the-bare-alias
+    request:
+      method: POST
+      path: /images/edits
+      headers: {}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: gpt-image-1}
+          - {name: prompt, text: paint}
+          - {name: image, filename: a.png, content_type: image/png, text: abc}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: edit-without-a-key-on-the-deployment-path
+    request:
+      method: POST
+      path: /openai/deployments/gpt-image-1/images/edits
+      headers: {}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: prompt, text: paint}
+          - {name: image, filename: a.png, content_type: image/png, text: abc}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: a-key-no-database-can-resolve-on-the-v1-generation-alias
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-wrong, content-type: application/json}
+      body: {model: image-model, prompt: cat}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: a-key-no-database-can-resolve-on-the-bare-generation-alias
+    request:
+      method: POST
+      path: /images/generations
+      headers: {authorization: Bearer sk-wrong, content-type: application/json}
+      body: {model: image-model, prompt: cat}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: a-key-no-database-can-resolve-on-the-deployment-generation-path
+    request:
+      method: POST
+      path: /openai/deployments/openai/dall-e-2/images/generations
+      headers: {authorization: Bearer sk-wrong, content-type: application/json}
+      body: {prompt: cat}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: a-key-no-database-can-resolve-on-the-v1-edit-alias
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-wrong}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: gpt-image-1}
+          - {name: prompt, text: paint}
+          - {name: image, filename: a.png, content_type: image/png, text: abc}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: a-key-no-database-can-resolve-on-the-bare-edit-alias
+    request:
+      method: POST
+      path: /images/edits
+      headers: {authorization: Bearer sk-wrong}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: gpt-image-1}
+          - {name: prompt, text: paint}
+          - {name: image, filename: a.png, content_type: image/png, text: abc}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: a-key-no-database-can-resolve-on-the-deployment-edit-path
+    request:
+      method: POST
+      path: /openai/deployments/gpt-image-1/images/edits
+      headers: {authorization: Bearer sk-wrong}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: prompt, text: paint}
+          - {name: image, filename: a.png, content_type: image/png, text: abc}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: the-master-key-reaches-the-generation-provider
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: image-model, prompt: cat}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {created: 1, data: [{b64_json: YQ==}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: the-master-key-reaches-the-edit-provider
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: gpt-image-1}
+          - {name: prompt, text: paint}
+          - {name: image, filename: a.png, content_type: image/png, text: abc}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {created: 1, data: [{b64_json: YQ==}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []

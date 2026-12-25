@@ -13,8 +13,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 use crate::OracleError;
 use crate::case::Case;
 
-pub(super) struct FixtureGuard {
-    pub(super) databases: Option<(PostgresFixture, PostgresFixture)>,
+pub(crate) struct FixtureGuard {
+    pub(crate) databases: Option<(PostgresFixture, PostgresFixture)>,
 }
 
 // Every case in a group shares one fixture definition or none; a mismatch is a case-authoring bug.
@@ -55,7 +55,7 @@ where
     provision_pair(configured_url, database, generator)
 }
 
-fn provision_pair<G>(
+pub(crate) fn provision_pair<G>(
     configured_url: Option<&SecretString>,
     database: &DatabaseFixture,
     generator: &mut G,
@@ -67,22 +67,21 @@ where
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     sync_litellm(&root)?;
     generate_prisma_client(&root)?;
-    let first = PostgresFixture::provision_with_generator_sync(configured_url, database, generator)
+    let first = PostgresFixture::provision_pinned_sync(configured_url, database, generator)
         .map_err(OracleError::DatabaseFixture)?;
-    let second =
-        match PostgresFixture::provision_with_generator_sync(configured_url, database, generator) {
-            Ok(second_database) => second_database,
-            Err(error) => {
-                let cleanup_result = first.close();
-                if let Err(cleanup_error) = cleanup_result {
-                    return Err(OracleError::DatabaseCleanup(FixtureError::SetupCleanup {
-                        setup: Box::new(error),
-                        cleanup: Box::new(cleanup_error),
-                    }));
-                }
-                return Err(OracleError::DatabaseFixture(error));
+    let second = match PostgresFixture::provision_pinned_sync(configured_url, database, generator) {
+        Ok(second_database) => second_database,
+        Err(error) => {
+            let cleanup_result = first.close();
+            if let Err(cleanup_error) = cleanup_result {
+                return Err(OracleError::DatabaseCleanup(FixtureError::SetupCleanup {
+                    setup: Box::new(error),
+                    cleanup: Box::new(cleanup_error),
+                }));
             }
-        };
+            return Err(OracleError::DatabaseFixture(error));
+        }
+    };
     fill_seeded_key_models(&root, database, first, second)
 }
 
@@ -116,7 +115,7 @@ fn fill_seeded_key_models(
 }
 
 impl FixtureGuard {
-    pub(super) fn close(self) -> Result<(), FixtureError> {
+    pub(crate) fn close(self) -> Result<(), FixtureError> {
         let Some((first, second)) = self.databases else {
             return Ok(());
         };

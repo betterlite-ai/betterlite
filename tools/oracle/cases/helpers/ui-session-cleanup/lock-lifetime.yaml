@@ -1,0 +1,65 @@
+kind: helper
+name: lock-lifetime
+call:
+  ui_session_cleanup:
+    calls:
+      - now: "2026-01-01T00:00:00+00:00"
+        batch_size: 1000
+        rows: [{token: session-a}]
+        lock: absent
+        delete: {response: null, rows: [], failure: none}
+        hook: {failure: none}
+      - now: "2026-01-01T00:00:00+00:00"
+        batch_size: 1000
+        rows: [{token: session-a}]
+        lock: no_cache
+        delete: {response: {deleted_keys: [session-a]}, rows: [], failure: none}
+        hook: {failure: none}
+      - now: "2026-01-01T00:00:00+00:00"
+        batch_size: 1000
+        rows: [{token: session-a}]
+        lock: denied_false
+        delete: {response: null, rows: [], failure: none}
+        hook: {failure: none}
+      - now: "2026-01-01T00:00:00+00:00"
+        batch_size: 1000
+        rows: [{token: session-a}]
+        lock: denied_null
+        delete: {response: null, rows: [], failure: none}
+        hook: {failure: none}
+      - now: "2026-01-01T00:00:00+00:00"
+        batch_size: 1000
+        rows: [{token: session-a}, {token: null}, {token: session-b}]
+        lock: acquired
+        delete:
+          response: {deleted_keys: [session-a, session-b]}
+          rows: [{token: session-a}]
+          failure: none
+        hook: {failure: none}
+      - now: "2026-01-01T00:00:00+00:00"
+        batch_size: 1000
+        rows: []
+        lock: acquired
+        delete: {response: null, rows: [], failure: none}
+        hook: {failure: none}
+      - now: "2026-01-01T00:00:00+00:00"
+        batch_size: 1000
+        rows: [{token: session-a}]
+        lock: acquired
+        delete: {response: null, rows: [], failure: raced}
+        hook: {failure: none}
+      - now: "2026-01-01T00:00:00+00:00"
+        batch_size: 1000
+        rows: [{token: session-a}]
+        lock: acquired
+        delete: {response: null, rows: [], failure: failed}
+        hook: {failure: none}
+      - now: "2026-01-01T00:00:00+00:00"
+        batch_size: 1000
+        rows: [{token: session-a}]
+        lock: release_fails
+        delete: {response: {deleted_keys: 1}, rows: [], failure: none}
+        hook: {failure: none}
+calls: []
+env: {}
+compare: {ignore: []}

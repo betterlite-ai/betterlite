@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -194,7 +194,7 @@ fn payload_builder() -> PayloadBuilder {
     })
 }
 
-fn registry_with(recorder: &Arc<RecordingLogger>) -> Arc<CallbackRegistry> {
+fn registry_with(recorder: &Arc<RecordingLogger>) -> Arc<RwLock<CallbackRegistry>> {
     let mut registry = CallbackRegistry::new(16);
     let logger: Arc<dyn CallbackLogger> = Arc::<RecordingLogger>::clone(recorder);
     let sink = CallbackSink::Logger(logger);
@@ -206,7 +206,7 @@ fn registry_with(recorder: &Arc<RecordingLogger>) -> Arc<CallbackRegistry> {
         registry.register(identity, sink, CallbackList::Callbacks),
         Registration::Registered
     );
-    Arc::new(registry)
+    Arc::new(RwLock::new(registry))
 }
 
 fn harness() -> Harness {
@@ -224,18 +224,21 @@ fn harness() -> Harness {
         baseline: None,
         flush: None,
         special_listeners: Vec::new(),
+        deployment_listeners: Vec::new(),
         counters: Vec::<Arc<dyn CallbackFailureCounter + Send + Sync>>::new(),
         excluded_fields: Vec::new(),
         known_callback: Arc::new(|_name: &str| false),
         emitter: Arc::new(StdoutEmitter {
             settings: EmitSettings::default(),
         }),
+        cost: None,
     }));
     let object = RealtimeLoggingObject::new(RealtimeLoggingParts {
         lifecycle,
         registry,
         redactor: redactor(),
         pre_call: PreCallSettings::default(),
+        input_callbacks: Vec::new(),
         state: realtime_state(),
         correlation: CorrelationContext::default(),
     });

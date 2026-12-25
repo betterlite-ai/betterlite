@@ -1,8 +1,11 @@
 use betterlite_env::EnvError;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::loader::EnvironmentLookup;
 use crate::rag::document::chunking::{DEFAULT_CHUNK_OVERLAP, DEFAULT_CHUNK_SIZE};
 use crate::sections::Sections;
+use crate::types::LiteLlmSettings;
+use crate::vertex::VertexDispatchSettings;
 
 pub(crate) mod dispatch;
 pub(crate) mod embeddings;
@@ -39,6 +42,52 @@ impl Sections {
             number_setting(lookup, DEFAULT_CHUNK_OVERLAP_ENV, DEFAULT_CHUNK_OVERLAP)?,
         ))
     }
+
+    // the module globals and environment values both Vertex completion entries read
+    pub fn vertex_dispatch_settings(
+        &self,
+        lookup: &dyn EnvironmentLookup,
+    ) -> Result<VertexDispatchSettings, EnvError> {
+        let sdk = &self.resource_sdk_settings;
+        Ok(VertexDispatchSettings {
+            project: first_non_empty(sdk.vertex_project.clone(), sdk.vertexai_project.clone()),
+            // the dispatch entries never read VERTEX_LOCATION, unlike VertexBase's own location getter
+            location: first_non_empty(sdk.vertex_location.clone(), sdk.vertexai_location.clone()),
+            credentials: self
+                .vertex_credential_sources
+                .credentials
+                .clone()
+                .map(Box::new),
+            generic_api_base: sdk.api_base.clone().filter(|text| !text.is_empty()),
+            vertex_api_base: lookup
+                .lookup("VERTEXAI_API_BASE")
+                .filter(|text| !text.is_empty()),
+            gemini_api_base: lookup
+                .lookup("GEMINI_API_BASE")
+                .filter(|text| !text.is_empty()),
+            generic_api_key: sdk
+                .api_key
+                .clone()
+                .filter(|key| !key.expose_secret().is_empty()),
+            environment_key: self.studio_identity.environment_key.clone(),
+            palm_api_key: lookup
+                .lookup("PALM_API_KEY")
+                .filter(|text| !text.is_empty())
+                .map(SecretString::from),
+            // litellm_settings.enable_gemini_default_thinking_level_low, the module global the Gemini 3 thinking map reads
+            thinking: LiteLlmSettings::gemini_thinking_settings(
+                self.vertex_embedding_dispatch.default_thinking_level_low,
+                lookup,
+            )?,
+        })
+    }
+}
+
+// Python's or chain reads an empty project or location as unset, so the second alias wins
+fn first_non_empty(first: Option<String>, second: Option<String>) -> Option<String> {
+    first
+        .filter(|text| !text.is_empty())
+        .or_else(|| second.filter(|text| !text.is_empty()))
 }
 
 // the thinking module's env_number is private to that module, which this task cannot edit

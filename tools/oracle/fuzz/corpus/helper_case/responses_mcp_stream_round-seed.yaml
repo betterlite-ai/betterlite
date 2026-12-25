@@ -1,0 +1,13 @@
+kind: helper
+name: responses_mcp_stream_round-seed
+call:
+  responses_mcp_stream_round:
+    operation: constructor_defaults_and_headers
+    scenarios:
+      - params: null
+        mcp_tools: []
+        base_events: null
+        discovery: []
+        advances: []
+env: {}
+compare: {ignore: []}

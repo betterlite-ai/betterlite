@@ -5,8 +5,8 @@ use async_trait::async_trait;
 use betterlite_mcp::credential_contracts::auth_config::oauth::ClientCredentialsConfig;
 use betterlite_mcp::credential_contracts::header_carrier::HeaderCarrier;
 use betterlite_mcp::credential_contracts::token_endpoint_auth::normalize_token_auth_method;
-use betterlite_server::mcp::outbound_credentials::WallClock;
-use betterlite_server::mcp::outbound_credentials::client_credentials::token_post::{
+use betterlite_server_mcp::mcp::outbound_credentials::WallClock;
+use betterlite_server_mcp::mcp::outbound_credentials::client_credentials::token_post::{
     M2mTokenEndpointPost, TokenEndpointOutcome,
 };
 use chrono::{DateTime, TimeDelta, Utc};

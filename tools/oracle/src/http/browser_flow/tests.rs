@@ -30,12 +30,13 @@ use crate::OracleError;
 use crate::case::browser_flow::{Capture, CaptureSource, Step};
 use crate::case::{Case, Compare, Request};
 use crate::cli::Options;
-use crate::http::client;
+use crate::http::{Response, client};
 use crate::paths::unique_id;
 use crate::process::{Gateway, GatewaySpec};
-use crate::runner::browser_flow_group::compare_steps;
+use crate::runner::browser_flow_group::{compare_steps, compare_transcript};
 use crate::runner::{DatabaseEnvironment, capture_gateway, run_group_with_url};
-use betterlite_oracle_runner::case::BodyKind;
+use betterlite_oracle_runner::case::{BodyKind, Ignore};
+use betterlite_oracle_runner::mock::ProviderRequest;
 
 #[test]
 fn replays_the_browser_form_corpus() {
@@ -257,6 +258,7 @@ fn steps_case(steps: Vec<Step>) -> Case {
         name: "cleanup".to_owned(),
         config: String::new(),
         config_files: BTreeMap::new(),
+        files: BTreeMap::new(),
         env: BTreeMap::new(),
         native_feature_eligibility: false,
         request: Box::new(Request {
@@ -653,7 +655,7 @@ fn drops_the_fixture_databases_after_a_late_step_failure() {
     let secret = environment
         .postgres_test_url
         .expect("POSTGRES_TEST_URL is set for this test");
-    let foreign = PostgresFixture::provision_with_generator_sync(
+    let foreign = PostgresFixture::provision_pinned_sync(
         Some(&secret),
         &DatabaseFixture::default(),
         &mut RandomDatabaseName,
@@ -687,4 +689,72 @@ fn drops_the_fixture_databases_after_a_late_step_failure() {
         "no database named with this run's prefix should remain after cleanup"
     );
     foreign.close().expect("the foreign fixture closes");
+}
+
+#[test]
+fn interpolates_a_capture_into_a_multipart_text_part() {
+    let server = StubServer::start(vec![
+        answer(200, vec![], r#"{"vector_store_id":"vs_first"}"#),
+        answer(200, vec![], "ok"),
+    ]);
+    let mut upload = step("/rag/ingest", BTreeMap::new(), Vec::new(), false);
+    "POST".clone_into(&mut upload.request.method);
+    upload.request.body = serde_json::from_str(
+        r#"{"parts":[{"name":"request","text":"{\"vector_store_id\":\"{{capture:store:raw}}\"}"}]}"#,
+    )
+    .expect("the multipart specification is JSON");
+    upload.request.body_kind = BodyKind::Multipart;
+    let first = step(
+        "/rag/ingest",
+        BTreeMap::new(),
+        vec![capture(
+            "store",
+            CaptureSource::Body {
+                pointer: "/vector_store_id".to_owned(),
+            },
+        )],
+        false,
+    );
+    run_case_steps(
+        &client().expect("test client builds"),
+        &server.base_url,
+        &[first, upload],
+    )
+    .expect("steps run");
+    let sent = server
+        .received_body(1)
+        .expect("the second upload reaches the stub");
+    let text = str::from_utf8(&sent).expect("the multipart body is UTF-8");
+    assert!(text.contains(r#"{"vector_store_id":"vs_first"}"#));
+    assert!(!text.contains("{{capture:"));
+}
+
+#[test]
+fn a_step_upstream_selector_reaches_the_transcript_compare() {
+    let mut masked = step("/rag/ingest", BTreeMap::new(), Vec::new(), false);
+    masked.compare.ignore.push(Ignore {
+        pointer: "/upstream/0/body/name".to_owned(),
+        why: "each peer names the upload on its own".to_owned(),
+    });
+    let masked_steps = [masked];
+    let answered = [Response {
+        status: 200,
+        headers: BTreeMap::new(),
+        body: serde_json::Value::Null,
+    }];
+    compare_steps(&masked_steps, &answered, &answered)
+        .expect("the step compare leaves the selector to the transcript");
+    let [left, right] = [r#"{"name":"first"}"#, r#"{"name":"second"}"#].map(|body| {
+        [ProviderRequest {
+            method: "POST".to_owned(),
+            path: "/v1/files".to_owned(),
+            headers: BTreeMap::new(),
+            body: serde_json::from_str(body).expect("the provider body is JSON"),
+        }]
+    });
+    compare_transcript(&masked_steps, &left, &right).expect("the selector drops the named field");
+    let plain = step("/rag/ingest", BTreeMap::new(), Vec::new(), false);
+    let difference = compare_transcript(&[plain], &left, &right)
+        .expect_err("without the selector the provider bodies differ");
+    assert_eq!(difference.pointer, "/upstream/0/body");
 }

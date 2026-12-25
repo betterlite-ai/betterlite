@@ -32,6 +32,7 @@ description: 'Wire B376 feedback signals to B339 learning cells using B250 final
   Leave strategy.rs, context.rs, routes.rs and state.rs as they are and build only in the modules this task owns; B341 and B354 call this service.'
 scope:
   paths:
+  - "tools/oracle/src/routing_component_oracle/tests/routing_component_oracle_boundaries.rs"
   - crates/betterlite-router/src/adaptive_feedback.rs
   - crates/betterlite-router/src/adaptive_feedback/**
   - crates/betterlite-server/src/routing/adaptive_feedback.rs

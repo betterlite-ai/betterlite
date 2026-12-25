@@ -1,10 +1,16 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
+use std::fs;
+use std::path::PathBuf;
 use std::time::Duration;
 
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use rstest::rstest;
 
+use super::deployment::Deployment;
 use crate::loader::{ConfigError, ConfigLoader};
 use crate::sections::health_probe_policy::Settings;
 
@@ -31,6 +37,7 @@ fn an_empty_config_takes_the_litellm_defaults() {
     assert!(settings.max_tokens_reasoning.is_none());
     assert_eq!(settings.timeout, Duration::from_secs(60));
     assert_eq!(settings.prompt, "test from litellm");
+    assert!(settings.deployments.is_empty());
 }
 
 #[rstest]
@@ -173,4 +180,171 @@ fn a_negative_timeout_counts_as_zero() {
 #[case::set(&[("DEFAULT_HEALTH_CHECK_PROMPT", "ping")], "ping")]
 fn the_prompt_reads_the_environment(#[case] environment: &[(&str, &str)], #[case] expected: &str) {
     assert_eq!(loaded("{}", environment).prompt, expected);
+}
+
+#[test]
+fn every_model_info_key_reads_from_its_deployment_in_file_order() {
+    let source = "
+model_list:
+  - model_name: first
+    model_info:
+      mode: embedding
+      health_check_timeout: 2.5
+      disable_background_health_check: true
+      health_check_params: {mediaSource: S3}
+      health_check_model: gpt-4o-mini
+      health_check_max_tokens: 16
+      health_check_max_tokens_reasoning: 32
+      health_check_max_tokens_non_reasoning: 8
+      health_check_supports_max_tokens: false
+      health_check_reasoning_effort: none
+      health_check_voice: alloy
+  - model_name: second
+    model_info: {mode: chat, health_check_timeout: 7}
+";
+    let settings = loaded(source, &[]);
+    let first = &settings.deployments[0];
+    assert_eq!(first.mode.as_deref(), Some("embedding"));
+    assert_eq!(first.timeout, Some(2.5_f64));
+    assert_eq!(first.background_disabled, Some(true));
+    let params = JsonObject::from([("mediaSource".to_owned(), Json::Text("S3".to_owned()))]);
+    assert_eq!(first.params.as_ref(), Some(&params));
+    assert_eq!(first.model.as_deref(), Some("gpt-4o-mini"));
+    assert_eq!(first.max_tokens, Some(16));
+    assert_eq!(first.max_tokens_reasoning, Some(32));
+    assert_eq!(first.max_tokens_non_reasoning, Some(8));
+    assert_eq!(first.supports_max_tokens, Some(false));
+    assert_eq!(first.reasoning_effort.as_deref(), Some("none"));
+    assert_eq!(first.voice.as_deref(), Some("alloy"));
+    let second = &settings.deployments[1];
+    assert_eq!(second.mode.as_deref(), Some("chat"));
+    assert_eq!(second.timeout, Some(7.0_f64));
+}
+
+#[test]
+fn model_info_nulls_and_absences_leave_every_key_unset() {
+    let source = "
+model_list:
+  - model_name: first
+    model_info:
+      mode: null
+      health_check_timeout: null
+      disable_background_health_check: null
+      health_check_params: null
+      health_check_model: null
+      health_check_max_tokens: null
+      health_check_max_tokens_reasoning: null
+      health_check_max_tokens_non_reasoning: null
+      health_check_supports_max_tokens: null
+      health_check_reasoning_effort: null
+      health_check_voice: null
+  - model_name: second
+    model_info: null
+";
+    assert_eq!(
+        loaded(source, &[]).deployments,
+        vec![Deployment::default(), Deployment::default()]
+    );
+}
+
+#[test]
+fn a_deployment_without_model_info_has_no_probe_overrides() {
+    let source = "
+model_list:
+  - model_name: first
+  - model_name: second
+    model_info: {}
+";
+    assert_eq!(
+        loaded(source, &[]).deployments,
+        vec![Deployment::default(), Deployment::default()]
+    );
+}
+
+#[rstest]
+#[case::timeout_as_text("health_check_timeout", "soon")]
+#[case::mode_as_number("mode", "4")]
+#[case::max_tokens_as_float("health_check_max_tokens", "1.5")]
+#[case::params_as_list("health_check_params", "[a]")]
+#[case::disable_background_as_number("disable_background_health_check", "1")]
+#[case::reasoning_effort_as_bool("health_check_reasoning_effort", "true")]
+#[case::voice_as_list("health_check_voice", "[alloy]")]
+fn probe_values_outside_the_declared_type_name_their_path(#[case] key: &str, #[case] value: &str) {
+    let source = format!(
+        "model_list:\n  - model_name: first\n    model_info: {{mode: chat}}\n  - model_name: second\n    model_info: {{{key}: {value}}}\n"
+    );
+    let error = load(&source, &[]).unwrap_err();
+    assert!(matches!(
+        &error,
+        ConfigError::InvalidScalar { path, .. } if path == &format!("model_list.1.model_info.{key}")
+    ));
+}
+
+#[test]
+fn an_unread_model_info_key_stays_unsupported() {
+    let source = "
+model_list:
+  - model_name: first
+    model_info:
+      adaptive_router_preferences:
+        quality_tier: 2
+        confidence: 0.9
+";
+    let error = load(source, &[]).unwrap_err();
+    let ConfigError::Unsupported { paths } = error else {
+        panic!("expected unsupported keys, got {error:?}");
+    };
+    assert!(
+        paths
+            .iter()
+            .any(|path| path.ends_with("adaptive_router_preferences.?.confidence")),
+        "{paths:?}"
+    );
+}
+
+#[test]
+fn the_shipped_probe_keys_load_without_an_unsupported_error() {
+    let source = "
+model_list:
+  - model_name: embedder
+    model_info: {mode: embedding}
+  - model_name: chatter
+    model_info: {health_check_timeout: 1}
+";
+    let settings = loaded(source, &[]);
+    assert_eq!(settings.deployments[0].mode.as_deref(), Some("embedding"));
+    assert_eq!(settings.deployments[1].timeout, Some(1.0_f64));
+}
+
+#[rstest]
+#[case::zero("0", 0.0_f64)]
+#[case::negative("-3.5", -3.5_f64)]
+fn health_check_timeouts_keep_the_configured_value(#[case] declared: &str, #[case] expected: f64) {
+    let source = format!(
+        "model_list:\n  - model_name: first\n    model_info: {{health_check_timeout: {declared}}}\n"
+    );
+    let settings = loaded(&source, &[]);
+    assert_eq!(settings.deployments[0].timeout, Some(expected));
+}
+
+#[rstest]
+fn replays_the_config_yaml_corpus(
+    #[files("fuzz/corpus/config_yaml/health-probe-model-info-*")] path: PathBuf,
+) {
+    let source = fs::read_to_string(&path).expect("every corpus seed is readable");
+    let settings = loaded(&source, &[]);
+    assert!(!settings.deployments.is_empty());
+    let all_keys = path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| name.contains("all-keys"));
+    let first = &settings.deployments[0];
+    if all_keys {
+        assert_eq!(first.mode.as_deref(), Some("chat"));
+        assert_eq!(first.timeout, Some(2.5_f64));
+        assert_eq!(first.max_tokens_non_reasoning, Some(8));
+    } else {
+        assert_eq!(first.mode.as_deref(), Some("embedding"));
+        assert_eq!(first.timeout, Some(1.0_f64));
+    }
 }

@@ -73,6 +73,11 @@ description: >-
   exclusions apply; production SQL counts. Do not duplicate dependency implementations.
 scope:
   paths:
+    - "tools/oracle/helpers/pyrightconfig.json"
+    - "tools/oracle/helpers/b780/fixtures/world.py"
+    - "tools/oracle/helpers/b780/fixtures/types.py"
+    - "tools/oracle/helpers/b780/fixtures/**"
+    - "crates/betterlite-config/tests/fixtures/unsupported/**"
     - crates/betterlite-server-management/src/default_user_teams.rs
     - crates/betterlite-server-management/src/default_user_teams/**
     - crates/betterlite-server-management/Cargo.toml

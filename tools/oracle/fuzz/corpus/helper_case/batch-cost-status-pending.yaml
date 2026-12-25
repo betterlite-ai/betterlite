@@ -1,0 +1,8 @@
+kind: helper
+name: batch-cost-status-pending
+call:
+  batch_cost_status:
+    status: validating
+    request_counts: {total: 3, completed: 0}
+env: {}
+compare: {ignore: []}

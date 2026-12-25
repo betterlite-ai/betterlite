@@ -1,0 +1,27 @@
+kind: http_scenario
+name: model-prompt-preview-post-invalid-target
+config: |-
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {}
+steps:
+  # a custom tier with no description cannot render a rubric bullet, so the request model refuses it
+  - name: definition-without-description
+    request:
+      method: POST
+      path: /auto_router/classifier/default_prompt
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-master
+      body:
+        tier_definitions:
+          - name: compact
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /detail
+          why: "FastAPI's validation detail names pydantic's own field paths and messages; the 422 status is the contract"
+      body: whole

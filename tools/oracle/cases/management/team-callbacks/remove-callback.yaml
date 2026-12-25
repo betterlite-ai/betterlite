@@ -1,0 +1,59 @@
+kind: helper
+name: remove-callback
+call:
+  b057:
+    calls:
+      # one name goes away across both events; the other callback and the malformed entry survive
+      - operation: delete
+        database: true
+        team_id: team-1
+        team: &team
+          team_id: team-1
+          organization_id: org-1
+          members_with_roles:
+            - {user_id: team-admin, role: admin}
+          metadata: &metadata
+            owner: ops
+            logging:
+              - {callback_name: langfuse, callback_type: success, callback_vars: {langfuse_host: "https://lf", langfuse_secret_key: sk-lf}}
+              - {callback_name: langfuse, callback_type: failure, callback_vars: {langfuse_host: "https://lf", langfuse_secret_key: sk-lf}}
+              - {callback_name: langsmith, callback_type: success, callback_vars: {langsmith_project: proj, langsmith_api_key: sk-ls}}
+              - malformed
+        caller: &team_admin {user_id: team-admin, user_role: internal_user, org_admin: false}
+        litellm_changed_by: null
+        callback: &langfuse {callback_name: langfuse, callback_type: success, callback_vars: {}}
+        refresh_fails: false
+      # the deprecated callback_settings shape holds no logging entries, so the name is unregistered
+      - operation: delete
+        database: true
+        team_id: team-1
+        team:
+          team_id: team-1
+          organization_id: org-1
+          members_with_roles:
+            - {user_id: team-admin, role: admin}
+          metadata:
+            callback_settings: {success_callback: [langfuse], failure_callback: [], callbacks: [], callback_vars: {}}
+        caller: *team_admin
+        litellm_changed_by: null
+        callback: *langfuse
+        refresh_fails: false
+      # an absent name leaves the entry and answers its own 404
+      - operation: delete
+        database: true
+        team_id: team-1
+        team: *team
+        caller: *team_admin
+        litellm_changed_by: null
+        callback: {callback_name: datadog, callback_type: success, callback_vars: {}}
+        refresh_fails: false
+      - operation: delete
+        database: false
+        team_id: team-1
+        team: *team
+        caller: *team_admin
+        litellm_changed_by: null
+        callback: *langfuse
+        refresh_fails: false
+env: {}
+compare: {ignore: []}

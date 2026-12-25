@@ -1,0 +1,9 @@
+task: B938
+deviations:
+  - what: Routes in this module return HTTP 401 when no AuthContext extension is present, including when a proxy has no configured master key and LiteLLM admits the request as an anonymous internal user.
+    why: This route guard follows the existing authenticated route contract and is retained as the accepted deviation recorded for the analogous B3099 route. PollAccess::AuthDisabled therefore remains unreachable through these handlers.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L1871-L1877
+  - what: "Polling and provider response ids owned by another principal answer HTTP 403 with error.type=\"permission_error\", error.param=null and error.code=\"403\" before any provider traffic on GET, DELETE, cancel and input_items. The same-owner polling path succeeds only after the state existence check, so a missing polling state keeps the route-specific 404 before any denial."
+    why: "The architect approved closing the polling-id authorization bypass. LiteLLM's polling cache has no owner check, so any caller holding the id reads or deletes another principal's polled response. The provider-id ownership path already maps its 403 to permission_error, so betterlite gives both addressed-id classes the same client-visible denial type instead of letting one class leak the polled state."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/openai_error_payload.py#L16-L22
+kept_bugs: []

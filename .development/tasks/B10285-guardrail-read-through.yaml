@@ -1,0 +1,102 @@
+id: B10285
+title: Guardrail read-through over the runtime, with owned callback lookups
+description: >-
+  A guardrail created on another replica is never found here. B8231's `RegistryReadThrough` needs a `GuardrailSync` and
+  a `GuardrailLookup` over the live guardrail runtime (B3683), and two interfaces stop them today: the registry answers
+  no raw row by name, and the lookup answers a borrowed callback that cannot outlive the runtime's lock. This task
+  changes both and writes the adapters.
+
+
+  1. The active row by name. `GuardrailRegistry` in crates/betterlite-guardrails/src/guardrail_registry/registry.rs keeps
+  its rows private and only answers decoded guardrails. Add one public method that answers the raw `GuardrailRow` for a
+  name through the rows' existing `find_by_name`, mapping the rows error the way its sibling methods do. guardrail_name is
+  unique in LiteLLM_GuardrailsTable, so that row, when its status is `active`, is exactly the row LiteLLM's
+  `_resync_guardrails` reads with `find_first(where={"guardrail_name": name, "status": "active"})`. Do not decode every
+  active row to find one: a malformed row of another guardrail must not hide this one. `GuardrailRows` and its
+  implementations stay as they are.
+
+
+  2. Owned callbacks. `GuardrailLookup::initialized` in crates/betterlite-server-base/src/registry_read_through/lookup.rs
+  answers `Option<&GuardrailCallback>`, but the runtime keeps its handler in a tokio `RwLock`. A borrowed callback cannot
+  outlive the read guard, and holding the guard across catalog apply's `invoke(...).await` would block `sync_locked`'s
+  write lock for the whole guardrail call. In crates/betterlite-guardrails/src/guardrail_registry/handler.rs store each
+  callback in `CallbackSlots` as `Arc<GuardrailCallback>`; `all_callbacks()` keeps yielding `&GuardrailCallback`, so its
+  callers and tests do not change. `get_initialized_guardrail_callback` answers `Option<Arc<GuardrailCallback>>`, a
+  clone of the stored Arc. `GuardrailLookup::initialized` becomes an async method that answers
+  `Option<Arc<GuardrailCallback>>`, `get_guardrail_with_read_through` answers the same, and
+  crates/betterlite-server-guardrails/src/guardrails/catalog_apply/apply.rs holds that Arc for the call. Update the fakes
+  that implement `GuardrailLookup` in lookup/tests.rs and catalog_apply/tests.
+
+
+  3. The adapters, in crates/betterlite-server-guardrails/src/guardrail_ports/read_through.rs, declared in
+  guardrail_ports.rs beside B8665's tool_policy module. `RuntimeGuardrailSync<R>` holds `Arc<GuardrailRuntime<R>>`.
+  `find_active(name)` reads item 1's row through the runtime's `registry()` and answers it only when its status is
+  `active`. `load_row(row)` turns it into a Guardrail with B3682's `row_to_guardrail`, calls the runtime's `sync_locked`,
+  then answers whether `registry().get_initialized_guardrail_callback(handler, name)` finds a callback under the handler
+  read lock. A decode or sync error is logged at warning with the name and answers false. `RuntimeGuardrailLookup<R>`
+  implements `GuardrailLookup` over the same runtime: it takes the handler read lock, clones the callback's Arc and drops
+  the guard before it answers. `guardrail_read_through(runtime, db_objects)` builds one `RegistryReadThrough` with
+  B8231's default miss TTL, window and budget, where `db_objects` is B8612's `ProxyDbObjects` and the object type is
+  guardrails. B8667 builds it once in the shared guardrail route state, and B8668 hands `RuntimeGuardrailLookup` to
+  catalog apply.
+
+
+  Tests for the adapters go in guardrail_ports/read_through/tests.rs, over in-memory runtime rows and fakes for the
+  database, with names that start with `read_through_`. The registry method and the owned lookup get tests beside the
+  existing ones in their crates.
+scope:
+  paths:
+    - "crates/betterlite-server-base/src/registry_read_through.rs"
+    - crates/betterlite-guardrails/src/guardrail_registry/registry.rs
+    - crates/betterlite-guardrails/src/guardrail_registry/handler.rs
+    - crates/betterlite-guardrails/src/guardrail_registry/tests/registry.rs
+    - crates/betterlite-guardrails/src/guardrail_registry/tests/handler.rs
+    - crates/betterlite-server-base/src/registry_read_through/lookup.rs
+    - crates/betterlite-server-base/src/registry_read_through/lookup/tests.rs
+    - crates/betterlite-server-guardrails/src/guardrails/catalog_apply/apply.rs
+    - crates/betterlite-server-guardrails/src/guardrails/catalog_apply/tests/**
+    - crates/betterlite-server-guardrails/src/guardrail_ports.rs
+    - crates/betterlite-server-guardrails/src/guardrail_ports/error.rs
+    - crates/betterlite-server-guardrails/src/guardrail_ports/read_through.rs
+    - crates/betterlite-server-guardrails/src/guardrail_ports/read_through/**
+    - crates/betterlite-server-guardrails/Cargo.toml
+    - Cargo.lock
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/registry_read_through.py#L133-L156
+    why: The guardrail resync that finds the active row by name, syncs it under the reconcile lock and looks the guardrail up again.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma
+    why: LiteLLM_GuardrailsTable declares guardrail_name unique and status with the default active.
+dod:
+  - text: The guardrail read-through loads a guardrail's active row through sync_locked and answers whether the guardrail is initialized; a row that is not active, a decode error or a sync error answers false, and another guardrail's malformed row does not hide it.
+    proof: [read-through]
+  - text: GuardrailLookup answers an owned callback, so no lookup holds the handler read lock past its own call, and catalog apply runs on that callback as before.
+    proof: [owned-lookup]
+  - text: The registry answers a guardrail's raw row by name, and the handler lists its callbacks as before.
+    proof: [registry]
+checks:
+  optional: []
+  commands:
+    - id: read-through
+      why: an adapter is missing, decodes every active row, holds the read guard or answers true on a sync error
+      run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_ports::read_through::/)'
+    - id: owned-lookup
+      why: the lookup still borrows from the handler or catalog apply lost a case
+      run: cargo nextest run --locked -p betterlite-server-base --no-tests=fail -E 'test(/^registry_read_through::lookup::/)' && cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrails::catalog_apply::/)'
+    - id: registry
+      why: the raw row read is missing or the Arc slots changed what the handler lists
+      run: cargo nextest run --locked -p betterlite-guardrails --no-tests=fail -E 'test(/^guardrail_registry::/) | test(/^guardrail_startup::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The tool policy adapters: B8665."
+  - "Building the read-through in the shared guardrail route state: B8667. Handing the lookup to catalog apply's state: B8668."
+  - "The GuardrailRows trait and its implementations."
+pitfalls:
+  - "`load_row` must call `sync_locked`, which takes the reconcile mutex before the handler write lock; taking the write lock first deadlocks against the database poll."
+  - "The guardrail read-through answers false on a sync error and does not remember the miss, so the next request may try again; only a missing row is remembered."
+  - "`RuntimeGuardrailLookup` must drop the handler read guard before it answers. A guard held across the caller's await blocks `sync_locked`, and tokio's RwLock then queues every later reader behind that writer."
+review_level: security
+budget:
+  max_changed_lines: 1200
+  max_new_expects: 0

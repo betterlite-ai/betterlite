@@ -1,0 +1,8 @@
+kind: helper
+name: proxy-router-construction-unmapped-deployment-registered
+call:
+  b10259:
+    model_list:
+      - {"model_name": "custom-chat", "litellm_params": {"model": "my-custom-x", "custom_llm_provider": "openai", "input_cost_per_token": 0.000003}, "model_info": {"id": "b10259-unmapped-id"}}
+compare: {ignore: []}
+env: {}

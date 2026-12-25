@@ -1,0 +1,37 @@
+kind: helper
+name: count-shapes
+call:
+  ui_session_cleanup:
+    calls:
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: null, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {deleted_keys: [session-a, session-b]}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {deleted_keys: 4}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {deleted_keys: true}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {deleted_keys: false}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {deleted_keys: -2}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {deleted_keys: {deleted_keys: [session-a]}}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {deleted_keys: {deleted_keys: -3}}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {deleted_keys: {deleted_keys: true}}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {deleted_keys: 2.5}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {deleted_keys: {deleted_keys: 2.5}, failed_tokens: [session-a]}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {deleted_keys: 0, failed_tokens: [session-a]}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {deleted_keys: null, failed_tokens: [session-a]}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {failed_tokens: [session-a, session-b, session-a]}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {failed_tokens: "aba"}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {failed_tokens: {left: 1, right: 2}}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {failed_tokens: []}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {failed_tokens: 0}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {failed_tokens: ""}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {failed_tokens: null}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {failed_tokens: [other-x, other-y, other-z, other-w]}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {failed_tokens: 5}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {failed_tokens: true}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {failed_tokens: [["session-a"]]}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {failed_tokens: [true, 1]}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {failed_tokens: [1, 1.0]}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {failed_tokens: [0, -0.0, false]}, rows: [], failure: none}, hook: {failure: none}}
+      - {now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}, {token: session-b}, {token: session-c}], lock: absent, delete: {response: {failed_tokens: [1.5, 1]}, rows: [], failure: none}, hook: {failure: none}}
+calls: []
+env: {}
+compare: {ignore: []}

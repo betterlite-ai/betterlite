@@ -3,7 +3,7 @@ use std::sync::{Arc, PoisonError};
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::failure_hook::hook::FailureHookInput;
@@ -11,10 +11,14 @@ use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::caps::CallbackCapabilities;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::callback_caps::traits::ProxyCallback;
-use crate::passthrough::EndpointType;
-use crate::proxy_logging::ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall};
+use crate::guardrails::post_call_hooks::chunk::StreamingChunkCall;
+use crate::proxy_logging::ports::{
+    ChunkCall, DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall,
+};
 use crate::proxy_logging::state::callbacks;
 use crate::proxy_logging::state::{FailureCall, ProxyLogging};
+use crate::stream_chunks::StreamItem;
+use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 
 async fn hook_sources(
     logging: &ProxyLogging,
@@ -38,7 +42,7 @@ pub async fn pre_call_hook(
     logging: &ProxyLogging,
     key: &UserAPIKeyAuth,
     data: Option<JsonMap>,
-    call_type: CallType,
+    call_type: HookCallType,
     endpoint_type: EndpointType,
 ) -> Result<Option<JsonMap>, ProxyHookError> {
     let Some((hooks, listed)) = hook_sources(logging).await else {
@@ -61,7 +65,7 @@ pub async fn during_call_hook(
     logging: &ProxyLogging,
     body: &mut JsonMap,
     key: &UserAPIKeyAuth,
-    call_type: CallType,
+    call_type: HookCallType,
 ) -> DuringHookResult {
     let Some((hooks, capabilities)) = hook_service(logging).await else {
         return Ok(());
@@ -113,6 +117,22 @@ pub async fn post_call_response_headers_hook(
             key,
             response,
             request_headers,
+            capabilities: &capabilities,
+        })
+        .await
+}
+
+// async_post_call_streaming_hook over the callbacks listed now; without a hooks service the chunk goes on as it came
+pub async fn post_call_streaming_hook(
+    logging: &ProxyLogging,
+    chunk: StreamingChunkCall<'_>,
+) -> Result<StreamItem, ProxyHookError> {
+    let Some((hooks, capabilities)) = hook_service(logging).await else {
+        return Ok(chunk.response);
+    };
+    hooks
+        .post_call_streaming_hook(ChunkCall {
+            chunk,
             capabilities: &capabilities,
         })
         .await

@@ -1,0 +1,43 @@
+# A seeded key's metadata.allowed_tools denies every requested tool it does not name.
+name: auth-policy-support-key-tool-denied
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: policy-tool-model
+      litellm_params:
+        model: openai/policy-tool-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {ORACLE_CASE_GROUP: auth-policy-support-key-tool-denied}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-policy-tool-token
+  body:
+    model: policy-tool-model
+    messages:
+      - {role: user, content: Say hello.}
+    tools:
+      - {type: function, function: {name: get_weather, parameters: {type: object, properties: {}}}}
+      - {type: function, function: {name: run_query, parameters: {type: object, properties: {}}}}
+      - {type: function, function: {name: delete_rows, parameters: {type: object, properties: {}}}}
+    stream: false
+database:
+  seed:
+    users: [{user_id: policy-tool-owner}]
+    keys:
+      - token: sk-policy-tool-token
+        user_id: policy-tool-owner
+        role: internal_user
+        metadata:
+          allowed_tools: [get_weather]
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: "betterlite writes its own message"}

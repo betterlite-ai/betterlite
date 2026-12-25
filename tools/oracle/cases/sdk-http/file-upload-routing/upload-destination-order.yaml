@@ -1,0 +1,62 @@
+kind: sdk_http
+name: file-upload-routing-destination-order
+env: {}
+call:
+  file_upload_routing:
+    deployments:
+      - {model_name: m, model: gpt-4o-mini, api_key: sk-m, api_base: $API_BASE, id: m-1}
+    team_id: null
+    files_settings:
+      - {custom_llm_provider: openai, api_key: sk-files, api_base: $API_BASE}
+    loadbalancing: null
+    steps:
+      - upload:
+          purpose: batch
+          file: {filename: rows.jsonl, content_type: application/jsonl, content: "{\"custom_id\": \"a\"}"}
+          target_model_names: []
+          model: m
+          target_storage: litellm_db
+          custom_llm_provider: openai
+          is_router_model: false
+          router_model: null
+      - upload:
+          purpose: batch
+          file: {filename: rows.jsonl, content_type: application/jsonl, content: "{\"custom_id\": \"a\"}"}
+          target_model_names: [m]
+          model: m
+          target_storage: gcs_bucket
+          custom_llm_provider: openai
+          is_router_model: false
+          router_model: null
+      - upload:
+          purpose: assistants
+          file: {filename: notes.txt, content_type: text/plain, content: notes}
+          target_model_names: []
+          model: m
+          target_storage: ""
+          custom_llm_provider: openai
+          is_router_model: false
+          router_model: null
+      - upload:
+          purpose: assistants
+          file: {filename: notes.txt, content_type: text/plain, content: notes}
+          target_model_names: []
+          model: null
+          target_storage: default
+          custom_llm_provider: openai
+          is_router_model: false
+          router_model: null
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: file-abc, object: file, bytes: 5, created_at: 1700000000, filename: notes.txt, purpose: assistants, status: processed}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: file-def, object: file, bytes: 5, created_at: 1700000001, filename: notes.txt, purpose: assistants, status: processed}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore:
+    - {pointer: /upstream/0/body, why: a multipart boundary is random on each side so the captured body bytes never match}
+    - {pointer: /upstream/1/body, why: a multipart boundary is random on each side so the captured body bytes never match}

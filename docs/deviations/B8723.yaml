@@ -1,0 +1,12 @@
+task: B8723
+deviations:
+  - what: Tracking lives in an injected SessionRegistry protected by one mutex.
+    why: Rust workers own their state explicitly; no module globals are shared between instances.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/server.py#L615-L631
+  - what: Admin termination closes the transport before clearing tracking, synchronously under the registry mutex.
+    why: B8721 removes and closes in one synchronous operation. Registry readers cannot observe the intermediate tracking state, and owner binding stays present until the transport disappears.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/server.py#L1365-L1369
+  - what: Cleanup has no exception logging branch.
+    why: The concrete transport's termination and registry cleanup are infallible; poisoned mutexes are recovered, so there is no cleanup error to log.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/server.py#L735-L741
+kept_bugs: []

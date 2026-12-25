@@ -1,0 +1,16 @@
+kind: helper
+name: token-no-error-field
+call:
+  b7970: {"operation": "token", "status": 418, "body": "oops", "source": "caller_supplied"}
+calls:
+  - b7970: {"operation": "token", "status": 418, "body": "[]", "source": "caller_supplied"}
+  - b7970: {"operation": "token", "status": 418, "body": "null", "source": "caller_supplied"}
+  - b7970: {"operation": "token", "status": 418, "body": "{}", "source": "caller_supplied"}
+  - b7970: {"operation": "token", "status": 418, "body": "{\"error\":3}", "source": "caller_supplied"}
+  - b7970: {"operation": "token", "status": 418, "body": "{\"error\":\"\"}", "source": "caller_supplied"}
+  - b7970: {"operation": "token", "status": 418, "body": "{\"error\":null}", "source": "caller_supplied"}
+  - b7970: {"operation": "token", "status": 400, "body": "{\"error\": \"invalid_grant\", \"error_description\": [], \"error_uri\": 1}", "source": "caller_supplied"}
+  - b7970: {"operation": "token", "status": 400, "body": "{\"error\": \"invalid_grant\", \"error_description\": \"\", \"error_uri\": null}", "source": "caller_supplied"}
+env: {}
+compare:
+  ignore: []

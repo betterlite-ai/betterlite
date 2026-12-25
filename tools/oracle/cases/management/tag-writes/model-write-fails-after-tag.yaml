@@ -1,0 +1,44 @@
+# The deployment write fails after the tag row exists; the retry finds the row and reports the duplicate.
+name: tag-writes-model-write-fails-after-tag
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: shared-name
+      litellm_params:
+        model: openai/gpt-4o
+        api_key: oracle-key
+      model_info:
+        id: deployment-1
+env: {}
+upstream: []
+database:
+  seed: {}
+steps:
+  - request:
+      method: POST
+      path: /tag/new
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        name: partial-tag
+        models: [deployment-1]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /tag/new
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        name: partial-tag
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

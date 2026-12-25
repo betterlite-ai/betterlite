@@ -1,0 +1,14 @@
+{
+  "kind": "helper",
+  "name": "admission-error-proxy-code-text",
+  "env": {},
+  "call": {
+    "b4679": {
+      "operation": "error",
+      "code": "abc"
+    }
+  },
+  "compare": {
+    "ignore": []
+  }
+}

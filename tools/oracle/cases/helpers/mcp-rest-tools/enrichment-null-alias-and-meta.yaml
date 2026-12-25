@@ -1,0 +1,15 @@
+kind: helper
+name: "enrichment-null-alias-and-meta"
+call:
+  b4727:
+    server:
+      server_id: s2
+      name: beta
+      transport: http
+    tools:
+      - name: ping
+        description: ping tool
+        inputSchema:
+          type: object
+env: {}
+compare: {"ignore":[]}

@@ -1,0 +1,36 @@
+kind: http_scenario
+name: hook-lifetime
+config: |-
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/v1"
+        api_key: sk-provider
+  assistant_settings:
+    custom_llm_provider: openai
+    litellm_params:
+      api_base: "{{upstream}}/v1"
+      api_key: sk-assistant
+      max_retries: 0
+  general_settings:
+    master_key: sk-test-master
+env: {}
+steps:
+  - name: streaming-hook-passes-each-event-once-with-request-data-present
+    request:
+      method: POST
+      path: /v1/threads/thread_a/runs
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {assistant_id: asst_a, stream: true, additional_instructions: extra, metadata: {turn: first}}
+    upstream:
+      - status: 200
+        headers: {content-type: text/event-stream}
+        events:
+          - "\nevent: thread.run.created\ndata: {\"id\":\"run_a\",\"assistant_id\":\"asst_a\",\"created_at\":1,\"instructions\":\"be brief\",\"model\":\"gpt-4o-mini\",\"object\":\"thread.run\",\"parallel_tool_calls\":true,\"status\":\"queued\",\"thread_id\":\"thread_a\",\"tools\":[]}"
+          - "\nevent: thread.run.completed\ndata: {\"id\":\"run_a\",\"assistant_id\":\"asst_a\",\"created_at\":1,\"completed_at\":2,\"instructions\":\"be brief\",\"model\":\"gpt-4o-mini\",\"object\":\"thread.run\",\"parallel_tool_calls\":true,\"started_at\":1,\"status\":\"completed\",\"thread_id\":\"thread_a\",\"tools\":[],\"usage\":{\"completion_tokens\":3,\"prompt_tokens\":5,\"total_tokens\":8}}"
+          - "[DONE]"
+    compare:
+      body: whole
+      headers: [content-type]
+      upstream_headers: [authorization]

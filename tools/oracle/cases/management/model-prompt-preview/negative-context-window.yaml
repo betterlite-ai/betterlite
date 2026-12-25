@@ -1,0 +1,9 @@
+kind: helper
+name: model-prompt-preview-negative-context-window
+call:
+  b840:
+    transport: get
+    context_window_size: -1
+    tier_labels: '{"SIMPLE": "Cheap"}'
+env: {}
+compare: {ignore: []}

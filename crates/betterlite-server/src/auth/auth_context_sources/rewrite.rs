@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use axum::body::{Body, Bytes};
 use axum::http::{Request, header};
 use axum::response::Response;
+use betterlite_auth::auth_context_sources::context::context_failure;
 use betterlite_auth::auth_context_sources::router_settings::TeamRouterSettings;
 use betterlite_auth::auth_team_lookup::error::TeamLookupError;
 use betterlite_auth::route_match::classifier::is_llm_api_route;
@@ -19,14 +20,15 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use secrecy::SecretString;
 
-use crate::api::request_body::read_request_body;
 use crate::auth::auth_errors::FailureContext;
-use crate::auth::auth_identity::{AuthBackend, StageFailure, dispatch};
+use crate::auth::auth_identity::{AuthBackend, AuthContext, StageFailure, StageInput, dispatch};
+use crate::auth::auth_route_patterns::key_auth::WebSocketBody;
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
 use crate::auth::jwt_keys;
 use crate::auth::jwt_verification;
 use crate::auth::{headers_json, prefetch_stage, query_json};
+use crate::request_body::read_request_body;
 use crate::state::ServerState;
 
 use super::PreAuthenticated;
@@ -51,6 +53,10 @@ pub struct Markers {
     pub client_model: Option<String>,
 }
 
+// whether the raw JSON body request_data.get("model") reads was there; the admission's name pass needs it again
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RawBodyAvailable(pub(crate) bool);
+
 #[async_trait]
 impl TeamRouterSettings for RewriteRule {
     async fn router_settings(
@@ -69,21 +75,14 @@ pub(crate) async fn prepare(
     master_key: &SecretString,
     failure_response: fn(&StageFailure) -> Response,
 ) -> Result<Request<Body>, Box<Response>> {
-    if !is_llm_api_route(&RouteValue::Text(request.uri().path())) {
+    let websocket = request.extensions().get::<WebSocketBody>().is_some();
+    if !websocket && !is_llm_api_route(&RouteValue::Text(request.uri().path())) {
         return Ok(request);
     }
-    // The JWT key fetch and signature check are the stage loop's first two stages, so they run before the key lookup here too.
-    let early = match prefetch_stage(jwt_keys::stage_input(&request)).await {
-        Ok(_) => match prefetch_stage(jwt_verification::stage_input(&request)).await {
-            Ok(_) => prefetch_stage(key_lookup_stage_input(&request))
-                .await
-                .and_then(|input| dispatch(AuthBackend::AuthKeyLookup, &input, master_key)),
-            Err(failure) => Err(failure),
-        },
-        Err(failure) => Err(failure),
-    };
-    // Authenticate before buffering with the same stages the stage loop runs first, and let the lookup stage forward this identity.
-    let context = match early {
+    let jwt = jwt_keys::stage_input_for(request.headers(), request.extensions());
+    let verification = jwt_verification::stage_input_for(request.headers(), request.extensions());
+    let lookup = key_lookup_stage_input(&request);
+    let context = match early_identity(jwt, verification, lookup, master_key).await {
         Ok(context) => context,
         // the stage loop answers its failures through the auth error hook, so this early lookup does the same
         Err(failure) => {
@@ -99,13 +98,32 @@ pub(crate) async fn prepare(
     else {
         return Ok(request);
     };
-    buffered(&mut request, &state, failure_response).await?;
+    let seeded = if websocket {
+        request.extensions_mut().remove::<RequestBodyInput>()
+    } else {
+        None
+    };
+    buffered(&mut request, &state, seeded, failure_response).await?;
     Ok(request)
+}
+
+// The JWT key fetch and signature check run before the key lookup here, as they first do in the stage loop.
+async fn early_identity(
+    jwt: StageInput,
+    verification: StageInput,
+    lookup: StageInput,
+    master_key: &SecretString,
+) -> Result<AuthContext, StageFailure> {
+    prefetch_stage(jwt).await?;
+    prefetch_stage(verification).await?;
+    let input = prefetch_stage(lookup).await?;
+    dispatch(AuthBackend::AuthKeyLookup, &input, master_key)
 }
 
 async fn buffered(
     request: &mut Request<Body>,
     state: &ServerState,
+    seeded: Option<RequestBodyInput>,
     failure_response: fn(&StageFailure) -> Response,
 ) -> Result<(), Box<Response>> {
     let limit = max_body_bytes(request);
@@ -116,7 +134,7 @@ async fn buffered(
             BufferError::Unreadable(_reason) => unreadable_body_response(),
         })
     })?;
-    let mut input = RequestBodyInput {
+    let mut input = seeded.unwrap_or_else(|| RequestBodyInput {
         route_path: request.uri().path().to_owned(),
         method: request.method().to_string(),
         headers: request
@@ -134,7 +152,7 @@ async fn buffered(
         client_requested_model: None,
         cached_body: None,
         form_fields: None,
-    };
+    });
     let rewritten = rewrite(request, state, &mut input)
         .await
         .map_err(|failure| Box::new(failure_response(&failure)))?;
@@ -143,7 +161,7 @@ async fn buffered(
 }
 
 fn restore_body(request: &mut Request<Body>, bytes: Bytes, rewritten: Option<Vec<u8>>) {
-    if rewritten.is_some() {
+    if rewritten.is_some() && request.extensions().get::<WebSocketBody>().is_none() {
         request.headers_mut().remove(header::CONTENT_LENGTH);
     }
     *request.body_mut() = rewritten.map_or_else(|| Body::from(bytes), Body::from);
@@ -167,9 +185,7 @@ async fn rewrite(
         .map(Arc::clone)
         .unwrap_or_default();
     let mut markers = extensions.get::<Markers>().cloned().unwrap_or_default();
-    let headers = headers_json(request.headers());
-    let query = query_json(request.uri().query());
-    let raw_available = decoded.raw_json_body(input).is_some();
+    let raw = decoded.raw_json_body(input).is_some();
     let body: JsonObject = serde_json::to_vec(&decoded.body)
         .and_then(|bytes| serde_json::from_slice(&bytes))
         .unwrap_or_default();
@@ -180,14 +196,15 @@ async fn rewrite(
         Selection {
             route: &input.route_path,
             body: &body,
-            headers: &headers,
-            query: &query,
-            raw_available,
+            headers: &headers_json(request.headers()),
+            query: &query_json(request.uri().query()),
+            raw_available: raw,
         },
     )
     .await
-    .map_err(StageFailure::AuthContextSources)?;
+    .map_err(|error| StageFailure::AuthContextSources(Box::new(context_failure(&error))))?;
     request.extensions_mut().insert(markers);
+    request.extensions_mut().insert(RawBodyAvailable(raw));
     Ok(cache_rewrite(request, input, decoded, target))
 }
 

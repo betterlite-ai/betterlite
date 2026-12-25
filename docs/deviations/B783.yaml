@@ -1,0 +1,12 @@
+task: B783
+deviations:
+  - what: The temporary root-logger capture is detached on every path, including the branch where the mock completion raises; the source returns from test_key_logging with its StreamHandler still installed, so each failed health check leaks a handler.
+    why: The leak is bounded only by the process lifetime and grows with every failed check; no working setup can rely on it, and health_capture_cleanup proves the difference while the 200 unhealthy answer stays the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L7682-L7687
+  - what: Credential values from the key's callback_vars are replaced with REDACTED (and known secret shapes masked) inside logging_callbacks.details; the source interpolates the raw exception or captured log text, which can carry the key's own credentials.
+    why: The details field is returned to the key's holder, and printing a stored secret back is a leak no working setup relies on; health_details_redacted proves the redaction while status and HTTP codes stay unchanged.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L7655-L7680
+  - what: Every LiteLLM callback name resolves to an unavailable adapter in betterlite, because no logging pipeline is wired into ServerState; the mock completion still runs and such keys answer 200 unhealthy, where LiteLLM attempts the real integration and its success depends on installed extras and credentials.
+    why: The logging dependency owner has no ServerState pipeline yet; betterlite keeps the caller-visible envelope (200, callbacks list, unhealthy status) and records the missing adapter in details, which differs from the integration's own failure text; the HTTP oracle case ignores only that details text.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L5180-L5187
+kept_bugs: []

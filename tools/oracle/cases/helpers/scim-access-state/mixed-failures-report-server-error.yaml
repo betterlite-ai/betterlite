@@ -1,0 +1,10 @@
+kind: helper
+name: scim-access-state-mixed-failures-report-server-error
+call:
+  b10024:
+    failures:
+      - {description: "add test-user-a to test-team-a: Team doesn't exist in db", status_code: 404}
+      - {description: "remove test-user-a from test-team-b: User not found in team", status_code: 400}
+    attempted: 3
+env: {}
+compare: {ignore: []}

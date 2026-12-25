@@ -1,0 +1,13 @@
+litellm_settings:
+  callbacks: [presidio]
+  guardrails:
+    - prompt_injection:
+        callbacks: [lakera_prompt_injection]
+        default_on: true
+callback_settings:
+  presidio:
+    presidio_analyzer_api_base: http://analyzer:3000
+    pii_entities_config:
+      CREDIT_CARD: MASK
+      EMAIL_ADDRESS: BLOCK
+    output_parse_pii: true

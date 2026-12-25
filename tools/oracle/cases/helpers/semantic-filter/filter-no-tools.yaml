@@ -1,0 +1,22 @@
+{
+  "kind": "helper",
+  "name": "semantic-filter-filter-no-tools",
+  "call": {
+    "b4685": {
+      "operation": "filter",
+      "embedding_model": "replay-embedding",
+      "enabled": true,
+      "top_k": 10,
+      "similarity_threshold": 0.3,
+      "vectors": {},
+      "query": "weather today",
+      "tools": [],
+      "requested_top_k": null
+    }
+  },
+  "calls": [],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

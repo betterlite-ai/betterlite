@@ -1,0 +1,65 @@
+kind: helper
+name: model-group-write-update-strip-then-tag
+call:
+  b824:
+    calls:
+      - function: update
+        access_group: alpha
+        model_names: null
+        model_ids: [d2]
+        database: true
+        deployments:
+          - model_id: d1
+            model_name: model-a
+            model_info:
+              access_groups: [alpha, other]
+          - model_id: d2
+            model_name: model-b
+            model_info: {}
+        hide_from_first_read: []
+        budget_rows: []
+        budgets: []
+        router_model_names: [model-a, model-b]
+        live_before: [d1, d2]
+        reload_still_desired: [d1, d2]
+        reload_live_after: [d1, d2]
+      - function: update
+        access_group: alpha
+        model_names: [model-b]
+        model_ids: null
+        database: true
+        deployments:
+          - model_id: d1
+            model_name: model-a
+            model_info:
+              access_groups: [alpha]
+          - model_id: d2
+            model_name: model-b
+            model_info:
+              access_groups: [alpha]
+        hide_from_first_read: []
+        budget_rows: []
+        budgets: []
+        router_model_names: [model-a, model-b]
+        live_before: [d1, d2]
+        reload_still_desired: [d1, d2]
+        reload_live_after: [d1, d2]
+      - function: update
+        access_group: alpha
+        model_names: null
+        model_ids: [d1, d1]
+        database: true
+        deployments:
+          - model_id: d1
+            model_name: model-a
+            model_info:
+              access_groups: [alpha]
+        hide_from_first_read: []
+        budget_rows: []
+        budgets: []
+        router_model_names: null
+        live_before: []
+        reload_still_desired: null
+        reload_live_after: null
+env: {}
+compare: {ignore: []}

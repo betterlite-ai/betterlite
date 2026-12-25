@@ -1,7 +1,7 @@
 id: B8276
 title: Serve the decisions and SystemOne routes
 description: >-
-  Register LiteLLM's four decisions routes from proxy/decisions_endpoints/endpoints.py in betterlite-server: `POST /v1/systemone` and `POST /systemone` (SystemOne format, route type `asystemone`), and `POST /v1/decisions` and `POST /decisions` (OpenAI Decisions format, route type `adecisions`). Each pair shares one handler and sits behind the normal key check. Code in `crates/betterlite-server/src/decisions_routes.rs` and its folder; `pub fn routes()` is built like the sibling route modules and B8634 mounts it. The wire records and their validation are B3510's (`DecisionsRequestBody` for SystemOne, `OpenAIDecisionRequestBody` for decisions); the calls are B3515's `asystemone` and `adecisions`. This task is the HTTP layer between them.
+  Register LiteLLM's four decisions routes from proxy/decisions_endpoints/endpoints.py in betterlite-server: `POST /v1/systemone` and `POST /systemone` (SystemOne format, route type `asystemone`), and `POST /v1/decisions` and `POST /decisions` (OpenAI Decisions format, route type `adecisions`). Each pair shares one handler and sits behind the normal key check. Code in `crates/betterlite-server-ops/src/decisions_routes.rs` and its folder; `pub fn routes()` is built like the sibling route modules and B8634 mounts it. The wire records and their validation are B3510's (`DecisionsRequestBody` for SystemOne, `OpenAIDecisionRequestBody` for decisions); the calls are B3515's `asystemone` and `adecisions`. This task is the HTTP layer between them.
 
   Handler steps, the same for both pairs; only the body validator and the route type differ.
   (1) Read the raw body and parse it as a JSON object into a map of string to value. If that fails (bad JSON, or a body that is not an object) answer through the shared exception handler with a 400 bad request error, message `Invalid Decisions request: <validation text>` and an empty `model`.
@@ -14,8 +14,8 @@ description: >-
   The OpenAPI request-body examples that LiteLLM attaches to these routes (`inline_request_body`) are for the generated schema; the architect's schema work owns them, not this task.
 scope:
   paths:
-    - crates/betterlite-server/src/decisions_routes.rs
-    - crates/betterlite-server/src/decisions_routes/**
+    - crates/betterlite-server-ops/src/decisions_routes.rs
+    - crates/betterlite-server-ops/src/decisions_routes/**
     - tools/oracle/helpers/b8276.py
     - tools/oracle/helpers/b8276/**
     - tools/oracle/src/helpers/server/b8276.rs
@@ -44,10 +44,10 @@ checks:
   commands:
     - id: route-tests
       why: a route path, method or key check is missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^decisions_routes::tests::route_/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^decisions_routes::tests::route_/)'
     - id: flow-tests
       why: the body parsing, validation, dispatch or error answers are wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^decisions_routes::tests::flow_/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^decisions_routes::tests::flow_/)'
 oracle_cases: []
 deviations:
   - what: "The text after Invalid Decisions request:  comes from B3510's validators, not from Pydantic's multi-line error text."

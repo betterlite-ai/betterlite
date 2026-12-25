@@ -6,9 +6,9 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use crate::auth::auth_resource_grants::denial_response;
 use crate::custom_headers::custom_headers;
 use crate::custom_headers::input::{CustomHeadersError, CustomHeadersInput, KeyHeaderView};
+use crate::error_body::denial_response;
 use crate::error_body::json_error;
 
 const MISSING_KEY: &str = "Authentication Error, No api key passed in.";

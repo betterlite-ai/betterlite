@@ -1,0 +1,12 @@
+task: B8891
+deviations:
+  - what: The failure alerts slot reads a negative alerting_threshold as zero seconds and an infinite one as the longest Duration, where LiteLLM keeps the float as given. The slot's threshold only sets the request_status cache TTL (threshold plus 100 seconds), so a threshold below -100 gives that entry a 100 second TTL here, where LiteLLM's negative TTL expires it at once.
+    why: A Duration cannot hold a negative or infinite number of seconds, and failing the whole slot on such a value would stop every db failure alert. The hanging and slow response checks read the runtime's own float threshold, so the alerts they send are unchanged.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1437-L1443
+  - what: A health failure reported before the server's application() starts, such as the startup check database_setup runs, sends its db_exceptions alert but reaches no service callback, where LiteLLM's failure_handler always calls service_logging_obj.async_service_failure_hook. Failures after install reach the service callbacks.
+    why: The logging pipeline that carries service events only exists once application() builds it, so the lifespan's first fill has no service logging target, as the task specifies.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3186-L3187
+  - what: The outage checks read a failed call's status from the logged error_information, where LiteLLM reads status_code off the live exception object. Each provider class takes the status LiteLLM's exception class sets, a Timeout or MidStreamFallbackError takes a numeric error_code over its 408 or 503 default, and an APIError or MockException counts only with a numeric error_code. An APIError or MockException logged with a text error_code has no status here and counts toward no outage, where LiteLLM still reads its status_code.
+    why: The logger contract hands the callback the standard logging payload, not the exception, and error_information stores exception.code ahead of status_code, so a text code leaves the caller-set status of a plain APIError unrecoverable. Counting it as no outage keeps a missing status from raising a false outage alert.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L6105-L6122
+kept_bugs: []

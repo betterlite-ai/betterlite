@@ -7,7 +7,7 @@ use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExce
 
 use super::dates::LegacyDateError;
 use super::query::LegacyQueryError;
-use crate::auth::auth_resource_grants::denial_response;
+use crate::error_body::denial_response;
 use crate::spend::log_payload::daily_summary::SummaryError;
 
 const ERROR_PREFIX: &str = "/spend/logs Error";

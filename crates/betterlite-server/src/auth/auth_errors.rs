@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::{IntoResponse as _, Response};
-use betterlite_auth::auth_errors::conversion::AuthFailure;
+use betterlite_auth::auth_errors::conversion::{AuthFailure, as_proxy_exception};
 use betterlite_auth::auth_errors::handler::{
     AuthErrorHandler, AuthErrorSettings, FailedRequest, HandlerError,
 };
@@ -21,17 +21,17 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use secrecy::SecretString;
 
-use super::auth_resource_grants::denial_response;
 use super::extract_key;
 use crate::auth::failures::StageFailure;
 use crate::error_body::AuthenticationFailure;
+use crate::error_body::denial_response;
 use crate::state::ServerState;
 use crate::state::auth_errors::AuthFailureHook;
 
 mod tests;
 
-struct ServerPorts {
-    hook: Option<Arc<dyn AuthFailureHook>>,
+pub(crate) struct ServerPorts {
+    pub(crate) hook: Option<Arc<dyn AuthFailureHook>>,
 }
 
 #[async_trait]
@@ -136,11 +136,15 @@ impl FailureContext {
             routes,
             redactor,
         };
-        let original = AuthFailure::Proxy {
-            exception,
-            invalid_virtual_key: false,
+        let original = if let StageFailure::ResolvedKey(failed) = failure {
+            (*failed.source).clone()
+        } else {
+            AuthFailure::Proxy {
+                exception,
+                invalid_virtual_key: false,
+            }
         };
-        match handler.handle(original, self.request()).await {
+        match handler.handle(original, self.request(failure)).await {
             Err(HandlerError::Rejected(raised)) => denial_response(raised.failure.exception()),
             Ok(_) => failure_response(failure),
             // a raising callback escapes user_api_key_auth as an unhandled exception
@@ -150,13 +154,24 @@ impl FailureContext {
         }
     }
 
-    fn request(&self) -> FailedRequest<'_> {
+    fn request<'failure>(
+        &'failure self,
+        failure: &'failure StageFailure,
+    ) -> FailedRequest<'failure> {
         FailedRequest {
-            request_data: &self.request_data,
+            request_data: if let StageFailure::ResolvedKey(failed) = failure {
+                &failed.request_data
+            } else {
+                &self.request_data
+            },
             route: &self.route,
             parent_span: None,
             api_key: &self.api_key,
-            resolved_identity: None,
+            resolved_identity: if let StageFailure::ResolvedKey(failed) = failure {
+                failed.identity.as_ref()
+            } else {
+                None
+            },
             provenance: RequestProvenance {
                 forwarded_for: self
                     .headers
@@ -170,9 +185,10 @@ impl FailureContext {
 }
 
 #[rustfmt::skip] // the common checks arm shares its line so the function stays inside clippy's 40
-fn raised_exception(failure: &StageFailure) -> Option<ProxyException> {
+pub(crate) fn raised_exception(failure: &StageFailure) -> Option<ProxyException> {
     match failure {
-        StageFailure::AuthModelGrants(exception)
+        StageFailure::ResolvedKey(failed) => Some(as_proxy_exception(&failed.source).exception().clone()),
+        StageFailure::Credential(_, exception) | StageFailure::AuthModelGrants(exception)
         | StageFailure::JwtKeys(exception)
         | StageFailure::JwtVerification(exception)
         | StageFailure::JwtTeamSelection(exception)
@@ -202,10 +218,11 @@ fn raised_exception(failure: &StageFailure) -> Option<ProxyException> {
         | StageFailure::AuthContextSources(exception)
         | StageFailure::EndUserIdentity(exception)
         | StageFailure::AuthCommonChecks(exception)
+        | StageFailure::CentralAuthChecks(exception)
         | StageFailure::KeyContext(exception)
         | StageFailure::BudgetAdmissionHandoff(exception) => Some((**exception).clone()),
         StageFailure::Authentication(authentication) => authentication_exception(authentication),
-        StageFailure::ModelAccess(_) => None,
+        StageFailure::ModelAccess(_) | StageFailure::AuthAdmission(_) | StageFailure::Unhandled => None,
     }
 }
 

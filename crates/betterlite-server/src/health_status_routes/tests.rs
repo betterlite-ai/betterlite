@@ -2,7 +2,7 @@
 
 mod support;
 
-use std::ptr::eq;
+use std::ptr::addr_eq;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
@@ -936,7 +936,7 @@ async fn check_without_a_store_is_database_not_initialized() {
 fn check_with_a_store_returns_it() {
     let rows = unconnected();
     let found = check_prisma_client(Some(&rows)).expect("the store");
-    assert!(eq(found, &raw const rows));
+    assert!(addr_eq(found, &raw const rows));
 }
 
 #[tokio::test]

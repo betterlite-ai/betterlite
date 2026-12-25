@@ -176,9 +176,10 @@ fn route_request<'request>(
         authority: Authority::default(),
         environment: Some(ENVIRONMENT),
         specific_deployment: false,
-        affinity_pinned: false,
+        affinity: None,
         excluded_deployment_ids: &route.excluded_deployment_ids,
         retry_skipped_deployment_ids: &[],
+        scoped_weights: None,
     }
 }
 
@@ -205,6 +206,7 @@ impl Probe {
             params: &params,
             policy: RoutePolicy::default(),
             clients: None,
+            catalog: None,
         };
         let mut routing = StrategyRoute {
             dispatch: &mut self.dispatch,

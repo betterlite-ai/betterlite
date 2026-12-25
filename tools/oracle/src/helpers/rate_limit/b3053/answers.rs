@@ -56,13 +56,13 @@ fn dependencies() -> Fixture {
             check_and_increment_lock: AsyncMutex::new(()),
         },
         adjustments: TokenAdjustments {
-            windows: WindowStore {
+            windows: Arc::new(WindowStore {
                 cache: Arc::new(SilentCounters),
                 rate_limiter_script: None,
                 counter_read_script: None,
                 request_batch: None,
                 check_and_increment_lock: AsyncMutex::new(()),
-            },
+            }),
             usage: increments,
             post_call_batch: None,
             token_increment_script: None,

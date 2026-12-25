@@ -1,0 +1,96 @@
+id: B10535
+title: Volcengine Responses calls go to Volcengine's native Responses API instead of the chat bridge
+description: >-
+  LiteLLM's ProviderConfigManager.get_provider_responses_api_config answers VolcEngineResponsesAPIConfig for volcengine
+  (llms/volcengine/responses/transformation.py), so litellm.responses sends a volcengine model to Volcengine's own
+  /responses endpoint and never through the chat completions bridge. betterlite's Responses route asks
+  api/responses_routes/provider/configs.rs `RouteConfigs` (B080, with its Databricks arm) for a native config;
+  its CreateConfigFactory and ConfigLookup answer openai, xai, hosted_vllm, chatgpt, github_copilot, Databricks GPT
+  models and JSON-registry providers, and None for volcengine, so a volcengine deployment is bridged to chat
+  completions. B8176 built the transforms as betterlite-openai volcengine_responses (params, request, reply, stream,
+  fields, error) and B8312 a section-backed `responses_config` in betterlite-provider regional_host_dispatch/configs.rs,
+  which nothing calls. This task adds the native arm. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  The arm. api/responses_routes/provider/volcengine.rs and its folder (declare it in provider.rs): `VolcengineProvider`,
+  shaped like databricks.rs, implementing the traits RouteProvider's arms implement: supported params
+  (volcengine_responses::params::supported_openai_params), parameter mapping and request sanitizing (map_openai_params,
+  sanitize_request), validate_environment and complete_url over volcengine_responses::request, the request transform,
+  transform_response and transform_resource_reply over reply.rs, the stream decode over stream.rs (decode_stream_event,
+  transform_streaming_response), should_fake_stream as LiteLLM's (L405-L416) and the error class over error.rs.
+  RouteProvider gains a `Volcengine` arm, and RouteConfigs answers it for provider "volcengine" in both create_config
+  and responses_api_config, with encrypted_agent_messages false. Delete configs.rs's responses_config and
+  VolcengineResponsesConfig, which this arm replaces and nothing else calls.
+
+
+  The reads. validate_environment reads `litellm_params.api_key or litellm.api_key or ARK_API_KEY or
+  VOLCENGINE_API_KEY` and raises "Volcengine API key is required. Set ARK_API_KEY / VOLCENGINE_API_KEY or pass
+  api_key." when all are unset (transformation.py L98-L117); get_complete_url reads `api_base or litellm.api_base or
+  VOLCENGINE_API_BASE or ARK_API_BASE` before its default (L119-L141). Read the two env names of each chain through
+  B10470's LiveSecrets (`state.shared.live_secrets`, handed to RouteConfigs where provider.rs builds it) at the call and
+  only when the values before them are unset or empty, and take litellm.api_key and litellm.api_base from the
+  regional_host_keys section's globals as configs.rs did. A lookup failure answers a typed error naming the variable.
+
+
+  Tests in api::responses_routes::provider::volcengine::tests (volcengine/tests.rs), names starting `volcengine_`,
+  through the Responses route against a betterlite_http_fixture mock and B10470's RecordingReader: a volcengine
+  deployment with a key and an api_base on the mock posts to {base}/responses with Bearer that key and the sanitized
+  body, and answers the transformed response; a streamed call relays Volcengine's events through
+  transform_streaming_response; with no key the reader is asked for ARK_API_KEY then VOLCENGINE_API_KEY, and with
+  ARK_API_KEY answered VOLCENGINE_API_KEY is not asked; no key anywhere answers LiteLLM's ValueError text; a model of
+  another provider still takes its old arm.
+
+
+  HTTP cases in tools/oracle/cases/responses/volcengine-native/, kind http_scenario, POST /v1/responses with a
+  volcengine deployment on "{{upstream}}": create.yaml (compare status, body and the upstream path, auth header and
+  body) and create-stream.yaml (stream true; compare the event sequence).
+scope:
+  paths:
+    - crates/betterlite-server/src/api/responses_routes/provider.rs
+    - crates/betterlite-server/src/api/responses_routes/provider/configs.rs
+    - crates/betterlite-server/src/api/responses_routes/provider/volcengine.rs
+    - crates/betterlite-server/src/api/responses_routes/provider/volcengine/**
+    - crates/betterlite-provider/src/regional_host_dispatch/configs.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/tests/configs.rs
+    - tools/oracle/cases/responses/volcengine-native/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/volcengine/responses/transformation.py#L48-L416
+    why: VolcEngineResponsesAPIConfig's parameters, auth and base chains, request, response, stream and fake-stream rules.
+dod:
+  - text: >-
+      A volcengine deployment's Responses call goes to Volcengine's /responses endpoint with LiteLLM's auth, body,
+      answer and stream events, and its key and base names are read through LiveSecrets at the call.
+    proof: [volcengine-tests, oracle, new-cases]
+  - text: The Responses route and regional config tests still pass, and configs.rs no longer carries responses_config.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: volcengine-tests
+      why: volcengine is still bridged to chat, or a key or base name is read out of LiteLLM's order
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::provider::volcengine::/)'
+    - id: new-cases
+      why: the native arm has no booted-proxy comparison
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/responses/volcengine-native)"
+    - id: regressions
+      why: the new arm or the deleted section-backed config broke a Responses or regional config test
+      run: >-
+        ! grep -q 'fn responses_config' crates/betterlite-provider/src/regional_host_dispatch/configs.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::/)'
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^regional_host_dispatch::tests::configs::/)'
+oracle_cases:
+  - tools/oracle/cases/responses/volcengine-native/create.yaml
+  - tools/oracle/cases/responses/volcengine-native/create-stream.yaml
+deviations: []
+out_of_scope:
+  - "The Responses reads by id, deletes, cancels and input item lists for volcengine (the config's transform_get, delete, cancel and list_input_items arms): unowned."
+  - "The Azure, Perplexity, Manus, OpenRouter and other Responses configs the selector names: not this task's providers."
+pitfalls:
+  - "litellm.api_key comes before ARK_API_KEY, so a global key means neither variable is asked."
+  - "VOLCENGINE_API_BASE comes before ARK_API_BASE for the base while ARK_API_KEY comes before VOLCENGINE_API_KEY for the key; test both orders."
+  - "provider/configs.rs is at 236 lines; the arm lives in volcengine.rs and configs.rs only gains the match arms."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

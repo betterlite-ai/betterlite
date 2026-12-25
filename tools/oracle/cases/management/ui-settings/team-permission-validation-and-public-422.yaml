@@ -1,0 +1,29 @@
+kind: helper
+name: ui-settings-team-permission-validation-and-public-422
+call:
+  b1660:
+    database: true
+    row_present: false
+    stored: null
+    yaml: {}
+    store_model_in_db: true
+    ptu_env: null
+    steps:
+      - action: patch
+        body:
+          team_admin_editable_team_fields: [zeta, max_budget, aaa]
+        role: proxy_admin
+      - action: patch
+        body:
+          enable_chat_ui: 2
+        role: proxy_admin
+      - action: patch
+        body:
+          team_admin_editable_team_fields: abc
+        role: proxy_admin
+      - action: patch
+        body:
+          team_admin_editable_team_fields: [1]
+        role: proxy_admin
+env: {}
+compare: {ignore: []}

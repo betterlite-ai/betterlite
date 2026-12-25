@@ -2,10 +2,10 @@ use async_trait::async_trait;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::team_repository::repository::TeamQueryError;
 use betterlite_db::team_rows::team::TeamBase;
-use betterlite_server::memory_records::access::TeamRows;
-use betterlite_server::memory_records::models::MemoryRow;
 use betterlite_server_base::team_access::access::OrgRoles;
 use betterlite_server_base::team_access::error::TeamAccessError;
+use betterlite_server_ops::memory_records::access::TeamRows;
+use betterlite_server_ops::memory_records::models::MemoryRow;
 
 use super::inputs::RowInput;
 

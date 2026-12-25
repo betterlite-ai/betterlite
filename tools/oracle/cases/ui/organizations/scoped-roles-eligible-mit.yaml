@@ -1,0 +1,313 @@
+# The organization pages for an org admin, an unrelated internal user and an admin viewer.
+# The list scopes each caller to the organizations its membership reaches, while the detail
+# and delete routes keep their role checks.
+name: ui-organizations-scoped-roles-eligible-mit
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+env: {ORACLE_CASE_GROUP: ui-organizations-scoped-roles-eligible-mit}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: admin-user, user_email: admin@example.com}
+      - {user_id: org-admin-user, user_email: org-admin@example.com}
+      - {user_id: viewer-user, user_email: viewer@example.com}
+      - {user_id: outsider-user, user_email: outsider@example.com}
+    keys:
+      - {token: sk-admin, user_id: admin-user, role: proxy_admin}
+      - {token: sk-org-admin, user_id: org-admin-user, role: internal_user}
+      - {token: sk-viewer, user_id: viewer-user, role: proxy_admin_viewer}
+      - {token: sk-outsider, user_id: outsider-user, role: internal_user}
+steps:
+  - request:
+      method: POST
+      path: /organization/new
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-admin
+      body:
+        organization_alias: Scoped Org
+        models: []
+        max_budget: 0.5
+    captures:
+      - name: organization-id
+        source: {body: {pointer: /organization_id}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /organization_id
+          why: each proxy mints its own organization id
+        - pointer: /budget_id
+          why: each proxy mints its own budget id
+        - pointer: /litellm_budget_table/budget_id
+          why: each proxy mints its own budget id
+        - pointer: /created_at
+          why: each server stamps the row with its own clock
+        - pointer: /updated_at
+          why: each server stamps the row with its own clock
+  - request:
+      method: POST
+      path: /organization/member_add
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-admin
+      body:
+        organization_id: "{{capture:organization-id:raw}}"
+        member:
+          user_id: org-admin-user
+          user_email: org-admin@example.com
+          role: org_admin
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /organization_id
+          why: each proxy mints its own organization id
+        - pointer: /updated_organization_memberships/0/organization_id
+          why: each proxy mints its own organization id
+        - pointer: /updated_users/0/created_at
+          why: each server stamps the user row with its own clock
+        - pointer: /updated_users/0/updated_at
+          why: each server stamps the user row with its own clock
+        - pointer: /updated_organization_memberships/0/created_at
+          why: each server stamps the membership row with its own clock
+        - pointer: /updated_organization_memberships/0/updated_at
+          why: each server stamps the membership row with its own clock
+  - request:
+      method: GET
+      path: /organization/list
+      headers: {authorization: Bearer sk-org-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /0/organization_id
+          why: each proxy mints its own organization id
+        - pointer: /0/budget_id
+          why: each proxy mints its own budget id
+        - pointer: /0/litellm_budget_table/budget_id
+          why: each proxy mints its own budget id
+        - pointer: /0/created_at
+          why: each server stamps the row with its own clock
+        - pointer: /0/updated_at
+          why: each server stamps the row with its own clock
+        - pointer: /0/members/0/created_at
+          why: each server stamps the membership row with its own clock
+        - pointer: /0/members/0/updated_at
+          why: each server stamps the membership row with its own clock
+        - pointer: /0/members/0/organization_id
+          why: each proxy mints its own organization id
+      expected_difference:
+        - pointer: /0/spend
+          reference: 0.0
+          rust: 0
+          why: PostgreSQL returns spend as the float 0.0 and betterlite reads the column as a decimal
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L152
+        - pointer: /0/members/0/spend
+          reference: 0.0
+          rust: 0
+          why: PostgreSQL returns spend as the float 0.0 and betterlite reads the column as a decimal
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L800
+  - request:
+      method: GET
+      path: /organization/list
+      headers: {authorization: Bearer sk-viewer}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /0/organization_id
+          why: each proxy mints its own organization id
+        - pointer: /0/budget_id
+          why: each proxy mints its own budget id
+        - pointer: /0/litellm_budget_table/budget_id
+          why: each proxy mints its own budget id
+        - pointer: /0/created_at
+          why: each server stamps the row with its own clock
+        - pointer: /0/updated_at
+          why: each server stamps the row with its own clock
+        - pointer: /0/members/0/created_at
+          why: each server stamps the membership row with its own clock
+        - pointer: /0/members/0/updated_at
+          why: each server stamps the membership row with its own clock
+        - pointer: /0/members/0/organization_id
+          why: each proxy mints its own organization id
+      expected_difference:
+        - pointer: /0/spend
+          reference: 0.0
+          rust: 0
+          why: PostgreSQL returns spend as the float 0.0 and betterlite reads the column as a decimal
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L152
+        - pointer: /0/members/0/spend
+          reference: 0.0
+          rust: 0
+          why: PostgreSQL returns spend as the float 0.0 and betterlite reads the column as a decimal
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L800
+  - request:
+      method: GET
+      path: /organization/list
+      headers: {authorization: Bearer sk-outsider}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /organization/info?organization_id={{capture:organization-id:query}}
+      headers: {authorization: Bearer sk-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /organization_id
+          why: each proxy mints its own organization id
+        - pointer: /budget_id
+          why: each proxy mints its own budget id
+        - pointer: /litellm_budget_table/budget_id
+          why: each proxy mints its own budget id
+        - pointer: /created_at
+          why: each server stamps the row with its own clock
+        - pointer: /updated_at
+          why: each server stamps the row with its own clock
+        - pointer: /members/0/created_at
+          why: each server stamps the membership row with its own clock
+        - pointer: /members/0/updated_at
+          why: each server stamps the membership row with its own clock
+        - pointer: /members/0/organization_id
+          why: each proxy mints its own organization id
+        - pointer: /members/0/user/created_at
+          why: each server stamps the user row with its own clock
+        - pointer: /members/0/user/updated_at
+          why: each server stamps the user row with its own clock
+      expected_difference:
+        - pointer: /spend
+          reference: 0.0
+          rust: 0
+          why: PostgreSQL returns spend as the float 0.0 and betterlite reads the column as a decimal
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L152
+        - pointer: /members/0/spend
+          reference: 0.0
+          rust: 0
+          why: PostgreSQL returns spend as the float 0.0 and betterlite reads the column as a decimal
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L800
+        - pointer: /members/0/user/spend
+          reference: 0.0
+          rust: 0
+          why: PostgreSQL returns spend as the float 0.0 and betterlite reads the raw user row as JSON
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L312
+  - request:
+      method: GET
+      path: /organization/info?organization_id={{capture:organization-id:query}}
+      headers: {authorization: Bearer sk-org-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /organization_id
+          why: each proxy mints its own organization id
+        - pointer: /budget_id
+          why: each proxy mints its own budget id
+        - pointer: /litellm_budget_table/budget_id
+          why: each proxy mints its own budget id
+        - pointer: /created_at
+          why: each server stamps the row with its own clock
+        - pointer: /updated_at
+          why: each server stamps the row with its own clock
+        - pointer: /members/0/created_at
+          why: each server stamps the membership row with its own clock
+        - pointer: /members/0/updated_at
+          why: each server stamps the membership row with its own clock
+        - pointer: /members/0/organization_id
+          why: each proxy mints its own organization id
+        - pointer: /members/0/user/created_at
+          why: each server stamps the user row with its own clock
+        - pointer: /members/0/user/updated_at
+          why: each server stamps the user row with its own clock
+      expected_difference:
+        - pointer: /spend
+          reference: 0.0
+          rust: 0
+          why: PostgreSQL returns spend as the float 0.0 and betterlite reads the column as a decimal
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L152
+        - pointer: /members/0/spend
+          reference: 0.0
+          rust: 0
+          why: PostgreSQL returns spend as the float 0.0 and betterlite reads the column as a decimal
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L800
+        - pointer: /members/0/user/spend
+          reference: 0.0
+          rust: 0
+          why: PostgreSQL returns spend as the float 0.0 and betterlite reads the raw user row as JSON
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L312
+  - request:
+      method: GET
+      path: /organization/info?organization_id={{capture:organization-id:query}}
+      headers: {authorization: Bearer sk-viewer}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: the organization role diagnostic text is not part of the error contract
+  - request:
+      method: GET
+      path: /organization/info?organization_id={{capture:organization-id:query}}
+      headers: {authorization: Bearer sk-outsider}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: the organization role diagnostic text is not part of the error contract
+  - request:
+      method: DELETE
+      path: /organization/delete
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-org-admin
+      body:
+        organization_ids: ["{{capture:organization-id:raw}}"]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: the organization role diagnostic text is not part of the error contract
+  - request:
+      method: DELETE
+      path: /organization/delete
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-viewer
+      body:
+        organization_ids: ["{{capture:organization-id:raw}}"]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: the organization role diagnostic text is not part of the error contract

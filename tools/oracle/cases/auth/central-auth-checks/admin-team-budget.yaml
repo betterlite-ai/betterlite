@@ -1,0 +1,50 @@
+# The master key authenticates as a proxy admin, and the request reaches the provider on both
+# proxies: the admin role does not skip the common checks, it only survives the DB user merge.
+# central_auth_checks::tests::admin_role_not_demoted proves the PROXY_ADMIN token replaces a
+# non-admin database user, and missing_team_keeps_other_context proves a team budget row needs the
+# team lookup that a master key never runs.
+name: central-auth-checks-admin-team-budget
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: admin-team-model
+      litellm_params:
+        model: openai/admin-team-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-central-admin-team
+  body:
+    model: admin-team-model
+    messages:
+      - {role: user, content: Say hello.}
+    stream: false
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-central-admin-team}
+    body:
+      id: chatcmpl-central-admin-team
+      object: chat.completion
+      created: 1700000033
+      model: gpt-central-admin-team-upstream-2024
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 5
+        completion_tokens: 2
+        total_tokens: 7
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

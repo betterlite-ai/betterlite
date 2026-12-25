@@ -1,12 +1,17 @@
 use std::convert::Infallible;
 use std::error::Error;
 
+use betterlite_auth::auth_identity::records::Principal;
+use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_models::controls::call_params::{TRUSTED_CREDENTIALS_KEY, TrustedCredentials};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use secrecy::SecretString;
 use thiserror::Error;
+
+use crate::api::file_credentials::catalog::CredentialCatalog;
+use crate::api::file_credentials::team::{TeamCredentialError, selected_provider_credentials};
 
 mod tests;
 
@@ -25,6 +30,10 @@ pub trait CredentialSource {
         model_id: &str,
         team_id: Option<&str>,
     ) -> Result<Option<JsonObject>, Self::Error>;
+
+    fn provider_secret(&self, _model_id: &str, _team_id: Option<&str>) -> Option<SecretString> {
+        None
+    }
 }
 
 // the three failures of get_credentials_for_model: two HTTPException branches and the port's own error
@@ -130,4 +139,35 @@ pub fn trusted_snapshot(credentials: &JsonObject) -> TrustedCredentials {
         })
         .collect();
     TrustedCredentials { values }
+}
+
+pub fn apply_team_trusted<Catalog>(
+    data: &mut JsonObject,
+    catalog: Option<&Catalog>,
+    principal: &Principal,
+    provider: &str,
+    expansion: &ExpansionContext<'_>,
+) -> Result<Option<TrustedCredentials>, TeamCredentialError<Catalog::Error>>
+where
+    Catalog: CredentialCatalog,
+{
+    let Some((mut credentials, secret)) =
+        selected_provider_credentials(catalog, principal, provider, expansion)?
+    else {
+        return Ok(None);
+    };
+    let api_key = secret.or_else(|| match credentials.shift_remove("api_key") {
+        Some(Json::Text(text)) => Some(SecretString::from(text)),
+        None
+        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            None
+        }
+    });
+    credentials.shift_remove(TRUSTED_CREDENTIALS_KEY);
+    let _snapshot = prepare_data_with_credentials(data, &credentials, None, false);
+    let mut trusted = trusted_snapshot(&credentials);
+    if let Some(trusted_key) = api_key {
+        trusted.values.insert(String::from("api_key"), trusted_key);
+    }
+    Ok(Some(trusted))
 }

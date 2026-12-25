@@ -1,0 +1,227 @@
+kind: http_scenario
+name: audio-route-aliases
+config: |-
+  model_list:
+    - model_name: tts
+      litellm_params:
+        model: openai/tts-1
+        api_key: sk-upstream
+        api_base: "{{upstream}}/v1"
+    - model_name: whisper
+      litellm_params:
+        model: openai/whisper-1
+        api_key: sk-upstream
+        api_base: "{{upstream}}/v1"
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+setup: {}
+steps:
+  - name: v1-speech-alias
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body: {model: tts, input: hello, voice: alloy}
+    upstream:
+      - status: 200
+        headers:
+          content-type: audio/mpeg
+        body: "000102"
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization]
+      ignore: []
+      body: whole
+  - name: audio-speech-alias
+    request:
+      method: POST
+      path: /audio/speech
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body: {model: tts, input: hello, voice: alloy}
+    upstream:
+      - status: 200
+        headers:
+          content-type: audio/mpeg
+        body: "000102"
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization]
+      ignore: []
+      body: whole
+  - name: v1-transcription-alias
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers:
+        authorization: Bearer sk-test
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: whisper}
+          - {name: response_format, text: json}
+          - {name: file, filename: a.wav, content_type: audio/wav, text: audio-bytes}
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body: {text: Hello}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /usage, why: "LiteLLM serializes the SDK's absent nullable usage as null; betterlite's response omits absent fields (B004 serialization)"}
+        - {pointer: /upstream/0/body, why: "the wav file part: LiteLLM's SDK guesses audio/x-wav from Python's mimetypes while betterlite's file type table answers audio/wav (B004 transport)"}
+      body: whole
+  - name: audio-transcription-alias
+    request:
+      method: POST
+      path: /audio/transcriptions
+      headers:
+        authorization: Bearer sk-test
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: whisper}
+          - {name: response_format, text: json}
+          - {name: file, filename: a.wav, content_type: audio/wav, text: audio-bytes}
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body: {text: Hello}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /usage, why: "LiteLLM serializes the SDK's absent nullable usage as null; betterlite's response omits absent fields (B004 serialization)"}
+        - {pointer: /upstream/0/body, why: "the wav file part: LiteLLM's SDK guesses audio/x-wav from Python's mimetypes while betterlite's file type table answers audio/wav (B004 transport)"}
+      body: whole
+  - name: repeated-plain-form-model-keeps-last
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers:
+        authorization: Bearer sk-test
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: missing-first}
+          - {name: model, text: whisper}
+          - {name: response_format, text: json}
+          - {name: file, filename: a.mp3, content_type: audio/mpeg, text: audio-bytes}
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body: {text: Hello}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /usage, why: "LiteLLM serializes the SDK's absent nullable usage as null; betterlite's response omits absent fields (B004 serialization)"}
+      body: whole
+  - name: missing-credential-v1-speech
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers:
+        content-type: application/json
+      body: {model: tts, input: hello, voice: alloy}
+    upstream: []
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: malformed-credential-v1-speech
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers:
+        authorization: Bearer invalid-key
+        content-type: application/json
+      body: {model: tts, input: hello, voice: alloy}
+    upstream: []
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: missing-credential-audio-speech
+    request:
+      method: POST
+      path: /audio/speech
+      headers:
+        content-type: application/json
+      body: {model: tts, input: hello, voice: alloy}
+    upstream: []
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: malformed-credential-audio-speech
+    request:
+      method: POST
+      path: /audio/speech
+      headers:
+        authorization: Bearer invalid-key
+        content-type: application/json
+      body: {model: tts, input: hello, voice: alloy}
+    upstream: []
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: missing-credential-v1-transcription
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers: {}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: whisper}
+          - {name: response_format, text: json}
+          - {name: file, filename: a.mp3, content_type: audio/mpeg, text: audio-bytes}
+    upstream: []
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: malformed-credential-v1-transcription
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers:
+        authorization: Bearer invalid-key
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: whisper}
+          - {name: response_format, text: json}
+          - {name: file, filename: a.mp3, content_type: audio/mpeg, text: audio-bytes}
+    upstream: []
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: missing-credential-audio-transcription
+    request:
+      method: POST
+      path: /audio/transcriptions
+      headers: {}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: whisper}
+          - {name: response_format, text: json}
+          - {name: file, filename: a.mp3, content_type: audio/mpeg, text: audio-bytes}
+    upstream: []
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: malformed-credential-audio-transcription
+    request:
+      method: POST
+      path: /audio/transcriptions
+      headers:
+        authorization: Bearer invalid-key
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: whisper}
+          - {name: response_format, text: json}
+          - {name: file, filename: a.mp3, content_type: audio/mpeg, text: audio-bytes}
+    upstream: []
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  # /openai/* belongs to LiteLLM's catch-all passthrough, which answers 500 without OPENAI_API_KEY and breaks the pooled connection, so the alias 404 stays with the no_provider_aliases test

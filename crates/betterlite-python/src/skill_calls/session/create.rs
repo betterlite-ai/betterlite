@@ -1,18 +1,17 @@
-use std::sync::Mutex;
-
 use betterlite_core::api::skills::create::call::{CreateSkillCall, SkillCreation};
 use betterlite_core::api::skills::create::error::{CreateSkillError, failure as create_failure};
 use betterlite_core::api::skills::create::service::CreateSkillService;
 use betterlite_core::api::skills::get_delete::call::LITELLM_PROXY_PROVIDER;
+use betterlite_core::api::skills::transport::create::CreateTransport;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
+use betterlite_sdk::call_files::skill_files::SkillFiles;
 use indexmap::IndexMap;
 
 use crate::skill_calls::convert;
 use crate::skill_calls::error::{SkillFailure, no_database_failure};
 use crate::skill_calls::session::call_logging;
 use crate::skill_calls::session::{SkillCore, SkillOutcome};
-use crate::skill_calls::transport::create::CreateTransport;
 
 // One create call: the provider check and the pre-call logging, then the service that assembles the body.
 pub(super) async fn skill(
@@ -51,10 +50,7 @@ async fn creating(
     logging: &mut LoggingState,
     blobs: Vec<Vec<u8>>,
 ) -> Result<SkillOutcome, SkillFailure> {
-    let transport = CreateTransport {
-        client: session.client.clone(),
-        blobs: Mutex::new(blobs),
-    };
+    let transport = CreateTransport::new(session.client.clone(), Box::new(SkillFiles::new(blobs)));
     let service = CreateSkillService {
         http: &transport,
         hosted: &session.hosted,

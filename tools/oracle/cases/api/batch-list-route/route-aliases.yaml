@@ -1,0 +1,40 @@
+name: batch-list-route-aliases
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: list-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: sk-batch-list
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {object: list, data: [], has_more: false}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {object: list, data: [], has_more: false}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {object: list, data: [], has_more: false}
+steps:
+  - request:
+      method: GET
+      path: /openai/v1/batches?model=list-model
+      body: null
+      headers: {authorization: Bearer oracle-master}
+    compare: {headers: [], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
+  - request:
+      method: GET
+      path: /v1/batches?model=list-model
+      body: null
+      headers: {authorization: Bearer oracle-master}
+    compare: {headers: [], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
+  - request:
+      method: GET
+      path: /batches?model=list-model
+      body: null
+      headers: {authorization: Bearer oracle-master}
+    compare: {headers: [], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

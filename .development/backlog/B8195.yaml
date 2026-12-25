@@ -1,14 +1,14 @@
 id: B8195
 milestone: M9 agents and mcp
 title: "MCP operations: server scoping and tool filters"
-status: todo
+status: done
 depends_on: [B8190, B8191, B4731, B6591, B10145]
 file: tasks/B8195-mcp-ops-scoping.yaml
 covers:
   - "litellm/proxy/_experimental/mcp_server/operations.py"
 parent: B136
 split_from: B136
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3701

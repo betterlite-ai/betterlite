@@ -1,0 +1,59 @@
+kind: http_scenario
+name: transcription-token-wrapping
+config: |-
+  model_list:
+    - model_name: speech-realtime
+      litellm_params:
+        model: openai/gpt-4o-transcribe
+        api_key: sk-upstream
+        api_base: "{{upstream}}"
+    - model_name: gpt-4o-transcribe
+      litellm_params:
+        model: openai/gpt-4o-transcribe
+        api_key: sk-upstream
+        api_base: "{{upstream}}"
+  general_settings:
+    master_key: sk-test
+env: {}
+setup:
+  users: []
+  keys: []
+steps:
+  - name: the-flat-transcription-model-routes-and-the-secret-is-sealed
+    request:
+      method: POST
+      path: /v1/realtime/transcription_sessions
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body: {"input_audio_transcription": {"model": "gpt-4o-transcribe", "language": "en"}, "unknown_field": {"nested": true}}
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body: {client_secret: {value: eph_tr, expires_at: 99}, unknown: kept}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /client_secret/value, why: The sealed token carries the proxy signing salt.}
+  - name: a-defaulted-transcription-session-still-seals
+    request:
+      method: POST
+      path: /v1/realtime/transcription_sessions
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body: {"model": "speech-realtime"}
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body: {client_secret: {value: eph_tr_two, expires_at: 100}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /client_secret/value, why: The sealed token carries the proxy signing salt.}

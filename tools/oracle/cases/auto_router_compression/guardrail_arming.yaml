@@ -1,0 +1,13 @@
+kind: helper
+name: auto-router-compression-guardrail-arming
+call:
+  b3546:
+    function: arm
+    model: group
+    model_list:
+      - model_name: group
+        litellm_params: {model: auto_router/test, auto_router_model_compression: compact, auto_router_routing_compression: route}
+    active: [route, compact]
+    requested: [mask]
+env: {}
+compare: {ignore: []}

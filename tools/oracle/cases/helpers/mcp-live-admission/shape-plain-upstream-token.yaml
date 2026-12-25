@@ -1,0 +1,14 @@
+{
+  "kind": "helper",
+  "name": "shape-plain-upstream-token",
+  "env": {},
+  "call": {
+    "b4679": {
+      "operation": "shape",
+      "value": "Bearer upstream"
+    }
+  },
+  "compare": {
+    "ignore": []
+  }
+}

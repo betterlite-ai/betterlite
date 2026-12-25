@@ -1,0 +1,13 @@
+id: B10311
+milestone: M8 platform
+title: Production limiter and settlement parts for the one BudgetServices
+status: done
+depends_on: [B8481, B3003, B1719, B1100]
+file: tasks/B10311-production-budget-services.yaml
+covers: []
+parent: B8610
+split_from: B8610
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4082

@@ -1,0 +1,29 @@
+kind: http_scenario
+name: model-prompt-preview-get-unauthorized-caller
+config: |-
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {}
+setup:
+  users:
+    - user_id: pp-user
+  keys:
+    - token: sk-pp-user
+      user_id: pp-user
+      role: internal_user
+steps:
+  - name: ordinary-user-get
+    request:
+      method: GET
+      path: /auto_router/classifier/default_prompt?context_window_size=3
+      headers:
+        authorization: Bearer sk-pp-user
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: "each proxy words the admin-only denial itself"
+      body: whole

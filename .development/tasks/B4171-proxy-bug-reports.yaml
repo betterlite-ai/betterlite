@@ -20,6 +20,15 @@ description: >-
   B1100 registers routes/debug_report.rs as a stub, so fill only crates/betterlite-server/src/routes/debug_report.rs and leave routes.rs as it is.
 scope:
   paths:
+    - "crates/betterlite-python/src/completion/session/tests.rs"
+    - "crates/betterlite-python/src/completion/session.rs"
+    - "crates/betterlite-server/src/routes.rs"
+    - "crates/betterlite-server/src/auth/route_match/tests.rs"
+    - "crates/betterlite-server/src/auth/route_match.rs"
+    - "crates/betterlite-config/tests/config_tests/snapshots/config_tests__test_cases__simple_config_yaml.snap"
+    - "crates/betterlite-config/tests/config_tests/snapshots/config_tests__test_cases__langfuse_config_yaml.snap"
+    - "crates/betterlite-config/tests/config_tests/snapshots/config_tests__test_cases__aliases_config_yaml.snap"
+    - "crates/betterlite-config/src/loader/tests.rs"
     - crates/betterlite-server/src/debug_routes.rs
     - crates/betterlite-server/src/debug_routes/**
     - crates/betterlite-server/src/routes/debug_report.rs
@@ -34,6 +43,8 @@ scope:
     - crates/betterlite-server/src/state/proxy_diagnostics.rs
     - crates/betterlite-server/src/state/proxy_diagnostics/**
     - docs/deviations/B10218.yaml
+    - crates/betterlite-python/src/completion/setup.rs
+    - crates/betterlite-python/src/mcp/setup.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/debug_utils.py#L789-L803
@@ -44,7 +55,7 @@ dod:
   - text: GET /debug/report requires authentication through user_api_key_auth.
     proof: [oracle]
   - text: GET /debug/report returns HTTP 403 Forbidden for authenticated non-admin users.
-    proof: [oracle]
+    proof: [non-admin-test]
   - text: GET /debug/report returns HTTP 200 with an EnvironmentReport for proxy admins.
     proof: [oracle]
   - text: The EnvironmentReport returned by /debug/report is B10058's build_proxy_environment_report over the running config, safe config lines included.
@@ -52,8 +63,11 @@ dod:
   - text: At startup the proxy_diagnostics slot's snapshot holds the loaded config and general_settings, and docs/deviations/B10218.yaml no longer lists the empty snapshot.
     proof: [oracle, snapshot-filled]
 checks:
-  optional: []
+  optional: [mutants]
   commands:
+    - id: non-admin-test
+      why: A non-admin caller is not refused with LiteLLM's 403 detail.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::debug_report::tests::a_non_admin_is_forbidden_with_the_litellm_detail$/)'
     - id: snapshot-filled
       why: B10218's empty-snapshot row is still listed, so the slot was not filled at startup
       run: >-
@@ -61,12 +75,12 @@ checks:
         ! grep -q 'ProxyConfigSnapshot' docs/deviations/B10218.yaml
 oracle_cases:
   - tools/oracle/cases/debug/report/admin-access.yaml
-  - tools/oracle/cases/debug/report/non-admin-403.yaml
   - tools/oracle/cases/debug/report/unauthenticated.yaml
 deviations:
   - what: Configuration is read from a typed snapshot parameter, not loaded by the route. The proxy's running config and general_settings are passed in at startup by the caller.
     why: betterlite separates config loading (B002) from debug reporting. This route reports what is running, not what is in a file.
 out_of_scope:
+  - The non-admin 403 oracle case. B10109 adds it with the other seeded-key HTTP cases, once a seeded virtual key authenticates on both gateways; remove tools/oracle/cases/debug/report/non-admin-403.yaml from this branch.
   - "safe_config_lines, build_proxy_environment_report, build_proxy_bug_report and their name tables (bug_report_config.py): B10058."
   - Configuration loading and validation. B002 owns config parsing; this task reports the snapshot that was loaded.
   - Request dispatch and other debug routes. GET /memory-usage, /debug/asyncio-tasks and others are owned by B4173 and B4174.

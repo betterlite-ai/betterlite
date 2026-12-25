@@ -55,6 +55,7 @@ pub fn resolve_usage(
         .checked_add(completion_tokens)
         .ok_or(AlephAlphaError::Usage)?;
     Ok(ChatUsage {
+        passthrough: BTreeMap::new(),
         prompt_tokens,
         completion_tokens,
         total_tokens,
@@ -100,6 +101,7 @@ fn choice_entry(
             annotations: None,
             audio: None,
             refusal: None,
+            reasoning_content: None,
             provider_specific_fields: MessageProviderFields::default(),
         },
         finish_reason: Some(reason),

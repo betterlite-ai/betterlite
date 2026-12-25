@@ -21,7 +21,7 @@ description: >-
   and uvicorn take any int; the server reads a value of 0 or less as "close after each response". `pub enum
   RequestScheme { Http, Https }` is the request extension described below. Add `pub listener: ListenerOptions` to
   B8610's ServerInputs in server/inputs.rs and set it to ListenerOptions::default() wherever ServerInputs is built
-  (B8610's run_proxy in crates/betterlite/src/lifespan.rs, main.rs if it still builds one, and server/tests.rs), so the
+  (B8610's RealProxyServe and ComponentServe in crates/betterlite/src/lifespan/ports.rs, StartupOutputs::in_memory callers in server/tests.rs and the other run callers), so the
   binary keeps alive for 5 seconds from this task on.
 
 

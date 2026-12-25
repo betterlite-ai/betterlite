@@ -1,16 +1,16 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_logging::private_json::error::PrivateJsonError;
 use betterlite_models::decisions::Json as DecisionJson;
-use serde::Serialize;
 use thiserror::Error;
 
 use super::cache::CacheError;
 use super::params::ParamsError;
 use crate::api::vector_management_boundaries::error::VectorManagementError;
 use crate::api::vector_management_read::error::ManagementReadError;
-use crate::search_tool_routes::body::BodyError;
+use betterlite_server_base::json_body::BodyError;
 
 #[derive(Debug, Error)]
 pub enum ManagementWriteError {
@@ -39,11 +39,6 @@ pub enum ManagementWriteError {
     Cache(#[from] CacheError),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: DecisionJson,
 }
 
 impl ManagementWriteError {

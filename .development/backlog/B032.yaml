@@ -1,7 +1,7 @@
 id: B032
 milestone: M3 providers
 title: Vertex AI partner models, Gemma and Model Garden
-status: todo
+status: done
 depends_on: [B010, B678, B1302, B1304, B1306, B1332, B1333, B1335, B1336, B1337, B1338, B1339, B582, B1412, B1428, B10246, B004, B005, B171, B10159]
 file: tasks/B032-vertex-partner-provider.yaml
 covers:
@@ -11,7 +11,7 @@ covers:
   - "litellm/types/llms/vertex_ai.py"
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3714

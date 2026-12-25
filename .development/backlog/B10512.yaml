@@ -1,0 +1,13 @@
+id: B10512
+milestone: M8 platform
+title: Watsonx rerank and Watsonx transcription read the WATSONX names per call through LiveSecrets, only where LiteLLM's chains reach them
+status: todo
+depends_on: [B10470, B10478]
+file: tasks/B10512-watsonx-names-read-live.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

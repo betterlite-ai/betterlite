@@ -1,0 +1,121 @@
+id: B10537
+title: The router_weights section stops parsing router_settings.allowed_fails_policy, so cooldown_decisions is the one parser of its keys and the loader refuses an unknown one
+description: >-
+  B023 left a second parser of router_settings.allowed_fails_policy in
+  crates/betterlite-config/src/sections/router_weights.rs: the section's `Router` view holds an
+  `_allowed_fails_policy: Option<CooldownPolicy>` field, and `CooldownPolicy` is a private struct with
+  `#[serde(deny_unknown_fields)]` that reads the nine `*AllowedFails` keys as IgnoredAny. The key already has its owner.
+  cooldown_decisions (B369) parses it through `RawPolicy` in crates/betterlite-config/src/sections/cooldown_decisions/policy.rs,
+  resolves each value through os.environ/ references and parse_integer, and hands it out as
+  `config.sections.cooldown_decisions.allowed_fails_policy`. betterlite-router's own AllowedFailsPolicy can't be reused
+  here, since betterlite-router depends on betterlite-config.
+
+
+  Why the copy exists and why it can go. B023 (PR 4185) added it in a fix round while its view was still
+  `router_settings: Option<Router>`. serde_ignored reports a key under an Option with a `?` segment, so that view
+  reported `router_settings.?.allowed_fails_policy`. That path is no prefix of the one cooldown_decisions reports, so
+  the loader's unknown_paths (crates/betterlite-config/src/loader.rs) counted the policy as read and let a misspelled
+  member load. A later round of the same PR made the view `#[serde(default)] router_settings: Router`. That fixed the
+  cause: a view that doesn't name the field now reports `router_settings.allowed_fails_policy` itself. Without the
+  copy, every view but cooldown_decisions ignores `router_settings.allowed_fails_policy` or a parent of it, and
+  cooldown_decisions' RawPolicy ignores an unknown member, so the loader refuses the key with ConfigError::Unsupported.
+  The path it names is `router_settings.allowed_fails_policy.?.RetryPolicyAllowedFails` for the test input below, the
+  `?` coming from cooldown_decisions' Option<RawPolicy>, as in lar1_routing's tests.
+
+
+  Change. Remove the `_allowed_fails_policy` field from `Router` and the `CooldownPolicy` struct. The weights parsing,
+  its two warnings, `Source` and its IgnoredAny variant stay as they are, and so does `router_settings: Router` with
+  `#[serde(default)]`.
+
+
+  Tests, in crates/betterlite-config/src/sections/router_weights/tests.rs. Replace
+  `weights_do_not_hide_unknown_router_policy_fields` with `an_unknown_policy_key_beside_weights_is_unsupported`.
+  Loading `router_settings` with `weights: {g: {a: 1}}` and `allowed_fails_policy: {RetryPolicyAllowedFails: 1}` fails
+  with ConfigError::Unsupported whose paths hold exactly one entry, starting with `router_settings.allowed_fails_policy.`
+  and ending with `.RetryPolicyAllowedFails`. Loading the same weights with `allowed_fails_policy:
+  {RateLimitErrorAllowedFails: 1}` succeeds: `config.sections.router_weights` holds group g with a at 1.0, and
+  `config.sections.cooldown_decisions.allowed_fails_policy` holds rate_limit Some(1) and None for the other eight. On
+  main the first load fails with ConfigError::Yaml from the copy's deny_unknown_fields, so the test fails there.
+
+
+  LiteLLM. The proxy hands router_settings.allowed_fails_policy to Router.__init__ as given (proxy_server.py
+  L6967-L7003), and Router builds `AllowedFailsPolicy(**allowed_fails_policy)` (router.py L1208-L1219). That pydantic
+  model sets no model_config (types/router.py L744-L761), so pydantic's default extra="ignore" drops an unknown member
+  and the proxy starts with the rest of the policy. betterlite has refused it since B369 (cooldown_decisions' case
+  unknown_policy_key), as B306 does for retry_policy, and no deviation row says so yet. Write
+  docs/deviations/B10537.yaml with `task: B10537`, one deviation and `kept_bugs: []`. The row's what is that a key under
+  router_settings.allowed_fails_policy that is not one of the nine AllowedFailsPolicy fields fails the config load with
+  the unsupported-key error naming it. Its why is that LiteLLM drops such a key, so with a misspelled entry like
+  RateLimitErrorAllowedFail rate limit errors quietly fall back to router_settings.allowed_fails
+  (cooldown_handlers.py L586-L596). no-silent-drops rules that out, and no working setup relies on a key LiteLLM never
+  reads. Its link is
+  https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L744-L761.
+  No oracle case: LiteLLM boots where betterlite refuses. That difference is the deviation, and the config test carries
+  it.
+scope:
+  paths:
+    - crates/betterlite-config/src/sections/router_weights.rs
+    - crates/betterlite-config/src/sections/router_weights/tests.rs
+    - docs/deviations/B10537.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L744-L761
+    why: AllowedFailsPolicy, a BaseModel with no model_config, so an unknown member is dropped.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1208-L1219
+    why: Router.__init__ builds the policy from the config dict.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6967-L7003
+    why: The proxy passes router_settings keys Router.__init__ accepts straight to the Router.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/cooldown_handlers.py#L586-L596
+    why: An exception class with no policy entry falls back to the router's allowed_fails.
+dod:
+  - text: >-
+      router_weights.rs no longer reads router_settings.allowed_fails_policy, and cooldown_decisions/policy.rs is the
+      only non-test file in betterlite-config that names the policy keys.
+    proof: [schema-once]
+  - text: >-
+      An unknown key under router_settings.allowed_fails_policy beside weights fails the load with
+      ConfigError::Unsupported naming it, and a known key beside weights still reaches cooldown_decisions.
+    proof: [unsupported-path-test]
+  - text: >-
+      docs/deviations/B10537.yaml records the refusal against LiteLLM's extra="ignore" model, linking types/router.py
+      L744-L761.
+    proof: [deviation-row]
+  - text: Mutants in the changed config code are caught.
+    proof: [mutants]
+checks:
+  mutants_tests: 'test(/^sections::router_weights::tests::/) | test(/^sections::cooldown_decisions::tests::/)'
+  optional: [mutants]
+  commands:
+    - id: unsupported-path-test
+      why: the router_weights view still answers an unknown policy key with its own YAML error, or hides it from the loader
+      run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::router_weights::tests::an_unknown_policy_key_beside_weights_is_unsupported$/)'
+    - id: schema-once
+      why: a second parser of the allowed_fails_policy keys is left in betterlite-config, or the removal broke the weights or cooldown settings
+      run: >-
+        test -z "$(grep -e allowed_fails_policy -e AllowedFails crates/betterlite-config/src/sections/router_weights.rs)"
+        && test "$(grep -rl --exclude=tests.rs --exclude-dir=tests NotFoundErrorAllowedFails crates/betterlite-config/src)" = crates/betterlite-config/src/sections/cooldown_decisions/policy.rs
+        && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::router_weights::/) | test(/^sections::cooldown_decisions::/)'
+    - id: deviation-row
+      why: the refusal of an unknown policy key is not written down against LiteLLM's model
+      run: grep -q 'litellm/types/router.py#L744-L761' docs/deviations/B10537.yaml
+oracle_cases: []
+deviations:
+  - what: >-
+      A key under router_settings.allowed_fails_policy that is not one of the nine AllowedFailsPolicy fields fails the
+      config load with the unsupported-key error naming it.
+    why: >-
+      LiteLLM builds AllowedFailsPolicy(**allowed_fails_policy) on a pydantic model with the default extra="ignore", so
+      a misspelled key is dropped and that error class quietly falls back to router_settings.allowed_fails.
+      no-silent-drops rules that out, and no working setup relies on a key LiteLLM never reads.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L744-L761
+out_of_scope:
+  - "cooldown_decisions' RawPolicy, its router-level and model_info.allowed_fails_policy parsing and its unknown_policy_key case: B369, done, and unchanged here."
+  - "betterlite-router's AllowedFailsPolicy and the deployment policies it reads from model_info JSON (cooldown_policy/facts.rs): router code this task doesn't touch."
+pitfalls:
+  - "Keep `#[serde(default)] router_settings: Router` in the view: an Option there makes serde_ignored report `router_settings.?.allowed_fails_policy`, the loader then counts the policy as read, and an unknown member loads silently, the hole the copy was patching."
+  - "The loader's path carries serde_ignored's `?` for cooldown_decisions' Option<RawPolicy>, so assert its start and end, not `router_settings.allowed_fails_policy.RetryPolicyAllowedFails`."
+  - "Don't add deny_unknown_fields to cooldown_decisions' RawPolicy instead: that file is out of scope, and RawPolicy also parses each model_list[].model_info.allowed_fails_policy, so the change would reach deployment policies too."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

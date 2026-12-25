@@ -4,6 +4,7 @@ use axum::Json;
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::envelope::error_body_call_id;
 use betterlite_error::proxy_exception::body::ProxyErrorBody;
 use betterlite_models::decisions::Json as DecisionJson;
@@ -17,9 +18,8 @@ use crate::management_envelopes::{MANAGEMENT_V1_PREFIX, ProblemDetail};
 use crate::request_error_span::{close_error_span, exception_facts};
 use crate::tracing_routes::otlp::otlp_error_response;
 
-use super::request::{
-    ErrorRequest, HttpException, LocationPart, ProxyFailure, ValidationIssue, failure_facts,
-};
+use super::request::{ErrorRequest, HttpException, LocationPart, ProxyFailure, ValidationIssue};
+use betterlite_logging::logging_metadata::exception::failure_facts;
 
 const CALL_ID_HEADER: &str = "x-litellm-call-id";
 
@@ -173,7 +173,7 @@ pub fn validation_error_response(
     }
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody { detail: errors }),
+        Json(DetailBody { detail: errors }),
     )
         .into_response()
 }
@@ -258,14 +258,4 @@ struct ErrorBody {
 #[derive(Serialize)]
 struct ErrorEnvelope {
     error: ErrorBody,
-}
-
-#[derive(Serialize)]
-struct DetailBody<'body> {
-    detail: &'body DecisionJson,
-}
-
-#[derive(Serialize)]
-struct ValidationBody<'body> {
-    detail: &'body [ValidationIssue],
 }

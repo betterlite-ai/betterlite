@@ -3,9 +3,9 @@ use std::collections::BTreeMap;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::vertex_passthrough_auth::base_url::passthrough_vertex_base_url;
-use betterlite_server::vertex_passthrough_auth::headers::vertex_upstream_headers;
-use betterlite_server::vertex_passthrough_auth::override_params::{
+use betterlite_server_passthrough::vertex_passthrough_auth::base_url::passthrough_vertex_base_url;
+use betterlite_server_passthrough::vertex_passthrough_auth::headers::vertex_upstream_headers;
+use betterlite_server_passthrough::vertex_passthrough_auth::override_params::{
     RouterCredentials, override_vertex_params,
 };
 use indexmap::IndexMap;

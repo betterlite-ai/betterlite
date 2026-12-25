@@ -1,0 +1,31 @@
+{
+  "kind": "helper",
+  "name": "mcp-access-source-carries-fresh-and-explicit-flags",
+  "call": {
+    "b4671": {
+      "function": "source_own",
+      "fresh": true,
+      "explicit": true
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  },
+  "calls": [
+    {
+      "b4671": {
+        "function": "source_own",
+        "fresh": true,
+        "explicit": false
+      }
+    },
+    {
+      "b4671": {
+        "function": "source_own",
+        "fresh": false,
+        "explicit": true
+      }
+    }
+  ]
+}

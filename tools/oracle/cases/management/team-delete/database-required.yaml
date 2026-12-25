@@ -1,0 +1,42 @@
+name: team-delete-database-required
+config: |
+  general_settings:
+    master_key: oracle-team-delete-nodb
+env: {}
+upstream: []
+steps:
+  # request validation runs before the handler's database check
+  - request:
+      method: POST
+      path: /team/delete
+      headers: {authorization: Bearer oracle-team-delete-nodb, content-type: application/json}
+      body: {}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail/0/input, why: "betterlite's 422 envelope carries the rejected input like B003's other validation answers"}
+        - {pointer: /detail/0/url, why: "pydantic version metadata is not part of the validation contract"}
+  # a well-formed body cannot be served without a database
+  - request:
+      method: POST
+      path: /team/delete
+      headers: {authorization: Bearer oracle-team-delete-nodb, content-type: application/json}
+      body: {team_ids: [team-one]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # the empty list still needs the database before it can report that nothing was deleted
+  - request:
+      method: POST
+      path: /team/delete
+      headers: {authorization: Bearer oracle-team-delete-nodb, content-type: application/json}
+      body: {team_ids: []}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

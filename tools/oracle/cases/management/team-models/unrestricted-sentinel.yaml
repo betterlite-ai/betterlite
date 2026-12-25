@@ -1,0 +1,28 @@
+kind: helper
+name: team-models-unrestricted-sentinel
+call:
+  b814:
+    calls:
+      # a null or empty stored list means unrestricted, so the sentinel is written first
+      - function: team_model_add
+        has_database: true
+        team: {team_id: team-1, models: null}
+        request: {team_id: team-1, models: []}
+        caller: {user_id: admin-user, user_role: proxy_admin}
+      - function: team_model_add
+        has_database: true
+        team: {team_id: team-1, models: []}
+        request: {team_id: team-1, models: []}
+        caller: {user_id: admin-user, user_role: proxy_admin}
+      - function: team_model_add
+        has_database: true
+        team: {team_id: team-1, models: null}
+        request: {team_id: team-1, models: [x]}
+        caller: {user_id: admin-user, user_role: proxy_admin}
+      - function: team_model_add
+        has_database: true
+        team: {team_id: team-1, models: []}
+        request: {team_id: team-1, models: [x]}
+        caller: {user_id: admin-user, user_role: proxy_admin}
+env: {}
+compare: {ignore: []}

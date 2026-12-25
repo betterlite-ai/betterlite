@@ -1,0 +1,24 @@
+kind: helper
+name: jwt-key-resolution-missing-claim
+call:
+  jwt_key_resolution:
+    fields:
+      virtual_key_claim_field: role
+      virtual_key_mapping_cache_ttl: 1.5
+      unregistered_jwt_client_behavior: reject
+    claims: {sub: user-1}
+calls:
+  - jwt_key_resolution:
+      fields:
+        virtual_key_claim_field: role
+        virtual_key_mapping_cache_ttl: 1.5
+        unregistered_jwt_client_behavior: fallback_team_mapping
+      claims: {sub: user-1}
+  - jwt_key_resolution:
+      fields:
+        virtual_key_claim_field: role
+        virtual_key_mapping_cache_ttl: 1.5
+        unregistered_jwt_client_behavior: auto_register
+      claims: {sub: user-1, role: null}
+env: {}
+compare: {ignore: []}

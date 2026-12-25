@@ -1,0 +1,64 @@
+task: B1657
+deviations:
+  - what: >-
+      An unknown key in either PATCH body or in a stored defaults block is refused: 422 on PATCH, and the
+      unhandled 500 on GET of a stored block. pydantic ignores every key its model does not declare.
+    why: >-
+      Rule no-silent-drops makes an unhandled key an error that names it; otherwise a misspelled
+      default_internal_user_params field is accepted and silently dropped from the saved block.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L5595-L5625
+  - what: >-
+      A rejected body answers 422 with one issue whose type is always value_error, whose loc is ["body",
+      <serde path>] and whose msg is betterlite's sentence. LiteLLM answers the same three keys with
+      pydantic's issue type (literal_error, float_type, extra_forbidden and the rest), one loc entry per path
+      segment with array indices, and pydantic's generated message.
+    why: >-
+      Rebuilding pydantic's issue taxonomy and its error templates would port generated English; the rule
+      errors-match-litellm keeps the 422 and betterlite's own message, and B8411 documents the same split for
+      its records.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L5600-L5611
+  - what: >-
+      max_budget on either route is the shared Amount type (rust_decimal), so a number pydantic's float takes,
+      such as 1e100, and the NaN or Infinity literals Python's json parser admits are refused, while digits
+      beyond an f64's precision are kept exactly until the value is rendered as a float.
+    why: >-
+      Rule money-is-decimal holds every budget as a Decimal from the moment it is read, and a refused value
+      names max_budget.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L5612-L5615
+  - what: >-
+      tpm_limit and rpm_limit are i64, so a JSON integer outside the signed 64-bit range is refused where
+      Python's unbounded int is taken.
+    why: >-
+      Rust integers have a fixed width, and i64 covers every token and request limit these settings carry.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/proxy/management_endpoints/ui_sso.py#L221-L227
+  - what: >-
+      A PATCH body above 1 MiB answers 413 from the router's body limit, and a stored defaults block that
+      large answers the unhandled 500 from the shared decoder. LiteLLM parses whatever length the caller or
+      the config supplies.
+    why: >-
+      Rule bounded-inputs caps every inbound body, and the decoder's own bound guards the fuzz target; these
+      settings hold a handful of fields.
+    link: ""
+kept_bugs:
+  - what: >-
+      Object-team member-budget updates are written before the storage-enabled guard and before the defaults
+      are saved, so a PATCH that ends in a 500 has already changed those teams' budgets.
+    why: >-
+      The source validates references and updates the teams before calling _update_litellm_setting, whose
+      first step is the guard; a working setup sees the budget updates of a PATCH whose save was refused, and
+      the task requires them to survive.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1088-L1095
+  - what: >-
+      The new defaults are published to the runtime litellm setting before the config is saved, so a failed
+      save leaves the in-memory value changed for the next request while the stored row keeps the old one.
+    why: >-
+      _update_litellm_setting sets the attribute before save_config and never restores it; a working setup
+      serves the new defaults immediately, and the task's failed-save test requires the published value to
+      survive.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1034-L1052

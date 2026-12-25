@@ -1,0 +1,83 @@
+kind: helper
+name: initial-response-tool-call
+call:
+  responses_mcp_stream_round:
+    operation: initial_response_tool_call
+    scenarios:
+      - params: null
+        mcp_tools:
+          - type: mcp
+            require_approval: never
+        base_events:
+          - type: response.output_item.added
+            output_index: 0
+            sequence_number: 1
+            item:
+              type: function_call
+              arguments: '{"city":"Paris"}'
+              call_id: call_1
+              name: get_weather
+              id: fc_1
+              caller: null
+              namespace: null
+              status: completed
+          - type: response.completed
+            sequence_number: 2
+            response:
+              id: resp_initial
+              created_at: 1
+              model: oracle-model
+              object: response
+              status: completed
+              output:
+                - type: function_call
+                  arguments: '{"city":"Paris"}'
+                  call_id: call_1
+                  name: get_weather
+                  id: fc_1
+                  caller: null
+                  namespace: null
+                  status: completed
+        discovery: []
+        advances:
+          - results:
+              - {tool_call_id: call_1, result: sunny, name: get_weather}
+            pending: []
+            follow_up_events: []
+            failure: null
+      - params: null
+        mcp_tools: []
+        base_events:
+          - type: response.output_item.added
+            output_index: 0
+            sequence_number: 1
+            item:
+              type: function_call
+              arguments: '{"city":"Paris"}'
+              call_id: call_1
+              name: get_weather
+              id: fc_1
+              caller: null
+              namespace: null
+              status: completed
+          - type: response.completed
+            sequence_number: 2
+            response:
+              id: resp_initial
+              created_at: 1
+              model: oracle-model
+              object: response
+              status: completed
+              output:
+                - type: function_call
+                  arguments: '{"city":"Paris"}'
+                  call_id: call_1
+                  name: get_weather
+                  id: fc_1
+                  caller: null
+                  namespace: null
+                  status: completed
+        discovery: []
+        advances: []
+env: {}
+compare: {ignore: []}

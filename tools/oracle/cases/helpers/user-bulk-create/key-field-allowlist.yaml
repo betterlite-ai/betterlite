@@ -1,0 +1,56 @@
+{
+  "kind": "helper",
+  "name": "key-field-allowlist",
+  "call": {
+    "user_bulk_create": {
+      "users": [
+        {
+          "user_id": "a",
+          "auto_create_key": true,
+          "team_id": "t",
+          "agent_id": "agent",
+          "duration": "1h",
+          "key_alias": "alias",
+          "models": [],
+          "aliases": {},
+          "config": {},
+          "permissions": {},
+          "blocked": false,
+          "spend": 0,
+          "budget_fallbacks": {},
+          "budget_limits": [],
+          "metadata": {},
+          "max_parallel_requests": 0,
+          "tpm_limit": 0,
+          "rpm_limit": 0,
+          "allowed_cache_controls": [],
+          "model_max_budget": {},
+          "model_rpm_limit": {},
+          "model_tpm_limit": {},
+          "mcp_rpm_limit": {},
+          "tag_rpm_limit": {},
+          "guardrails": [],
+          "policies": [],
+          "prompts": [],
+          "object_permission": {}
+        }
+      ],
+      "caller_role": "proxy_admin",
+      "defaults": null,
+      "stored": [],
+      "teams": [
+        {
+          "team_id": "t"
+        }
+      ],
+      "failures": {},
+      "prepare_extra": {},
+      "billable": 0,
+      "key_response": null
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

@@ -1,14 +1,14 @@
 id: B988
 milestone: M5 api families
 title: Messages mcp
-status: todo
+status: done
 depends_on: [B171, B948, B950, B10121, B10122, B982, B1087, B949, B002]
 file: tasks/B988-messages-mcp.yaml
 covers:
   - "litellm/llms/anthropic/pass_through/messages/mcp_handler.py"
 parent: B081
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3722

@@ -24,6 +24,12 @@ UNAUTHORIZED: Final = 401
 ENDPOINT: Final = "p1"
 
 
+# Prisma hands LiteLLM [] for a NULL list column, so the fake client does the same
+def prisma_row(row: JsonRow) -> JsonRow:
+    nulls = ("admins", "members", "models")
+    return {key: [] if key in nulls and value is None else value for key, value in row.items()}
+
+
 class Scenario(TypedDict):
     function: Function
     token: NotRequired[JsonRow]
@@ -80,11 +86,11 @@ class TeamTable:
         if field == "team_id":
             self.events.append(f"team {name}")
             row = None if self.teams is None else self.teams.get(name)
-            return [] if row is None else [Row.model_validate(row)]
+            return [] if row is None else [Row.model_validate(prisma_row(row))]
         if field == "team_alias":
             self.events.append(f"alias {name}")
             rows = None if self.aliases is None else self.aliases.get(name)
-            return [] if rows is None else [Row.model_validate(row) for row in rows]
+            return [] if rows is None else [Row.model_validate(prisma_row(row)) for row in rows]
         raise ValueError(f"unexpected team read on {field}")
 
 
@@ -161,11 +167,8 @@ def allowed_teams_of(scenario: Scenario) -> set[str]:
 def handler_of(
     scenario: Scenario, events: list[str], cache: UserApiKeyCache
 ) -> tuple[Client | None, JWTHandler]:
-    client = (
-        None
-        if scenario.get("database") is False
-        else Client(TeamTable(scenario.get("teams"), scenario.get("aliases"), events))
-    )
+    table = TeamTable(scenario.get("teams"), scenario.get("aliases"), events)
+    client = None if scenario.get("database") is False else Client(table)
     handler = JWTHandler()
     handler.update_environment(
         prisma_client=client,
@@ -199,11 +202,8 @@ def register_route(scenario: Scenario) -> None:
 # B757's public shape for an auth failure: type, param and the status as the code string
 def failure(status: int, message: str, events: list[str]) -> JsonValue:
     error_row: JsonRow = {
-        "status": status,
-        "message": message,
-        "type": "auth_error",
-        "param": "None",
-        "code": str(status),
+        "status": status, "message": message, "type": "auth_error",
+        "param": "None", "code": str(status),
     }
     payload: JsonRow = {"error": error_row, "events": JSON.validate_python(events)}
     return JSON.validate_python(payload)
@@ -289,8 +289,8 @@ async def answered(scenario: Scenario) -> JsonValue:
 
 async def answered_all(input_value: Input) -> JsonValue:
     answers = [await answered(scenario) for scenario in input_value["scenarios"]]
-    result: JsonRow = {"scenarios": answers}
-    return JSON.validate_python(result)
+    payload: JsonRow = {"scenarios": answers}
+    return JSON.validate_python(payload)
 
 
 def run(input_value: Input) -> JsonValue:

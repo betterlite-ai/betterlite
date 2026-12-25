@@ -19,8 +19,7 @@ use opentelemetry::trace::SpanContext;
 use rust_decimal::Decimal;
 use tokio_util::task::TaskTracker;
 
-pub(super) const KEY_ROW: &str =
-    r#"{"token":"hashed-token","key_name":"key-1","user_id":"u1","models":["gpt-4"],"spend":1.5}"#;
+pub(super) const KEY_ROW: &str = r#"{"token":"hashed-token","key_name":"key-1","user_id":"u1","models":["gpt-4","gpt-4o"],"spend":1.5}"#;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)

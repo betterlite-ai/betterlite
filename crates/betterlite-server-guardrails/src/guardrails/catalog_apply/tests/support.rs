@@ -124,7 +124,7 @@ impl World {
 
     fn router(&self) -> Router {
         let registry = FakeRegistry {
-            callback: callback(&self.guardrail_name, self.event_hook.clone()),
+            callback: Arc::new(callback(&self.guardrail_name, self.event_hook.clone())),
             present: Arc::clone(&self.present),
             lookups: Arc::clone(&self.lookups),
         };

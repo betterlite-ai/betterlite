@@ -13,10 +13,10 @@ use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_prometheus::collector_factory::collector::MetricLike;
 use betterlite_prometheus::no_op_metric::NoOpMetric;
-use betterlite_server::prometheus_remaining_budget::fan_out::{
+use betterlite_server_spend::prometheus_remaining_budget::fan_out::{
     RemainingBudgetFanOut, RemainingBudgetRequest,
 };
-use betterlite_server::prometheus_remaining_budget::lookups::{
+use betterlite_server_spend::prometheus_remaining_budget::lookups::{
     CustomerBudgetLookup, KeyBudgetLookup, LookupError, OrgBudgetLookup, RequestBudgetLookups,
     TeamBudgetLookup, UserBudgetLookup,
 };

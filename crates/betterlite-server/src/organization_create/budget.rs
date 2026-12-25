@@ -2,8 +2,6 @@ use std::collections::BTreeMap;
 
 use betterlite_auth::auth_user_lookup::ports::{BudgetResetCalculator, PortError};
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTable, Timestamp};
-use betterlite_db::key_user_writes::json_text::SerdeJsonEncoder;
-use betterlite_db::key_user_writes::json_text::jsonify_object;
 
 use crate::management_guards::metadata::METADATA_FIELDS;
 use crate::management_guards::metadata::has_effect;
@@ -106,18 +104,17 @@ pub fn handle_nested_budget_structure_in_organization_update_request(
     Ok(transformed)
 }
 
-// the request's LiteLLM_BudgetTable columns, jsonified, with the actor columns the create always writes
+// the request's LiteLLM_BudgetTable columns, stored as sent, with the actor columns the create always writes
 #[must_use]
 pub fn budget_write_payload(
     fields: &BTreeMap<String, JsonData>,
     actor: &str,
 ) -> BTreeMap<String, JsonData> {
-    let sent: BTreeMap<String, JsonData> = fields
+    let mut data: BTreeMap<String, JsonData> = fields
         .iter()
         .filter(|(name, _)| BUDGET_SCHEMA_FIELDS.contains(&name.as_str()))
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
-    let mut data = jsonify_object(&sent, &SerdeJsonEncoder);
     data.insert("created_by".to_owned(), JsonData::String(actor.to_owned()));
     data.insert("updated_by".to_owned(), JsonData::String(actor.to_owned()));
     data

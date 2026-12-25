@@ -1,6 +1,8 @@
 use std::str::from_utf8;
 
+use async_trait::async_trait;
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
+use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_core::api::anthropic_beta_filter::native_injection::NativeRequest;
 use betterlite_core::api::messages_native_call::seams::NativeMessagesCall;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
@@ -18,6 +20,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object as PromptObject};
 use indexmap::IndexMap;
+use secrecy::SecretString;
 
 use crate::prepared::body::drop_nested_paths;
 
@@ -25,11 +28,72 @@ use super::failure::{FailureContext, MessagesFailure};
 use super::host::{ANTHROPIC, AnthropicMessagesHost};
 use super::request::{deadline, forwarded_headers, outbound, requested_drops};
 
+// The final headers and url one messages target resolves before the shared body and send steps.
+pub struct PreparedTarget {
+    pub headers: IndexMap<String, String>,
+    pub url: String,
+}
+
+// Everything a messages target reads from the call it prepares.
+pub struct TargetCall<'call> {
+    pub model: &'call str,
+    pub provider: &'call str,
+    pub headers: IndexMap<String, String>,
+    pub optional_params: &'call IndexMap<String, PromptJson>,
+    pub messages: &'call [PromptJson],
+    pub api_key: Option<&'call SecretString>,
+    pub api_base: Option<&'call str>,
+}
+
+// LiteLLM's validate_environment and get_complete_url, the two steps a messages config subclass overrides.
+#[async_trait]
+pub trait MessagesTarget: Send + Sync {
+    async fn prepare(
+        &self,
+        call: TargetCall<'_>,
+        context: &FailureContext<'_>,
+    ) -> Result<PreparedTarget, MessagesFailure>;
+}
+
+// Anthropic's own config: the API key headers and the messages url under its settings.
+pub struct AnthropicTarget<'host> {
+    pub settings: &'host AnthropicSettings,
+}
+
+#[async_trait]
+impl MessagesTarget for AnthropicTarget<'_> {
+    async fn prepare(
+        &self,
+        call: TargetCall<'_>,
+        context: &FailureContext<'_>,
+    ) -> Result<PreparedTarget, MessagesFailure> {
+        let native = NativeRequest {
+            provider: call.provider,
+            optional_params: call.optional_params,
+            messages: call.messages,
+        };
+        let mut headers = call.headers;
+        let base = validate_environment(
+            &mut headers,
+            call.api_key.cloned(),
+            call.api_base,
+            &native,
+            self.settings,
+        )
+        .map_err(|error| context.prepare(&error))?;
+        Ok(PreparedTarget {
+            headers,
+            url: messages_url(base.as_deref(), self.settings),
+        })
+    }
+}
+
 #[cfg_attr(test, mutants::skip)]
 pub(super) async fn prepared_request<C>(
     host: &AnthropicMessagesHost,
     call: &NativeMessagesCall<C>,
     context: &FailureContext<'_>,
+    target: &dyn MessagesTarget,
 ) -> Result<OutboundRequest, MessagesFailure>
 where
     C: Send + Sync,
@@ -38,27 +102,28 @@ where
     let (messages, mut params): (Vec<PromptJson>, PromptObject) = pair
         .and_then(serde_json::from_value)
         .map_err(|error| context.transform(&TransformError::from(error)))?;
-    let mut headers = forwarded_headers(&call.kwargs, &call.custom_llm_provider)
+    let headers = forwarded_headers(&call.kwargs, &call.custom_llm_provider)
         .map_err(|error| MessagesFailure::plain(error.to_string()))?;
-    let native = NativeRequest {
-        provider: &call.custom_llm_provider,
-        optional_params: &params,
-        messages: &messages,
-    };
-    let base = validate_environment(
-        &mut headers,
-        call.api_key.clone(),
-        call.resolved_api_base(false),
-        &native,
-        &host.settings,
-    )
-    .map_err(|error| context.prepare(&error))?;
+    let prepared = target
+        .prepare(
+            TargetCall {
+                model: &call.model,
+                provider: &call.custom_llm_provider,
+                headers,
+                optional_params: &params,
+                messages: &messages,
+                api_key: call.api_key.as_ref(),
+                api_base: call.resolved_api_base(false),
+            },
+            context,
+        )
+        .await
+        .map_err(|failure| context.attach(failure))?;
     drop_requested_params(&mut params, &call.kwargs)?;
     let body = transform_request(host, call, messages, params)
         .await
         .map_err(|error| context.transform(&error))?;
-    let url = messages_url(base.as_deref(), &host.settings);
-    let mut request = outbound(&url, &headers, &body)
+    let mut request = outbound(&prepared.url, &prepared.headers, &body)
         .map_err(|error| MessagesFailure::plain(error.to_string()))?;
     request.deadline = deadline(&call.kwargs, call.stream)
         .map_err(|error| MessagesFailure::plain(error.to_string()))?;

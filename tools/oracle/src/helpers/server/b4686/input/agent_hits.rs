@@ -1,4 +1,4 @@
-use betterlite_server::agent_endpoints::search::{AgentSearchResult, SearchableSkill};
+use betterlite_server_mcp::agent_endpoints::search::{AgentSearchResult, SearchableSkill};
 
 use super::{AGENT_SCORE, FromFixture, NamedInput};
 

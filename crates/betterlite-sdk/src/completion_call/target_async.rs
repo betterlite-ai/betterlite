@@ -9,6 +9,7 @@ use crate::call_wrapper::target::CallTarget;
 use crate::completion_request::args::CompletionArgs;
 use crate::completion_request::call::{FallbackCall, MockCall, PreparedCompletion};
 use crate::completion_request::prepare_acompletion;
+use crate::mcp_loop::enrich_prepared;
 use async_trait::async_trait;
 use betterlite_context::agentic_callback::AgenticCallback;
 use betterlite_core::api::chat_agentic_loop::fake_stream::FakeStreamPort;
@@ -34,6 +35,10 @@ impl AsyncCompletionTarget<'_> {
         model: &str,
         provider: Option<&str>,
     ) -> CallError {
+        // The target that failed already shaped this error; reclassifying it would lose its exception type.
+        if let CompletionCallError::Call(inner) = error {
+            return inner.clone();
+        }
         into_call_error(
             error,
             model,
@@ -131,8 +136,9 @@ impl CallTarget for AsyncCompletionTarget<'_> {
         let prepared = Box::pin(preparing)
             .await
             .map_err(|error| self.async_error(&CompletionCallError::from(error), &model, None))?;
-        let provider = provider_of(&prepared).map(str::to_owned);
-        let hooked = match prepared {
+        let enriched = enrich_prepared(prepared, &request);
+        let provider = provider_of(&enriched).map(str::to_owned);
+        let hooked = match enriched {
             PreparedCompletion::Fallbacks(call) => {
                 return self
                     .fallbacks_answer(call, &model, provider.as_deref(), logging)
@@ -149,7 +155,7 @@ impl CallTarget for AsyncCompletionTarget<'_> {
             | PreparedCompletion::ResponsesBridge(_)
             | PreparedCompletion::McpLoop(_)) => other,
         };
-        let outcome = Box::pin(self.inner.run(hooked, true, logging))
+        let outcome = Box::pin(self.inner.run(hooked, self, true, logging))
             .await
             .map_err(|error| self.async_error(&error, &model, provider.as_deref()))?;
         let converted = self

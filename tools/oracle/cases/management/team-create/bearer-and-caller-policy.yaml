@@ -1,0 +1,28 @@
+# A request without a bearer is refused by the auth middleware before the handler.
+name: team-create-bearer-and-caller-policy
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /team/new
+  headers:
+    content-type: application/json
+  body: {}
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: ""
+      why: >-
+        Both sides refuse the missing bearer before the handler; the body wording belongs to B052's
+        authentication stage, which this route only consumes.
+database:
+  seed:
+    users:
+      - {user_id: admin-user}
+    keys:
+      - {token: sk-admin, user_id: admin-user, role: proxy_admin}

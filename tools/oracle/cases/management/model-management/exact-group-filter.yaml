@@ -1,0 +1,40 @@
+kind: http_scenario
+name: exact-group-filter
+config: |-
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_key: sk-openai
+    - model_name: text-embedding-3-small
+      litellm_params:
+        model: openai/text-embedding-3-small
+        api_key: sk-openai
+  general_settings:
+    master_key: sk-test
+env: {}
+steps:
+  - name: exact-name-keeps-only-that-group
+    request:
+      method: GET
+      path: /model_group/info?model_group=gpt-4o
+      headers:
+        authorization: Bearer sk-test
+    compare:
+      body: whole
+  - name: empty-name-is-a-real-filter-and-matches-nothing
+    request:
+      method: GET
+      path: /model_group/info?model_group=
+      headers:
+        authorization: Bearer sk-test
+    compare:
+      body: whole
+  - name: unknown-name-lists-nothing
+    request:
+      method: GET
+      path: /model_group/info?model_group=not-configured
+      headers:
+        authorization: Bearer sk-test
+    compare:
+      body: whole

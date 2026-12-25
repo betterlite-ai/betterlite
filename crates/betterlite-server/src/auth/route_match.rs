@@ -1,26 +1,34 @@
-use axum::Json;
-use axum::extract::Request;
-use axum::http::StatusCode;
-use axum::middleware::Next;
+use crate::api::cursor_responses_compat::{CHAT_PATH, before_auth};
+use crate::api::vector_search_routes::{INDEX_PATH, search_id};
+use crate::api::vector_store_routes::{Operation, search_method_error};
+use crate::api::video_content_remix_routes as video;
+use crate::app::admin::debugging;
+use crate::auth::auth_errors::raised_exception;
+use crate::auth::failures::{StageFailure, stage_failure_response};
+use crate::error_body::json_error;
+use crate::state::ServerState;
+use crate::virtual_key_auth::authorize;
+use axum::extract::{MatchedPath, Request};
 use axum::response::{IntoResponse, Response};
-use betterlite_auth::auxiliary_routes;
-use betterlite_auth::management_routes;
-use betterlite_auth::route_match::classifier;
-use betterlite_auth::route_match::templates::{
-    RouteValue, check_route_access, route_matches_pattern,
-};
-use percent_encoding::percent_decode_str;
-use serde::Serialize;
+use axum::{Json, body::Body, http::StatusCode, middleware::Next};
+pub(crate) use betterlite_auth::route_match::canonical::decoded_route_path;
+use betterlite_auth::route_match::templates::{RouteValue, route_matches_pattern};
+use betterlite_error::envelope::DetailBody;
+use betterlite_server_management::access_group_read::http::{GET_PATH, LIST_PATH};
+use std::sync::Arc;
 
-use crate::api::messages_token_route::EVENT_LOGGING_PATH;
-use crate::auto_router_read_api::READ_PATHS;
-use crate::cache_activity_routes::CACHE_ACTIVITY_PATH;
-use crate::router_settings::ROUTE_PATHS;
-use crate::shadow_eval_results::SHADOW_EVAL_ROUTES;
-
+mod agents;
+#[path = "../routes/credentials/admission.rs"]
+mod credential_routes;
+mod inference;
+mod management;
+mod models;
+mod operations;
+mod spend;
 mod tests;
 
-const MAX_ROUTE_PATH_BYTES: usize = 8_192;
+// B1709's callback-ingest path: the route and this gate must admit exactly the same string
+pub(crate) const CALLBACK_LOGS_PATH: &str = "/v1/rust_control_plane/logs";
 
 // Probes and the kubelet preStop hook reach these without a key, in LiteLLM and in betterlite
 pub const PUBLIC_HEALTH_PATHS: [&str; 4] = [
@@ -28,15 +36,6 @@ pub const PUBLIC_HEALTH_PATHS: [&str; 4] = [
     "/health/liveness",
     "/health/readiness",
     "/health/drain",
-];
-
-// The diagnostics keep the master-key check and only need admitting past the route table
-const AUTHENTICATED_HEALTH_PATHS: [&str; 5] = [
-    "/health/readiness/details",
-    "/health/backlog",
-    "/health/license",
-    "/settings",
-    "/active/callbacks",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -49,7 +48,7 @@ impl IntoResponse for RouteMatchError {
     fn into_response(self) -> Response {
         (
             StatusCode::NOT_FOUND,
-            Json(NotFoundBody {
+            Json(DetailBody {
                 detail: "Not Found",
             }),
         )
@@ -57,32 +56,17 @@ impl IntoResponse for RouteMatchError {
     }
 }
 
-#[derive(Serialize)]
-struct NotFoundBody {
-    detail: &'static str,
-}
-
+// A new route's admission goes into its area module under route_match/.
 pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
-    let recognized = classifier::is_llm_api_route(&RouteValue::Text(route))
-        || check_route_access(route, &management_routes::management_routes())
-        || auxiliary_routes::INFO_ROUTES.contains(&route)
-        || AUTHENTICATED_HEALTH_PATHS.contains(&route)
-        || route == CACHE_ACTIVITY_PATH
-        || route == EVENT_LOGGING_PATH
-        || ROUTE_PATHS.contains(&route)
-        || READ_PATHS.contains(&route)
-        || SHADOW_EVAL_ROUTES
-            .iter()
-            .any(|pattern| route_matches_pattern(&RouteValue::Text(route), pattern))
-        || classifier::is_mcp_discovery_route(route, Some(method))
-        || ["/models/{model_id}", "/v1/models/{model_id}"]
-            .iter()
-            .any(|pattern| route_matches_pattern(&RouteValue::Text(route), pattern));
-    if recognized {
-        Ok(())
-    } else {
-        Err(RouteMatchError::Unrecognized)
-    }
+    let recognized = management::admits(route)
+        || models::admits(route)
+        || spend::admits(route)
+        || agents::admits(route, method)
+        || inference::admits(route, method)
+        || operations::admits(route);
+    recognized
+        .then_some(())
+        .ok_or(RouteMatchError::Unrecognized)
 }
 
 pub(crate) async fn stage(request: Request, next: Next) -> Response {
@@ -92,10 +76,50 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if PUBLIC_HEALTH_PATHS.contains(&route.as_str()) {
         return next.run(request).await;
     }
+    if let Some(response) = search_method_error(&route, request.method())
+        .or_else(|| credential_routes::method_error(&route, request.method()))
+    {
+        return response;
+    }
+    // LiteLLM's permission tables omit the mounted access groups and include unmounted projects.
+    let matched = request.extensions().get::<MatchedPath>();
+    if let Some(endpoint) = matched.and_then(|path| video::endpoint(path.as_str())) {
+        return Box::pin(video::admit(endpoint, mark_admitted(request), next)).await;
+    }
+    if matched.is_none() && route.starts_with("/project/") {
+        return RouteMatchError::Unrecognized.into_response();
+    }
+    if matched.is_some_and(|path| {
+        let pattern = path.as_str();
+        matches!(pattern, LIST_PATH | GET_PATH)
+            && route_matches_pattern(&RouteValue::Text(&route), pattern)
+    }) {
+        return next.run(mark_admitted(request)).await;
+    }
     let method = request.method().as_str().to_owned();
-    match admit(&route, &method) {
-        Ok(()) => next.run(mark_admitted(request)).await,
-        Err(error) => error.into_response(),
+    if admit(&route, &method).is_err() && !debugging::is_mounted(&request) {
+        return RouteMatchError::Unrecognized.into_response();
+    }
+    let admitted = mark_admitted(request);
+    match (route.as_str(), method.as_str()) {
+        (CHAT_PATH, "POST") => cursor_auth(admitted, next).await,
+        (path, verb) if vector_route(path, verb) => vector_auth(admitted, next, path, verb).await,
+        _ => next.run(admitted).await,
+    }
+}
+
+async fn cursor_auth(request: Request, next: Next) -> Response {
+    match before_auth(request).await {
+        Ok(resolved) => next.run(resolved).await,
+        Err(response) => *response,
+    }
+}
+
+fn vector_route(path: &str, method: &str) -> bool {
+    match (method, path) {
+        ("GET" | "POST", INDEX_PATH) | ("POST", "/vector_stores" | "/v1/vector_stores") => true,
+        ("POST", candidate) if search_id(candidate).is_some() => true,
+        _ => Operation::resolve(path, method).is_some(),
     }
 }
 
@@ -107,13 +131,45 @@ fn mark_admitted(mut request: Request) -> Request {
     request
 }
 
-#[must_use]
-pub fn decoded_route_path(path: &str) -> Option<String> {
-    if path.len() > MAX_ROUTE_PATH_BYTES {
-        return None;
+// B003 retains the authenticated context, so the inner auth layer can reuse it without running the checks twice.
+async fn vector_auth(mut request: Request, next: Next, path: &str, method: &str) -> Response {
+    // B003 reads JSON before dispatch. Store reads and deletes have no body, even if a client supplied one.
+    if matches!(
+        Operation::resolve(path, method),
+        Some(Operation::List | Operation::Retrieve(_) | Operation::Delete(_))
+    ) {
+        *request.body_mut() = Body::empty();
     }
-    percent_decode_str(path)
-        .decode_utf8()
-        .ok()
-        .map(std::borrow::Cow::into_owned)
+    let Some(server) = request.extensions().get::<Arc<ServerState>>().cloned() else {
+        return next.run(request).await;
+    };
+    let Some(master) = server.config.general_settings.master_key.clone() else {
+        return next.run(request).await;
+    };
+    let auth = authorize(server, Some(master), request, stage_failure_response);
+    match Box::pin(auth).await {
+        Ok(authorized) => next.run(authorized).await,
+        Err(denial) => {
+            let failure = denial.failure.as_deref();
+            if matches!(failure, Some(StageFailure::AuthRequestPolicy(_))) {
+                return *denial.response;
+            }
+            let exception = failure.and_then(raised_exception);
+            // A database outage also answers no_db_connection, but with the 503 LiteLLM's handler derives from its code.
+            if matches!(failure, Some(StageFailure::Authentication(_)))
+                || denial.response.status() == StatusCode::UNAUTHORIZED
+                || exception.is_some_and(|error| {
+                    error.error_type == "no_db_connection" && error.code == "400"
+                })
+            {
+                return json_error(
+                    StatusCode::UNAUTHORIZED,
+                    "the API key is not valid",
+                    "authentication_error",
+                    "401",
+                );
+            }
+            *denial.response
+        }
+    }
 }

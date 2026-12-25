@@ -1,0 +1,39 @@
+{
+  "kind": "helper",
+  "name": "mcp-ops-execution-managed-upstream-auth",
+  "call": {
+    "b8198": {
+      "name": "srv-probe",
+      "allowed": [
+        {
+          "server_id": "srv-id",
+          "name": "srv",
+          "transport": "http",
+          "auth_type": "none"
+        }
+      ],
+      "servers": [
+        {
+          "server_id": "srv-id",
+          "name": "srv",
+          "transport": "http",
+          "auth_type": "none"
+        }
+      ],
+      "owners": {
+        "probe": "srv"
+      },
+      "requested_server_id": null,
+      "local": null,
+      "upstream_auth": {
+        "status": 403,
+        "www_authenticate": null,
+        "server_name": "srv"
+      }
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

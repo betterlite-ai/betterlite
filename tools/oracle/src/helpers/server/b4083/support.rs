@@ -7,9 +7,9 @@ use betterlite_db::shadow_tables::rows::{
     ShadowTables,
 };
 use betterlite_oracle_helper_api::error::HelperError;
-use betterlite_server::shadow_eval_job_loading::attempt::{SpendCounter, SpendFuture};
-use betterlite_server::shadow_eval_job_loading::jobs::ActiveShadowEvalJob;
-use betterlite_server::shadow_eval_job_loading::loader::LoadedJobs;
+use betterlite_server_inference::shadow_eval_job_loading::attempt::{SpendCounter, SpendFuture};
+use betterlite_server_inference::shadow_eval_job_loading::jobs::ActiveShadowEvalJob;
+use betterlite_server_inference::shadow_eval_job_loading::loader::LoadedJobs;
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde_json::Value;

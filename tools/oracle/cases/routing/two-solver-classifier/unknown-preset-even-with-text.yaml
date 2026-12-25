@@ -1,0 +1,56 @@
+kind: probe
+name: unknown-preset-even-with-text
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      two_solver_classifier:
+        function: validate_config
+        config:
+          efficient_tier: SIMPLE
+          capable_tier: REASONING
+          efficient_profile: explicit efficient text
+          efficient_profile_preset: not-a-preset
+          capable_profile: capable
+          harness: harness
+          max_quality_gap: "0.1"
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      two_solver_classifier:
+        function: validate_config
+        config:
+          efficient_tier: FAST
+          capable_tier: SMART
+          efficient_profile: explicit wins
+          efficient_profile_preset: gpt-6-sol-v1
+          capable_profile_preset: gpt-6-astra-v1
+          harness_preset: unspecified-v1
+          max_quality_gap: "0.1"
+          max_output_tokens: 2048
+          response_format: json_object
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      two_solver_classifier:
+        function: validate_config
+        config:
+          efficient_tier: SIMPLE
+          capable_tier: REASONING
+          efficient_profile_preset: unspecified-v1
+          capable_profile: capable
+          harness: harness
+          max_quality_gap: "0.1"
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      two_solver_classifier:
+        function: validate_config
+        config:
+          efficient_tier: SIMPLE
+          capable_tier: REASONING
+          efficient_profile: "  fast trimmed  "
+          capable_profile: capable
+          harness: harness
+          max_quality_gap: "0.1"
+compare: {ignore: []}

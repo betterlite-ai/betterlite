@@ -1,0 +1,12 @@
+kind: helper
+name: member-budget-patch-tuple-conversion-shallow
+call:
+  member_budget_patch:
+    function: prisma_value
+    value:
+      kind: tuple
+      items:
+        - {kind: tuple, items: [{kind: scalar, value: 1}, {kind: scalar, value: 2}]}
+        - {kind: scalar, value: 3}
+env: {}
+compare: {ignore: []}

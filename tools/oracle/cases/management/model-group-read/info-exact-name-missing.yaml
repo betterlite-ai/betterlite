@@ -1,0 +1,39 @@
+kind: helper
+name: model-group-read-info-exact-name-missing
+call:
+  b2341:
+    calls:
+      - function: info
+        access_group: missing
+        database: true
+        deployments:
+          - model_name: model-a
+            access_groups: [present]
+        budget_rows:
+          - access_group_name: present
+            spend: 1.5
+            budget_id: budget-p
+            budget:
+              budget_id: budget-p
+              max_budget: 20.0
+              soft_budget: null
+              budget_duration: null
+              budget_reset_at: null
+      - function: info
+        access_group: PresenT
+        database: true
+        deployments:
+          - model_name: model-a
+            access_groups: [present]
+        budget_rows:
+          - access_group_name: present
+            spend: 1.5
+            budget_id: budget-p
+            budget:
+              budget_id: budget-p
+              max_budget: 20.0
+              soft_budget: null
+              budget_duration: null
+              budget_reset_at: null
+env: {}
+compare: {ignore: []}

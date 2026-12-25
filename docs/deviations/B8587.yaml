@@ -1,0 +1,6 @@
+task: B8587
+deviations:
+  - what: Routing and classifier plugin paths require the embedded Python host; startup without it fails naming the config key.
+    why: Python objects cannot be resolved without a Python host, matching the startup hooks decision for B8374.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L4981-L4986
+kept_bugs: []

@@ -2,6 +2,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::http::header::{ALLOW, HeaderValue};
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -23,18 +24,8 @@ pub(crate) enum CacheActivityError {
 }
 
 #[derive(Serialize)]
-struct DetailBody<Detail> {
-    detail: Detail,
-}
-
-#[derive(Serialize)]
 struct ErrorDetail {
     error: String,
-}
-
-#[derive(Serialize)]
-struct MissingDatesBody {
-    detail: Vec<MissingDateIssue>,
 }
 
 #[derive(Serialize)]
@@ -45,19 +36,15 @@ struct MissingDateIssue {
     msg: &'static str,
 }
 
-#[derive(Serialize)]
-struct MethodNotAllowedBody {
-    detail: &'static str,
-}
-
 impl IntoResponse for CacheActivityError {
     fn into_response(self) -> Response {
         match self {
             Self::MissingDates(parameters) => {
-                let detail = parameters.into_iter().map(missing_date_issue).collect();
+                let detail: Vec<MissingDateIssue> =
+                    parameters.into_iter().map(missing_date_issue).collect();
                 (
                     StatusCode::UNPROCESSABLE_ENTITY,
-                    Json(MissingDatesBody { detail }),
+                    Json(DetailBody { detail }),
                 )
                     .into_response()
             }
@@ -95,7 +82,7 @@ const fn missing_date_issue(name: &'static str) -> MissingDateIssue {
 pub(crate) fn method_not_allowed() -> Response {
     let mut response = (
         StatusCode::METHOD_NOT_ALLOWED,
-        Json(MethodNotAllowedBody {
+        Json(DetailBody {
             detail: "Method Not Allowed",
         }),
     )

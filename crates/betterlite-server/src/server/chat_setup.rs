@@ -6,6 +6,7 @@ use betterlite_core::mock::embedding::response as mock_embedding;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::pool::{ClientChoice, ClientPool};
+use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
@@ -16,9 +17,11 @@ use betterlite_openai::chat::deployment::{
 };
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_prompts::media_fetch::fetcher::Fetcher;
 use betterlite_provider::aiohttp_openai_dispatch::{DEFAULT_AIOHTTP_BASE, complete_url};
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicBases;
 use betterlite_provider::azure_dispatch::call::Composition;
+use betterlite_provider::bedrock_dispatch::runtime::{chat_deployment_id, user_urls};
 use betterlite_provider::legacy_dispatch::Legacy;
 use betterlite_provider::provider::Provider;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -33,6 +36,7 @@ use anthropic_defaults::apply_anthropic_defaults;
 use mock::mock_settings;
 use uuid::Uuid;
 
+use self::vertex_embedding::VertexEmbeddingSetupError;
 use crate::state::azure_runtime;
 
 // the error lives in server/error.rs to keep this file under the line limit; the re-export keeps the name here
@@ -51,7 +55,7 @@ pub fn chat_executor(
     let known_names = BTreeSet::new();
     let custom_providers = BTreeSet::new();
     let resolution = resolution_context(
-        config,
+        GlobalCredentials::from(config),
         &catalog,
         environment,
         &known_names,
@@ -61,6 +65,9 @@ pub fn chat_executor(
     let mut deployments = chat_deployments(config, &defaults, &resolution, &azure)?;
     let mock = mock_settings(config, &mut deployments);
     Ok(ChatExecutor {
+        vertex_dispatch_settings: config.sections.vertex_dispatch_settings(environment)?,
+        // installed by the application builder once the process-wide credential state exists
+        vertex_chat: None,
         client: outbound_client(config, environment, &deployments)?,
         deployments,
         // the model cost map is not loaded yet, so no model counts as a catalog model
@@ -101,14 +108,14 @@ fn openai_defaults(config: &Config) -> OpenAiDefaults {
     }
 }
 
-fn resolution_context<'context>(
-    config: &Config,
+// the decisions client builds one per call from the same parts, so the recipe lives here once
+pub(crate) fn resolution_context<'context>(
+    globals: GlobalCredentials,
     catalog: &'context ModelCatalog,
     environment: &'context BTreeMap<String, String>,
     known_names: &'context BTreeSet<String>,
     custom_providers: &'context BTreeSet<String>,
 ) -> ResolutionContext<'context> {
-    let sdk = &config.sections.resource_sdk_settings;
     ResolutionContext {
         catalog,
         known_model_names: known_names,
@@ -116,13 +123,7 @@ fn resolution_context<'context>(
         environment,
         registry: JSONProviderRegistry::load(),
         policies: ProviderPolicies::default(),
-        globals: GlobalCredentials {
-            api_key: sdk.api_key.clone(),
-            api_base: sdk.api_base.clone(),
-            xai_key: None,
-            inception_key: None,
-            lemonade_key: None,
-        },
+        globals,
     }
 }
 
@@ -140,14 +141,10 @@ fn chat_deployments(
         let custom_llm_provider = identity.deployments.get(index).and_then(Option::as_deref);
         let mut chat =
             ChatDeployment::resolve_with(deployment, defaults, custom_llm_provider, resolution)?;
-        chat.drop_policy = config
-            .sections
-            .drop_params
-            .policy
-            .deployments
-            .get(index)
-            .cloned()
-            .unwrap_or_default();
+        let drop_policies = &config.sections.drop_params.policy.deployments;
+        chat.drop_policy = drop_policies.get(index).cloned().unwrap_or_default();
+        let request_parameters = &config.sections.deployment_request_params.deployments;
+        chat.request_params = request_parameters.get(index).cloned().unwrap_or_default();
         prefix_provider(&mut chat, custom_llm_provider);
         let provider = Provider::from_deployment(&chat, azure);
         if let Ok(Provider::Legacy(legacy)) = &provider {
@@ -159,8 +156,13 @@ fn chat_deployments(
         if matches!(provider, Ok(Provider::AiohttpOpenAi(_))) {
             apply_aiohttp_defaults(&mut chat, deployment)?;
         }
+        if matches!(provider, Ok(Provider::BedrockChat(_))) && deployment.model_info.id.is_none() {
+            chat.model_id = chat_deployment_id(config, index, &chat);
+        }
         resolved.push(chat);
     }
+    // the builder owns the only model-list zip; the pins fill the deployment seam by id
+    vertex_embedding::apply_pins(&mut resolved, &config.sections.vertex_embedding_dispatch);
     Ok(resolved)
 }
 
@@ -223,6 +225,19 @@ fn unix_seconds() -> u64 {
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
+fn chat_fetcher(
+    config: &Config,
+    client: &ProxiedClient,
+) -> Result<Fetcher<SystemResolver>, VertexEmbeddingSetupError> {
+    Fetcher::new(
+        client.clone(),
+        user_urls(config),
+        config.sections.image_url_download.max_download_size_mb,
+        vertex_embedding::media_clock(),
+    )
+    .map_err(|source| VertexEmbeddingSetupError::Fetch { source })
+}
+
 fn reject_other_strategies(config: &Config) -> Result<(), ChatSetupError> {
     match config.router_settings.routing_strategy {
         Some(strategy) if strategy != RoutingStrategy::SimpleShuffle => {
@@ -268,3 +283,6 @@ mod mock;
 pub(crate) mod provider_call;
 mod tests;
 pub mod vertex_embedding;
+// regional_defaults/tests.rs lost its parent module when B10232 removed regional_defaults.rs; this reaches it so its tests compile
+#[path = "chat_setup/regional_defaults/tests.rs"]
+mod vertex_seam_tests;

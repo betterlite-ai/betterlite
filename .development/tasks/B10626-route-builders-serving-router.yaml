@@ -1,0 +1,179 @@
+id: B10626
+title: The pre-call step and the video routes read the installed router and build the config stand-in only when a request finds none
+description: >-
+  Fix the test-time and startup cost of route builders that build a whole ProxyRouter from config when they mount.
+  main has had no complete scheduled test run since 12-21: the betterlite-server shard took 117 of its 120 minutes in
+  https://github.com/betterlite-ai/betterlite/actions/runs/50706060736 and was cancelled at 120 minutes in
+  https://github.com/betterlite-ai/betterlite/actions/runs/50950752696. A local profile of
+  api::vector_search_routes::tests::admin_before_database::case_1_create (15.3 s in a debug build) spent 8.6 s in the
+  stub_router! builders (crates/betterlite-server/src/routes.rs L157) and 1.7 s in app::mount. One cause is
+  app/inference/pre_call.rs `pre_call_step`: every call runs `ProxyRouter::build(RouterParts::from_config(..))` for a
+  standby router, and anthropic_messages, cursor_responses_compat, prompt_tools (chat/prompt_execution.rs
+  Execution::new), video_edit and app::inference::evals call it when they mount. routes/video_edit.rs builds a second
+  one of its own. ProxyRouter::build parses the bundled catalog four times (betterlite-router-ports
+  proxy_router/router.rs L73-L114), and the video_edit builder, which builds two, took 1.23 s of the profile. In
+  production startup installs the router into `state.shared.router` (lifespan/startup/loading.rs boot_router), and
+  every site reads that handle first, so a standby only matters while the handle is empty.
+
+
+  The change. A new module crates/betterlite-server/src/proxy_router/standby.rs (declared `pub(crate) mod standby;`
+  in proxy_router.rs, tests in proxy_router/standby/tests.rs) holds the one config stand-in every site uses:
+
+  - `config_router(server: &ServerState) -> Result<Arc<ProxyRouter>, ProxyRouterError>`: reads
+  `RouterConstruction::read(&server.shared.secrets, &server.shared.environment)` (B10366's type in
+  betterlite_config::sections::deployment_construction) and builds `ProxyRouter::build(RouterParts::from_config(&server.config,
+  false, construction))` into an Arc. It blocks (the construction read can wait on a secret manager and the build
+  parses the catalog), so only the blocking pool calls it, and it logs nothing: each caller keeps its own line.
+
+  - `type StandbyRouter = Shared<BoxFuture<'static, Option<Arc<ProxyRouter>>>>` and `standby_router<Build>(tasks:
+  &TaskTracker, build: Build) -> StandbyRouter`, with `Build: FnOnce() -> Option<Arc<ProxyRouter>> + Send + 'static`
+  in a where clause: an `async move` block that runs `tasks.spawn_blocking(build)` and awaits it, logs a JoinError at
+  error level and reads it as None, then `.boxed().shared()`. Nothing runs until the first await, and every clone gets
+  the one answer.
+
+  - `pub(crate) struct ServingRouter { pub(crate) installed: Arc<RouterHandle>, pub(crate) standby: StandbyRouter }`
+  with `ServingRouter::configured(state: &Arc<ServerState>, failed: fn(&ProxyRouterError)) -> Self` (installed is
+  `Arc::clone(&state.shared.router)`, standby is `standby_router(&state.shared.client.tracker, move ||
+  config_router(&server).inspect_err(failed).ok())` over a clone of the Arc) and `async fn current(&self) ->
+  Option<Arc<ProxyRouter>>`, which answers `installed.get()` when the handle holds a router and otherwise awaits the
+  standby. Each holder owns its stand-in, so a video edit request on an empty handle builds two (the step's and the
+  route's), once each; production never builds one while startup installs the router.
+
+
+  The sites, each keeping the log line and level it has today. pre_call.rs: ProductionStep's `standby` and
+  `stream_options` fields go and it holds `router: ServingRouter` from `ServingRouter::configured(state, |error|
+  tracing::warn!(%error, "the config router did not build"))`. ProductionStep::pre_call reads
+  `self.router.current().await` once and hands that `Option<Arc<ProxyRouter>>` to `ports`, which builds
+  ProxyRouterView with `router` in place of `standby` and `StreamOptions { router }` (adapters.rs) per request.
+  ProxyRouterView's `router()` method goes, and every RouterView method reads the field. routes/video_edit.rs:
+  api/video_edit_extension_routes.rs Routes' `standby` becomes `serving: ServingRouter`, filled with
+  `ServingRouter::configured(state, |error| tracing::error!(%error, "video catalog unavailable"))`, and `handle` reads
+  `routes.serving.current().await` once where it reads `shared.router.get().or_else(standby)` today. B3345's
+  routes/video_character.rs (PR https://github.com/betterlite-ai/betterlite/pull/4318) already builds its routes and
+  their standby on the blocking pool at the first request, through routes/model_info_shared.rs `build_router(&server.config,
+  |_, _| {})`; it calls config_router instead, logging a failure with the error line build_router logs ("the model
+  routes could not build the router"), and keeps its condition (only when the handle is empty and model_list is not),
+  so its catalog still answers None for an empty model_list and 500 after a failed build.
+  routes/video_content_remix.rs services() runs on the blocking pool at the first video request (B3344's Startup); its
+  standby, built when the handle is empty, becomes config_router with its warn line "video router could not load".
+  Both keep their sync handle-first reads.
+
+
+  Every site keeps the answer it gives today with an empty handle: the pre-call step and the video edit routes read the
+  config router, also for `model_list: []` (empty_model_list_rewrites in pre_call/tests.rs), and read no router after a
+  failed build. A router installed later wins on the next request. No LiteLLM-visible behavior changes.
+
+
+  Tests. proxy_router/standby/tests.rs over `RouterHandle::new(None)`, a `TaskTracker::new()` and a build closure that
+  counts its calls in an `Arc<AtomicUsize>` and returns a router from crate::proxy_router::tests::router_from_config
+  over load_config(): `standby_waits_for_the_first_read` (after the ServingRouter literal the count is 0 and
+  `standby.peek()` is None; two current() calls answer Arc::ptr_eq routers and the count is 1);
+  `installed_router_skips_the_standby` (a handle holding a router answers that router and the count stays 0);
+  `router_installed_later_replaces_the_standby` (after current() built the standby, RouterHandle::install of another
+  router makes the next current() answer the installed one); `failed_standby_reads_as_no_router` (a build answering
+  None gives None twice and runs once); `configured_standby_is_the_config_router` (ServingRouter::configured over
+  crate::routes::tests::state_for of load_config() answers a router whose catalog_snapshot().model_names holds
+  "mapped", and state.shared.router.get() stays None); `config_router_builds_an_empty_model_list` (config_router over
+  state_for(&empty_config()) is Ok). app/inference/pre_call/tests.rs: stream_check_needs_router takes the new
+  StreamOptions shape, and `step_reads_a_router_installed_after_it_was_built` builds one `pre_call_step(&state)` over
+  server_state(TWO_MODELS) and sends the alias body with a key whose models are ["beta"] twice through that same step:
+  first it is refused with the 403 denied_alias_keeps_the_model reads (TWO_MODELS has no beta group), then, after
+  GROUPED_SECOND's router is installed with install_from_config, it is admitted to "second", as
+  access_group_alias_allowed's live case is. A step that kept its first router fails the second half.
+  authenticated_routes in api/video_edit_extension_routes/tests.rs mounts with `standby: None` today; it passes a
+  ServingRouter literal over the state's handle whose standby_router build answers None.
+
+
+  Target the architect reads after merge, in the PR's CI log PASS durations: case_1_create of
+  api::vector_search_routes::tests::admin_before_database and the anthropic_messages, cursor_responses_compat,
+  prompt_tools and video_edit builders drop by one config router build each (video_edit by two), and app::mount by
+  the evals step's one. Roughly 350 changed lines.
+scope:
+  paths:
+  - "crates/betterlite-server/src/routes/video_content_remix/tests.rs"
+  - crates/betterlite-server/src/proxy_router.rs
+  - crates/betterlite-server/src/proxy_router/standby.rs
+  - crates/betterlite-server/src/proxy_router/standby/tests.rs
+  - crates/betterlite-server/src/app/inference/pre_call.rs
+  - crates/betterlite-server/src/app/inference/pre_call/router_view.rs
+  - crates/betterlite-server/src/app/inference/pre_call/adapters.rs
+  - crates/betterlite-server/src/app/inference/pre_call/tests.rs
+  - crates/betterlite-server/src/routes/video_edit.rs
+  - crates/betterlite-server/src/api/video_edit_extension_routes.rs
+  - crates/betterlite-server/src/api/video_edit_extension_routes/tests.rs
+  - crates/betterlite-server/src/routes/video_content_remix.rs
+  - crates/betterlite-server/src/routes/video_character.rs
+  - crates/betterlite-server/src/api/video_character_routes/catalog.rs
+  lint_tables: false
+references:
+- why: The pre-call step's standby router, built on every pre_call_step call.
+  url: https://github.com/betterlite-ai/betterlite/blob/b27b4a344457b123618d0300332dedb20ae4a936/crates/betterlite-server/src/app/inference/pre_call.rs#L51-L78
+- why: The video edit routes build a second standby when they mount.
+  url: https://github.com/betterlite-ai/betterlite/blob/b27b4a344457b123618d0300332dedb20ae4a936/crates/betterlite-server/src/routes/video_edit.rs#L9-L19
+- why: The remix routes' standby, built inside their deferred services.
+  url: https://github.com/betterlite-ai/betterlite/blob/b27b4a344457b123618d0300332dedb20ae4a936/crates/betterlite-server/src/routes/video_content_remix.rs#L33-L46
+- why: The handle every site reads first; install refuses a second router, so the stand-in never goes through it.
+  url: https://github.com/betterlite-ai/betterlite/blob/b27b4a344457b123618d0300332dedb20ae4a936/crates/betterlite-server/src/proxy_router/handle.rs#L9-L40
+- why: What one ProxyRouter::build costs, the bundled catalog parsed four times.
+  url: https://github.com/betterlite-ai/betterlite/blob/b27b4a344457b123618d0300332dedb20ae4a936/crates/betterlite-router-ports/src/proxy_router/router.rs#L73-L114
+- why: The scheduled run whose server shard took 117 of 120 minutes.
+  url: https://github.com/betterlite-ai/betterlite/actions/runs/50706060736
+dod:
+- text: >-
+    proxy_router/standby.rs holds config_router, standby_router and ServingRouter: a ServingRouter answers the
+    installed router while the handle holds one, and otherwise one config stand-in that starts on the blocking pool at
+    the first read and serves every later read.
+  proof: [serving-router]
+- text: >-
+    pre_call_step and the video edit routes hold a ServingRouter, B3345's video character setup and the remix
+    services build through config_router, and none of the four files builds a router or calls build_router.
+  proof: [no-mount-build, regressions]
+- text: >-
+    The pre-call step reads the router once per request, and a router installed after the step was built serves the
+    next request.
+  proof: [pre-call, regressions]
+- text: >-
+    Each site keeps today's empty-handle answer: the config router for the pre-call step and video edit, an empty
+    model_list included, no router after a failed build, and video_character's None and 500.
+  proof: [serving-router, regressions]
+checks:
+  optional: []
+  commands:
+  - id: serving-router
+    why: the shared stand-in is missing, builds before a read asks for it, or a named test is missing
+    run: grep -q 'pub(crate) struct ServingRouter' crates/betterlite-server/src/proxy_router/standby.rs && grep -q 'pub(crate) fn config_router' crates/betterlite-server/src/proxy_router/standby.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_router::standby::tests::(standby_waits_for_the_first_read|installed_router_skips_the_standby|router_installed_later_replaces_the_standby|failed_standby_reads_as_no_router|configured_standby_is_the_config_router|config_router_builds_an_empty_model_list)$/)'
+  - id: no-mount-build
+    why: a route builder still builds a config router of its own, or a reader still holds a standby
+    run: test -z "$(grep -n -E 'ProxyRouter::build|RouterParts::from_config|RouterConstruction::read|build_router' crates/betterlite-server/src/app/inference/pre_call.rs crates/betterlite-server/src/routes/video_edit.rs crates/betterlite-server/src/routes/video_character.rs crates/betterlite-server/src/routes/video_content_remix.rs)" && test -z "$(grep -n 'standby' crates/betterlite-server/src/app/inference/pre_call/router_view.rs crates/betterlite-server/src/app/inference/pre_call/adapters.rs crates/betterlite-server/src/api/video_edit_extension_routes.rs)" && grep -q 'ServingRouter' crates/betterlite-server/src/app/inference/pre_call.rs && grep -q 'ServingRouter' crates/betterlite-server/src/routes/video_edit.rs && grep -q 'config_router' crates/betterlite-server/src/routes/video_character.rs && grep -q 'config_router' crates/betterlite-server/src/routes/video_content_remix.rs
+  - id: pre-call
+    why: the pre-call step no longer reads a router installed after it was built
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::pre_call::tests::step_reads_a_router_installed_after_it_was_built$/)'
+  - id: regressions
+    why: deferring the stand-in broke a route or pre-call caller that reads it with an empty handle, or the stub router
+    run: grep -q 'ServingRouter' crates/betterlite-server/src/app/inference/pre_call.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_router::/) | test(/^app::inference::pre_call::/) | test(/^app::inference::evals::/) | test(/^api::video_edit_extension_routes::/) | test(/^api::video_character_routes::/) | test(/^api::video_content_remix_routes::/) | test(/^routes::video_content_remix::/) | test(/^routes::anthropic_messages::/) | test(/^routes::prompt_tools::/) | test(/^routes::chat::prompt_execution::/) | test(/^api::cursor_responses_compat::/) | test(/^routes::tests::/) | test(/^api::vector_search_routes::tests::admin_before_database::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The model info and model management copies: model_info_v1/world.rs and model_info_v2/world.rs build_router with lay_over and model_management/state.rs RouteState::from_state with prepare_management. They are prepared copies (generated ids, api_key removed, section keys laid over) that the routes read alone, so reading the installed router changes their answers; B10607 (management) and B10608 (v1 and v2) make that switch with its redaction and no-router answers."
+  - "The file read builder's cost, routes/file_content.rs state() over api/file_content_route/catalog.rs ConfigCatalog::from_config (api_key removed, ENTRY_KEY index): B10608's CatalogSlot reads the installed router per request."
+  - "The image builder: it builds no router. Its time is two image_routes::standalone_step calls, each PreCallStep::new compiling a Redactor (pre_call_step/step.rs L47), which is B10625's."
+  - "ProductionStep::pre_call's per-request PreCallStep::new and its Redactor: B10625."
+  - "RouterHandle::install_from_config, lifespan/router_boot.rs boot_router and deployment_sync/router_port/build.rs: the real install paths, unchanged."
+  - "B3344's remix Startup and B3345's character setup, which defer their whole services, and their sync handle-first reads: unchanged apart from the build call."
+  - "routes/model_info_shared.rs build_router: it stays for the model info and management copies until B10607 and B10608 delete it."
+  - "RouterConstruction::read turning async: B10205; config_router is then the one route-side caller of the read."
+  - "Nothing under crates/betterlite-server/src/state/, server/chat_setup.rs or server/logging_start.rs builds a router (grep at b27b4a34445), so no router site is left for the state_for step."
+pitfalls:
+  - "Never install the stand-in into RouterHandle: install refuses a second router, so the database sync could not install its own, and every shared.router.get() reader would take the stand-in for llm_router."
+  - "config_router keeps main's plain from_config(.., false, construction) build: no default_api_key limit overlay (install_from_config's), no cache flag, and it builds for an empty model_list too, since the pre-call port reads that empty router today."
+  - "Keep each site's failure line and level: pre-call warn 'the config router did not build', video edit error 'video catalog unavailable', remix warn 'video router could not load', character error 'the model routes could not build the router'. config_router logs nothing, so each failure logs once, where it logged before."
+  - "Read the router once in ProductionStep::pre_call and hand the same Option to ProxyRouterView and StreamOptions; StreamOptions is built per request now, so ProductionStep loses its stream_options field."
+  - "standby_router only builds the future: keep the spawn_blocking call inside the `async move` block, so routes::router still mounts from a plain #[test] with no runtime and nothing runs at mount."
+  - "A Shared future keeps its first answer, so a failed build stays None for the process, as today's mount-time failure does; do not retry."
+  - "A test under start_paused that sends a request with an empty handle now waits on spawn_blocking while the clock auto-advances toward with_request_timeout's 30 s; none of the regression modules does that today (api/cursor_responses_compat/tests.rs installs the router first), and a new paused test installs the router first."
+  - "proxy_router must not call routes::model_info_shared::build_router: it builds the model routes' prepared copy, and B10608 deletes it."
+  - "B10366 holds pre_call.rs, pre_call/tests.rs and the video files, and B3345's video_character.rs is still moving on PR 4318; build on their merged text, where from_config takes the RouterConstruction and build_router takes `&server.shared`."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

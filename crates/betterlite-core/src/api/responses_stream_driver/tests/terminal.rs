@@ -273,7 +273,7 @@ async fn fake_response_iteration_slices_text_into_chunks() {
     };
     let fixture = Fixture::new(ports, fixed_clock());
     let hooks = fixture.hooks();
-    let mut stream = fixture.synthetic(&hooks, None, true);
+    let mut stream = fixture.synthetic(&hooks, None, true).await;
     let mut types = Vec::new();
     let mut deltas = Vec::new();
     while let Some(event) = stream
@@ -298,8 +298,8 @@ async fn fake_response_iteration_slices_text_into_chunks() {
     assert_eq!(cache.writes().len(), 1);
 }
 
-#[test]
-fn cached_response_iteration_marks_cache_hit_and_skips_persistence() {
+#[tokio::test]
+async fn cached_response_iteration_marks_cache_hit_and_skips_persistence() {
     let success = Arc::new(SuccessPort::default());
     let cache = Arc::new(RecordingCache::default());
     let ports = Ports {
@@ -311,10 +311,12 @@ fn cached_response_iteration_marks_cache_hit_and_skips_persistence() {
     };
     let fixture = Fixture::new(ports, fixed_clock());
     let hooks = fixture.hooks();
-    let mut stream = fixture.synthetic(&hooks, Some(true), false);
+    let mut stream = fixture.synthetic(&hooks, Some(true), false).await;
     let mut deltas = Vec::new();
     loop {
-        let outcome = futures_executor::block_on(stream.advance(Dispatch::Inline))
+        let outcome = stream
+            .advance(Dispatch::Inline)
+            .await
             .expect("the synthetic event yields");
         let Some(event) = outcome else { break };
         if event_type(&event) == "response.output_text.delta" {
@@ -343,7 +345,7 @@ async fn cached_response_iteration_logs_only_when_completed_is_yielded() {
     };
     let fixture = Fixture::new(ports, fixed_clock());
     let hooks = fixture.hooks();
-    let mut stream = fixture.synthetic(&hooks, Some(true), false);
+    let mut stream = fixture.synthetic(&hooks, Some(true), false).await;
     let first = stream
         .advance(Dispatch::Spawned)
         .await
@@ -356,8 +358,8 @@ async fn cached_response_iteration_logs_only_when_completed_is_yielded() {
     assert!(success.sync_calls().is_empty());
 }
 
-#[test]
-fn separate_synthetic_streams_keep_their_indices_and_callbacks_apart() {
+#[tokio::test]
+async fn separate_synthetic_streams_keep_their_indices_and_callbacks_apart() {
     let success = Arc::new(SuccessPort::default());
     let ports = Ports {
         success: Some(Arc::<SuccessPort>::clone(&success)),
@@ -368,25 +370,33 @@ fn separate_synthetic_streams_keep_their_indices_and_callbacks_apart() {
     };
     let fixture = Fixture::new(ports, fixed_clock());
     let hooks = fixture.hooks();
-    let mut first = fixture.synthetic(&hooks, Some(true), false);
-    let mut second = fixture.synthetic(&hooks, Some(true), false);
-    let first_event = futures_executor::block_on(first.advance(Dispatch::Inline))
+    let mut first = fixture.synthetic(&hooks, Some(true), false).await;
+    let mut second = fixture.synthetic(&hooks, Some(true), false).await;
+    let first_event = first
+        .advance(Dispatch::Inline)
+        .await
         .expect("the first stream yields")
         .expect("an event is returned");
-    let second_event = futures_executor::block_on(second.advance(Dispatch::Inline))
+    let second_event = second
+        .advance(Dispatch::Inline)
+        .await
         .expect("the second stream yields")
         .expect("an event is returned");
     assert_eq!(event_type(&first_event), event_type(&second_event));
-    while futures_executor::block_on(first.advance(Dispatch::Inline))
+    while first
+        .advance(Dispatch::Inline)
+        .await
         .expect("the first stream yields")
         .is_some()
     {}
-    while futures_executor::block_on(second.advance(Dispatch::Inline))
+    while second
+        .advance(Dispatch::Inline)
+        .await
         .expect("the second stream yields")
         .is_some()
     {}
-    futures_executor::block_on(first.drain_pending_logging());
-    futures_executor::block_on(second.drain_pending_logging());
+    first.drain_pending_logging().await;
+    second.drain_pending_logging().await;
     assert_eq!(success.async_calls().len(), 2);
     assert_eq!(success.sync_calls().len(), 2);
 }

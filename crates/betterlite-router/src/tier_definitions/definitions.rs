@@ -17,11 +17,11 @@ const MAX_TIER_DESCRIPTION_CHARS: usize = 500;
 
 pub(super) fn resolve_pools(
     input: &section::Config,
-) -> Result<BTreeMap<String, TierPool>, TierDefinitionsError> {
+) -> Result<IndexMap<String, TierPool>, TierDefinitionsError> {
     let Some(configured) = &input.tier_models else {
         return pinned_pools();
     };
-    let mut pools = BTreeMap::new();
+    let mut pools = IndexMap::new();
     for (tier, pool) in configured {
         pools.insert(tier.clone(), normalize_pool(tier, pool)?);
     }
@@ -29,10 +29,10 @@ pub(super) fn resolve_pools(
 }
 
 // tiers is absent, so LiteLLM's pinned default map applies
-fn pinned_pools() -> Result<BTreeMap<String, TierPool>, TierDefinitionsError> {
+fn pinned_pools() -> Result<IndexMap<String, TierPool>, TierDefinitionsError> {
     let defaults: Defaults = serde_json::from_str(defaults::SOURCE)
         .map_err(|source| TierDefinitionsError::Defaults { source })?;
-    let mut pools = BTreeMap::new();
+    let mut pools = IndexMap::new();
     for (tier, model) in defaults.tier_models {
         let entry = TierModelEntry {
             model_name: model,
@@ -130,7 +130,7 @@ pub(super) fn validate_non_reasoning(
     non_reasoning: bool,
     custom: Option<&[TierDefinition]>,
     classifier: ClassifierKind,
-    pools: &BTreeMap<String, TierPool>,
+    pools: &IndexMap<String, TierPool>,
 ) -> Result<(), TierDefinitionsError> {
     let tier = ComplexityTier::NonReasoning.name();
     if !non_reasoning {
@@ -156,7 +156,7 @@ pub(super) fn validate_non_reasoning(
 
 pub(super) fn validate_definitions(
     ladder: Option<&[TierDefinition]>,
-    pools: &BTreeMap<String, TierPool>,
+    pools: &IndexMap<String, TierPool>,
     labels: &BTreeMap<ComplexityTier, String>,
     checks: &TierChecks<'_>,
 ) -> Result<(), TierDefinitionsError> {
@@ -210,7 +210,7 @@ fn duplicate_names(names: &[&str]) -> Vec<String> {
 
 fn validate_defined_pools(
     names: &[&str],
-    pools: &BTreeMap<String, TierPool>,
+    pools: &IndexMap<String, TierPool>,
 ) -> Result<(), TierDefinitionsError> {
     let missing: Vec<String> = names
         .iter()

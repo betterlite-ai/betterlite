@@ -19,10 +19,13 @@ use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::error::HttpError;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Headers;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream::iter as stream_iter;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::super::provider_info::{ProviderInfo, ProviderInfoLookup, UnknownProvider};
 use super::super::relay::UpstreamResponse;
@@ -105,7 +108,10 @@ pub(super) fn credentials(pairs: &[(&str, &str)]) -> PassthroughEndpointRouter {
         deployments: Vec::new(),
         resolve_provider: Arc::new(|_model, _provider| None),
         credentials: CredentialSnapshot::new(Vec::new()),
-        environment: Arc::new(environment),
+        secrets: LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(environment)),
+        },
         vertex_by_deployment_key: BTreeMap::new(),
         default_vertex_config: None,
     }

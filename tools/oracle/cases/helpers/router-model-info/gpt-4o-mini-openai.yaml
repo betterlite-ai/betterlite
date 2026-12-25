@@ -1,0 +1,8 @@
+kind: helper
+name: router-model-info-gpt-4o-mini-openai
+call:
+  b10260:
+    model: gpt-4o-mini
+    custom_llm_provider: openai
+compare: {ignore: []}
+env: {}

@@ -1,0 +1,13 @@
+id: B10533
+milestone: M8 platform
+title: MiniMax and Runway text to speech reach their providers through the production speech path
+status: todo
+depends_on: [B1084, B8174, B10470]
+file: tasks/B10533-minimax-runway-speech.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

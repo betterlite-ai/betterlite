@@ -1,0 +1,29 @@
+name: customer-create-new-explicit-reset
+config: |
+  general_settings:
+    master_key: oracle-master-explicit
+env: {}
+request:
+  method: POST
+  path: /customer/new
+  headers:
+    Authorization: Bearer oracle-master-explicit
+  body:
+    user_id: explicit-reset-customer
+    budget_duration: 1d
+    budget_reset_at: "2030-01-01T00:00:00"
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /budget_id
+      why: both sides mint a fresh uuid for the created budget row
+    - pointer: /litellm_budget_table/budget_id
+      why: both sides mint a fresh uuid for the created budget row
+    - pointer: /litellm_budget_table/created_at
+      why: the budget row is created at a different instant in each run

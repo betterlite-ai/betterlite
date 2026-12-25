@@ -27,6 +27,8 @@ env:
   TEST_SHARDS: 6
   # cargo mutants tests one mutant at a time, so a task pull request splits them over six runners; three took a median 20 and a p90 38 minutes on 11-13
   MUTANTS_SHARDS: 6
+  # the queue splits the edited crates the same way: at two shards 7 of the last 40 queue runs had a shard at 58 to 69 minutes against the queue's 60-minute limit; every shard builds for 15 to 30 minutes and only the tests divide (B047's run 48980393017: 30 minutes of build, then 26k tests in 38), so four keep the slowest near 50
+  EDITED_SHARDS: 4
 
 concurrency:
   group: gate-${{ github.event.pull_request.number || github.event.merge_group.head_ref || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'scheduled') || github.ref }}
@@ -47,6 +49,7 @@ jobs:
       actions: read # a main run looks up the last green main run
     outputs:
       base: ${{ steps.find.outputs.base }}
+      branch: ${{ steps.find.outputs.branch }}
       task: ${{ steps.find.outputs.task }}
       parts: ${{ steps.passed.outputs.parts }}
       first: ${{ steps.find.outputs.first }}
@@ -117,8 +120,14 @@ jobs:
               fi
             fi
           elif [[ $EVENT == merge_group && -n $task ]]; then
-            # the pull request run passed the task's own checks, and edited runs every test of the crates the queued change edits (Max, 11-15)
-            parts='["lint","edited"]'
+            # the queue runs only the task's own checks, the tests its file names for the change; main's scheduled runs test the rest (Max, 12-22: every test of betterlite-server took 4 builds and up to 2 h a run)
+            parts='["lint","task"]'
+          elif [[ $EVENT == merge_group && $branch == lane/* ]]; then
+            # a lane PR bundles several tasks of one area and the queue only builds and lints it; main's scheduled runs test it (Max, 12-24: finish the port by morning, tests in small bits)
+            parts='["lint"]'
+          elif [[ $EVENT == merge_group && $branch == plan/* ]]; then
+            # a plan PR's skeleton modules edit betterlite-server, and its 8,264 test-seconds in one tests part outlast the queue's 60 minute check limit (#4071, 12-15)
+            parts=$(jq -cn --argjson shards "$EDITED_SHARDS" '["lint"] + [range(1; $shards + 1) | "edited-\(.)"]')
           elif [[ $EVENT == push ]]; then
             parts='["lint"]'
           elif [[ ($EVENT == merge_group || $EVENT == schedule) && -z $all_tests ]]; then
@@ -141,7 +150,7 @@ jobs:
           echo "branch $branch, base $base, task ${task:-none}, all tests ${all_tests:-no}, parts $parts"
           first=$(jq -c '[.[] | select(startswith("mutants-") | not)]' <<<"$parts")
           mutants=$(jq -c '[.[] | select(startswith("mutants-"))]' <<<"$parts")
-          printf 'base=%s\ntask=%s\nparts=%s\nfirst=%s\nmutants=%s\nall-tests=%s\nmutants-key=%s\n' "$base" "$task" "$parts" "$first" "$mutants" "$all_tests" "$mutants_key" >> "$GITHUB_OUTPUT"
+          printf 'branch=%s\nbase=%s\ntask=%s\nparts=%s\nfirst=%s\nmutants=%s\nall-tests=%s\nmutants-key=%s\n' "$branch" "$base" "$task" "$parts" "$first" "$mutants" "$all_tests" "$mutants_key" >> "$GITHUB_OUTPUT"
 
       # a main merge, the done mark or a hand merge gives the PR a new head with the same change, and B8595's mutants took 17 runner hours a run on 11-28 (Max, 11-28)
       - name: Look for a mutants pass on the same change
@@ -205,6 +214,7 @@ jobs:
       base: ${{ needs.find.outputs.base }}
       task: ${{ needs.find.outputs.task }}
       all-tests: ${{ needs.find.outputs.all-tests }}
+      branch: ${{ needs.find.outputs.branch }}
 
   # on 11-15 79% of mutant runner time went to pushes whose lint or task part had failed; mutants start beside them since 11-29 to save that part's 31 minutes a round (Max), and pr-watch reports a failed lint or task part without waiting for them
   mutants:
@@ -221,6 +231,149 @@ jobs:
       task: ${{ needs.find.outputs.task }}
       all-tests: ${{ needs.find.outputs.all-tests }}
 
+  # the dashboard browser test needs Node, BuildKit, Chromium and a fresh bundle, so it runs beside the tests parts only when the change reaches tools/dashboard-browser (B144)
+  dashboard:
+    name: dashboard browser
+    needs: find
+    if: contains(needs.find.outputs.parts, 'tests-1')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    container:
+      image: mirror.gcr.io/library/rust:1.98.0-slim-trixie@sha256:17d1ba895198f9934c6314ec5346a0d5115372f3243390c3d731e242f35c2f27
+      volumes:
+        - /usr/local/lib/android:/runner-android
+        - /mnt:/runner-mnt
+      options: --privileged
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres:16.6@sha256:557fea37a744d5f4c8faab304b0a90858b53ab119735a88c131fd19dab802f36
+        env:
+          POSTGRES_USER: betterlite
+          POSTGRES_PASSWORD: betterlite
+          POSTGRES_DB: betterlite
+        options: >-
+          --health-cmd "pg_isready -U betterlite"
+          --health-interval 1s
+          --health-timeout 5s
+          --health-retries 60
+    env:
+      CARGO_TERM_COLOR: never
+      POSTGRES_TEST_URL: postgresql://betterlite:betterlite@postgres:5432/betterlite
+    steps:
+      - name: Free the runner's disk
+        run: |
+          free=$(df --output=avail -B 1G / | tail -n 1 | tr -d ' G')
+          if (( free < 60 )); then rm -rf /runner-android/*; fi
+          df -h /
+
+      # docker-cli and docker-buildx reach the host's socket, which every container job carries
+      - name: Install system packages
+        run: apt-get update && apt-get install --yes --no-install-recommends ca-certificates curl git jq mount procps zstd g++ python3 python3-dev unzip postgresql-client docker-cli docker-buildx
+
+      - name: Add swap
+        run: |
+          fallocate -l 12G /runner-mnt/dashboard-swapfile
+          chmod 600 /runner-mnt/dashboard-swapfile
+          mkswap /runner-mnt/dashboard-swapfile
+          swapon /runner-mnt/dashboard-swapfile
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Restore the cargo cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: gate-tests
+          save-if: false
+          workspaces: |
+            .development/gate -> target
+            . -> target
+
+      # cargo gate affected reads the package graph offline, as in the tests parts
+      - name: Download every crate the lockfile names
+        run: cargo fetch --locked
+
+      # the real change set even on main, where GATE_ALL_TESTS would name every package
+      - name: Find whether the change reaches the dashboard
+        id: affected
+        env:
+          GATE_BASE: ${{ needs.find.outputs.base }}
+        run: |
+          unset GATE_ALL_TESTS
+          affected=$(cargo gate affected) || exit 1
+          echo "the change affects: ${affected:-nothing}"
+          if grep -qwE -- 'betterlite-dashboard-browser|--workspace' <<<"$affected"; then echo "run=true" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Set up Buildx
+        if: steps.affected.outputs.run == 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # exports ACTIONS_RESULTS_URL and ACTIONS_RUNTIME_TOKEN, which BuildKit's type=gha cache reads
+      - name: Expose the Actions runtime to BuildKit
+        if: steps.affected.outputs.run == 'true'
+        uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
+
+      - name: Set up Node
+        if: steps.affected.outputs.run == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: tools/dashboard/browser/.nvmrc
+          cache: npm
+          cache-dependency-path: tools/dashboard/browser/package-lock.json
+
+      - name: Install cargo-nextest
+        if: steps.affected.outputs.run == 'true'
+        uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        with:
+          tool: cargo-nextest@0.9.140
+
+      - name: Find the bundle key
+        if: steps.affected.outputs.run == 'true'
+        id: bundle
+        run: echo "key=$(bash tools/dashboard/build.sh key)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the Playwright browsers
+        if: steps.affected.outputs.run == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/dashboard/browsers
+          key: dashboard-browsers-${{ runner.os }}-${{ hashFiles('tools/dashboard/browser/package-lock.json') }}
+
+      - name: Restore the dashboard bundle
+        if: steps.affected.outputs.run == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/dashboard/dist
+          key: dashboard-dist-${{ steps.bundle.outputs.key }}
+
+      - name: Run the dashboard in a browser against betterlite
+        if: steps.affected.outputs.run == 'true'
+        env:
+          DASHBOARD_BUILDKIT_CACHE: ${{ github.ref == 'refs/heads/main' && 'read-write' || 'read' }}
+        run: bash tools/dashboard/browser-check.sh
+
+      - name: Save the Playwright browsers
+        if: steps.affected.outputs.run == 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/dashboard/browsers
+          key: dashboard-browsers-${{ runner.os }}-${{ hashFiles('tools/dashboard/browser/package-lock.json') }}
+
+      - name: Save the dashboard bundle
+        if: steps.affected.outputs.run == 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/dashboard/dist
+          key: dashboard-dist-${{ steps.bundle.outputs.key }}
+
   # one cache key per shard made each part restore a single shard's answers, so most LiteLLM comparisons ran Python again (11-17)
   oracle-answers:
     name: oracle answers
@@ -229,7 +382,7 @@ jobs:
     runs-on: ubuntu-24.04
     # actions/cache keeps a path outside the workspace relative to it, so the save has to run in the shards' image or their restore lands outside $HOME (11-17)
     container:
-      image: rust:1.98.0-slim-trixie@sha256:17d1ba895198f9934c6314ec5346a0d5115372f3243390c3d731e242f35c2f27
+      image: mirror.gcr.io/library/rust:1.98.0-slim-trixie@sha256:17d1ba895198f9934c6314ec5346a0d5115372f3243390c3d731e242f35c2f27
     timeout-minutes: 10
     permissions: {}
     steps:
@@ -270,7 +423,7 @@ jobs:
 
   gate:
     name: gate
-    needs: [find, checks, mutants]
+    needs: [find, checks, mutants, dashboard]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -281,9 +434,10 @@ jobs:
           FIND: ${{ needs.find.result }}
           CHECKS: ${{ needs.checks.result }}
           MUTANTS: ${{ needs.mutants.result }}
+          DASHBOARD: ${{ needs.dashboard.result }}
         run: |
-          echo "find $FIND, checks $CHECKS, mutants $MUTANTS"
-          [[ $FIND == success && $CHECKS == success && ($MUTANTS == success || $MUTANTS == skipped) ]]
+          echo "find $FIND, checks $CHECKS, mutants $MUTANTS, dashboard $DASHBOARD"
+          [[ $FIND == success && $CHECKS == success && ($MUTANTS == success || $MUTANTS == skipped) && ($DASHBOARD == success || $DASHBOARD == skipped) ]]
 
       - name: Write the mutants pass
         if: needs.mutants.result == 'success' && needs.find.outputs.mutants-key != ''

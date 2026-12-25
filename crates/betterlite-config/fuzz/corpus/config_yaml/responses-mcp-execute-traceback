@@ -1,0 +1,2 @@
+environment_variables:
+  MAXIMUM_TRACEBACK_LINES_TO_LOG: "3"

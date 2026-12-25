@@ -1,0 +1,21 @@
+kind: helper
+name: access-group-write-unknown-key-retained
+call:
+  b822:
+    calls:
+      - route: create
+        caller: {user_id: maker, user_role: proxy_admin}
+        body:
+          access_group_name: with-ghosts
+          access_model_names: [ghost-model, m1, ghost-model]
+          access_mcp_server_ids: [ghost-server]
+          access_agent_ids: [ghost-agent]
+          assigned_key_ids: [missing-key, k1]
+        database:
+          keys:
+            - token: k1
+              key_alias: Key One
+              access_group_ids: []
+env: {}
+compare:
+  ignore: []

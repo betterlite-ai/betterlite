@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::future::Future;
+use std::future::{Future, ready};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -25,8 +25,9 @@ use betterlite_vertex::credential_sources::sdk::{
     CredentialClock, GoogleAuth, HttpPolicy, TokenSource,
 };
 use betterlite_vertex::gemini_embedding_records::usage::TextTokenCounter as _;
+use betterlite_vertex::token_cache::CredentialCache;
 use betterlite_vertex::token_cache::error::CredentialCacheError;
-use betterlite_vertex::token_cache::executor::CredentialExecutor as _;
+use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
 use betterlite_vertex::token_cache::record::CredentialSnapshot;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -36,12 +37,49 @@ use tokio_util::task::TaskTracker;
 
 use super::counter::RuntimeTextCounter;
 use super::executor::VertexCredentialExecutor;
+use super::vertex_credential_cache;
 use super::{VertexEmbeddingSetupError, vertex_embedding_calls};
 use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared;
+use crate::state::ServerState;
 
 const EPOCH_SECONDS: u64 = 1_000;
 // the fixed clock plus the executor's assumed 600 second token lifetime
 const REFRESHED_EXPIRY_SECONDS: u64 = 1_600;
+
+pub(crate) fn test_vertex_mint() -> CredentialCache {
+    struct MissingCredentials;
+    impl CredentialExecutor for MissingCredentials {
+        fn load<'borrow>(
+            &'borrow self,
+            _credentials: Option<&'borrow ConfiguredCredentials>,
+            _project: Option<&'borrow str>,
+        ) -> Pin<
+            Box<
+                dyn Future<Output = Result<LoadedCredential, CredentialCacheError>>
+                    + Send
+                    + 'borrow,
+            >,
+        > {
+            Box::pin(ready(Err(CredentialCacheError::MissingCredentials)))
+        }
+
+        fn refresh<'borrow>(
+            &'borrow self,
+            _credential: &'borrow CredentialSnapshot,
+        ) -> Pin<
+            Box<
+                dyn Future<Output = Result<CredentialSnapshot, CredentialCacheError>>
+                    + Send
+                    + 'borrow,
+            >,
+        > {
+            Box::pin(ready(Err(CredentialCacheError::MissingToken)))
+        }
+    }
+
+    CredentialCache::new(Arc::new(FixedClock), Arc::new(MissingCredentials))
+}
 
 struct FixedClock;
 
@@ -158,6 +196,28 @@ fn a_vertex_deployment_builds_the_call() {
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let calls = vertex_embedding_calls(&config, &chat, &TaskTracker::new(), &chain(&[])).unwrap();
     assert!(calls.is_some());
+}
+
+#[tokio::test]
+async fn vertex_credential_cache_uses_the_server_executor() {
+    let config = load_config(VERTEX);
+    let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(3)).unwrap();
+    let shared = shared(
+        Arc::clone(&executor.bundled_catalog),
+        executor.client.clone(),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    let state = ServerState::new(&config, Arc::new(executor), Arc::new(shared));
+    let cache = vertex_credential_cache(&state);
+    let invalid = ConfiguredCredentials::from_text("garbage".to_owned()).unwrap();
+
+    assert!(matches!(
+        cache
+            .get_access_token(Some(&invalid), Some("pinned-project"))
+            .await,
+        Err(CredentialCacheError::Load(_))
+    ));
 }
 
 #[test]

@@ -295,6 +295,28 @@ async fn the_extra_headers_reach_the_upstream_request() {
     assert!(!text.contains("extra_headers"));
 }
 
+#[tokio::test]
+async fn anthropic_gateway_sends_the_supplied_headers() {
+    let mut harness = Harness::start(vec![buffered()]).await;
+    let body = chat_body(
+        r#","headers":{"x-body":"one","x-shared":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two"}"#,
+    );
+    let result = support::complete(&harness, support::chat(&body)).await;
+    assert!(matches!(
+        result,
+        Ok(OperationResult::Anthropic(AnthropicResult::Reply(_)))
+    ));
+    let requests = harness.requests().await;
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].header("x-body"), Some("one"));
+    assert_eq!(requests[0].header("x-shared"), Some("extra"));
+    assert_eq!(requests[0].header("x-extra"), Some("two"));
+    assert!(requests[0].header("xyzzy").is_none());
+    let text = from_utf8(&requests[0].body).expect("the request body is text");
+    assert!(!text.contains("\"headers\""));
+    assert!(!text.contains("\"extra_headers\""));
+}
+
 // additional_drop_params takes the named parameter out and leaves the extra body alone.
 #[tokio::test]
 async fn the_additional_drop_params_take_the_named_parameter_out() {

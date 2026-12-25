@@ -6,9 +6,9 @@ mod sections;
 mod tables;
 mod tests;
 
-use std::collections::BTreeMap;
 use std::panic::Location;
 
+use indexmap::IndexMap;
 use serde::Deserialize;
 
 use crate::bug_report::environment::{Host, build_environment_report};
@@ -22,7 +22,7 @@ use crate::safe_proxy_config::tables::{
     CACHE_PARAMS_KEYS, GENERAL_SETTINGS_KEYS, ROUTER_SETTINGS_KEYS,
 };
 
-pub type ConfigObject = BTreeMap<String, ConfigValue>;
+pub type ConfigObject = IndexMap<String, ConfigValue>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]

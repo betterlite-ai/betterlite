@@ -1,0 +1,14 @@
+kind: helper
+name: auth-jwt-key-resolution-registration-write-order
+call:
+  jwt_key_resolution:
+    fields:
+      virtual_key_claim_field: role
+      virtual_key_mapping_cache_ttl: 1.5
+      unregistered_jwt_client_behavior: auto_register
+    claims: {role: admin, _litellm_jwt_issuer: "https://idp.example"}
+    identity:
+      e0ccc293f7fa45738342203c6d9e0081cc4f31337c68d5c6b86936c286075b9a: {user_id: user-1, team_id: team-1}
+    validated: {team_id: team-1, user_id: user-1, agent_id: agent-7}
+env: {}
+compare: {ignore: []}

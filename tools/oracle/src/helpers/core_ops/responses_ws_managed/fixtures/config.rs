@@ -1,3 +1,5 @@
+use std::future::{Future, ready};
+
 use betterlite_context::non_default_params::Params as OptionalParams;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_compact_http::error::ConfigFailure;
@@ -34,17 +36,20 @@ impl CreateConfig for OpenAiCreateConfig {
         headers: Headers,
         _model: &str,
         _params: &CreateParams,
-    ) -> Result<Headers, ConfigFailure> {
-        Ok(headers)
+    ) -> impl Future<Output = Result<Headers, ConfigFailure>> + Send {
+        ready(Ok(headers))
     }
 
-    fn complete_url(&self, params: &CreateParams) -> Result<String, ConfigFailure> {
-        Ok(get_complete_url(
+    fn complete_url(
+        &self,
+        params: &CreateParams,
+    ) -> impl Future<Output = Result<String, ConfigFailure>> + Send {
+        ready(Ok(get_complete_url(
             params.api_base.as_deref(),
             None,
             None,
             None,
-        ))
+        )))
     }
 
     fn transform_request(

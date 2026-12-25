@@ -1,8 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use axum::body::Body;
-use axum::http::Request;
+use axum::http::{Extensions, HeaderMap};
 use betterlite_auth::auth_identity::records::{
     CredentialRef, NetworkContext, Principal, SourceKey,
 };
@@ -42,8 +41,7 @@ impl fmt::Debug for JwtVerificationStageInput {
     }
 }
 
-pub(crate) fn stage_input(request: &Request<Body>) -> StageInput {
-    let extensions = request.extensions();
+pub(crate) fn stage_input_for(headers: &HeaderMap, extensions: &Extensions) -> StageInput {
     let state = extensions.get::<Arc<ServerState>>();
     let verifier = extensions
         .get::<Arc<JwtVerifier>>()
@@ -59,7 +57,7 @@ pub(crate) fn stage_input(request: &Request<Body>) -> StageInput {
     StageInput::JwtVerification(Box::new(JwtVerificationStageInput {
         verifier,
         source,
-        token: extract_key(request.headers()),
+        token: extract_key(headers),
         verified: None,
     }))
 }

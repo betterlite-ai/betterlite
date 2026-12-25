@@ -1,0 +1,111 @@
+id: B10602
+title: The proxy's router answers adecisions and asystemone, and the server has one SDK decisions client
+description: >-
+  LiteLLM's Router makes adecisions and asystemone with factory_function (router.py L2089-L2096), and both names go
+  through _dispatch_generic_call_type to _ageneric_api_call_with_fallbacks (router.py L6884-L6918, L5780-L5797,
+  L5334-L5413): it picks a deployment of the model group, merges the deployment's litellm_params into the call with
+  `model` set to the deployment's model, and calls litellm.adecisions or litellm.asystemone (decisions/main.py
+  L75-L100, systemone/main.py L52-L78) with the result. betterlite's RouterGeneric (betterlite-sdk router_generic.rs)
+  does the pick and the merge and then asks its GenericExecutors for an executor by call type. B8631 builds that list
+  in crates/betterlite-server/src/app/inference/router_calls.rs with only B8691's passthrough executors, and no task
+  adds a decisions one, so a router call for adecisions or asystemone answers GenericError::UnknownCallType. Nothing
+  on main sends a decisions call from the server either: B3515's adecisions and asystemone (betterlite-core
+  decisions.rs and systemone.rs) take DecisionsDeps that only the Python package and a health probe build. B8634's
+  decisions routes need both the router's call and the call without a router, and B10603's decision model guardrail
+  needs both too. This task builds them once in the server.
+
+
+  The client. Module app::inference::router_calls::decisions (router_calls/decisions.rs and decisions/; declare
+  `pub mod decisions;` in router_calls.rs next to the two batch modules). `ServerDecisions` is built once by
+  `pub fn server_decisions(state: &ServerState) -> Result<ServerDecisions, RouterPortError>` and owns what
+  DecisionsDeps borrows per call: the bundled catalog, the known model names, the custom provider set and the resolved
+  environment that server/chat_setup.rs's `resolution_context` reads (make that function pub(crate) and call it, so the
+  server keeps one recipe for a ResolutionContext), the LiteLlmGlobals, the AzureAiConfig, global_drop_params from
+  `config.sections.drop_params.policy`, the server's redactor, and the TLS policy and proxied client HttpClients is
+  built from. Its two methods, `pub async fn adecisions(&self, args: DecisionsArgs, logging: Option<&Mutex<LoggingState>>)
+  -> Result<DecisionsOutput, DecisionsEntryError>` and `pub async fn asystemone(&self, args: SystemOneArgs, logging:
+  Option<&Mutex<LoggingState>>) -> Result<DecisionsResponse, SystemOneEntryError>`, build the deps for one call
+  (HttpClients, a PrePostEnv with the server redactor and TracingSink, DecisionsPrepare over the owned parts and the
+  given logging state) and call B3515's entry points. This is the no-router branch of LiteLLM's decisions routes and
+  of the decision model's SDK call.
+
+
+  The executors. `DecisionsExecutor` and `SystemOneExecutor` implement betterlite-sdk's GenericCallExecutor over an
+  `Arc<ServerDecisions>`. Each reads the merged RequestMap the generic call hands it into DecisionsArgs or
+  SystemOneArgs the way LiteLLM's signatures name the fields: model, input (decisions) or state (systemone), questions,
+  safety_identifier, api_key (a SecretString), api_base, timeout (seconds as f64 into a Duration), custom_llm_provider
+  and extra_headers, with every other key left in kwargs as LiteLLM's **kwargs keeps it. It calls the client with no
+  logging state and answers `GenericOutcome::Json` of the response serialized as the decisions route answers it. Add
+  `pub fn openai_decision(outcome: &Json) -> Result<DecisionResponse, serde_json::Error>` beside them, the one reverse
+  read B10603 uses, so the JSON shape is written and read in one module. A DecisionsEntryError or SystemOneEntryError
+  becomes GenericError::Failed with FailureCause::Class over its error class (B10154), as B8631 says a failed generic
+  call reaches callers.
+
+  `decisions_executors(decisions: &Arc<ServerDecisions>) -> Vec<(String, Arc<dyn GenericCallExecutor>)>` answers the
+  two entries keyed "adecisions" and "asystemone". router_calls.rs builds the client once with server_decisions and
+  puts these entries in front of passthrough_executors in the call type executor list it hands RouterGeneric and
+  RouterSingleCalls, so both see the same list. Expose the client as `RouterCalls.decisions: Arc<ServerDecisions>`, so
+  B8634 and B10603 take the same instance from router_calls(state) and nothing builds a second one.
+
+
+  Tests in router_calls/decisions/tests.rs, names starting with `decisions_`, against a betterlite_http_fixture mock
+  upstream: a ServerState over a config with one deployment `decider` on `openai/jev-oracle` with api_base the mock and
+  api_key oracle-key builds RouterCalls; the generic call for adecisions with model decider, an input, one predicate
+  question and num_retries 0 reaches the mock once on the path B3514's OpenAI decisions transformation builds, with the
+  deployment's model and key, and answers JSON that openai_decision reads back; asystemone through the router answers the
+  SystemOne response; a 500 from the mock answers GenericError::Failed after one upstream call; ServerDecisions.adecisions
+  with model openai/jev-oracle and api_base the mock reaches it without a router; an executor list with the two entries
+  has no duplicate call type. B8634's decisions route cases and B108's decision model guardrail cases are the
+  booted-proxy proof, since no route reaches this code before them.
+scope:
+  paths:
+    - crates/betterlite-server/src/app/inference/router_calls.rs
+    - crates/betterlite-server/src/app/inference/router_calls/decisions.rs
+    - crates/betterlite-server/src/app/inference/router_calls/decisions/**
+    - crates/betterlite-server/src/server/chat_setup.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2089-L2096
+    why: The Router's adecisions and asystemone come from factory_function over the SDK entry points.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6884-L6918
+    why: Both call types go through _dispatch_generic_call_type.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5334-L5413
+    why: The generic call merges the deployment's litellm_params, sets model and calls the SDK function.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/decisions/main.py#L75-L100
+    why: adecisions' named arguments and **kwargs, which the executor's RequestMap read follows.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/systemone/main.py#L52-L78
+    why: asystemone's named arguments.
+dod:
+  - text: A router generic call for adecisions or asystemone reaches the picked deployment with its litellm_params and answers the decisions response as JSON.
+    proof: [decisions-tests]
+  - text: ServerDecisions sends adecisions and asystemone without a router from the server's resolution parts, and RouterCalls hands out its one instance.
+    proof: [decisions-tests]
+  - text: The router calls tests still pass with the two new executors in the list.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: decisions-tests
+      why: a router decisions call answers UnknownCallType, loses the deployment's params, or the SDK client is missing
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_calls::decisions::/)'
+    - id: regressions
+      why: the executor list or the shared resolution_context broke a router calls or chat setup test
+      run: >-
+        grep -q 'decisions_executors' crates/betterlite-server/src/app/inference/router_calls.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_calls::/) | test(/^server::chat_setup::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Mounting the decisions routes, their router and no-router branches over this client and these executors, and how the route reads a router answer's hidden params: B8634."
+  - "The decision model guardrail's calls through the router and this client: B10603."
+  - "The blocking decisions and systemone names, which only B8354's SyncGeneric table reaches: B8354."
+  - "Running LiteLLM's @client logging for a decisions call: B014 owns the call lifecycle; this client hands on the caller's logging state."
+pitfalls:
+  - "The generic call already merged the deployment's api_key and api_base into the RequestMap; read them from there and never look the deployment up again."
+  - "DecisionResponse skips hidden_params in serde, so a JSON round trip drops them; do not add a second serializer to keep them here."
+  - "chat_setup.rs's resolution_context borrows its sets and environment, so ServerDecisions owns them and builds the context per call from references."
+  - "timeout arrives as seconds; Duration::try_from_secs_f64 refuses a negative or non-finite value, so map that to an error rather than unwrap."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

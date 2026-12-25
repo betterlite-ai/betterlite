@@ -12,15 +12,16 @@ use crate::completion_request::args::{CompletionArgs, CompletionSettings};
 use crate::completion_request::call::{MockCall, ModelListCall, PreparedCall, PreparedCompletion};
 use crate::completion_request::ports::CompletionPorts;
 use crate::completion_request::prepare_completion;
+use crate::mcp_loop::enrich_prepared;
 use async_trait::async_trait;
 use betterlite_config::sections::mock_response::failure::MockError;
 use betterlite_config::sections::mock_response::selection::resolve_mock;
 use betterlite_config::sections::mock_response::{MockResponse, MockToolCall};
 use betterlite_core::dispatch::Dispatch;
+use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::mock;
-use betterlite_core::operation::Operation;
 use betterlite_core::operation::chat::ChatCall;
-use betterlite_core::operation::responses::ResponsesRequest;
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::MockSettings;
 use betterlite_redact::secret::Redactor;
@@ -47,13 +48,14 @@ impl CompletionTarget<'_> {
     pub(crate) async fn run(
         &self,
         prepared: PreparedCompletion,
+        target: &dyn CallTarget,
         acompletion: bool,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CompletionCallError> {
         match prepared {
             PreparedCompletion::Dispatch(call) => self.dispatch_call(&call).await,
-            PreparedCompletion::ResponsesBridge(call) => self.bridge_call(&call).await,
-            PreparedCompletion::McpLoop(call) => self.mcp.run(&call, acompletion).await,
+            PreparedCompletion::ResponsesBridge(call) => Self::bridge_call(&call),
+            PreparedCompletion::McpLoop(call) => self.mcp.run(&call, target, acompletion).await,
             PreparedCompletion::Mock(call) => self.mock_call(&call),
             PreparedCompletion::Fallbacks(call) => {
                 super::fallbacks::run_fallbacks(self, call, logging, self.ids.as_ref()).await
@@ -79,17 +81,14 @@ impl CompletionTarget<'_> {
         )
         .await
     }
-    async fn bridge_call(&self, call: &PreparedCall) -> Result<CallOutcome, CompletionCallError> {
+    fn bridge_call(call: &PreparedCall) -> Result<CallOutcome, CompletionCallError> {
         if call.custom_llm_provider.as_deref() == Some("palm") {
             return Err(CompletionCallError::Palm);
         }
-        request::execute(
-            &self.dispatch,
-            Operation::Responses(ResponsesRequest),
-            call.timeout.as_ref(),
-            self.stream_bytes,
-        )
-        .await
+        // the target holds no port to the Responses create pipeline, so the bridge answers as the stub entry did
+        Err(CompletionCallError::Dispatch(DispatchError::NotBuilt {
+            entry: "responses",
+        }))
     }
     fn mock_call(&self, call: &MockCall) -> Result<CallOutcome, CompletionCallError> {
         let mock_response: Option<MockResponse> = optional_kwarg(&call.call, "mock_response")?;
@@ -106,8 +105,7 @@ impl CompletionTarget<'_> {
         ) else {
             return Err(CompletionCallError::MissingMock);
         };
-        let prompt_tokens = call.prompt_tokens;
-        plan.prompt_tokens = prompt_tokens.and_then(|count| u64::try_from(count).ok());
+        plan.prompt_tokens = call.prompt_tokens.map(u64::try_from).and_then(Result::ok);
         let id = format!("chatcmpl-{}", self.ids.next_call_id());
         let created = u64::try_from(self.clock.now().timestamp()).unwrap_or(0);
         if call.call.stream {
@@ -126,6 +124,7 @@ impl CompletionTarget<'_> {
                 model_response: serde_json::from_value(serde_json::to_value(&chunks)?)?,
                 json_mode: false,
                 converted_from_mock: true,
+                additional_headers: AdditionalHeaders::new(),
             }));
         }
         let response =
@@ -195,9 +194,15 @@ impl CallTarget for CompletionTarget<'_> {
                     &self.redactor,
                 )
             })?;
-        Box::pin(self.run(prepared, false, logging))
+        let enriched = enrich_prepared(prepared, &request);
+        Box::pin(self.run(enriched, self, false, logging))
             .await
-            .map_err(|error| into_call_error(&error, &model, "", &self.redactor))
+            .map_err(|error| {
+                if let CompletionCallError::Call(inner) = &error {
+                    return inner.clone();
+                }
+                into_call_error(&error, &model, "", &self.redactor)
+            })
     }
     async fn retry(
         &self,

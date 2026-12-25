@@ -1,0 +1,16 @@
+kind: helper
+name: mcp-ops-scoping-denials
+call:
+  b8195:
+    calls:
+      - function: denial
+        servers: &servers [{server_id: first, name: first, transport: http, alias: my-server, access_groups: [team]}]
+        allowed_ids: [first]
+        requested: [unknown]
+        client_ip: null
+        agent_id: null
+      - {function: denial, servers: *servers, allowed_ids: [first], requested: [FIRST], client_ip: null, agent_id: agent}
+      - {function: denial, servers: *servers, allowed_ids: [first], requested: [team], client_ip: null, agent_id: agent}
+      - {function: denial, servers: *servers, allowed_ids: [first], requested: [unknown], client_ip: null, agent_id: agent}
+env: {}
+compare: {ignore: []}

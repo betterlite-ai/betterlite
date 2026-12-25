@@ -1,0 +1,19 @@
+kind: helper
+name: model-access-group-budget-read-joined-budget
+call:
+  b825:
+    calls:
+      - method: get
+        access_group: production-models
+        body: null
+        authenticated: true
+        database:
+          deployments:
+            - {model_id: deployment-1, model_name: gpt-4o, access_groups: [production-models]}
+          budgets:
+            - {budget_id: budget-1, max_budget: 25.0, soft_budget: 20.0, budget_duration: 30d, budget_reset_at: "2026-01-01T00:00:00"}
+          links:
+            - {access_group_name: production-models, spend: 3.5, budget_id: budget-1, created_by: seed, updated_by: seed}
+        caller: {user_id: user-1}
+env: {}
+compare: {ignore: []}

@@ -20,7 +20,7 @@ betterlite-oracle-helper-api = { path = "../../../helper-api" }
 betterlite-oracle-runner = { path = "../../../runner" }
 betterlite-prompts = { path = "../../../../../crates/betterlite-prompts" }
 betterlite-provider = { path = "../../../../../crates/betterlite-provider" }
-betterlite-server = { path = "../../../../../crates/betterlite-server" }
+betterlite-server-inference = { path = "../../../../../crates/betterlite-server-inference" }
 betterlite-tokenizer = { path = "../../../../../crates/betterlite-tokenizer" }
 chrono.workspace = true
 futures-util = { version = "0.3.34", default-features = false }

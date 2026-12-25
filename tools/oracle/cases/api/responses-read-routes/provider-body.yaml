@@ -1,0 +1,67 @@
+name: responses-read-provider-body-precedence
+config: |
+  model_list:
+    - model_name: mock-model
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: sk-mock
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: resp_path, model: gpt-4o-mini, created_at: 1, object: response, status: completed, output: []}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: resp_path, object: response, deleted: true}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: resp_path, model: gpt-4o-mini, created_at: 1, object: response, status: cancelled, output: []}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {object: list, data: [], has_more: false}
+steps:
+  - request:
+      method: GET
+      path: /v1/responses/resp_path
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {response_id: resp_body, model: mock-model}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: "both peers encrypt the advertised response id with a fresh nonce"}
+  - request:
+      method: DELETE
+      path: /v1/responses/resp_path
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {response_id: resp_body, model: mock-model}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/responses/resp_path/cancel
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {response_id: resp_body, model: mock-model}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: "both peers encrypt the advertised response id with a fresh nonce"}
+  - request:
+      method: GET
+      path: /v1/responses/resp_path/input_items
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {response_id: resp_body, model: mock-model}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore: []

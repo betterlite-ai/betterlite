@@ -254,7 +254,7 @@ fn tpm_and_rpm_limit_put_model_group_first_and_share_one_schema() {
         labels_for_metric("litellm_deployment_rpm_limit").unwrap(),
         expected
     );
-    assert!(ptr::eq(
+    assert!(ptr::addr_eq(
         labels_for_metric("litellm_deployment_tpm_limit").unwrap(),
         labels_for_metric("litellm_deployment_rpm_limit").unwrap(),
     ));
@@ -281,7 +281,7 @@ fn fallback_metrics_carry_exception_status_and_class_not_status_code() {
         labels_for_metric("litellm_deployment_failed_fallbacks").unwrap(),
         expected
     );
-    assert!(ptr::eq(
+    assert!(ptr::addr_eq(
         labels_for_metric("litellm_deployment_successful_fallbacks").unwrap(),
         labels_for_metric("litellm_deployment_failed_fallbacks").unwrap(),
     ));
@@ -308,7 +308,7 @@ fn token_detail_aliases_reference_their_base_metric_schema_by_identity(
     #[case] base: &str,
     #[case] alias: &str,
 ) {
-    assert!(ptr::eq(
+    assert!(ptr::addr_eq(
         labels_for_metric(base).unwrap(),
         labels_for_metric(alias).unwrap(),
     ));

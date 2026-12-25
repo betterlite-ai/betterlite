@@ -26,7 +26,7 @@ description: >-
 
 
   Subjects (subjects.rs). B4658's ActiveSubjects over its LiveSubjectStore with the database and the auth cache, a
-  system clock and an OS random source. B4679's LiveAdmission over LiveAdmittedKeyStore and LiveAdmissionGates. B4659's
+  system clock and an OS random source. B4679's LiveAdmission over LiveAdmittedKeyStore and LiveAdmissionGates. Build the CentralAuthChecksRule LiveAdmissionGates takes as common_rule from B10249's CentralPorts (state.central_auth_checks) and its per-request policy port, and write no central-check adapter of your own. B4659's
   three ports: ActiveUserEmail is a thin impl on ActiveSubjects (load_active_user with the cache source, keeping
   user_email; every failure is None); UserCredentialStore reads B4713's get_user_oauth_credential with its decryption
   and maps a missing database to Ok(None); JsonGet is a GET over `shared.http` with the Oauth2Check client settings, a

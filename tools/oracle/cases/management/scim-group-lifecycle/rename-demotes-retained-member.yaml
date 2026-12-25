@@ -1,0 +1,26 @@
+name: scim-group-lifecycle-rename-demotes-retained-member
+native_feature_eligibility: true
+config: |
+  general_settings: {master_key: oracle-master-scim-group-lifecycle-rename}
+  litellm_settings: {scim_admin_group: Owners}
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: old}, {user_id: next}]
+    teams: [{team_id: staff, team_alias: Owners}]
+    scim:
+      users: [{user_id: old, teams: [staff], user_role: proxy_admin}]
+      teams:
+        - team_id: staff
+          created_at: "2026-01-02T03:04:05"
+          members_with_roles: [{role: user, user_id: old}]
+          metadata: {scim_managed: true, source: directory}
+steps:
+  - request:
+      method: PUT
+      path: /scim/v2/Groups/staff
+      headers: {Authorization: Bearer oracle-master-scim-group-lifecycle-rename, Content-Type: application/scim+json}
+      body: {schemas: [urn:ietf:params:scim:schemas:core:2.0:Group], displayName: Staff, id: staff, members: [{value: old}]}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /meta/lastModified, why: Each server timestamps its own write.}]}

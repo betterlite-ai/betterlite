@@ -20,6 +20,7 @@ use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json;
 use betterlite_models::passthrough_policies::generic_timeout::DEFAULT_TIMEOUT_SECONDS;
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use secrecy::SecretString;
 use tower::ServiceExt as _;
 
@@ -131,17 +132,18 @@ impl RecordingCredentials {
     }
 }
 
+#[async_trait]
 impl ProviderCredentials for RecordingCredentials {
-    fn provider_key(
+    async fn provider_key(
         &self,
         custom_llm_provider: &str,
         region: Option<&str>,
-    ) -> Option<SecretString> {
+    ) -> Result<Option<SecretString>, SecretLookupError> {
         self.calls.lock().unwrap().push(CredentialCall {
             provider: custom_llm_provider.to_owned(),
             region: region.map(str::to_owned),
         });
-        self.key.lock().unwrap().clone()
+        Ok(self.key.lock().unwrap().clone())
     }
 }
 

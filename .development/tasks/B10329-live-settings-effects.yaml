@@ -1,0 +1,155 @@
+id: B10329
+title: The live cost settings port and settings publisher over the runtime override store
+description: >-
+  B8675 builds settings_api's SettingsState (betterlite-server-ops settings_api.rs) from Shared, and two of its inputs
+  have only test fakes: `cost: Arc<dyn CostPort>`, the cost routes' effects port (`ConfigOverlayPort` in
+  betterlite-server-spend cost_settings_routes/port.rs L32), and the signup and search states' `runtime: Arc<dyn
+  LitellmSettingPublisher>` (settings_services/ports.rs L23). LiteLLM's cost routes refuse a write without
+  prisma_client or with the store_model_in_db global off, save through proxy_config.save_config and only then assign
+  litellm.cost_discount_config, litellm.cost_margin_config or litellm.block_requests_for_models_without_pricing
+  (cost_tracking_settings.py L389-L400, L482, L548-L551); the switch GET answers that last attribute (L513-L514).
+  _update_litellm_setting does setattr(litellm, settings_key, value) for the signup and search settings
+  (proxy_setting_endpoints.py L1043). B10289's `RuntimeOverrides` (config_overlay_port::runtime_overrides) is
+  betterlite's store for those module attributes, so this task writes both ports over it, the way B10312's
+  LiveFieldRuntime writes the config field runtime, and B10314 carries them into Shared for B8675.
+
+
+  Cost port. Write `LiveCostSettings` in crates/betterlite-server-ops/src/settings_api/live_effects.rs (declare `pub
+  mod live_effects;` in settings_api.rs), built as `LiveCostSettings { inputs }` with a pub `inputs: LiveCostInputs` field, since a `new` that only fills the field is a one-line function. LiveCostInputs has
+  pub fields: `overrides: Arc<RuntimeOverrides>`; `config: Arc<tokio::sync::Mutex<ProxyConfigState>>`, the overlay's
+  live config; `database: Option<Arc<dyn ConfigStateDatabase>>`; `overlay: Arc<dyn ConfigOverlayPort>` (server-ops
+  config_overlay_port); `environment: BTreeMap<String, String>`; and `block_unpriced: bool`, the config file's
+  auth_common_checks value. The cost ConfigOverlayPort impl: database_connected answers whether database is Some;
+  store_model_in_db answers the live state's store_model_in_db_enabled() (B8380's resolution, which B1650 asks the
+  guard to use); block_unpriced answers
+  `overrides.current("block_requests_for_models_without_pricing", &startup, parse)` on each call, with the
+  flag parse below over the environment; reload_config answers the overlay's reload through settings_api's existing
+  `reload` helper (settings_api/overlay/error.rs; widen its visibility rather than writing a second one), though
+  settings_api's CostOverlay answers the routes' reloads itself; save_config locks config and saves through
+  betterlite-server-mcp's proxy_config_state::save::save_config with include_env_vars false (LiteLLM's default,
+  proxy_server.py L5542) and the database, as config_fields/ui.rs does, maps a failure to
+  ConfigOverlayPortError::Save and hands the new baseline back in the snapshot; publish_setting calls
+  `overrides.set(update.key, update.value)`. The routes publish only the three cost keys, all among the 23
+  LITELLM_SETTINGS_SAFE_DB_OVERRIDES.
+
+
+  store_model_in_db is live. LiteLLM's guard reads the store_model_in_db module global, and
+  _apply_store_model_in_db_setting moves it when a stored general_settings row sets the key (proxy_server.py
+  L7951-L7962); betterlite's overlay moves the live ProxyConfigState's flag the same way (db_config_overlay
+  general.rs apply_store_model_in_db). That state sits behind an async lock, so make the cost port's
+  `store_model_in_db` an `async fn`: require_writable (cost_settings_routes/routes/storage.rs) awaits it, its three
+  callers in routes/handlers.rs await require_writable, and the impls in cost_settings_routes/testing.rs,
+  settings_api/overlay.rs's CostOverlay and settings_api/fixtures/ports.rs follow.
+
+
+  current. Add one read to RuntimeOverrides (config_overlay_port/runtime_overrides.rs): `current<T, E, F>(&self, key:
+  &'static str, startup: &T, parse: F) -> T` with `T: Clone`, `E: std::fmt::Display` and `F: Fn(&JsonValue) ->
+  Result<T, E>` (a generic, since the rules bar impl Trait arguments; the caller passes a closure over its parser and
+  its environment). It answers the parsed stored value when one is stored and the startup value otherwise. A stored
+  value the parser refuses keeps the startup value and logs one warning naming the key per stored value, not one per
+  call: RuntimeOverrides keeps `warned: std::sync::Mutex<BTreeMap<&'static str, JsonValue>>`, the last refused value
+  per key, and warns only when the refused value differs from it. A key no row ever set behaves as before. B10322 to
+  B10327 read their keys through it.
+
+
+  Flag parse. In betterlite-config sections/auth_common_checks.rs make the block flag's parse reachable for one stored
+  JSON value with an env lookup (deserialize it as the section's RawFlag, then resolve_flag), so the config file and
+  a stored row read the same way. B10322's request-path reader of the same key uses this entry point, so the switch
+  GET and the request check never disagree.
+
+
+  Publisher. `LiveSettingPublisher { overrides: Arc<RuntimeOverrides> }` in the same file implements
+  LitellmSettingPublisher with a match over SettingKey and no wildcard arm. default_internal_user_params,
+  default_team_params and mcp_tool_search go through `overrides.set(setting.as_str(), value.clone())`, so B10327's
+  and B10325's readers see an update on the next call. mcp_semantic_tool_filter and websearch_interception_params are
+  not among the 23 keys and LiteLLM reads neither as a module attribute (only from the litellm_settings dict at
+  reload, proxy_server.py L8331 and L8397), so publish leaves those two to the reload that follows the save.
+
+
+  Tests in settings_api/live_effects/tests.rs (names start with `live_effects_`): publish_setting of
+  cost_margin_config is what RuntimeOverrides::get answers; block_unpriced answers the startup flag with nothing
+  stored, a stored true, and the startup flag again for a stored value the flag parse refuses; database_connected is
+  false without a database; store_model_in_db follows a change to the live state's flag; save_config over
+  settings_services' RecordingDatabase (settings_services/tests/support.rs; widen `mod tests` and `mod support` to
+  pub(crate) so it is reused, not copied) writes the changed litellm_settings section and hands back the new baseline; the publisher stores default_team_params and mcp_tool_search and leaves
+  RuntimeOverrides unchanged for mcp_semantic_tool_filter. Also there, one PATCH /config/cost_margin_config and one
+  GET /config/block_requests_for_models_without_pricing over settings_api's existing test state with LiveCostSettings
+  in place of the fixture's cost port, so the trait contract holds for the live value. In
+  config_overlay_port/runtime_overrides/tests.rs, names starting `current_`: a stored value wins, no stored value
+  gives the startup value, a refused value gives the startup value and warns once. No oracle case: the settings
+  routes reach a client through B8675, which mounts them with its cases.
+scope:
+  paths:
+    - "crates/betterlite-server-ops/src/collector/tests.rs"
+    - "crates/betterlite-server-ops/src/settings_api/tests/overlay.rs"
+    - "crates/betterlite-server-ops/src/settings_api/tests/**"
+    - crates/betterlite-server-ops/src/settings_api.rs
+    - crates/betterlite-server-ops/src/settings_api/live_effects.rs
+    - crates/betterlite-server-ops/src/settings_api/live_effects/**
+    - crates/betterlite-server-ops/src/settings_api/overlay.rs
+    - crates/betterlite-server-ops/src/settings_api/overlay/**
+    - crates/betterlite-server-ops/src/settings_api/fixtures.rs
+    - crates/betterlite-server-ops/src/settings_api/fixtures/**
+    - crates/betterlite-server-ops/src/settings_services.rs
+    - crates/betterlite-server-ops/src/settings_services/tests.rs
+    - crates/betterlite-server-spend/src/cost_settings_routes/port.rs
+    - crates/betterlite-server-spend/src/cost_settings_routes/routes/storage.rs
+    - crates/betterlite-server-spend/src/cost_settings_routes/routes/handlers.rs
+    - crates/betterlite-server-spend/src/cost_settings_routes/testing.rs
+    - crates/betterlite-server-ops/src/config_overlay_port/runtime_overrides.rs
+    - crates/betterlite-server-ops/src/config_overlay_port/runtime_overrides/**
+    - crates/betterlite-config/src/sections/auth_common_checks.rs
+    - crates/betterlite-config/src/sections/auth_common_checks/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/cost_tracking_settings.py#L365-L490
+    why: The margin update, its prisma_client and store_model_in_db guards, the save and the assignment after it.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/cost_tracking_settings.py#L508-L556
+    why: The block switch GET and PATCH.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1001-L1072
+    why: _update_litellm_setting, the setattr the publisher stands for.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5542-L5550
+    why: save_config and its include_env_vars default.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7951-L7962
+    why: _apply_store_model_in_db_setting moves the global the cost route guard reads.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8325-L8335
+    why: mcp_semantic_tool_filter is read from the litellm_settings dict at reload.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8392-L8400
+    why: websearch_interception_params is read from the litellm_settings dict at reload.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L1891-L1919
+    why: LITELLM_SETTINGS_SAFE_DB_OVERRIDES, the 23 keys the store holds.
+dod:
+  - text: LiveCostSettings writes a published cost key to RuntimeOverrides, answers block_unpriced from it over the startup flag, answers store_model_in_db from the live config, and saves through the live config and the config database.
+    proof: [live-effects-tests]
+  - text: LiveSettingPublisher stores the three published override keys in RuntimeOverrides and leaves the other two to the reload.
+    proof: [live-effects-tests]
+  - text: RuntimeOverrides.current answers a stored value, the startup value without one, and the startup value with one warning for a value the parser refuses.
+    proof: [override-current]
+  - text: The auth_common_checks section, the cost routes and the settings routes still pass their tests.
+    proof: [live-effects-regression]
+checks:
+  optional: [mutants]
+  commands:
+    - id: live-effects-tests
+      why: a cost publish or a settings update lands in a store no reader uses, or block_unpriced ignores a stored flag
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^settings_api::live_effects::/)'
+    - id: override-current
+      why: the fallback, the refused-value warning or the per-stored-value warning is missing
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^config_overlay_port::runtime_overrides::tests::current_/)'
+    - id: live-effects-regression
+      why: the flag parse made reachable changed what the config file gives, the async guard changed a cost route answer, or the reload helper changed for the other bundles
+      run: grep -q 'LiveCostSettings' crates/betterlite-server-ops/src/settings_api/live_effects.rs && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::auth_common_checks::/)' && cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^cost_settings_routes::/)' && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^settings_api::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Holding the two ports in Shared: B10314. Passing them to settings_api: B8675."
+  - "The request-path readers of the cost keys and the block flag: B10324 and B10322. The readers of default_internal_user_params, default_team_params and mcp_tool_search: B10327 and B10325."
+  - "The config field runtime: B10312."
+pitfalls:
+  - "B1650's routes call publish_setting only after save_config succeeded; the port never writes the store before the save."
+  - "A store_model_in_db copied at startup would miss a stored general_settings row that turns it on or off."
+  - "Writing mcp_semantic_tool_filter or websearch_interception_params into RuntimeOverrides would show a value no reader uses as applied."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

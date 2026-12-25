@@ -11,9 +11,9 @@ use secrecy::{ExposeSecret as _, SecretString};
 use super::auth_identity::{AuthContext, StageFailure, StageInput};
 use super::auth_key_lookup;
 use super::auth_key_lookup::ConfiguredMasterKey;
-use super::auth_key_lookup::key_headers::extract_key;
 use super::auth_key_lookup::master_key_context;
 use crate::error_body::AuthenticationFailure;
+use crate::key_headers::extract_key;
 use crate::state::ServerState;
 
 mod tests;

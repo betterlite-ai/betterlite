@@ -1,0 +1,54 @@
+kind: helper
+name: discount-bounds-and-invalid-global
+call:
+  b1650:
+    calls:
+      - method: PATCH
+        path: /config/cost_discount_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {openai: 0}
+        stored: {litellm_settings: {cost_discount_config: {anthropic: 0.1}}}
+      - method: PATCH
+        path: /config/cost_discount_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {openai: 1}
+        stored: {}
+      - method: PATCH
+        path: /config/cost_discount_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {openai: 1.0001}
+        stored: {}
+      - method: PATCH
+        path: /config/cost_discount_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {openai: -0.001}
+        stored: {}
+      - method: PATCH
+        path: /config/cost_discount_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {global: 0.1}
+        stored: {}
+      - method: GET
+        path: /config/cost_discount_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        stored: {litellm_settings: {cost_discount_config: {openai: 0.25}}}
+env: {}
+compare:
+  ignore: []

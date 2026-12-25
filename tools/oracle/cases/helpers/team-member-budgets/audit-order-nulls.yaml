@@ -1,0 +1,36 @@
+kind: helper
+name: team-member-budgets-audit-order-nulls
+call:
+  team_member_budgets:
+    op: limits_audit_value
+    memberships:
+      - user_id: u2
+        team_id: t1
+        budget_id: b2
+        litellm_budget_table: null
+      - user_id: u1
+        team_id: t1
+        budget_id: b1
+        litellm_budget_table:
+          budget_id: b1
+          max_budget: 5.0
+          tpm_limit: null
+          rpm_limit: 2
+          budget_duration: 1d
+          allowed_models: [gpt-4o]
+calls:
+  - team_member_budgets:
+      op: limits_audit_value
+      memberships:
+        - user_id: u3
+          team_id: t1
+          budget_id: b3
+          litellm_budget_table:
+            budget_id: b3
+            max_budget: null
+            tpm_limit: null
+            rpm_limit: null
+            budget_duration: null
+            allowed_models: []
+env: {}
+compare: {ignore: []}

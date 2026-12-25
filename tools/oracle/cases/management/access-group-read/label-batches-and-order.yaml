@@ -1,0 +1,45 @@
+kind: helper
+name: access-group-read-label-batches-and-order
+call:
+  b821:
+    calls:
+      - route: list
+        caller: {user_id: admin, user_role: proxy_admin}
+        database:
+          groups:
+            - access_group_id: g1
+              access_group_name: group-one
+              access_model_names: [model-a, model-b]
+              access_mcp_server_ids: [mcp-b, mcp-a, mcp-b]
+              access_agent_ids: [agent-a]
+              assigned_team_ids: []
+              assigned_key_ids: [sk-key-1, sk-key-2]
+              created_at: "2020-02-01T00:00:00"
+              updated_at: "2020-02-01T00:00:00"
+            - access_group_id: g2
+              access_group_name: group-two
+              access_model_names: []
+              access_mcp_server_ids: [mcp-a]
+              access_agent_ids: []
+              assigned_team_ids: []
+              assigned_key_ids: [sk-key-3]
+              created_at: "2020-01-01T00:00:00"
+              updated_at: "2020-01-01T00:00:00"
+          mcp_servers:
+            - server_id: mcp-a
+              alias: MCP A alias
+              server_name: mcp-a-server
+            - server_id: mcp-b
+              alias: null
+              server_name: mcp-b-server
+          agents:
+            - agent_id: agent-a
+              agent_name: Agent A
+          keys:
+            - token: sk-key-1
+              key_alias: Key One
+            - token: sk-key-2
+              key_alias: null
+env: {}
+compare:
+  ignore: []

@@ -239,6 +239,8 @@ fn deployment(base: &str, global_drop_params: bool) -> Deployment {
         provider_affinity_header: None,
         anthropic: None,
         regional: None,
+        self_hosted: None,
+        subscription: None,
         model_id: None,
     }
 }

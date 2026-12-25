@@ -188,7 +188,7 @@ fn a_session_affinity_router_stamps_the_session_marker() {
 #[test]
 fn a_plugin_list_turns_the_marker_off() {
     let source =
-        router("        deployment_affinity: true\n        plugins:\n          - name: p\n");
+        router("        deployment_affinity: true\n        plugins: [policy.plugins.budget]\n");
     let resolved = settings(&source, &[]).unwrap();
     assert_eq!(resolved.deployments[0].unwrap().pin, DeploymentPin::Unused);
     assert!(!resolved.stamps_session_marker());

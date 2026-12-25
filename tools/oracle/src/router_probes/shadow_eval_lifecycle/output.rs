@@ -1,10 +1,10 @@
-use betterlite_server::shadow_eval_job_loading::jobs::ShadowEvalDirection;
-use betterlite_server::shadow_eval_models::ShadowEvalStatus;
-use betterlite_server::shadow_eval_models::ShadowEvalTargetType;
-use betterlite_server::shadow_eval_models::job::ShadowJobResponse;
-use betterlite_server::shadow_eval_models::leg::ShadowLeg;
-use betterlite_server::shadow_result_aggregation::legs::LegRow;
-use betterlite_server::shadow_result_aggregation::targets::target_type_name;
+use betterlite_server_inference::shadow_eval_job_loading::jobs::ShadowEvalDirection;
+use betterlite_server_inference::shadow_eval_models::ShadowEvalStatus;
+use betterlite_server_inference::shadow_eval_models::ShadowEvalTargetType;
+use betterlite_server_inference::shadow_eval_models::job::ShadowJobResponse;
+use betterlite_server_inference::shadow_eval_models::leg::ShadowLeg;
+use betterlite_server_inference::shadow_result_aggregation::legs::LegRow;
+use betterlite_server_inference::shadow_result_aggregation::targets::target_type_name;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

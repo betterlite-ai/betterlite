@@ -1,0 +1,41 @@
+name: ui-model-forms-classifier-default-and-assembled-prompt
+config: |-
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  # the classifier prompt editor's first load sends the router's window, labels and rubric
+  - request:
+      method: GET
+      path: /auto_router/classifier/default_prompt?context_window_size=6&tier_labels=%7B%22SIMPLE%22%3A%22Cheap%22%7D&classification_rubric=agentic
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # saving the edited built-in rubric assembles the prompt from the operator's two sections
+  - request:
+      method: POST
+      path: /auto_router/classifier/default_prompt
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body:
+        context_window_size: 6
+        tier_labels: {SIMPLE: Cheap}
+        classification_rubric: agentic
+        classification_prompt: Pick exactly one tier.
+        classification_examples: 'a greeting -> Cheap'
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # an edited tier set replaces the whole rubric, built-in names inheriting their criteria
+  - request:
+      method: POST
+      path: /auto_router/classifier/default_prompt
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body:
+        context_window_size: 0
+        tier_definitions:
+          - {name: MEDIUM}
+          - {name: research, description: Open-ended analysis}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

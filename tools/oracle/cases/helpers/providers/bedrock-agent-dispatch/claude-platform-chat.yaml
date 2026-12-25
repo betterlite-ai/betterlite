@@ -1,0 +1,13 @@
+kind: helper
+name: bedrock-agent-dispatch-claude-platform-chat
+env:
+  LITELLM_RUST: "false"
+  LITELLM_LOCAL_MODEL_COST_MAP: "True"
+  AWS_EC2_METADATA_DISABLED: "true"
+  AWS_ACCESS_KEY_ID: fixture-access
+  AWS_SECRET_ACCESS_KEY: fixture-secret
+call: {"bedrock_agent_dispatch": {"model": "claude_platform/claude-sonnet-4-5", "surface": "chat", "key": "resolved", "headers": {"anthropic-version": "caller", "x-api-key": "caller", "anthropic-workspace-id": "wrong"}, "params": {"workspace_id": "workspace", "context_management": {"edits": []}, "max_tokens": 5}, "media": "application/json", "body": "{\"type\":\"message\",\"id\":\"msg_a\",\"role\":\"assistant\",\"model\":\"claude\",\"content\":[{\"type\":\"text\",\"text\":\"answer\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":2,\"output_tokens\":3}}"}}
+calls:
+  - {"bedrock_agent_dispatch": {"model": "claude_platform/claude-sonnet-4-5", "surface": "chat", "key": null, "headers": {}, "params": {"aws_workspace_id": "alias", "max_tokens": 7}, "media": "application/json", "body": "{\"type\":\"message\",\"id\":\"msg_a\",\"role\":\"assistant\",\"model\":\"claude\",\"content\":[{\"type\":\"text\",\"text\":\"answer\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":2,\"output_tokens\":3}}"}}
+  - {"bedrock_agent_dispatch": {"model": "claude_platform/claude-sonnet-4-5", "surface": "chat", "key": null, "headers": {}, "params": {"max_tokens": 6}, "media": "application/json", "body": ""}}
+compare: {ignore: []}

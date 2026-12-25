@@ -138,7 +138,7 @@ pub(super) fn decryption() -> Decryption {
             diagnostics: TracingDiagnostics,
         }),
         secrets: Arc::new(SecretLookup {
-            manager: None,
+            manager: Arc::default(),
             oidc_http: Arc::new(NoOidcHttp),
             azure_tokens: Arc::new(NoAzureTokens),
             clock: Arc::new(FixedClock),

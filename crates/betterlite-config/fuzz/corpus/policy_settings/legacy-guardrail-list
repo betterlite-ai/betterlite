@@ -1,0 +1,8 @@
+model_list: []
+policies:
+  legacy:
+    description: legacy list
+    guardrails: [pii, toxicity]
+policy_attachments:
+  - policy: legacy
+    scope: "*"

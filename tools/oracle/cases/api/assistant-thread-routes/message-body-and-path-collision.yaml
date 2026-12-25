@@ -1,0 +1,40 @@
+kind: http_scenario
+name: assistant-message-body-and-path-collision
+config: |-
+  model_list:
+    - model_name: gpt-4o-mini
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: sk-upstream
+  assistant_settings:
+    custom_llm_provider: openai
+    litellm_params:
+      api_base: "{{upstream}}/v1"
+      api_key: sk-assistant
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: body-thread-id-collides-with-the-path-id
+    request:
+      method: POST
+      path: /v1/threads/thread-x/messages
+      headers:
+        authorization: Bearer sk-test
+      body:
+        thread_id: other
+        content: hello
+    upstream: []
+  - name: null-body-thread-id-collides-with-the-path-id
+    request:
+      method: POST
+      path: /threads/thread-x/messages
+      headers:
+        authorization: Bearer sk-test
+      body:
+        thread_id: null
+        content: hello
+    upstream: []

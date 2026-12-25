@@ -1,0 +1,49 @@
+name: team-state-not-a-member
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oracle-master
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {}
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: default_user_id, user_email: admin@example.com}
+    teams:
+      - {team_id: team-d, team_alias: Delta}
+    scim:
+      teams:
+        - {team_id: team-d, members: [alice], members_with_roles: [{user_id: alice, user_email: alice@example.com, role: user}]}
+scenario:
+  steps:
+    - http:
+        request:
+          method: GET
+          path: /team/team-d/members/me
+          headers: {authorization: Bearer sk-oracle-master}
+          body: null
+        compare:
+          headers: []
+          headers_present: []
+          upstream_headers: []
+          ignore:
+            - {pointer: /detail/error, why: betterlite writes its own message}
+    - http:
+        request:
+          method: GET
+          path: /team/team-missing/members/me
+          headers: {authorization: Bearer sk-oracle-master}
+          body: null
+        compare:
+          headers: []
+          headers_present: []
+          upstream_headers: []
+          ignore:
+            - {pointer: /detail/error, why: betterlite writes its own message}

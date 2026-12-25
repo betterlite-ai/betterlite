@@ -1,0 +1,34 @@
+name: management-queue-chat-priority
+config: |
+  general_settings: {master_key: oracle-master, disable_budget_reservation: true}
+  model_list:
+    - model_name: gpt-4o-mini
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+request:
+  method: POST
+  path: /queue/chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: gpt-4o-mini
+    user: oracle-user
+    messages: [{role: user, content: hi}]
+    priority: 0
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-queued
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o-mini
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!}
+          finish_reason: stop
+      usage: {prompt_tokens: 1, completion_tokens: 1, total_tokens: 2}
+compare:
+  headers: [content-type, x-litellm-priority]
+  headers_present: [x-litellm-priority]
+  upstream_headers: [authorization, content-type]
+  ignore: []

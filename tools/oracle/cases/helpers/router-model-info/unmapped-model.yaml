@@ -1,0 +1,7 @@
+kind: helper
+name: router-model-info-unmapped-model
+call:
+  b10260:
+    model: definitely-not-a-model-anywhere
+compare: {ignore: []}
+env: {}

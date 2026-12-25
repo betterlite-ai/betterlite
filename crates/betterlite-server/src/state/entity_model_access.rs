@@ -3,6 +3,8 @@ use secrecy::ExposeSecret as _;
 use crate::state::shared::Shared;
 use betterlite_config::types::Config;
 
+pub(crate) mod content;
+
 // LiteLLM reads teams, access groups and projects only when its prisma client exists
 pub struct Slot {
     pub database: bool,

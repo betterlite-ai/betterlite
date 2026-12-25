@@ -1,0 +1,12 @@
+kind: helper
+name: rag-store-deep-nesting
+call:
+  b3463:
+    settings: {DEFAULT_MAX_RECURSE_DEPTH: "6"}
+    team_id: blue
+    stores: []
+    ingest_options:
+      vector_store: {}
+      chain: [{next: [{next: [{vector_store_id: deep}]}]}]
+env: {DEFAULT_MAX_RECURSE_DEPTH: "6"}
+compare: {ignore: []}

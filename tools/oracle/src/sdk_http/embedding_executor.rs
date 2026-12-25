@@ -1,3 +1,4 @@
+use betterlite_config::vertex::VertexDispatchSettings;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
@@ -182,6 +183,8 @@ fn chat_executor(
     deployments: Vec<ChatDeployment>,
 ) -> Result<ChatExecutor, SdkHttpError> {
     Ok(ChatExecutor {
+        vertex_dispatch_settings: VertexDispatchSettings::default(),
+        vertex_chat: None,
         client: client.clone(),
         deployments,
         catalog: CatalogCapabilities {

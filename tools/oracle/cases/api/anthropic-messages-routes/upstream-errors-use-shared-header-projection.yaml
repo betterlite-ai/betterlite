@@ -1,0 +1,42 @@
+name: anthropic-messages-upstream-errors-use-shared-header-projection
+config: |
+  general_settings:
+    master_key: sk-route-test
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: messages-test
+      litellm_params:
+        model: anthropic/claude-3-haiku-20240307
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+upstream:
+  - status: 500
+    headers: {content-type: application/json}
+    body:
+      type: error
+      error:
+        type: api_error
+        message: upstream exploded
+request:
+  method: POST
+  path: /v1/messages
+  headers:
+    content-type: application/json
+    x-api-key: sk-route-test
+    anthropic-version: "2023-06-01"
+  body:
+    model: messages-test
+    max_tokens: 16
+    messages:
+      - role: user
+        content: hello
+compare:
+  headers: [content-type, x-litellm-response-cost]
+  headers_present: [x-litellm-call-id, x-litellm-key-spend]
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes its own error message
+    - pointer: /error/provider_specific_fields/error
+      why: the structured HTTP detail repeats the error message

@@ -1,0 +1,16 @@
+kind: helper
+name: access-group-read-role-before-database
+call:
+  b821:
+    calls:
+      - route: list
+        caller: {user_id: user, user_role: internal_user}
+      - route: get
+        access_group_id: g1
+        caller: {user_id: user, user_role: internal_user}
+      - route: get
+        access_group_id: g1
+        caller: {user_id: admin, user_role: proxy_admin}
+env: {}
+compare:
+  ignore: []

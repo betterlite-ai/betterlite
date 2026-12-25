@@ -1,0 +1,26 @@
+# A proxy_admin key seeded in the database passes the admin-only route and lists no shadow
+# eval jobs. The 200 proves the key authenticated and the route's admin check accepted the role.
+name: seeded-virtual-key-admin-key-admin-route
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+env: {ORACLE_CASE_GROUP: seeded-virtual-key-admin-key-admin-route}
+request:
+  method: GET
+  path: /auto_router/shadow_eval
+  headers:
+    authorization: Bearer sk-admin-token
+  body: null
+database:
+  seed:
+    users: [{user_id: admin-owner}]
+    keys: [{token: sk-admin-token, user_id: admin-owner, role: proxy_admin}]
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

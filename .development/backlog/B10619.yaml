@@ -1,0 +1,13 @@
+id: B10619
+milestone: M8 platform
+title: Config deployments declare PTU terms in model_info, and registration checks their bounds and declared ids as LiteLLM's Router does
+status: todo
+depends_on: [B10366, B10608]
+file: tasks/B10619-config-ptu-model-info.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

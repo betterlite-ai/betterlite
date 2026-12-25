@@ -4,7 +4,6 @@ use std::future::Future;
 use std::net::TcpListener as StdListener;
 use std::thread;
 
-use betterlite_config::sections::compatible_embedding_settings::Globals;
 use betterlite_models::decisions::Json;
 use betterlite_openai::compatible_embedding::Mode;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -15,8 +14,8 @@ use tokio::net::TcpListener;
 use tokio::runtime::Builder;
 use tokio::time::timeout;
 
-use super::super::{SharedEmbedding, shared_embedding};
-use super::{EXCHANGE_TIMEOUT, client, logging_fixture, serve, settings};
+use super::super::{SharedEmbedding, send_shared};
+use super::{EXCHANGE_TIMEOUT, client, logging_fixture, serve};
 
 // serves one request against the call's future on a thread of its own and gives back both results
 fn exchange<Output, Call>(std_listener: StdListener, future: Call) -> (String, Output)
@@ -45,10 +44,7 @@ fn shared_embedding_completes_on_a_second_thread() {
     let std_listener = StdListener::bind("127.0.0.1:0").unwrap();
     std_listener.set_nonblocking(true).unwrap();
     let base = format!("http://{}/v1", std_listener.local_addr().unwrap());
-    let (settings, key) = (
-        settings(&[]),
-        SecretString::from(String::from("sk-explicit")),
-    );
+    let key = SecretString::from(String::from("sk-explicit"));
     let embedding = SharedEmbedding {
         model: "m",
         input: &Json::List(vec![Json::Text(String::from("a"))]),
@@ -59,15 +55,13 @@ fn shared_embedding_completes_on_a_second_thread() {
         custom_endpoint: false,
         timeout: EXCHANGE_TIMEOUT,
         mode: Mode::Async,
-        globals: &Globals::default(),
-        settings: &settings,
     };
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
     let (mut state, env) = logging_fixture(&redactor);
     let client = client();
     let (request, answer) = exchange(
         std_listener,
-        shared_embedding(&embedding, &client, &mut state, &env),
+        send_shared(embedding.handler_call(), &client, &mut state, &env),
     );
     let response = answer.unwrap();
     assert_eq!(response.model, "upstream");

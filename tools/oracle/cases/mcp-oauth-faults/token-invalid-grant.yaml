@@ -1,0 +1,9 @@
+kind: helper
+name: token-invalid-grant
+call:
+  b7970: {"operation": "token", "status": 500, "body": "{\"error\": \"invalid_grant\", \"error_description\": \"reauthorize\", \"error_uri\": \"https://issuer.test/help\"}", "source": "caller_supplied"}
+calls:
+  - b7970: {"operation": "token", "status": 400, "body": "{\"error\": \"vendor_code\"}", "source": "caller_supplied"}
+env: {}
+compare:
+  ignore: []

@@ -1,0 +1,26 @@
+kind: probe
+name: jev-classifier-model-and-cost-attribution
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      jev_classifier:
+        prompt: api
+        api_key: sk-config
+        api_base: https://typesafe.test
+        request_kwargs:
+          user: alice
+          litellm_session_id: sess-1
+          litellm_trace_id: trace-1
+          turn_off_message_logging: true
+          metadata: {team_alias: beta}
+          litellm_metadata: {user_api_key_alias: key-a}
+          proxy_server_request:
+            body: {model: gpt-4o, api_key: sk-parent}
+        tiers: {cheap: [probe-cheap], deep: [probe-deep]}
+        tier_definitions:
+          - {name: cheap, description: small tasks}
+          - {name: deep, description: hard tasks}
+        fallback_tier: cheap
+        replies:
+          - body: '{"answers":{"tier":{"type":"choice","choice":"cheap","confidence":0.9,"probabilities":{"cheap":0.9,"deep":0.1}}},"model":"jev-preview","usage":{"input_tokens":250000,"output_tokens":10}}'

@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
-use betterlite_server::proxy_config_state::supported_db_objects::should_load_db_object;
-use betterlite_server::router_preview_validation::catalog::build_auto_router_catalog;
+use betterlite_server_inference::router_preview_validation::catalog::build_auto_router_catalog;
+use betterlite_server_mcp::proxy_config_state::supported_db_objects::should_load_db_object;
 use chrono::Utc;
 
 use super::error::DeploymentSyncError;
@@ -20,6 +20,7 @@ pub(super) async fn sync_ui_settings(sync: &DeploymentSync, db: Option<PrismaCli
         .ui_settings
         .sync_ui_settings(db, &mut state)
         .await;
+    drop(state);
 }
 
 // add_deployment_locked's body: the config params warm first, then the rows, credentials, router, general settings and other objects
@@ -31,7 +32,12 @@ pub(super) async fn reconcile(
     sync.ports.config_params.prefetch(&PREFETCHED).await;
     let load_models = {
         let state = sync.ports.overlay.lock().await;
-        should_load_db_object(&state.config.general_settings, LOAD_MODELS)
+        let live = state.live_config();
+        let config = live.lock().await;
+        let load = should_load_db_object(&config.general_settings, LOAD_MODELS);
+        drop(config);
+        drop(state);
+        load
     };
     let rows = if load_models {
         sync.ports.rows.read_model_rows(db).await

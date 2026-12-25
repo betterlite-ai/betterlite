@@ -115,3 +115,17 @@ fn legacy_config_loads_through_the_loader_without_unsupported_keys() {
     let map = &loaded.sections.legacy_guardrails.by_name;
     assert_eq!(map["pii"].callbacks, ["presidio"]);
 }
+
+#[rstest]
+#[case::absent("{}", false)]
+#[case::unset("litellm_settings: {add_function_to_prompt: null}", false)]
+#[case::disabled("litellm_settings: {add_function_to_prompt: false}", false)]
+#[case::enabled("litellm_settings: {add_function_to_prompt: true}", true)]
+fn legacy_config_function_prompt(#[case] source: &str, #[case] expected: bool) {
+    let lookup = BTreeMap::<String, String>::new();
+    let config = ConfigLoader { lookup }.load(source).unwrap();
+    assert_eq!(
+        config.sections.legacy_guardrails.add_function_to_prompt,
+        expected
+    );
+}

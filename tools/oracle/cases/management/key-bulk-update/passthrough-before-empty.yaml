@@ -1,0 +1,119 @@
+{
+  "name": "b776-passthrough-before-empty",
+  "config": "general_settings:\n  master_key: oracle-master\n",
+  "env": {},
+  "upstream": [],
+  "steps": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/team/key/bulk_update",
+        "headers": {
+          "content-type": "application/json",
+          "authorization": "Bearer sk-team-admin"
+        },
+        "body": {
+          "team_id": "empty",
+          "update_fields": {
+            "metadata": {
+              "allowed_passthrough_routes": [
+                "/private"
+              ]
+            }
+          },
+          "all_keys_in_team": true
+        }
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "headers_present": [],
+        "upstream_headers": [],
+        "ignore": [
+          {
+            "pointer": "/detail/error",
+            "why": "Diagnostic wording differs while status and envelope fields are compared."
+          }
+        ]
+      }
+    }
+  ],
+  "database": {
+    "seed": {
+      "dashboard": {
+        "logs": []
+      },
+      "users": [
+        {
+          "user_id": "owner"
+        },
+        {
+          "user_id": "outsider"
+        },
+        {
+          "user_id": "admin"
+        }
+      ],
+      "teams": [
+        {
+          "team_id": "t"
+        },
+        {
+          "team_id": "empty"
+        },
+        {
+          "team_id": "other"
+        }
+      ],
+      "keys": [
+        {
+          "token": "sk-target",
+          "user_id": "owner",
+          "team_id": "t"
+        },
+        {
+          "token": "sk-second",
+          "user_id": "owner",
+          "team_id": "t"
+        },
+        {
+          "token": "sk-outsider",
+          "user_id": "outsider"
+        },
+        {
+          "token": "sk-team-admin",
+          "user_id": "admin",
+          "team_id": "t"
+        }
+      ],
+      "scim": {
+        "teams": [
+          {
+            "team_id": "t",
+            "members_with_roles": [
+              {
+                "user_id": "admin",
+                "role": "admin"
+              },
+              {
+                "user_id": "owner",
+                "role": "user"
+              }
+            ]
+          },
+          {
+            "team_id": "empty",
+            "members_with_roles": [
+              {
+                "user_id": "admin",
+                "role": "admin"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "native_feature_eligibility": true
+}

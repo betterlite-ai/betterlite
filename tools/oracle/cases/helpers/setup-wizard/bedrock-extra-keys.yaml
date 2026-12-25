@@ -1,0 +1,7 @@
+kind: helper
+name: setup-wizard-bedrock-extra-keys
+call:
+  b8542: {"providers": ["bedrock"], "env_vars": {"AWS_SECRET_ACCESS_KEY": "secret", "AWS_REGION_NAME": "us-east-1", "AWS_ACCESS_KEY_ID": "AKIA"}, "master_key": "sk-master"}
+env: {}
+compare:
+  ignore: []

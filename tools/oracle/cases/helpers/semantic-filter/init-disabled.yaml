@@ -1,0 +1,19 @@
+{
+  "kind": "helper",
+  "name": "semantic-filter-init-disabled",
+  "call": {
+    "b4685": {
+      "operation": "init",
+      "embedding_model": "replay-embedding",
+      "enabled": false,
+      "top_k": 10,
+      "similarity_threshold": 0.3,
+      "vectors": {}
+    }
+  },
+  "calls": [],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

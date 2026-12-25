@@ -1,0 +1,38 @@
+{
+  "kind": "helper",
+  "name": "mcp-discovery-errors",
+  "call": {
+    "b8463": {
+      "server": {
+        "server_id": "s",
+        "name": "sample",
+        "server_name": "My Server",
+        "transport": "http"
+      },
+      "calls": [
+        {
+          "user": "alice",
+          "key": "a",
+          "header": null,
+          "extra": {},
+          "prefix": true
+        },
+        {
+          "user": "alice",
+          "key": "a",
+          "header": null,
+          "extra": {},
+          "prefix": true
+        }
+      ],
+      "fail": true
+    }
+  },
+  "calls": [],
+  "env": {
+    "LITELLM_MCP_DISCOVERY_CACHE_TTL": "60"
+  },
+  "compare": {
+    "ignore": []
+  }
+}

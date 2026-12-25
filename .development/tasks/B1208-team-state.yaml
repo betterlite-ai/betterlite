@@ -77,6 +77,7 @@ description: >-
   B1100 registers routes/team_state.rs as a stub, so fill only crates/betterlite-server/src/routes/team_state.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-server/src/auth/route_match.rs"
     - crates/betterlite-server-management/src/team_state.rs
     - crates/betterlite-server-management/src/team_state/**
     - crates/betterlite-server/Cargo.toml
@@ -242,6 +243,7 @@ out_of_scope:
     at the pinned commit; repository-wide identifier search finds only this definition.'
   - No new untyped byte boundary; shared config/HTTP/row decoders remain with their named owners.
 pitfalls:
+  - A section Raw that reuses another section's Raw delegates with serde(transparent) over that Raw, as crates/betterlite-config/src/sections/auth_key_validation.rs does, never serde(flatten). Flatten buffers the keys, so serde_ignored stops reporting unknown keys to the loader and every unknown-key test in betterlite-config fails (about 20 of them in CI run 47746612938, after team_state.rs flattened auth_user_lookup::Raw).
   - Members/me accepts an email match even when the roster entry has a different non-null user_id; it uses OR.
   - An empty available_teams setting still requires a user row, while an absent setting returns before that lookup.
 budget:

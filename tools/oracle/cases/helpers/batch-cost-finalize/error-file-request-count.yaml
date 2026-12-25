@@ -1,0 +1,79 @@
+kind: helper
+name: error-file-request-count
+call:
+  batch_cost_finalize:
+    batch:
+      status: completed
+      output_file_id: file-out
+      error_file_id: file-error
+      request_counts: {total: 4, completed: 2}
+    provider: openai
+    model_name: gpt-4o
+    model_info:
+      input_cost_per_token: 1.0
+      input_cost_per_token_batches: 0.5
+      output_cost_per_token: 0.5
+      output_cost_per_token_batches: 0.25
+    disable_output_transformation: false
+    files:
+      - file_id: file-out
+        content: |
+          {"custom_id":"ok","response":{"status_code":200,"body":{"model":"gpt-4o","usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}}}
+          {"custom_id":"bad","response":{"status_code":400,"body":{"error":{"message":"rejected"}}}}
+      - file_id: file-error
+        content: "\n   \n\t\n\u000b\u000c\n"
+calls:
+  - batch_cost_finalize:
+      batch:
+        status: completed
+        output_file_id: file-out
+        error_file_id: file-error
+      provider: openai
+      model_name: gpt-4o
+      model_info:
+        input_cost_per_token: 1.0
+        input_cost_per_token_batches: 0.5
+        output_cost_per_token: 0.5
+        output_cost_per_token_batches: 0.25
+      disable_output_transformation: false
+      files:
+        - file_id: file-out
+          content: |
+            {"custom_id":"ok","response":{"status_code":200,"body":{"model":"gpt-4o","usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}}}
+  - batch_cost_finalize:
+      batch:
+        status: completed
+        output_file_id: file-out
+        error_file_id: file-error
+      provider: openai
+      model_name: gpt-4o
+      model_info:
+        input_cost_per_token: 1.0
+        input_cost_per_token_batches: 0.5
+        output_cost_per_token: 0.5
+        output_cost_per_token_batches: 0.25
+      disable_output_transformation: false
+      files:
+        - file_id: file-out
+          content: |
+            {"custom_id":"ok","response":{"status_code":200,"body":{"model":"gpt-4o","usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}}}
+        - file_id: file-error
+          content: "{\"a\":1}\n\n{\"b\":2}\n"
+  - batch_cost_finalize:
+      batch:
+        status: completed
+        output_file_id: file-out
+      provider: openai
+      model_name: gpt-4o
+      model_info:
+        input_cost_per_token: 1.0
+        input_cost_per_token_batches: 0.5
+        output_cost_per_token: 0.5
+        output_cost_per_token_batches: 0.25
+      disable_output_transformation: false
+      files:
+        - file_id: file-out
+          content: |
+            {"custom_id":"ok","response":{"status_code":200,"body":{"model":"gpt-4o","usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}}}
+env: {}
+compare: {ignore: []}

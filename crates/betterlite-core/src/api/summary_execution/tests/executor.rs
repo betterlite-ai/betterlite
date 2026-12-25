@@ -1,9 +1,11 @@
+use betterlite_config::vertex::VertexDispatchSettings;
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::from_utf8;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
 use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_config::sections::mock_response::selection::MockPermission;
 use betterlite_config::sections::mock_response::{MockResponse, UsageDefaults};
@@ -55,6 +57,8 @@ fn outbound() -> ProxiedClient {
 
 fn executor(responses: BTreeMap<String, MockResponse>, usage: UsageDefaults) -> ChatExecutor {
     ChatExecutor {
+        vertex_dispatch_settings: VertexDispatchSettings::default(),
+        vertex_chat: None,
         client: outbound(),
         deployments: Vec::new(),
         catalog: CatalogCapabilities {
@@ -66,6 +70,7 @@ fn executor(responses: BTreeMap<String, MockResponse>, usage: UsageDefaults) -> 
         next_id: fixed_id,
         mock: MockSettings {
             responses,
+            mock_timeouts: BTreeSet::new(),
             usage,
             permission: MockPermission::default(),
         },
@@ -78,6 +83,16 @@ fn executor(responses: BTreeMap<String, MockResponse>, usage: UsageDefaults) -> 
 
 fn deployment(model_id: &str, api_base: &str) -> ChatDeployment {
     ChatDeployment {
+        vertex_project: None,
+        vertex_location: None,
+        vertex_credentials: None,
+        vertex_project_alias: None,
+        vertex_location_alias: None,
+        vertex_credentials_alias: None,
+        vertex_project_secondary: None,
+        vertex_location_secondary: None,
+        vertex_credentials_secondary: None,
+        base_model: None,
         model_group: String::from("sum"),
         litellm_model: String::from("openai/gpt-4o-mini"),
         provider: Provider::OpenAi {
@@ -97,6 +112,7 @@ fn deployment(model_id: &str, api_base: &str) -> ChatDeployment {
         tpm: 0,
         global_drop_params: false,
         drop_policy: DeploymentDropPolicy::default(),
+        request_params: DeploymentRequestParams::default(),
     }
 }
 

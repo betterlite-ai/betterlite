@@ -13,6 +13,7 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::disk::Clock;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
 use betterlite_config::sections::audit_events::Settings as AuditSettings;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::RouterSettings;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
@@ -27,10 +28,12 @@ use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::redis_failure_policy::Settings as PolicySettings;
 use betterlite_router::routing_state_store::BreakerClock;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_test_ports::refused_port::RefusedPort;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use indexmap::IndexMap;
+use jiff::tz::TimeZoneDatabase;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_postgres::NoTls;
@@ -56,19 +59,18 @@ use crate::config_fields::ports::{
 };
 use crate::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use crate::coord_redis_boot::attach::{ConfigCacheTarget, UsageCacheTarget};
-use crate::plugin_routes::config::PluginRegistry;
 use crate::proxy_config_state::database::{ConfigStateDatabase, SectionWrite};
 use crate::proxy_config_state::error::ConfigStateError;
 use crate::proxy_config_state::snapshot::ConfigWithBaseline;
 use crate::proxy_config_state::state::ProxyConfigState;
 use crate::proxy_router::handle::RouterHandle;
-use crate::proxy_router::parts::RouterParts;
 use crate::proxy_router::router::ProxyRouter;
 use crate::redis_cache_wiring::build::{RedisCacheRequest, RedisCacheWiring};
 use crate::shared_ports::cache::params::redis_overrides;
 use crate::shared_ports::cache::{
     CacheAttachTargets, CacheRuntime, CacheRuntimeEnv, ConfigCacheSlot,
 };
+use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 
 pub(crate) fn value(source: &str) -> JsonValue {
     serde_json::from_str(source).expect("a JSON value")
@@ -529,12 +531,15 @@ pub(crate) fn dual_cache(redis: Option<Arc<RedisCache>>) -> DualCache<LocalMemor
 pub(crate) fn router_handle(with_router: bool) -> Arc<RouterHandle> {
     let router = with_router.then(|| {
         ProxyRouter::build(RouterParts {
-            deployments: Vec::new(),
+            entries: Vec::new(),
             settings: RouterSettings::default(),
             model_group_alias: IndexMap::new(),
             routing_groups: None,
             search_tools: Vec::new(),
             cache_responses: false,
+            environment: BTreeMap::new(),
+            construction: RouterConstruction::default(),
+            timezones: TimeZoneDatabase::from_env(),
         })
         .expect("the empty router builds")
     });

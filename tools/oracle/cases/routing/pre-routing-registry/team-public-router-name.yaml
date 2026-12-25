@@ -1,0 +1,18 @@
+kind: probe
+name: pre-routing-registry-team-public-router-name
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      pre_routing_registry:
+        model_list:
+          - model_name: public
+            litellm_params: {"model": "auto_router/quality_router", "quality_router_config": {"available_models": [], "default_model": "global"}}
+            model_info: {"id": "global"}
+          - model_name: router_team_42
+            litellm_params: {"model": "auto_router/quality_router", "quality_router_config": {"available_models": [], "default_model": "internal"}}
+            model_info: {"id": "internal", "team_id": "north", "team_public_model_name": "public"}
+        keys: ["metadata", "litellm_metadata", "quality_router_config"]
+        calls:
+          - model: public
+            kwargs: {"metadata": {"user_api_key_team_id": "north"}}

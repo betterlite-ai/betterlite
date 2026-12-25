@@ -1,0 +1,14 @@
+kind: helper
+name: useful-links-update
+call:
+  b839:
+    calls:
+      # update_useful_links has no STORE_MODEL_IN_DB guard, and both the old string and the new entry form are kept
+      - route: useful_links
+        caller: {user_role: proxy_admin, user_id: admin-user}
+        store_model_in_db: false
+        useful_links:
+          Docs: "https://docs.example.invalid"
+          Status: {url: "https://status.example.invalid", index: 0, label: Service status}
+env: {}
+compare: {ignore: []}

@@ -131,6 +131,16 @@ fn keeps_only_the_embedding_options_of_each_deployment() {
 }
 
 #[test]
+fn loads_base_model_in_a_deployment_pin() {
+    let source = "model_list:\n  - model_name: embed\n    litellm_params:\n      model: vertex_ai/x\n      base_model: os.environ/BASE_MODEL\n";
+    let loaded = load(source, &[("BASE_MODEL", "vertex_ai/gemini-2.5-pro")]).unwrap();
+    assert_eq!(
+        loaded.deployments[0].0.get("base_model"),
+        Some(&Json::Text("vertex_ai/gemini-2.5-pro".to_owned()))
+    );
+}
+
+#[test]
 fn names_a_missing_environment_variable_in_a_deployment_pin() {
     let source = "model_list:\n  - model_name: embed\n    litellm_params:\n      model: vertex_ai/x\n      vertex_credentials: os.environ/NOT_SET\n";
     let error = load(source, &[]).unwrap_err();
@@ -144,4 +154,25 @@ fn debug_output_of_a_deployment_pin_hides_its_values() {
     let shown = format!("{:?}", loaded.deployments[0]);
     assert!(shown.contains("vertex_credentials"));
     assert!(!shown.contains("very-secret-document"));
+}
+
+// LiteLLM's litellm_settings copies this key onto the module, where the Gemini 3 thinking map reads it
+#[test]
+fn loads_the_gemini_default_thinking_level_low_flag() {
+    let enabled = load(
+        "litellm_settings:\n  enable_gemini_default_thinking_level_low: true\n",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(enabled.default_thinking_level_low, Some(true));
+
+    let disabled = load(
+        "litellm_settings:\n  enable_gemini_default_thinking_level_low: false\n",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(disabled.default_thinking_level_low, Some(false));
+
+    let absent = load("", &[]).unwrap();
+    assert!(absent.default_thinking_level_low.is_none());
 }

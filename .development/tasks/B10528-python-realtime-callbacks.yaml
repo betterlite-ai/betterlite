@@ -1,0 +1,144 @@
+id: B10528
+title: The Python package's realtime sessions run the registered Python callbacks
+description: >-
+  LiteLLM's SDK realtime call `_arealtime` (realtime_api/main.py L348-L589) runs under wrapper_client, whose
+  function_setup (utils.py L981-L1100) builds the call's Logging object from the registered callbacks: the global
+  lists litellm.callbacks, input_callback, success_callback, failure_callback, _async_success_callback and
+  _async_failure_callback, and a `callbacks` kwarg whose entries it adds to every list (L1012-L1038, a string through
+  _init_custom_logger_compatible_class). RealTimeStreaming then logs the session through that object: pre_call on a
+  client frame (realtime_streaming.py L404-L409, litellm_logging.py L1350 onward, which calls each input callback's
+  log_pre_api_call), dispatch_success_handlers with the session's messages after the socket closes
+  (realtime_streaming.py L411-L425, litellm_logging.py L2151-L2203) and dispatch_failure_handlers on a refused
+  session (realtime_streaming.py L1148-L1154, litellm_logging.py L2217-L2246). The async success handler hands each
+  CustomLogger its async_log_success_event(kwargs, response_obj, start_time, end_time), with kwargs the call's
+  model_call_details after the logger's redact_standard_logging_payload_from_model_call_details and response_obj the
+  normalized result, and each async function goes through CustomLogger().async_log_event (litellm_logging.py
+  L3477-L3545); the sync handler then runs success_callback's loggers and functions on the executor. betterlite's
+  package session builds an empty CallbackRegistry (realtime_calls/session.rs logging_pieces), so a user's
+  CustomLogger or callback function never sees a realtime session; B10212 recorded that as a deviation whose reason
+  is a gap. No native call of the package runs registered Python callbacks yet, so this task builds the bridge once,
+  where every native call can use it later, and wires the realtime session to it. Paths without a crate are under
+  crates/betterlite-python/.
+
+
+  The bridge. Module python_callbacks (src/python_callbacks.rs and src/python_callbacks/, declared by the architect in
+  lib.rs). `PythonLogger` holds one registered Python object and implements betterlite-logging's CallbackLogger for the
+  success and failure phases, with reads_call_details true so async_log_success_call hands it the SuccessCall
+  (call_details is LiteLLM's model_call_details, response its response_obj), and logging_pre_post's ApiCallLogger for
+  the pre-call phase (PreCallEvent's model, messages and details), which the session passes as its input callbacks
+  in place of the empty list. The phases follow the lists LiteLLM reads: a CustomLogger instance (an instance of
+  betterlite.integrations.custom_logger.CustomLogger) gets log_pre_api_call, async_log_success_event and
+  log_success_event, async_log_failure_event and log_failure_event; a plain callable gets LiteLLM's function call
+  shape (kwargs, response_obj, start_time, end_time) through CustomLogger.log_event or async_log_event, as the
+  handlers call it. A string names a built-in integration: resolve it through betterlite-logging's LoggerCatalog
+  over the process environment, the way the proxy builds its catalog (crates/betterlite/src/lifespan/config_load/
+  audit.rs L149), and skip an unknown name with LiteLLM's warning. On success kwargs is the SuccessCall's call_details
+  as a Python dict, with standard_logging_object as the logger's redacted payload; on failure the dispatch hands
+  loggers only the LoggerEvent, so kwargs holds its payload as standard_logging_object and its litellm_metadata, as
+  B251's row records for every failure logger; response_obj for a realtime session is
+  betterlite.types.utils.LiteLLMRealtimeStreamLoggingObject built from the combined usage and results B10492's
+  normalization records (normalize_logging_result, litellm_logging.py L2309-L2345); start_time and end_time are
+  datetime values. An async method runs on the caller's event loop through the pyo3_async_runtimes TaskLocals the
+  realtime socket already holds (realtime_calls/socket.rs), a sync one on a blocking thread holding the GIL, and an
+  exception a callback raises is logged and never ends the session, as LiteLLM's handlers catch it.
+  `python_registry(lists)` builds the CallbackRegistry from the six lists and the kwarg's entries with
+  function_setup's de-duplication, registering each object in the phases its lists give it.
+
+
+  The session. realtime_api/main.py's `_arealtime` reads the six lists from betterlite._settings.callbacks and the
+  `callbacks` kwarg and hands them with its call to the native session (realtime_calls/native.rs), which builds the
+  session's registry with python_registry in place of the empty one, keeps B10376's lock around it and holds the
+  call's TaskLocals for the loggers. A session with no registered callbacks keeps today's empty registry.
+
+
+  Deviation. docs/deviations/B10212.yaml's row on litellm.success_callback, litellm.failure_callback and a
+  litellm_logging_obj in kwargs narrows to the litellm_logging_obj part, which stays: a Python Logging object cannot
+  cross into Rust.
+
+
+  Tests. python_callbacks::tests with an embedded interpreter: a CustomLogger instance, an async function and a sync
+  function each register in the phases their lists give them; an object in two lists registers once per phase as
+  function_setup leaves it; an unknown string is skipped; a callback that raises leaves the next one running.
+  crates/betterlite-python/tests/test_realtime.py gains test_realtime_custom_logger_callbacks: with the file's
+  websocket mock sending session.created and a response.done with usage, a CustomLogger subclass in
+  betterlite.callbacks records what async_log_success_event receives (standard_logging_object's call_type and
+  response_cost, the response_obj class name and its usage) and a function in success_callback records its call;
+  both match what LiteLLM's own run of the same session hands the same callbacks. The test waits on an asyncio.Event
+  the logger sets, with a timeout that fails the test, never on a sleep.
+scope:
+  paths:
+  - crates/betterlite-python/src/python_callbacks.rs
+  - crates/betterlite-python/src/python_callbacks/**
+  - crates/betterlite-python/src/realtime_calls/native.rs
+  - crates/betterlite-python/src/realtime_calls/native/**
+  - crates/betterlite-python/src/realtime_calls/convert.rs
+  - crates/betterlite-python/src/realtime_calls/convert/**
+  - crates/betterlite-python/src/realtime_calls/session.rs
+  - crates/betterlite-python/src/realtime_calls/session/**
+  - crates/betterlite-python/src/realtime_calls/socket.rs
+  - crates/betterlite-python/src/realtime_calls/wiring.rs
+  - crates/betterlite-python/python/betterlite/realtime_api/main.py
+  - crates/betterlite-python/tests/test_realtime.py
+  - docs/deviations/B10212.yaml
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L981-L1100
+  why: function_setup, the lists the Logging object reads and the callbacks kwarg added to each.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/realtime_streaming.py#L404-L425
+  why: The realtime session's pre_call per frame and its success dispatch with the messages.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L2151-L2246
+  why: dispatch_success_handlers and dispatch_failure_handlers, the async then sync order.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L3477-L3545
+  why: What a CustomLogger and a callback function receive on async success, after the logger's redaction hook.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L2309-L2345
+  why: normalize_logging_result, the realtime response_obj a callback receives.
+dod:
+- text: >-
+    The package has one bridge that turns registered Python callbacks (CustomLogger instances, functions and
+    integration names) into the logging registry's loggers, with LiteLLM's lists, phases and arguments.
+  proof: [bridge-tests]
+- text: >-
+    A realtime session runs the registered callbacks on pre-call, success and failure, and a CustomLogger and a
+    success function receive what LiteLLM hands them for the same session.
+  proof: [session-callbacks, python-lint]
+- text: B10212's deviation row keeps only the litellm_logging_obj part, and the realtime session tests still pass.
+  proof: [deviation-narrowed, regressions]
+checks:
+  optional: []
+  commands:
+  - id: bridge-tests
+    why: The bridge is missing, registers a callback in the wrong phase, or lets a raising callback end the dispatch.
+    run: cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^python_callbacks::/)'
+  - id: session-callbacks
+    why: A realtime session runs no registered callback, or hands one different arguments than LiteLLM.
+    run: uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_realtime.py -k realtime_custom_logger_callbacks
+  - id: python-lint
+    why: The Python side fails ruff or basedpyright.
+    run: >-
+      grep -q '_async_success_callback' crates/betterlite-python/python/betterlite/realtime_api/main.py &&
+      uv run --locked --project tools/oracle/litellm ruff check crates/betterlite-python/python crates/betterlite-python/tests &&
+      uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/pyrightconfig.json &&
+      uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/tests/pyrightconfig.json
+  - id: deviation-narrowed
+    why: B10212's deviation still says the session runs no registered callbacks.
+    run: test -z "$(grep -n 'litellm.success_callback' docs/deviations/B10212.yaml)" && grep -q 'litellm_logging_obj' docs/deviations/B10212.yaml
+  - id: regressions
+    why: The session's new registry or the lists argument broke a realtime session test.
+    run: cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^realtime_calls::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "The realtime cost the success payload carries and the printed payload: B10492. The registry lock: B10376."
+- "Registered callbacks on the package's other native calls: they can use the bridge once a task wires each call; this task wires only the realtime session."
+- "A litellm_logging_obj passed in kwargs: it stays in B10212's narrowed row."
+pitfalls:
+- "The success work runs on the session's tokio logging worker after the socket closes; an async callback must be awaited on the caller's event loop through the stored TaskLocals, never on a new loop, or it runs where the user's objects do not live."
+- "Never hold the GIL across an await: take it to build the arguments and to call the method, release it before awaiting the coroutine."
+- "function_setup adds the callbacks kwarg to every list but skips a string integration already present by type; mirror its de-duplication or a logger runs twice."
+- "A CustomLogger's redact_standard_logging_payload_from_model_call_details runs before its async_log_success_event (litellm_logging.py L3482-L3485); a subclass that overrides it must see its own redaction in kwargs."
+- "LoggerCatalog takes CatalogInputs (the session's loaded Config, its ProxiedClient, an environment lookup, callback_settings, a TaskTracker, a CancellationToken and its AWS chain) and checks names against the config's callback lists (listed_in_settings); read resolve_logger before building the inputs so a name registered in Python resolves."
+- "The pytest compares against LiteLLM's run of the same mock session; keep both runs on the same websocket mock and fixed ids so the payloads compare."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

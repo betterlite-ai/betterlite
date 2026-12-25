@@ -1,0 +1,7 @@
+kind: helper
+name: model-capability-slot-no-license-quota
+call:
+  model_capability_slot:
+    scenario: plain
+env: {}
+compare: {ignore: []}

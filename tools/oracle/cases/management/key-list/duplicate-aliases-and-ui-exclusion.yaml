@@ -1,0 +1,56 @@
+# /key/aliases counts matching rows rather than distinct aliases, keeps duplicate names,
+# skips a null or empty alias, and drops rows whose team_id is the UI session team.
+name: key-list-duplicate-aliases-and-ui-exclusion
+config: |
+  general_settings:
+    master_key: oracle-master-key-list-duplicate-aliases
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: alice}, {user_id: bob}]
+    teams: [{team_id: litellm-dashboard}]
+    keys:
+      - {token: sk-dup-1, user_id: alice}
+      - {token: sk-dup-2, user_id: bob}
+      - {token: sk-ui, user_id: alice, team_id: litellm-dashboard}
+      - {token: sk-null, user_id: alice}
+      - {token: sk-empty, user_id: alice}
+      - {token: sk-zeta, user_id: bob}
+    finops:
+      key_metadata:
+        - {token: sk-dup-1, key_alias: billing}
+        - {token: sk-dup-2, key_alias: billing}
+        - {token: sk-ui, key_alias: ui-session}
+        - {token: sk-empty, key_alias: ""}
+        - {token: sk-zeta, key_alias: zeta}
+steps:
+  - request:
+      method: GET
+      path: /key/aliases
+      headers:
+        authorization: Bearer oracle-master-key-list-duplicate-aliases
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /key/aliases?size=2
+      headers:
+        authorization: Bearer oracle-master-key-list-duplicate-aliases
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /key/aliases?size=2&page=2
+      headers:
+        authorization: Bearer oracle-master-key-list-duplicate-aliases
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /key/aliases?size=2&page=3
+      headers:
+        authorization: Bearer oracle-master-key-list-duplicate-aliases
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

@@ -1,0 +1,104 @@
+# A key's access group stands in for its own model list, while a team's access group is added to it.
+name: entity-model-access-access-group-replace-and-union
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: key-group-model
+      litellm_params:
+        model: openai/key-group-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+    - model_name: team-group-model
+      litellm_params:
+        model: openai/team-group-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {ORACLE_CASE_GROUP: entity-model-access-access-group-replace-and-union}
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-key-group}
+    body:
+      id: chatcmpl-key-group
+      object: chat.completion
+      created: 1700000000
+      model: gpt-key-group-upstream-2024
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 5
+        completion_tokens: 2
+        total_tokens: 7
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-team-group}
+    body:
+      id: chatcmpl-team-group
+      object: chat.completion
+      created: 1700000000
+      model: gpt-team-group-upstream-2024
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 5
+        completion_tokens: 2
+        total_tokens: 7
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+database:
+  seed:
+    users: [{user_id: key-owner}, {user_id: team-owner}]
+    teams:
+      - {team_id: group-team, models: [team-own-model], access_group_ids: [team-group]}
+    access_groups:
+      - {access_group_id: key-group, access_group_name: Key Group, access_model_names: [key-group-model]}
+      - {access_group_id: team-group, access_group_name: Team Group, access_model_names: [team-group-model]}
+    keys:
+      - {token: sk-key-group, user_id: key-owner, role: internal_user, models: [key-own-model], access_group_ids: [key-group]}
+      - {token: sk-team-group, user_id: team-owner, team_id: group-team, role: internal_user}
+steps:
+  # the key's own list does not name this model, but its access group's list does
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-key-group
+      body:
+        model: key-group-model
+        messages:
+          - {role: user, content: Say hello.}
+        stream: false
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  # the team's own list does not name this model, but its access group adds it to the list
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-team-group
+      body:
+        model: team-group-model
+        messages:
+          - {role: user, content: Say hello.}
+        stream: false
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []

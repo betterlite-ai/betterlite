@@ -15,24 +15,35 @@ failed_log=$(sed -E 's/^\xEF\xBB\xBF//; s/^[0-9TZ:.-]+ //; s/(\x1b|\^\[)\[[0-9;]
 failed_log=$(grep -v '^##\[' <<< "${failed_log}")
 # a tests part prints thousands of nextest PASS lines before the one that failed, and its crash cause sits on a four-space thread line
 failed_log=$(grep -v -E '^ +(PASS|SLOW|SKIP) \[' <<< "${failed_log}")
-lines=$(grep -m 60 -E "^FAIL |^     |^    thread '" <<< "${failed_log}")
+# GitHub prints each step's script, indented, at the top of the step, so an indented line counts only inside a FAIL block (B1137 and B1133 took the tests-part guard there for a failure, 12-03)
+lines=$(awk -v thread="^    thread '" '/^FAIL / {block = 1; print; next} block && /^     / {print; next} {block = 0} $0 ~ thread {print}' <<< "${failed_log}")
+lines=$(head -n 60 <<< "${lines}")
 # a step outside the gate (the gate's own tests, a tool install) prints no FAIL line, so its last lines go instead
 [[ -n "${lines}" ]] || lines=$(tail -n 40 <<< "${failed_log}")
 # GitHub puts a lost runner's reason in the job's annotations, not its log, so B10169 got four fix rounds with no failure in their note (11-28)
 runner=""
+hung=""
 if ! grep -q -E '^FAIL ' <<< "${lines}"; then
   jobs=$(gh run view "${run_id}" --json jobs -q '.jobs[] | select(.name != "gate" and (.conclusion == "failure" or .conclusion == "cancelled")) | [.databaseId, .name, (((.completedAt | fromdate) - (.startedAt | fromdate)) / 60 | floor), ([.steps[] | select(.conclusion != "success" and .conclusion != "skipped") | .name][0] // "")] | @tsv' 2> /dev/null)
   while IFS=$'\t' read -r job name minutes step; do
     [[ -n "${job}" ]] || continue
-    reason=$(gh api "repos/{owner}/{repo}/check-runs/${job}/annotations" -q '.[] | select(.message | test("lost communication with the server")) | .message' 2> /dev/null)
+    notes=$(gh api "repos/{owner}/{repo}/check-runs/${job}/annotations" -q '.[].message' 2> /dev/null)
+    reason=$(grep -m 1 -E 'lost communication with the server|No space left on device|Docker pull failed' <<< "${notes}")
     awk -F'\t' -v job="${name}" '$1 == job && /The runner has received a shutdown signal/ {found = 1} END {exit !found}' <<< "${job_logs}" && reason="The runner has received a shutdown signal."
     [[ -n "${reason}" ]] && runner+="The CI runner of job ${name} died after ${minutes} minutes in step \"${step}\" before any check failed: ${reason}"$'\n'
+    # nextest hung before the unmutated baseline's first test in one mutants part while the other parts ran the same command at the same commit (B036 mutants-4, runs 49230172629 and 49294736172, 12-14)
+    started=$(find "${logs}/gate-logs-${name##* }" -path '*/mutants.out/log/baseline.log' -exec grep -c -E '^ +Starting [0-9]+ tests' {} + 2> /dev/null)
+    if grep -q 'exceeded the maximum execution time' <<< "${notes}" && [[ "${started}" = 0 ]]; then
+      hung+="The CI job ${name} hit its time limit after ${minutes} minutes before its unmutated mutants baseline started a test: nextest printed no Starting line after the build, so no mutant ran. No code in this task causes that, so change nothing for it; report blocked and quote this line if it is the only failure."$'\n'
+    fi
   done <<< "${jobs}"
 fi
-[[ -n "${runner}" ]] && lines="${runner}No test failed: the runner ran out of memory or was stopped. Heavy builds side by side cause this, and so does a test that grows without bound or never ends. Change code only if one of your task's tests can do that; otherwise report blocked and quote this line."
+[[ -n "${runner}" ]] && lines="${runner}No test failed: the runner ran out of memory or disk, could not pull its container image, or was stopped. Heavy builds side by side cause this, and so does a test that grows without bound or never ends. Change code only if one of your task's tests can do that; otherwise report blocked and quote this line."
+[[ -n "${hung}" ]] && lines="${hung}${lines}"
 # until betterlite-server is split (.development/decisions/2026-11-29-server-split.md) its lib test build can run the 16 GB runner out of memory; the job log cuts rustc's line before its exit status, so the kill shows whole only in the part's gate logs (mutants.log in run 46270222249, server-tests.log in run 46317281388)
 killed=""
 unkilled=""
+lost=""
 failed_jobs=$(gh run view "${run_id}" --json jobs -q '.jobs[] | select(.name != "gate" and .conclusion == "failure") | .name' 2> /dev/null)
 while IFS= read -r name; do
   [[ -n "${name}" ]] || continue
@@ -42,6 +53,11 @@ while IFS= read -r name; do
   crates=$(awk '{print $2}' <<< "${crates}")
   crates=$(sort -u <<< "${crates}")
   crates=$(paste -s -d ' ' <<< "${crates}")
+  # a part whose runner shut down beside memory kills prints no FAIL line of its own, so it reruns with them (B10548 mutants-4, run 51133081086, 12-22)
+  if [[ -z "${crates}" ]] && grep -q 'The runner has received a shutdown signal' <<< "${job_text}"; then
+    lost+="${name}, "
+    continue
+  fi
   if [[ -z "${crates}" ]]; then
     unkilled=1
     continue
@@ -49,7 +65,8 @@ while IFS= read -r name; do
   killed+="${name} (${crates}), "
 done <<< "${failed_jobs}"
 if [[ -n "${killed}" ]] && [[ -z "${unkilled}" ]]; then
-  lines="The CI runner killed the build of ${killed%, } with exit status 137, out of memory, before any check ran on the change. No code in this task causes that, so change nothing for it; report blocked and quote this line if it is the only failure.
+  [[ -n "${lost}" ]] && lost=" The runner of ${lost%, } received a shutdown signal in the same run."
+  lines="The CI runner killed the build of ${killed%, } with exit status 137, out of memory, before any check ran on the change.${lost} No code in this task causes that, so change nothing for it; report blocked and quote this line if it is the only failure.
 ${lines}"
 # a part killed beside a real failure gets a fix round, and dispatch-flow reruns on the line above, so this one starts differently (B10232 round 7, 11-30)
 elif [[ -n "${killed}" ]]; then
@@ -74,7 +91,19 @@ if [[ -n "${baseline}" ]]; then
   baseline=$(awk '!seen[$0]++' <<< "${baseline}")
   baseline=$(head -n 20 <<< "${baseline}")
 fi
-printf '%s\n' "${lines}${baseline:+
+# the FAIL block shows only clippy's first errors, so a fix round fixed one or two a run (B1034 used rounds 6 to 8 on 140 errors, 12-03)
+clippy=$(find "${logs}" -name clippy.log -exec awk '/^(error|warning)/ {message = $0; next} message && /^ +--> / {split($2, place, ":"); key = place[1] ": " message; if (!(key in first)) {first[key] = $2; order[++n] = key}; count[key]++; message = ""} END {for (i = 1; i <= n; i++) {key = order[i]; print count[key] " x " first[key] ": " substr(key, index(key, ": ") + 2)}}' {} + 2> /dev/null)
+clippy=$(sort -rn <<< "${clippy}")
+clippy=$(head -n 60 <<< "${clippy}")
+# the gate keeps three hint lines per check, so the note had an oracle case's pointer but not what each side answered there (B938 rounds 5 and 6 guessed at /steps/0/model, 12-03)
+answers=$(find "${logs}" -name '*oracle*.log' -exec awk '/^FAIL / || /^     (litellm|betterlite): / {print}' {} + 2> /dev/null)
+grep -q -E '^     (litellm|betterlite): ' <<< "${answers}" || answers=""
+answers=$(head -n 60 <<< "${answers}")
+printf '%s\n' "${lines}${clippy:+
+Every clippy error of this run, as count x first place: lint, one line per file and lint (the FAIL lines above show only the first few), so fix them all in this round:
+${clippy}}${answers:+
+What each side answered where an oracle case differs, from the oracle log (litellm is the reference, so betterlite has to answer the same):
+${answers}}${baseline:+
 Mutants never ran: the unmutated baseline runs every workspace test, including ones your task commands never name, and it stops at the first failure, so check the tests next to this one too:
 ${baseline}}${missed:+
 Mutants CI missed:

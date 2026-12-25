@@ -7,7 +7,7 @@ use rust_decimal::Decimal;
 use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
-use crate::tracing_routes::router::unauthenticated;
+use crate::error_body::unauthenticated;
 
 use super::access::{Caller, classify};
 use super::prometheus::DailySpendSource;

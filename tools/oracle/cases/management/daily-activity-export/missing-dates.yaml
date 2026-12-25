@@ -1,0 +1,12 @@
+kind: helper
+name: daily-activity-export-missing-dates
+call:
+  b3098:
+    calls:
+      - method: GET
+        path: /user/daily/activity/export
+        caller:
+          user_id: admin
+          user_role: proxy_admin
+env: {}
+compare: {ignore: []}

@@ -240,11 +240,11 @@ fn run_scenario(scenario: &RawScenario) -> ScenarioOutput {
         // per walk link, so a cyclic chain reports each visit the way the Python chain does
         accepted: links
             .iter()
-            .map(|failure| outages.iter().any(|outage| ptr::eq(*outage, *failure)))
+            .map(|failure| outages.iter().any(|outage| ptr::addr_eq(*outage, *failure)))
             .collect(),
         found: chain
             .find_outage()
-            .and_then(|outage| links.iter().position(|link| ptr::eq(*link, outage))),
+            .and_then(|outage| links.iter().position(|link| ptr::addr_eq(*link, outage))),
         permanent: chain
             .find_outage()
             .or_else(|| chain.failures.first())

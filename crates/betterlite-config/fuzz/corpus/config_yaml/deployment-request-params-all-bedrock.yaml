@@ -1,0 +1,11 @@
+model_list:
+  - model_name: ai21
+    litellm_params:
+      model: bedrock/ai21.j2-mid-v1
+      presencePenalty: {scale: 0}
+      stop: [END]
+  - model_name: plain
+    litellm_params:
+      model: openai/gpt-4o
+      presence_penalty: 0.5
+      stop: END

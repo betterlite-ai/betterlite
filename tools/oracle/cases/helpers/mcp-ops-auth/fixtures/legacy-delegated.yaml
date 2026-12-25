@@ -1,0 +1,33 @@
+{
+  "kind": "helper",
+  "name": "mcp-ops-auth-legacy-delegated",
+  "call": {
+    "b8196": {
+      "operation": "headers",
+      "server": {
+        "server_id": "one",
+        "name": "one",
+        "alias": "first",
+        "transport": "http",
+        "auth_type": "oauth2",
+        "delegate_auth_to_upstream": true
+      },
+      "servers": [],
+      "per_server": null,
+      "fallback": null,
+      "oauth": {
+        "Authorization": "Bearer upstream",
+        "X-OAuth": "value"
+      },
+      "raw": {
+        "x-litellm-api-key": "proxy"
+      },
+      "credential": null,
+      "user": null
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

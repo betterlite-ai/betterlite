@@ -1,7 +1,7 @@
 id: B332
 milestone: M2 routing
 title: Capability forecasts and calibrated routing thresholds
-status: todo
+status: done
 depends_on: [B394, B331, B330, B329, B301, B002]
 file: tasks/B332-capability-classifier.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/router_strategy/complexity_router/config.py"
 parent: B021
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3831

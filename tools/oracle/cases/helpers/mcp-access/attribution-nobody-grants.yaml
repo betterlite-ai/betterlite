@@ -1,0 +1,23 @@
+{
+  "kind": "helper",
+  "name": "mcp-access-attribution-nobody-grants",
+  "call": {
+    "b4671": {
+      "function": "attribution",
+      "server": "missing",
+      "sources": [
+        {
+          "team_id": "team",
+          "org_id": "org",
+          "servers": [
+            "other"
+          ]
+        }
+      ]
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

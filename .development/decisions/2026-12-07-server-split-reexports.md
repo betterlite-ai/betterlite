@@ -1,0 +1,16 @@
+betterlite-server's lib test build is over the 16 GB runner again. On main ce93e5bc90c the crate has 596k lines, and on 12-07 the build was OOM-killed in the mutants baselines of B031, B10254, B10249, B10260 and B4728. B031 and B10254 now run without the mutants check (#3857, #3856). The mover's pre-check finds almost nothing left to move, since every remaining module names something that stays.
+
+Most of those references go through re-exports. auth::auth_identity re-exports base's AuthContext, search_tool_routes::body re-exports base's json_body, plugin_routes::routes re-exports base's caller identity, and tracing_routes::router re-exports error_body::unauthenticated. server-move.pl now follows a path through a module's top-level `pub(crate) use` to the use's target, when that target sits in another module or crate. Moved files then stop only on real references back. Kept files that reached a base item through a moving module's re-export name the base item directly. A target inside the same module keeps the old path, since it may be private there.
+
+Move 5 takes the 18 modules that pass after that, 50,767 lines. key_rotation_write, key_limit_policy and key_reassignment go to management. user_agent_analytics and model_metrics_routes go to spend. agent_endpoints and search_tool_routes go to mcp. public_endpoints, config_fields, config_update, callback_config, plugin_routes, reload_routes, cache_settings_read, cache_settings_update, coordination_redis_settings, policy_crud_routes and policy_version_routes go to ops. Each follows its neighbors from move 4: key_* went to management, agent_* to mcp, policy_* and cache_settings to ops. key_persistence and key_create stay for now.
+
+That brings the remainder to about 545k lines, still over the limit. The mcp group (123k) moves once these references back are cut:
+
+1. key_context and the test helper caller_through_key_stage go to base's auth_context (worker task).
+2. api::request_body and api::request_form, with the multipart helpers they use, go to base as top-level modules of their own (architect PR by script). They are submodules, not whole top-level modules, so this breaks the 11-29 rule that modules keep their names: filters under `api::request_body` and `api::request_form` change in the same PR.
+3. The auth pieces mcp names (central_auth_checks' rule, key_headers, key_prefix, parse_key_header, denial_response, request_model, CoreMetadata) go to base, and mcp's LiveAdmissionGates takes plain values that a function in betterlite-server's app/mcp builds from ServerState (worker task). It waits for B10249, which edits central_auth_checks and live_gates.rs.
+4. alerting::model_alerts' ModelAlertSender and key_event go to management as a module of their own (worker task).
+5. mcp's ProxyLoggingHooks moves next to ProxyLogging in the server, failure_facts goes to base's error_body, and management_effects' fixtures go behind the testing feature (worker task).
+6. auth::body_buffering and the two body-failure responses in auth::failures go to base (worker task).
+
+By a read-only count on ce93e5bc90c, move 5 and the moves after these six take about 255k lines in all, and the remainder drops to about 340k. The mover's pre-check decides each later move's set, as before.

@@ -1,24 +1,24 @@
 #![cfg(test)]
 
 use crate::server::application;
-use axum::http::StatusCode;
+use crate::server::shared_state::shared_from_process;
+use axum::http::{HeaderMap, Request, StatusCode};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
-use std::sync::atomic::AtomicBool;
 use tokio::task::JoinSet;
 
 use crate::routes::chat::chat_routes_with_call_id;
 use crate::server::chat_setup::chat_executor;
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::http::{HeaderMap, Request};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_error::error::details::ApiDetails;
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::chat::provider_error::rendered;
+use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -137,7 +137,7 @@ fn booted(source: &str, environment: &BTreeMap<String, String>) -> Router {
     };
     let config = loader.load(source).unwrap();
     let executor = chat_executor(&config, environment, StdRng::seed_from_u64(3)).unwrap();
-    let calls = anthropic::calls(&config, executor);
+    let calls = anthropic::calls(&config, executor, environment);
     chat_routes_with_call_id(Arc::new(calls), false).unwrap()
 }
 
@@ -215,7 +215,7 @@ async fn mock_calls_behavior_tests_behavior() {
     .load(&source)
     .unwrap();
     let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(3)).unwrap();
-    let calls = anthropic::calls(&config, executor);
+    let calls = anthropic::calls(&config, executor, &BTreeMap::new());
     let request = Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
         .header("x-litellm-call-id", "mock-call")
@@ -256,7 +256,7 @@ async fn mock_reply(source: &str, path: &str, body: &str) -> (StatusCode, Vec<u8
         .load(source)
         .unwrap();
         let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(3)).unwrap();
-        anthropic::calls(&config, executor)
+        anthropic::calls(&config, executor, &BTreeMap::new())
     };
     let request = Request::post(path)
         .header("content-type", "application/json")
@@ -281,7 +281,6 @@ fn sentinel_source(sentinel: &str) -> String {
     ]
     .concat()
 }
-
 #[rstest]
 #[case::rate_limit("litellm.RateLimitError", 429, "throttling_error", "429")]
 #[case::context_window(
@@ -666,10 +665,17 @@ async fn answers_failures_in_litellm_shape(
 }
 
 mod anthropic;
+mod call_hooks;
+mod controls;
+mod parking;
+mod pre_call;
 mod regional;
 mod self_hosted;
 #[path = "tests/stream/tests.rs"]
 mod stream;
+mod stream_state;
+mod subscription;
+mod success_log;
 mod unknown_model_cases;
 
 #[tokio::test]
@@ -897,13 +903,11 @@ async fn normalization_gateway(enabled: bool) -> (ProxiedClient, String, JoinSet
         "http://{}/v1/chat/completions",
         listener.local_addr().unwrap()
     );
-    let application = application(
-        &config,
-        executor,
-        Arc::new(AtomicBool::new(false)),
-        &TaskTracker::new(),
-    )
-    .unwrap();
+    let shared = shared_from_process(&config, &executor, Arc::new(PythonHooks::new(None))).unwrap();
+    let application = application(&config, executor, shared, &TaskTracker::new())
+        .await
+        .unwrap()
+        .0;
     tasks.spawn(async move {
         axum::serve(listener, application).await.unwrap();
     });
@@ -912,31 +916,31 @@ async fn normalization_gateway(enabled: bool) -> (ProxiedClient, String, JoinSet
 }
 
 #[rstest]
-#[case::disabled(false, "client-id", r#"{"model":"g","messages":[]}"#, (429, false))]
-#[case::client_id(true, "exact-client-id", r#"{"model":"g","messages":[]}"#, (429, true))]
-#[case::generated(true, "", r#"{"model":"g","messages":[]}"#, (429, true))]
-#[case::too_long(true, &"x".repeat(257), r#"{"model":"g","messages":[]}"#, (429, true))]
-#[case::maximum_length(true, &"x".repeat(256), r#"{"model":"g","messages":[]}"#, (429, true))]
-#[case::stream_error(true, "stream-id", r#"{"model":"g","messages":[],"stream":true}"#, (429, true))]
-#[case::parse_error(true, "parse-id", "{", (400, false))]
-#[case::syntax_error(true, "syntax-id", "!", (400, false))]
-#[case::empty_body(true, "empty-id", "", (400, true))]
-#[case::schema_error(true, "schema-id", r#"{"model":"g"}"#, (400, true))]
-#[case::unsupported_parameter(true, "unsupported-id", r#"{"model":"g","messages":[],"mock_timeout":true}"#, (400, true))]
+#[case::disabled(false, "client-id", r#"{"model":"g","messages":[]}"#, (429, false, true))]
+#[case::client_id(true, "exact-client-id", r#"{"model":"g","messages":[]}"#, (429, true, true))]
+#[case::generated(true, "", r#"{"model":"g","messages":[]}"#, (429, true, true))]
+#[case::too_long(true, &"x".repeat(257), r#"{"model":"g","messages":[]}"#, (429, true, true))]
+#[case::maximum_length(true, &"x".repeat(256), r#"{"model":"g","messages":[]}"#, (429, true, true))]
+#[case::stream_error(true, "stream-id", r#"{"model":"g","messages":[],"stream":true}"#, (429, true, true))]
+#[case::parse_error(true, "parse-id", "{", (400, false, false))]
+#[case::syntax_error(true, "syntax-id", "!", (400, false, false))]
+#[case::empty_body(true, "empty-id", "", (400, true, true))]
+#[case::schema_error(true, "schema-id", r#"{"model":"g"}"#, (400, true, true))]
+#[case::unsupported_parameter(true, "unsupported-id", r#"{"model":"g","messages":[],"mock_timeout":true}"#, (400, true, true))]
 #[case::unknown_model(
     true,
     "router-id",
     r#"{"model":"Bearer sk-secretsecretsecretsecret","messages":[]}"#,
-    (400, true)
+    (400, true, true)
 )]
 #[tokio::test]
 async fn error_normalization_tests_behavior(
     #[case] enabled: bool,
     #[case] id: &str,
     #[case] request: &str,
-    #[case] expected: (u16, bool),
+    #[case] expected: (u16, bool, bool),
 ) {
-    let (status, include_id) = expected;
+    let (status, include_id, header_expected) = expected;
     let (client, url, mut tasks) = Box::pin(normalization_gateway(enabled)).await;
     let response = client
         .client
@@ -949,17 +953,20 @@ async fn error_normalization_tests_behavior(
         .unwrap();
     assert_eq!(response.status().as_u16(), status);
     let headers = response.headers().clone();
-    let actual_id = header(&headers, "x-litellm-call-id").unwrap();
-    if id.is_empty() || id.len() > 256 {
-        uuid::Uuid::parse_str(actual_id).unwrap();
-    } else {
-        assert_eq!(actual_id, id);
+    let actual_id = header(&headers, "x-litellm-call-id");
+    assert_eq!(actual_id.is_some(), header_expected);
+    if let Some(value) = actual_id {
+        if id.is_empty() || id.len() > 256 {
+            uuid::Uuid::parse_str(value).unwrap();
+        } else {
+            assert_eq!(value, id);
+        }
     }
     let bytes = response.bytes().await.unwrap();
     let body = serde_json::from_slice::<CallIdReply>(&bytes).unwrap();
     assert_eq!(
         body.error.litellm_call_id.as_deref(),
-        include_id.then_some(actual_id)
+        actual_id.filter(|_| include_id)
     );
     assert!(body.error.normalized_error.is_none());
     let text = String::from_utf8(bytes.to_vec()).unwrap();

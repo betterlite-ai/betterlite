@@ -1,0 +1,12 @@
+name: empty-router-before-db-and-filters
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /v2/model/info?page=3&size=7&sortBy=model_name&sortOrder=bogus&access_group=group-a&wildcard_only=true&exclude_auto_routers=true&teamId=team-a&modelId=id-a&model=first&search=term&user_models_only=true&include_team_models=true&debug=false
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

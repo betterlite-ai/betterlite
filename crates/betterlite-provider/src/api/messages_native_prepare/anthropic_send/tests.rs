@@ -48,7 +48,7 @@ use super::request::{RequestError, deadline, forwarded_headers};
 const MESSAGES: &str = r#"[{"role":"user","content":"hi"}]"#;
 const ANSWER: &str = r#"{"type":"message"}"#;
 
-fn json(text: &str) -> Json {
+pub(super) fn json(text: &str) -> Json {
     serde_json::from_str(text).expect("the expected JSON parses")
 }
 
@@ -78,7 +78,7 @@ fn raw_class(status: u16) -> ErrorClass {
     dispatch(&DispatchInput::Raw(Box::new(raw)), &redactor())
 }
 
-fn host(base: &str) -> AnthropicMessagesHost {
+pub(super) fn host(base: &str) -> AnthropicMessagesHost {
     let environment = BTreeMap::new();
     let policy =
         ProxyPolicy::resolve(&ProxyTrust::default(), &environment).expect("the proxy resolves");
@@ -109,7 +109,7 @@ fn host(base: &str) -> AnthropicMessagesHost {
     }
 }
 
-fn call(stream: bool) -> NativeMessagesCall<()> {
+pub(super) fn call(stream: bool) -> NativeMessagesCall<()> {
     NativeMessagesCall {
         target: NativeMessagesTarget::Provider(()),
         model: "claude-sonnet-4-5".to_owned(),
@@ -127,11 +127,11 @@ fn call(stream: bool) -> NativeMessagesCall<()> {
     }
 }
 
-fn base(address: SocketAddr) -> String {
+pub(super) fn base(address: SocketAddr) -> String {
     format!("http://{address}")
 }
 
-fn header(request: &Request, name: &str) -> Option<String> {
+pub(super) fn header(request: &Request, name: &str) -> Option<String> {
     request
         .head
         .lines()
@@ -143,8 +143,13 @@ fn header(request: &Request, name: &str) -> Option<String> {
         })
 }
 
-fn body(request: &Request) -> Json {
+pub(super) fn body(request: &Request) -> Json {
     serde_json::from_str(&request.body).expect("the request body is JSON")
+}
+
+pub(super) fn assert_header(request: &Request, name: &str, value: &str) {
+    let actual = header(request, name);
+    assert_eq!(actual.as_deref(), Some(value));
 }
 
 fn streamed(parts: &[&[u8]]) -> Vec<u8> {

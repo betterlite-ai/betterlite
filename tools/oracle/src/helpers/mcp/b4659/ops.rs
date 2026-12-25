@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -8,9 +7,10 @@ use betterlite_mcp::oauth_identity_binding::jwks::IssuerJwks;
 use betterlite_mcp::oauth_identity_binding::principal::principals_match;
 use betterlite_mcp::oauth_identity_binding::proof::{binding_proof, credential_binding_matches};
 use betterlite_mcp::oauth_identity_binding::{
-    ActiveUserEmail, BindingDenied, CredentialReadError, EnforceCall, IdentityClock, JsonFields,
-    JsonGet, JsonGetError, RefreshOwnership, StoredOAuthCredential, UserCredentialStore,
+    ActiveUserEmail, BindingDenied, CredentialReadError, EnforceCall, IdentityClock, JsonGet,
+    JsonGetError, RefreshOwnership, StoredOAuthCredential, UserCredentialStore,
 };
+use betterlite_mcp::oauth_state::token_rules::response::{TokenText, parse_token_response};
 use betterlite_mcp::server_record::binding::{BindingMode, CallerField};
 use betterlite_mcp::server_record::{MCPOAuthIdentityBinding, MCPServer};
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
@@ -76,12 +76,21 @@ fn stored_match(input: &Input) -> Result<bool, Box<HelperError>> {
 fn enforce(input: &Input) -> HelperResult {
     let binding = input.binding.as_ref().map(binding_of);
     let server = server_of(&input.server_id, binding.as_ref())?;
-    let token_response = token_response(input)?;
+    let response_body = match &input.token_response {
+        Some(token_response) => serde_json::to_string(token_response).or_value_error()?,
+        None => "{}".to_owned(),
+    };
+    let token_response = parse_token_response(&response_body).or_value_error()?;
+    let id_token = token_response
+        .fields
+        .as_ref()
+        .and_then(|fields| fields.id_token.as_ref())
+        .and_then(TokenText::secret_non_empty);
     let grant_type = required(input.grant_type.as_deref(), "grant_type")?;
     let ownership = input.ownership.as_ref().map(ownership_of);
     let call = EnforceCall {
         server: &server,
-        token_response: &token_response,
+        id_token,
         litellm_user_id: input.user_id.as_deref(),
         grant_type,
         refresh_ownership: ownership.as_ref(),
@@ -126,18 +135,6 @@ fn binder_for(input: &Input) -> IdentityBinder<FixedJsonGet, FixedUsers, FixedSt
         store,
         clock,
     )
-}
-
-fn token_response(input: &Input) -> Result<JsonFields, Box<HelperError>> {
-    let empty = BTreeMap::new();
-    let fields = input.token_response.as_ref().unwrap_or(&empty);
-    fields
-        .iter()
-        .map(|(name, value)| {
-            let parsed: JsonValue = serde_json::from_value(value.clone()).or_value_error()?;
-            Ok((name.clone(), parsed))
-        })
-        .collect()
 }
 
 fn credential_of(input: Option<&CredentialInput>) -> Option<StoredOAuthCredential> {

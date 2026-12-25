@@ -1,0 +1,122 @@
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::extract::{Extension, State};
+use axum::response::{IntoResponse as _, Response};
+use axum::routing::post;
+use axum::{Json, Router};
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_server_management::customer_update::records::{
+    DeleteCustomerRequest, UpdateCustomerRequest,
+};
+use betterlite_server_management::customer_update::service::{delete_customers, update_customer};
+use betterlite_server_management::proxy_request_contracts::ContractError;
+
+use crate::auth::auth_identity::AuthContext;
+use crate::error_body::{AuthenticationFailure, authentication_error};
+use crate::organization_create::caller::OrgCaller;
+use crate::routes::customer_validation::{contract_message, decode_json, validation_error};
+
+use super::error::{RouteFailure, failure_response, missing_store};
+use super::state::{CustomerOperation, CustomerUpdateRouteState};
+
+pub(crate) const CUSTOMER_UPDATE_PATH: &str = "/customer/update";
+pub(crate) const END_USER_UPDATE_PATH: &str = "/end_user/update";
+pub(crate) const CUSTOMER_DELETE_PATH: &str = "/customer/delete";
+pub(crate) const END_USER_DELETE_PATH: &str = "/end_user/delete";
+
+const VALUE_ERROR: &str = "value_error";
+
+pub(crate) fn mount(state: Arc<CustomerUpdateRouteState>) -> Router {
+    Router::new()
+        .route(
+            CUSTOMER_UPDATE_PATH,
+            post(handle).layer(Extension(CustomerOperation::Update)),
+        )
+        .route(
+            END_USER_UPDATE_PATH,
+            post(handle).layer(Extension(CustomerOperation::Update)),
+        )
+        .route(
+            CUSTOMER_DELETE_PATH,
+            post(handle).layer(Extension(CustomerOperation::Delete)),
+        )
+        .route(
+            END_USER_DELETE_PATH,
+            post(handle).layer(Extension(CustomerOperation::Delete)),
+        )
+        .with_state(state)
+}
+
+// One body for both endpoints: the per-route extension picks the request model, service and error type.
+async fn handle(
+    State(state): State<Arc<CustomerUpdateRouteState>>,
+    Extension(operation): Extension<CustomerOperation>,
+    caller: Option<Extension<AuthContext>>,
+    body: Bytes,
+) -> Response {
+    let Some(Extension(context)) = caller else {
+        return authentication_error(&AuthenticationFailure::Missing);
+    };
+    match operation {
+        CustomerOperation::Update => {
+            let request = match decode_contract(&body, UpdateCustomerRequest::from_value) {
+                Ok(request) => request,
+                Err(response) => return *response,
+            };
+            let Some(store) = state.store.as_deref() else {
+                return failure_response(&state, operation, &missing_store(operation));
+            };
+            let actor = caller_user_id(&context);
+            match update_customer(&request, store, state.cache.as_ref(), actor.as_deref()).await {
+                Ok(response) => Json(response).into_response(),
+                Err(error) => failure_response(&state, operation, &RouteFailure::from(&error)),
+            }
+        }
+        CustomerOperation::Delete => {
+            let request = match decode_delete(&body) {
+                Ok(request) => request,
+                Err(response) => return *response,
+            };
+            let Some(store) = state.store.as_deref() else {
+                return failure_response(&state, operation, &missing_store(operation));
+            };
+            match delete_customers(&request, store, state.cache.as_ref()).await {
+                Ok(response) => Json(response).into_response(),
+                Err(error) => failure_response(&state, operation, &RouteFailure::from(&error)),
+            }
+        }
+    }
+}
+
+// Only the update path reads the caller id: the principal already decoded, so a failed reserialize just leaves it null.
+fn caller_user_id(context: &AuthContext) -> Option<String> {
+    let Ok(org_caller) = OrgCaller::from_principal(&context.principal) else {
+        return None;
+    };
+    org_caller.user_id
+}
+
+fn decode_contract<T>(
+    body: &[u8],
+    parse: fn(&JsonValue) -> Result<T, ContractError>,
+) -> Result<T, Box<Response>> {
+    let value = decode_json(body)?;
+    parse(&value).map_err(|error| {
+        Box::new(validation_error(
+            VALUE_ERROR,
+            format!("Value error, {}", contract_message(error)),
+        ))
+    })
+}
+
+// TryFrom's impl lifetime is early-bound, so delete gets its own decode instead of a fn pointer.
+fn decode_delete(body: &[u8]) -> Result<DeleteCustomerRequest, Box<Response>> {
+    let value = decode_json(body)?;
+    DeleteCustomerRequest::try_from(&value).map_err(|error| {
+        Box::new(validation_error(
+            VALUE_ERROR,
+            format!("Value error, {}", contract_message(error)),
+        ))
+    })
+}

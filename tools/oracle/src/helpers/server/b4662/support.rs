@@ -7,13 +7,13 @@ use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces};
-use betterlite_server::mcp::backfills::log::{BackfillEvent, BackfillLog};
-use betterlite_server::mcp::outbound_credentials::WallClock;
-use betterlite_server::mcp::outbound_credentials::cache_codec::OAuthTokenCacheCodec;
-use betterlite_server::mcp::outbound_credentials::client_credentials::token_post::{
+use betterlite_server_mcp::mcp::backfills::log::{BackfillEvent, BackfillLog};
+use betterlite_server_mcp::mcp::outbound_credentials::WallClock;
+use betterlite_server_mcp::mcp::outbound_credentials::cache_codec::OAuthTokenCacheCodec;
+use betterlite_server_mcp::mcp::outbound_credentials::client_credentials::token_post::{
     M2mTokenEndpointPost, TokenEndpointOutcome, TokenResponseBody,
 };
-use betterlite_server::mcp::outbound_credentials::dual_cache::AsyncCache;
+use betterlite_server_mcp::mcp::outbound_credentials::dual_cache::AsyncCache;
 use chrono::{DateTime, Utc};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;

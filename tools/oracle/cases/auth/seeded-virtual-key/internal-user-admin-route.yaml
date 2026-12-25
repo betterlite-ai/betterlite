@@ -1,0 +1,28 @@
+# An internal_user key is refused the same admin-only route with the same 401 envelope. The
+# message names the route and the role in each proxy's own words, so only the message differs.
+name: seeded-virtual-key-internal-user-admin-route
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+env: {ORACLE_CASE_GROUP: seeded-virtual-key-internal-user-admin-route}
+request:
+  method: GET
+  path: /auto_router/shadow_eval
+  headers:
+    authorization: Bearer sk-member-token
+  body: null
+database:
+  seed:
+    users: [{user_id: member-owner}]
+    keys: [{token: sk-member-token, user_id: member-owner, role: internal_user}]
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: B742's auth route policy words the admin-only denial itself.

@@ -1,0 +1,10 @@
+kind: helper
+name: jwt-provisioning-email-id-fallback
+call:
+  jwt_provisioning:
+    # no user_id claim: the reader falls back to the email, which then names the user row to load
+    fields: {user_email_jwt_field: email}
+    claims: {email: a@example.com}
+    user: {user_id: user-1, user_email: a@example.com}
+env: {}
+compare: {ignore: []}

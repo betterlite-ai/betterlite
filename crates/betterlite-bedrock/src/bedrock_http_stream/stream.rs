@@ -9,6 +9,7 @@ use betterlite_streaming::stream_chunk_shaping::records::GenericChunk;
 use bytes::BytesMut;
 use futures_util::Stream;
 use http::HeaderMap;
+use indexmap::IndexMap;
 use thiserror::Error;
 
 use crate::agentcore_stream::adapter::header_pairs;
@@ -28,6 +29,16 @@ type Pending = VecDeque<Result<InvokeChunk, InvokeStreamError>>;
 pub struct OpenedStream<'deps> {
     pub chunks: ChunkStream<'deps>,
     pub headers: HeaderMap,
+}
+impl OpenedStream<'_> {
+    // The tool names the request sanitized: the response decoder reverses them.
+    #[must_use]
+    pub fn with_mappings(mut self, mappings: IndexMap<String, String>) -> Self {
+        if let ChunkStream::Framed(stream) = &mut self.chunks {
+            stream.decoder.base.mappings = mappings;
+        }
+        self
+    }
 }
 
 // LiteLLM returns a sync iterator from make_sync_call and an async one from make_call; one stream serves both.

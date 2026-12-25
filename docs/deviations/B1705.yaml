@@ -1,0 +1,32 @@
+task: B1705
+deviations:
+  - what: >-
+      A page whose (page - 1) * page_size offset does not fit a SQL bigint answers an empty 200
+      page with has_more false instead of the 500 LiteLLM's catch-all returns when its driver
+      cannot bind that offset. A page above u64::MAX answers the same empty page, and meta.page
+      carries u64::MAX for it.
+    why: >-
+      The inner scan stops at 10000 rows, so no page that far out can hold a value and an empty
+      result is what the query itself would return; a caller-supplied page must not turn into a
+      server error. LiteLLM's declared int accepts the value, so betterlite answers the page
+      instead of inventing an upper bound the reference does not declare.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/management_v1/spend_logs.py#L128-L169
+  - what: >-
+      A facet request authenticated with a seeded virtual key is not compared through the booted
+      proxy. LiteLLM resolves the presented key against its database and answers 200 with the
+      caller-scoped facet, while betterlite installs no key authenticator or database resolver:
+      state/auth_key_lookup.rs L17 leaves the authenticator slot None, state/identity_store.rs has
+      no production install, so virtual_key_auth/builder/master.rs L92 finds no authenticator and
+      auth/master_database_auth.rs L97-L209 answers 401 Authentication Error, No connected db. The
+      seeded keys stay in the two cases' setup and the cases compare the master-key steps and one
+      keyless 401; the per-caller steps return once virtual key authentication lands.
+    why: >-
+      Virtual key authentication is B052's pipeline, and the composition that resolves a stored key
+      is B10109 with B10249, B10250 and B10258, all still todo; B1705's scope carries no state or
+      auth source file where those ports are installed. B1705's own scoping is proven by facet-tests
+      handler_scopes_a_non_admin_to_own_user_and_permitted_teams and
+      handler_unidentified_caller_gets_the_false_predicate, and by
+      the_store_reads_distinct_visible_values_from_the_bounded_scan, which drives the same SQL
+      predicates directly against PostgreSQL.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L2163-L2171
+kept_bugs: []

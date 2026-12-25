@@ -1,0 +1,35 @@
+kind: probe
+name: adaptive-feedback-current-versus-previous-model
+probes:
+  - clock: {unix_millis: 1000000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      adaptive_feedback:
+        router_name: probe
+        available_models: [fast, smart]
+        steps:
+          - kind: success
+            at_millis: 1000000000000
+            litellm_params: {metadata: {adaptive_router_chosen_model: fast, session_id: s1}}
+            messages:
+              - {role: user, content: "write a python function to add"}
+            response: {content: "here you go now"}
+          - kind: success
+            at_millis: 1000000000001
+            litellm_params: {metadata: {adaptive_router_chosen_model: fast, session_id: s1}}
+            messages:
+              - {role: user, content: "write a rust function to subtract"}
+            response: {content: "here you go now"}
+          - kind: success
+            at_millis: 1000000000002
+            litellm_params: {metadata: {adaptive_router_chosen_model: smart, session_id: s1}}
+            messages:
+              - {role: user, content: "thanks, that worked perfectly"}
+            response: {content: "you are welcome"}
+          - kind: headers
+            metadata: {adaptive_router_chosen_model: fast}
+          - kind: headers
+            metadata: null
+          - kind: headers
+            metadata: {other: value}
+compare: {ignore: []}

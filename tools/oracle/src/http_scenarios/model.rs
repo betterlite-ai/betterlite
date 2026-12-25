@@ -89,6 +89,17 @@ pub(crate) struct StepCompare {
     pub(crate) upstream_headers: Vec<String>,
     #[serde(default)]
     pub(crate) ignore: Vec<Ignore>,
+    #[serde(default)]
+    pub(crate) body: BodyCompare,
+}
+
+// successful bodies carry ids and timestamps that differ between the gateways, so a step opts in to the whole body
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BodyCompare {
+    #[default]
+    Error,
+    Whole,
 }
 
 #[derive(Serialize)]

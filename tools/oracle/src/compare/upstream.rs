@@ -1,10 +1,13 @@
 use std::collections::BTreeSet;
 
+use serde_json::Value;
+
 use super::multipart::{
     captured_parts, first_part_difference, mask_generated_filenames, masked_boundary,
 };
 use crate::case::Compare;
 use betterlite_oracle_runner::compare::Difference;
+use betterlite_oracle_runner::compare::value::remove_pointer;
 use betterlite_oracle_runner::mock::ProviderRequest;
 
 mod tests;
@@ -43,7 +46,7 @@ pub(crate) fn compare_provider_requests(
     Ok(())
 }
 
-// a selector matches only a pointer this walk renders, so no text under /upstream/ is parsed
+// a selector matches a rendered pointer or names a JSON field inside a captured body
 fn check_selectors(selectors: &[&str], rendered: &BTreeSet<String>) -> Result<(), Difference> {
     let mut seen = BTreeSet::new();
     for pointer in selectors {
@@ -55,7 +58,7 @@ fn check_selectors(selectors: &[&str], rendered: &BTreeSet<String>) -> Result<()
         }
     }
     for pointer in selectors {
-        if !rendered.contains(*pointer) {
+        if !rendered.contains(*pointer) && !body_field(pointer, rendered) {
             return Err(Difference {
                 pointer: (*pointer).to_owned(),
                 message: NO_CAPTURED_SELECTOR.to_owned(),
@@ -65,6 +68,19 @@ fn check_selectors(selectors: &[&str], rendered: &BTreeSet<String>) -> Result<()
     Ok(())
 }
 
+// a body field selector names a JSON pointer inside a body this walk captured
+fn body_field(pointer: &str, rendered: &BTreeSet<String>) -> bool {
+    let Some((index, rest)) = pointer
+        .strip_prefix("/upstream/")
+        .and_then(|tail| tail.split_once('/'))
+    else {
+        return false;
+    };
+    let Some(remainder) = rest.strip_prefix("body") else {
+        return false;
+    };
+    remainder.starts_with('/') && rendered.contains(&format!("/upstream/{index}/body"))
+}
 fn rendered_pointers(left: &[ProviderRequest], right: &[ProviderRequest]) -> BTreeSet<String> {
     let mut rendered = BTreeSet::new();
     for (index, (left_request, right_request)) in left.iter().zip(right).enumerate() {
@@ -130,14 +146,7 @@ fn compare_body(
     let (Some(mut left_parts), Some(mut right_parts)) =
         (captured_parts(left), captured_parts(right))
     else {
-        return if left.body == right.body {
-            Ok(())
-        } else {
-            Err(Difference {
-                pointer: format!("/upstream/{index}/body"),
-                message: BODIES_DIFFER.to_owned(),
-            })
-        };
+        return compare_captured_body(index, left, right, selected);
     };
     let count = left_parts.len().min(right_parts.len());
     let relaxed: Vec<usize> = (0..count)
@@ -159,4 +168,49 @@ fn compare_body(
         pointer: format!("/upstream/{index}{pointer}"),
         message: BODIES_DIFFER.to_owned(),
     })
+}
+// a selected body field is removed from both JSON captures through the response comparison's pointer code
+fn compare_captured_body(
+    index: usize,
+    left: &ProviderRequest,
+    right: &ProviderRequest,
+    selected: &BTreeSet<&str>,
+) -> Result<(), Difference> {
+    if captured_bodies_equal(index, left, right, selected) {
+        return Ok(());
+    }
+    Err(Difference {
+        pointer: format!("/upstream/{index}/body"),
+        message: BODIES_DIFFER.to_owned(),
+    })
+}
+fn captured_bodies_equal(
+    index: usize,
+    left: &ProviderRequest,
+    right: &ProviderRequest,
+    selected: &BTreeSet<&str>,
+) -> bool {
+    let base = format!("/upstream/{index}/body");
+    let ignored: Vec<&str> = selected
+        .iter()
+        .copied()
+        .filter_map(|pointer| pointer.strip_prefix(base.as_str()))
+        .filter(|remainder| remainder.starts_with('/'))
+        .collect();
+    if ignored.is_empty() || !json_body(left) || !json_body(right) {
+        return left.body == right.body;
+    }
+    let (mut left_value, mut right_value) = (left.body.clone(), right.body.clone());
+    for json_pointer in ignored {
+        remove_pointer(&mut left_value, json_pointer);
+        remove_pointer(&mut right_value, json_pointer);
+    }
+    left_value == right_value
+}
+// capture_request keeps raw bodies as bytes and a body it cannot parse as a JSON string
+fn json_body(request: &ProviderRequest) -> bool {
+    let raw = request.headers.get("content-type").is_some_and(|value| {
+        value.starts_with("multipart/form-data") || value.starts_with("application/octet-stream")
+    });
+    !raw && !matches!(&request.body, Value::String(_))
 }

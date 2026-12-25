@@ -1,0 +1,32 @@
+kind: http_scenario
+name: model-prompt-preview-post-unauthorized-caller
+config: |-
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {}
+setup:
+  users:
+    - user_id: pp-user
+  keys:
+    - token: sk-pp-user
+      user_id: pp-user
+      role: internal_user
+steps:
+  - name: ordinary-user-post
+    request:
+      method: POST
+      path: /auto_router/classifier/default_prompt
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-pp-user
+      body:
+        context_window_size: 3
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: "each proxy words the admin-only denial itself"
+      body: whole

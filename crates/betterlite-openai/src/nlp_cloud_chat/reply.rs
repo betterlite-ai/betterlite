@@ -58,6 +58,7 @@ fn reply_usage(response: &Object, body: &[u8]) -> Result<ChatUsage, NlpCloudErro
         .checked_add(completion_tokens)
         .ok_or_else(|| malformed(500, body))?;
     Ok(ChatUsage {
+        passthrough: BTreeMap::new(),
         prompt_tokens,
         completion_tokens,
         total_tokens,
@@ -81,6 +82,7 @@ fn chat_response(input: ReplyInput<'_>, generated_text: &str, usage: ChatUsage) 
                 annotations: None,
                 audio: None,
                 refusal: None,
+                reasoning_content: None,
                 provider_specific_fields: MessageProviderFields::default(),
             },
             finish_reason: Some("stop".to_owned()),

@@ -123,6 +123,7 @@ dod:
 
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^mcp::upstream_auth::/)'
   commands:
     - id: upstream-auth-tests
       why: A strip branch, header precedence or token rule differs from the Python.

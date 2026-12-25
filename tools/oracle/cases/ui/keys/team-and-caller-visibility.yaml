@@ -1,0 +1,52 @@
+name: ui-keys-team-and-caller-visibility
+config: |
+  model_list: [{model_name: gpt-4o, litellm_params: {model: openai/gpt-4o}}]
+  general_settings: {master_key: sk-test}
+env: {ORACLE_CASE_GROUP: ui-keys-team-and-caller-visibility}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: ann, user_email: ann@example.org}
+      - {user_id: peer, user_email: peer@example.org}
+      - {user_id: anna, user_email: anna@example.org}
+    teams: [{team_id: core}, {team_id: litellm-dashboard}]
+    scim:
+      users: [{user_id: ann, teams: [core]}, {user_id: peer, teams: [core]}]
+      teams:
+        - team_id: core
+          members_with_roles: [{user_id: ann, role: admin}, {user_id: peer, role: user}]
+    keys:
+      - {token: sk-session, user_id: ann, team_id: litellm-dashboard, role: internal_user, models: [gpt-4o]}
+      - {token: sk-self, user_id: ann, role: internal_user, models: [gpt-4o]}
+      - {token: sk-peer, user_id: peer, team_id: core, models: [gpt-4o]}
+      - {token: sk-other, user_id: anna, models: [gpt-4o]}
+steps:
+  - request: {method: GET, path: "/key/list?team_id=core&page=1&size=50&sort_by=created_at&sort_order=desc&expand=user&return_full_object=true&include_team_keys=true&include_created_by_keys=true&substring_matching=true",
+      headers: &session {authorization: Bearer sk-session, content-type: application/json}, body: null}
+    captures: [{name: teammate, source: {body: {pointer: /keys/0/user/user_email}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /keys/0/created_at, why: independent database clocks},
+      {pointer: /keys/0/updated_at, why: independent database clocks},
+      {pointer: /keys/0/user/created_at, why: independent database clocks},
+      {pointer: /keys/0/user/updated_at, why: independent database clocks},
+      {pointer: /keys/0/user/password, why: betterlite never returns the stored password hash}]}
+  - request: {method: GET, path: "/key/list?user_id=ann&page=1&size=50&sort_by=token&sort_order=desc&expand=user&return_full_object=true&include_team_keys=true&include_created_by_keys=true&substring_matching=true",
+      headers: *session, body: null}
+    captures: [{name: self, source: {body: {pointer: /keys/0/user/user_email}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /keys/0/created_at, why: independent database clocks},
+      {pointer: /keys/0/updated_at, why: independent database clocks},
+      {pointer: /keys/0/user/created_at, why: independent database clocks},
+      {pointer: /keys/0/user/updated_at, why: independent database clocks},
+      {pointer: /keys/0/user/password, why: betterlite never returns the stored password hash},
+      {pointer: /keys/1/created_at, why: independent database clocks},
+      {pointer: /keys/1/updated_at, why: independent database clocks},
+      {pointer: /keys/1/user/created_at, why: independent database clocks},
+      {pointer: /keys/1/user/updated_at, why: independent database clocks},
+      {pointer: /keys/1/user/password, why: betterlite never returns the stored password hash}]}
+  - request: {method: GET, path: "/key/list?user_id=anna&page=1&size=50&sort_by=created_at&sort_order=desc&expand=user&return_full_object=true&include_team_keys=true&include_created_by_keys=true&substring_matching=true",
+      headers: *session, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /error/message, why: betterlite supplies its own error text}]}

@@ -28,17 +28,29 @@ description: >-
 
 
   Router adapters. B8631 builds `RouterCalls` in crates/betterlite-server/src/app/inference/router_calls but leaves
-  this table out, since no core route uses it. Once this module is merged, add `call_types` to RouterCalls there, built
-  from RouterGeneric plus the branch adapters, with one plain adapter per trait as B8631 does: update-before-fallbacks
+  this table out, since no core route uses it. Once this module is merged, write the adapters in B10248's crate
+  betterlite-router-ports, module `call_ports::call_types` (crates/betterlite-router-ports/src/call_ports/call_types.rs
+  and its folder, tests in call_ports/call_types/tests.rs, with `pub mod call_types;` added to call_ports.rs), so B8355's
+  Python router builds the same ones, with one plain adapter per trait as B8631 does, each holding an
+  `Arc<dyn RouterSource>` and calling `current()` on every call: update-before-fallbacks
   (B310, router.py L3837-L3860), the model list (B844), selection (B016) and the request update (B303) reuse the
   adapters of B8631 and B8630 when this task takes B6020's traits, and get their own adapter when it declares a local
   trait. The branch traits declared here for B2489, B3273, B7430, B6460 and B370 get the implementation each of those
-  tasks merged; where one merged only an entry function, the adapter calls that function. Test there that each call
-  type in the table reaches its branch adapter (fakes for branches whose provider needs a network).
+  tasks merged; where one merged only an entry function, the adapter calls that function. B2489's assistants dispatch
+  lives in betterlite-server (crates/betterlite-server/src/api/assistant_dispatch.rs), which the shared crate cannot
+  depend on, so that one adapter stays in router_calls; every other adapter goes in call_ports. Add `call_types` to
+  RouterCalls in router_calls.rs, built from RouterGeneric plus the adapters over `state.shared.router`. Test in
+  call_ports/call_types/tests.rs, over a ProxyRouter built from RouterParts and a fake assistants branch, that each call
+  type in the table reaches its branch adapter (fakes for branches whose provider needs a network), and in
+  router_calls/tests.rs, in tests whose names start with `call_types_`, that an assistants call type reaches the
+  server's assistants adapter.
 scope:
   paths:
   - crates/betterlite-sdk/src/router_call_types.rs
   - crates/betterlite-sdk/src/router_call_types/**
+  - crates/betterlite-router-ports/src/call_ports.rs
+  - crates/betterlite-router-ports/src/call_ports/call_types.rs
+  - crates/betterlite-router-ports/src/call_ports/call_types/**
   - crates/betterlite-server/src/app/inference/router_calls.rs
   - crates/betterlite-server/src/app/inference/router_calls/**
   lint_tables: false
@@ -62,6 +74,8 @@ dod:
     proof: [call-types-responses, call-types-interactions, call-types-agents]
   - text: The passthrough route runs with `passthrough_on_no_deployment` and keeps its client.
     proof: [call-types-passthrough]
+  - text: The adapters live in betterlite-router-ports' call_ports, except the assistants adapter over B2489's server dispatch, and every call type in the table reaches its branch adapter.
+    proof: [call-types-adapters, call-types-assistants]
 checks:
   optional: []
   commands:
@@ -86,6 +100,12 @@ checks:
   - id: call-types-passthrough
     why: A passthrough route fails when no deployment matches.
     run: cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_call_types::tests::passthrough_/)'
+  - id: call-types-adapters
+    why: An adapter is missing from the shared crate, or a call type reaches the wrong branch.
+    run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^call_ports::call_types::/)'
+  - id: call-types-assistants
+    why: RouterCalls has no call type table, or an assistants call type misses the server's assistants adapter.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_calls::tests::call_types_/)'
 oracle_cases: []
 deviations:
   - what: Branch owners that live outside betterlite-sdk are reached through traits passed to the constructor.

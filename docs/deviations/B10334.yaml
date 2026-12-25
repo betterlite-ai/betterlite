@@ -1,0 +1,12 @@
+task: B10334
+deviations:
+  - what: A Job parked on a chat stream's completion runs its own logging work when the deferred call fires. LiteLLM's chat closure takes exactly two arguments, so a one-argument call raises a TypeError inside the fired task and that log is lost.
+    why: Nothing in LiteLLM parks a coroutine on a CustomStreamWrapper closure on purpose, and dropping a log no setup can rely on is lost data.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3477
+  - what: '"Error in deferred streaming success logging" is logged when the deferred success dispatch itself fails, for the chat and the native completion alike. LiteLLM logs it only when asyncio.create_task raises, and a dispatch that fails inside the task leaves an unretrieved task exception.'
+    why: A tracker spawn cannot fail, so the line would never print; reporting the dispatch failure keeps the error visible instead of losing it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3615
+  - what: After the deferred walk, the fields a hook changed in the metadata and litellm_metadata buckets, guardrail records included, are written into the request data, the logging state's litellm_params and model_call_details.litellm_params under the bucket they were written in, every time the walk ends. In LiteLLM those edits reach the request only through dicts the shallow model-level merge shares, so a bucket the request did not already have stays on the merged copy, and _sync_guardrail_info_to_logging_obj copies records only from a decorated hook and always into litellm_params["metadata"].
+    why: betterlite's request data and logging state are separate copies, not shared Python dicts, so the edits have to be written back explicitly; doing it once per walk keeps the spend log's guardrail_information complete without depending on dict identity, and the copy skips records already there.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L8111-L8112
+kept_bugs: []

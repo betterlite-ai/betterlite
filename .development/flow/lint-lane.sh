@@ -53,6 +53,17 @@ size=$(du -s -BG "${target}" 2> /dev/null) || size=0
 if [[ "${size%%G*}" -gt 20 ]]; then
   rm -rf -- "${target}"
 fi
+free=$(df --output=avail -BG "${root}") || free=0
+free=${free##*$'\n'}
+# four lane targets of up to 20 GB each would take the disk to the 95% line where next-slot.sh holds every dispatch
+if [[ "${free//[ G]/}" -lt 60 ]]; then
+  rm -rf -- "${target}"
+  printf '%(%FT%T)T,%s,%s,%s,0,disk,%s,0\n' -1 "${id}" "${lane}" "${waited}" "${packages}" >> "${root}/runs.csv"
+  echo "the disk has under 60 GB free, so CI lints this change"
+  exit 0
+fi
+# rustc-turns.sh opens its lock files in the target before cargo creates it, so a missing folder failed every lane run from 12-02 on
+mkdir -p "${target}" || exit 1
 # the heavy builds take turns as in CI: four lanes at 7 jobs ran dispatches into their 16 GB cap (B762 on 11-28 04:39, B10182 on 11-29 04:44)
 export CARGO_TARGET_DIR=${target} RUSTC_WRAPPER=${PWD}/.github/scripts/rustc-turns.sh RUSTC_TURNS_DIR=${target} CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=7
 # cargo hashes a workspace crate by its path inside the workspace, so all worktrees share one build of it and file mtimes alone decide whether it is fresh

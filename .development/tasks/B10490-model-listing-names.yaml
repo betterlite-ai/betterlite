@@ -1,0 +1,165 @@
+id: B10490
+title: The model listing's team public names, caller aliases, display names and Claude Code view ids, as LiteLLM computes them
+description: >-
+  LiteLLM's GET /v1/models and /v1/models/{model_id} (proxy_server.py L11545-L11911) name each listed model through
+  litellm/proxy/common_utils/model_listing_utils.py. TeamModelNameTranslator (L241-L372) shows a team-scoped deployment
+  (model_name `model_name_{team_id}_...` with model_info team_id and team_public_model_name, both non-empty text) under
+  its public name: build_internal_to_public_map reads the router's model list and is empty when
+  general_settings.use_team_public_model_name is exactly false; listing_entries answers (response_id, lookup_id) pairs,
+  first occurrence wins per response id; resolve_public_name maps a public id back to the first accessible internal
+  key. caller_alias_maps (L172-L181) gives the key's and the team's alias maps, and only the key's when the listing
+  names another team than the key's; alias_map keeps only text-to-text entries, alias_target rewrites a model id
+  through the maps in /chat/completions order unless the id is already listed, and alias_listing_entries appends one
+  row per own alias whose target is listed (L184-L229). configured_display_names (L39-L58) reads each entry's
+  model_info.display_name through Router.get_configured_display_name (router.py L10530-L10548), non-blank text only.
+  The Claude Code view (L80-L134) lists a model under claude_code_model_id: a wildcard id unchanged, an id matching
+  claude|anthropic kept, any other `claude-router-` plus its UTF-8 hex, with `[1m]` appended when max_input_tokens is
+  at least 1,000,000, and the first of the marked and plain forms that decodes back to the id through
+  claude_code_group_name; is_claude_code_client is a user-agent starting claude-cli/ or claude-code/
+  (anthropic/common_utils.py L124-L127) or x-gateway-client claude-code, case-insensitive.
+
+
+  betterlite has parts. betterlite-auth auth_context_sources/claude.rs holds ClaudeNameSources (ClaudeCodeRoutingNames),
+  claude_code_requested_group (claude_code_group_name) and the private decoder; betterlite-server
+  routes/model_management/state.rs builds a private internal-to-public map without the flag. Nothing lists names the
+  way the routes need. This task writes the helpers as pure functions; B10491 composes them into the routes and moves
+  state.rs's private map onto them.
+
+
+  Code. In betterlite-server-management model_listing (declare the files in model_listing.rs, tests in each module's
+  tests.rs): team_names.rs with `internal_to_public(deployments, enabled) -> BTreeMap<String, String>` over the
+  router's deployment specs, `listing_entries` and `resolve_public_name`; caller_aliases.rs with CallerAliases { own,
+  rewrite } and caller_alias_maps over the key aliases, the team model aliases, the key's team id, the listed team id
+  and the global model_alias_map (config.sections.pre_call reads litellm_settings.model_alias_map; take it from there),
+  alias_target and alias_listing_entries; display_names.rs with configured_display_names over a lookup of the group's
+  first deployment model_info. In betterlite-auth auth_context_sources/claude_view.rs (declare it in
+  auth_context_sources.rs) the encoder next to claude.rs's decoder: claude_code_model_id, is_claude_code_client and
+  claude_code_view_ids (served id to view id), sharing CLAUDE_ROUTER_PREFIX, ONE_MILLION_SUFFIX and the decoder with
+  claude.rs; make what claude.rs keeps private pub(crate) rather than writing it again. The Claude Code user-agent
+  prefixes exist as betterlite-prompts cache_defaults/selection.rs's CLAUDE_CODE_USER_AGENTS; move that list
+  and is_claude_code_user_agent once into betterlite-context claude_code_client.rs (betterlite-anthropic depends on
+  betterlite-prompts and betterlite-auth on neither, so the context crate is the lowest home both reach; the architect
+  declares the module) and use it from both.
+
+
+  Config. general_settings.use_team_public_model_name joins config.sections.model_visibility as a bool defaulting to
+  true; only a YAML false turns it off, as `is not False` reads it, and an os.environ/ reference is read as the bool it
+  names, as model_list_healthy_only is. A model_visibility test loads it.
+
+
+  Tests per module, names starting `listing_names_`: two team rows sharing a public name list once under it with the
+  first internal key; a global and a team alias of the same public name keep the global first; the flag off lists the
+  internal keys; resolve_public_name of a public name outside the caller's models answers it unchanged; caller aliases
+  for another team drop the team map; alias_target leaves a listed id alone and rewrites team, key, global, key in that
+  order; an alias whose target is not listed adds no row and an alias colliding with a listed id keeps the listed one;
+  a display name of blank text is absent; claude_code_model_id keeps claude-3-haiku, hex-encodes gpt-4o, marks a
+  1,000,000-token window with [1m] and leaves openai/* alone; a user-agent claude-code/2.0 and an x-gateway-client
+  Claude-Code both select the view.
+
+
+  Oracle. Helper cases in tools/oracle/cases/helpers/model-listing/, the Python adapter calling LiteLLM's
+  model_listing_utils functions with a litellm Router built from the case's model_list where they read one:
+  team-public-names-first-wins, team-public-names-flag-off, resolve-public-name-scoped, caller-aliases-other-team,
+  alias-listing-entries, claude-code-view-ids and display-names-blank.
+scope:
+  paths:
+  - "tools/oracle/src/helpers/server/model_visibility/output.rs"
+  - "crates/betterlite-server-management/src/model_visibility/tests.rs"
+  - crates/betterlite-server-management/src/model_listing.rs
+  - crates/betterlite-server-management/src/model_listing/team_names.rs
+  - crates/betterlite-server-management/src/model_listing/team_names/**
+  - crates/betterlite-server-management/src/model_listing/caller_aliases.rs
+  - crates/betterlite-server-management/src/model_listing/caller_aliases/**
+  - crates/betterlite-server-management/src/model_listing/display_names.rs
+  - crates/betterlite-server-management/src/model_listing/display_names/**
+  - crates/betterlite-auth/src/auth_context_sources.rs
+  - crates/betterlite-auth/src/auth_context_sources/claude.rs
+  - crates/betterlite-auth/src/auth_context_sources/claude_view.rs
+  - crates/betterlite-auth/src/auth_context_sources/claude_view/**
+  - crates/betterlite-context/src/claude_code_client.rs
+  - crates/betterlite-context/src/claude_code_client/**
+  - crates/betterlite-prompts/src/cache_defaults/selection.rs
+  - crates/betterlite-config/src/sections/model_visibility.rs
+  - crates/betterlite-config/src/sections/model_visibility/tests.rs
+  - tools/oracle/cases/helpers/model-listing/**
+  - tools/oracle/fuzz/corpus/helper_case/model-listing-*
+  - tools/oracle/helpers/b10490.py
+  - tools/oracle/helpers/operations.txt
+  - tools/oracle/src/helpers/server/lib.rs
+  - tools/oracle/src/helpers/server/b10490.rs
+  - crates/betterlite-server-ops/src/health_router_state/tests.rs
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/model_listing_utils.py#L241-L372
+  why: TeamModelNameTranslator, the flag, the first-wins listing entries and the scoped reverse lookup.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/model_listing_utils.py#L161-L229
+  why: CallerAliases, caller_alias_maps, alias_map, alias_target and alias_listing_entries.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/model_listing_utils.py#L29-L134
+  why: configured_display_names and the Claude Code view ids.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10530-L10548
+  why: get_configured_display_name, the display name a deployment configures.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/common_utils.py#L124-L127
+  why: is_claude_code_user_agent's two prefixes.
+dod:
+- text: >-
+    The team public names, caller aliases, display names and Claude Code view ids answer what LiteLLM's
+    model_listing_utils answers for the same router and caller.
+  proof: [listing-names-tests, oracle, helper-python, helper-case-corpus]
+- text: general_settings.use_team_public_model_name loads into model_visibility with LiteLLM's default and reading.
+  proof: [config-tests]
+- text: The Claude Code user-agent prefixes and the compatibility id codec live in one place each.
+  proof: [one-codec]
+checks:
+  mutants_tests: 'test(/^sections::model_visibility::/) | test(/^model_listing::/) | test(/^auth_context_sources::claude_view::/) | test(/^claude_code_client::/) | test(/^cache_defaults::/)'
+  optional: [mutants]
+  commands:
+  - id: listing-names-tests
+    why: a listing helper names a model differently from LiteLLM
+    run: >-
+      cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^model_listing::(team_names|caller_aliases|display_names)::tests::listing_names_/)' &&
+      cargo nextest run --locked -p betterlite-auth --no-tests=fail -E 'test(/^auth_context_sources::claude_view::tests::listing_names_/)'
+  - id: config-tests
+    why: the flag is not loaded, or a value other than false turns it off
+    run: >-
+      grep -q 'use_team_public_model_name' crates/betterlite-config/src/sections/model_visibility.rs &&
+      cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::model_visibility::/)'
+  - id: one-codec
+    why: a second copy of the user-agent prefixes or the hex codec exists
+    run: >-
+      test -z "$(grep -rln --include=*.rs '"claude-cli/"' crates/betterlite-prompts/src crates/betterlite-auth/src crates/betterlite-server-management/src)" &&
+      test -z "$(grep -rn --include=*.rs 'hex::encode' crates/betterlite-server-management/src/model_listing)"
+  - id: helper-python
+    why: the b10490 adapter is missing or fails the strict Python checks
+    run: >-
+      test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/b10490.py tools/oracle/helpers/b10490)" &&
+      uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers &&
+      uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
+  - id: helper-case-corpus
+    why: no new b10490 seed reaches the shared helper case parser
+    run: >-
+      test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/model-listing-*")" &&
+      grep -lE 'b10490"?:' tools/oracle/fuzz/corpus/helper_case/model-listing-* &&
+      cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-server --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+oracle_cases:
+- tools/oracle/cases/helpers/model-listing/team-public-names-first-wins.yaml
+- tools/oracle/cases/helpers/model-listing/team-public-names-flag-off.yaml
+- tools/oracle/cases/helpers/model-listing/resolve-public-name-scoped.yaml
+- tools/oracle/cases/helpers/model-listing/caller-aliases-other-team.yaml
+- tools/oracle/cases/helpers/model-listing/alias-listing-entries.yaml
+- tools/oracle/cases/helpers/model-listing/claude-code-view-ids.yaml
+- tools/oracle/cases/helpers/model-listing/display-names-blank.yaml
+deviations: []
+out_of_scope:
+- "The routes that compose these helpers, the blocked and hidden names and moving state.rs's private map onto team_names: B10491."
+- "claude_code_requested_group, ClaudeNameSources and the request-side model normalization: betterlite-auth, built; this task only adds the encoder beside them."
+- "create_anthropic_model_list_response: betterlite-anthropic headers/catalog.rs, built."
+pitfalls:
+- "_response_to_lookup_map uses setdefault, so the first internal key seen keeps a public id; a BTreeMap insert would keep the last."
+- "_alias_names keeps first-seen order across the own maps (dict.fromkeys), and alias_listing_entries skips an alias that is already a response id."
+- "claude_code_model_id tests `max_input_tokens >= 1_000_000` on the row's value; a missing or null window never marks [1m]."
+- "alias_map validates the mapping strictly and drops non-text keys and values one by one; a non-mapping alias value reads as no aliases, not an error."
+- "The hex is of the UTF-8 bytes, lowercase, as bytes.hex() writes it."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

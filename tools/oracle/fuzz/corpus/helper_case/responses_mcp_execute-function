@@ -1,0 +1,6 @@
+kind: helper
+name: function-call-execution
+call:
+  responses_mcp_execute: {"tool_server_map": {"weather-lookup": "weather"}, "tool_calls": [{"id": "call-1", "name": "weather-lookup", "arguments": "{\"city\":\"Paris\"}"}], "response": {"content": [{"type": "text", "text": "sunny"}], "isError": false}, "status": null}
+env: {}
+compare: {ignore: []}

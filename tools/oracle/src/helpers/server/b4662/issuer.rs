@@ -7,8 +7,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use betterlite_oracle_helper_api::error::HelperError;
-use betterlite_server::mcp::backfills::issuer::heal_stamped_issuers;
-use betterlite_server::mcp::backfills::{
+use betterlite_server_mcp::mcp::backfills::issuer::heal_stamped_issuers;
+use betterlite_server_mcp::mcp::backfills::{
     DISCOVERY_ACTOR, ISSUER_STAMP_BACKFILL_ACTOR, IssuerBackfillTable, IssuerCandidateRow,
 };
 

@@ -1,0 +1,42 @@
+# The BYOK scope keeps the caller's own team's row and every row without a team_id, and
+# drops the row another team owns so its name, api_base and team_id never leak.
+name: model-info-v1-grants-foreign-byok-hidden
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: first
+      litellm_params:
+        model: openai/first-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-first}
+    - model_name: team-a-model
+      litellm_params:
+        model: openai/team-a-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-team-a, team_id: team-a}
+    - model_name: team-b-model
+      litellm_params:
+        model: openai/team-b-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-team-b, team_id: team-b}
+env: {ORACLE_CASE_GROUP: model-info-v1-grants-foreign-byok-hidden}
+database:
+  seed:
+    users: [{user_id: member-owner}]
+    teams:
+      - {team_id: team-a}
+      - {team_id: team-b}
+    memberships: [{user_id: member-owner, team_id: team-a}]
+    keys:
+      - {token: sk-member-token, user_id: member-owner, team_id: team-a, role: internal_user, models: []}
+upstream: []
+request:
+  method: GET
+  path: /model/info
+  headers: {authorization: Bearer sk-member-token}
+  body: null
+compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

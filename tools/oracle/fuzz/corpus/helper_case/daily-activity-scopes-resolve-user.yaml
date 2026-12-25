@@ -1,0 +1,9 @@
+kind: helper
+name: daily-activity-scopes-resolve-user-seed
+call:
+  b3094:
+    function: resolve_user
+    caller: {user_id: alice, user_role: internal_user}
+    query: {start_date: null, end_date: null, model: null, api_key: null, user_id: bob, timezone: null, include_current_utc_day: false}
+env: {}
+compare: {ignore: []}

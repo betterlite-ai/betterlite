@@ -1,3 +1,4 @@
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 use betterlite_cache::evicted_client_closer::EvictableClient;
@@ -26,5 +27,26 @@ impl<Client: EvictableClient> ClientCache for LlmClientCache<Client> {
 
     fn cached(&self, key: &str) -> Result<Option<Arc<Client>>, LlmClientCacheError> {
         self.get_cache(key)
+    }
+}
+
+// The binder offers the lookup its caller owns; the proxy has no initialized SDK client to find, so it answers none
+pub struct NoClientCache<Client> {
+    _client: PhantomData<Client>,
+}
+
+impl<Client> Default for NoClientCache<Client> {
+    fn default() -> Self {
+        Self {
+            _client: PhantomData,
+        }
+    }
+}
+
+impl<Client> ClientCache for NoClientCache<Client> {
+    type Client = Client;
+
+    fn cached(&self, _key: &str) -> Result<Option<Arc<Client>>, LlmClientCacheError> {
+        Ok(None)
     }
 }

@@ -1,0 +1,48 @@
+kind: helper
+name: jwt-key-resolution-global-cache-tier
+call:
+  jwt_key_resolution:
+    fields:
+      virtual_key_claim_field: role
+      virtual_key_mapping_cache_ttl: 1.5
+      unregistered_jwt_client_behavior: fallback_team_mapping
+    claims: {role: admin, _litellm_jwt_issuer: "https://idp.example"}
+    mappings:
+      - {jwt_issuer: "", jwt_claim_name: role, jwt_claim_value: admin, token: hash-global}
+    identity:
+      hash-global: {user_id: user-1, team_id: team-1}
+calls:
+  - jwt_key_resolution:
+      fields:
+        virtual_key_claim_field: role
+        virtual_key_mapping_cache_ttl: 1.5
+        unregistered_jwt_client_behavior: fallback_team_mapping
+      claims: {role: admin, _litellm_jwt_issuer: "https://idp.example"}
+      cache:
+        "jwt_key_mapping:role:admin": hash-cached
+      identity:
+        hash-cached: {user_id: user-2, team_id: team-2}
+  - jwt_key_resolution:
+      fields:
+        virtual_key_claim_field: role
+        virtual_key_mapping_cache_ttl: 1.5
+        unregistered_jwt_client_behavior: fallback_team_mapping
+      claims: {role: admin, _litellm_jwt_issuer: "https://idp.example"}
+      cache:
+        "jwt_key_mapping:role:admin": __NO_MAPPING__
+      mappings:
+        - {jwt_issuer: "", jwt_claim_name: role, jwt_claim_value: admin, token: hash-global}
+      identity:
+        hash-global: {user_id: user-1, team_id: team-1}
+  - jwt_key_resolution:
+      fields:
+        virtual_key_claim_field: role
+        virtual_key_mapping_cache_ttl: 1.5
+        unregistered_jwt_client_behavior: fallback_team_mapping
+      claims: {role: admin}
+      mappings:
+        - {jwt_issuer: "", jwt_claim_name: role, jwt_claim_value: admin, token: hash-global}
+      identity:
+        hash-global: {user_id: user-1, team_id: team-1}
+env: {}
+compare: {ignore: []}

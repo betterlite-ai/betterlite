@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, TryFromFloatSecsError};
 
+use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::controls::call_params::DropParams;
 use betterlite_models::controls::json_value::JsonValue;
@@ -13,9 +14,11 @@ use url::Url;
 
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::azure_dispatch::call::Composition;
+use crate::bedrock_dispatch::runtime::{BedrockRuntime, identity};
 use crate::operation::OperationError;
 use crate::provider::Provider;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
+use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 
 // LiteLLM's DEFAULT_REQUEST_TIMEOUT_SECONDS
 const DEFAULT_TIMEOUT_SECONDS: f64 = 6000.0;
@@ -41,11 +44,25 @@ pub struct Deployment {
     pub provider_affinity_header: Option<String>,
     pub anthropic: Option<Arc<AnthropicRuntime>>,
     pub regional: Option<Arc<RegionalRuntime>>,
+    pub self_hosted: Option<Arc<SelfHostedRuntime>>,
+    // the server's one subscription runtime, shared by every chatgpt and github_copilot deployment
+    pub subscription: Option<Arc<SubscriptionRuntime>>,
     // The model_list entry id, so the regional gateway keeps one uploader per deployment.
     pub model_id: Option<String>,
 }
 
 impl Deployment {
+    pub(crate) fn bedrock(
+        &self,
+    ) -> Result<(&AnthropicRuntime, &BedrockRuntime, usize), OperationError> {
+        let missing = || OperationError::UnavailableAdapter {
+            provider: "bedrock".to_owned(),
+        };
+        let shared = self.anthropic.as_deref().ok_or_else(missing)?;
+        let runtime = shared.bedrock.as_ref().ok_or_else(missing)?;
+        let index = identity(&runtime.ids, self.model_id.as_deref()).ok_or_else(missing)?;
+        Ok((shared, runtime, index))
+    }
     #[must_use]
     pub fn from_chat(deployment: &ChatDeployment) -> Self {
         let model = match &deployment.provider {
@@ -67,6 +84,8 @@ impl Deployment {
             provider_affinity_header: None,
             anthropic: None,
             regional: None,
+            self_hosted: None,
+            subscription: None,
             model_id: Some(deployment.model_id.clone()),
         }
     }
@@ -107,6 +126,8 @@ impl Deployment {
             provider_affinity_header,
             anthropic: None,
             regional: None,
+            self_hosted: None,
+            subscription: None,
             model_id: None,
         })
     }

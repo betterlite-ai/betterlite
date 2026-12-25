@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+betterlite-secrets = { path = "../../crates/betterlite-secrets" }
 chrono.workspace = true
 hex.workspace = true
 rust_decimal = { workspace = true, features = ["db-tokio-postgres"] }
@@ -18,7 +19,7 @@ sha2.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-tokio-postgres.workspace = true
+tokio-postgres = { workspace = true, features = ["with-chrono-0_4"] }
 tokio-postgres-rustls-improved.workspace = true
 url = "2.5.8"
 uuid.workspace = true

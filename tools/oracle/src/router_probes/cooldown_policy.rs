@@ -1,4 +1,4 @@
-mod fixtures;
+pub(crate) mod fixtures;
 mod scenario;
 
 use betterlite_router::cooldown_decisions::failure::{FailureFacts, Seconds};

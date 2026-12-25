@@ -1,0 +1,14 @@
+name: team-update-callback-storage
+config: |
+  general_settings:
+    master_key: oracle-team-update-callback
+env: {}
+upstream: []
+database:
+  seed: {}
+request:
+  method: POST
+  path: /team/update
+  headers: {authorization: Bearer oracle-team-update-callback, content-type: application/json}
+  body: {team_id: team-absent, metadata: {logging: [{callback_vars: {AWS_SECRET_ACCESS_KEY: plain-secret}}]}}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "LiteLLM passes the HTTPException detail dict to ProxyException.message, so its body carries the dict repr; status, type, null param and code are the contract"}]}

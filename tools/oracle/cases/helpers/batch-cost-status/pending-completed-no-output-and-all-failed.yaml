@@ -1,0 +1,19 @@
+kind: helper
+name: batch-cost-status-pending-completed-no-output-and-all-failed
+call:
+  batch_cost_status:
+    status: in_progress
+calls:
+  - batch_cost_status:
+      status: completed
+      request_counts: {total: 4, completed: 0}
+  - batch_cost_status:
+      status: completed
+      request_counts: {total: 4, completed: 4}
+  - batch_cost_status:
+      status: cancelled
+  - batch_cost_status:
+      status: completed
+      output_file_id: file-output
+env: {}
+compare: {ignore: []}

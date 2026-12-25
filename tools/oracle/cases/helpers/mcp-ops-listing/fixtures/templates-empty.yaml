@@ -1,0 +1,14 @@
+{
+  "kind": "helper",
+  "name": "mcp-ops-listing-templates-empty",
+  "call": {
+    "b8197": {
+      "kind": "templates",
+      "servers": []
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

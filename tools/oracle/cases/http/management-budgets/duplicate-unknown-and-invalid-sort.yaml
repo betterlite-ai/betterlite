@@ -1,0 +1,48 @@
+kind: helper
+name: management-budgets-duplicate-unknown-and-invalid-sort
+call:
+  b1703:
+    caller_role: proxy_admin
+    database: true
+    fail: false
+    total: 0
+    rows: []
+    query: "page=1&page=2"
+calls:
+  - b1703:
+      caller_role: proxy_admin
+      database: true
+      fail: false
+      total: 0
+      rows: []
+      query: "nope=1"
+  - b1703:
+      caller_role: proxy_admin
+      database: true
+      fail: false
+      total: 0
+      rows: []
+      query: "sort=budget_duration"
+  - b1703:
+      caller_role: proxy_admin
+      database: true
+      fail: false
+      total: 0
+      rows: []
+      query: "sort=-created_at,created_at"
+  - b1703:
+      caller_role: proxy_admin
+      database: true
+      fail: false
+      total: 0
+      rows: []
+      query: "filter%5Bmax_budget%5D=5"
+  - b1703:
+      caller_role: proxy_admin
+      database: true
+      fail: false
+      total: 0
+      rows: []
+      query: "filter%5Bbudget_duration%5D=7d"
+env: {}
+compare: {ignore: []}

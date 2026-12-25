@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::http::HeaderMap;
@@ -6,28 +7,26 @@ use betterlite_core::operation::text_completion::{
     TextCompletionResult,
 };
 use betterlite_core::operation::text_stream::TextStreamAnswer;
-use betterlite_http::error::HttpError;
-use betterlite_models::controls::control_options::ControlOptions;
-use betterlite_models::decisions::Json;
-use betterlite_openai::chat::response::ChatResponse;
-use betterlite_openai::chat::{ChatRequest, execution::ChatError};
-use betterlite_openai::completion_chat_bridge::{answer::text_completion_response, chat_request};
+use betterlite_models::{controls::control_options::ControlOptions, decisions::Json};
+use betterlite_openai::chat::{ChatRequest, execution::ChatError, response::ChatResponse};
+use betterlite_openai::completion_chat_bridge::answer::text_completion_response;
 use betterlite_openai::stream::SseParser;
 use betterlite_openai::text_completion_execution::{
     CompletionAnswer, CompletionCallAnswer, CompletionSend, failure::CompletionFailure,
     log::TracingCompletionLog,
 };
 use betterlite_openai::text_completion_stream::shaped_chunk;
-use betterlite_provider::anthropic_dispatch::AnthropicResult;
-use betterlite_provider::anthropic_dispatch::gateway::reply::AnthropicReply;
+use betterlite_provider::anthropic_dispatch::{AnthropicResult, gateway::reply::AnthropicReply};
+use betterlite_provider::hosted_platform_dispatch::gateway::HostedPlatform;
 use betterlite_provider::operation::{ChatCompletion, OperationResult};
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use betterlite_provider::regional_host_dispatch::gateway::{Regional, RegionalResult};
-use futures_util::stream::BoxStream;
+use betterlite_provider::self_hosted_dispatch::SelfHostedResult;
 use futures_util::stream::StreamExt as _;
 
 use super::CompletionCalls;
+use super::options::chat_input;
 pub(super) use super::streaming::chunks::{ChatChunks, ChunkUsage};
 use super::streaming::chunks::{chat_stream_answer, frames_answer};
 use super::streaming::{self, StreamRoute, StreamUsage, provider_stream};
@@ -74,12 +73,12 @@ fn mark_text_stream_absent(
     runtimes: Runtimes<'_>,
 ) {
     if call.request.stream.is_none()
-        && matches!(
-            Provider::from_deployment(&call.deployment, runtimes.azure),
-            Ok(Provider::Regional(
-                Regional::Gigachat | Regional::Minimax | Regional::NlpCloud
-            ))
-        )
+        && let Ok(
+            Provider::Regional(Regional::Gigachat | Regional::Minimax | Regional::NlpCloud)
+            | Provider::SelfHosted(_)
+            | Provider::HostedPlatform(_)
+            | Provider::OpenAi(_),
+        ) = Provider::from_deployment(&call.deployment, runtimes.azure)
     {
         chat.passthrough.insert(
             String::from(TEXT_COMPLETION_STREAM_ABSENT),
@@ -88,25 +87,29 @@ fn mark_text_stream_absent(
     }
 }
 
-// the chat endpoint reached for a chat-catalog deployment, with the one Anthropic runtime the application built
 pub(super) async fn chat_bridge(
     calls: &CompletionCalls,
     call: &TextCompletionCallInput<'_>,
     mode: ChatCallMode,
 ) -> Result<ChatCallAnswer, TextCompletionFailure> {
-    let runtime = calls.anthropic()?;
     // startup already refused a configuration whose regional runtime could not load
-    let regional = calls
-        .state
-        .regional_runtime
-        .runtime
-        .as_ref()
-        .map_err(|error| TextCompletionFailure::internal(&error.to_string()))?;
-    let mut chat = chat_request(call.request).map_err(bridge_failure)?;
+    let loaded = calls.state.regional_runtime.runtime.as_ref();
+    let regional = loaded.map_err(|error| TextCompletionFailure::internal(&error.to_string()))?;
+    if let Ok(Provider::HostedPlatform(HostedPlatform::FireworksAi | HostedPlatform::TogetherAi)) =
+        Provider::from_deployment(&call.deployment, &calls.state.azure_runtime.composition)
+    {
+        let model = &call.deployment.litellm_model;
+        let slug = model.split('/').next().unwrap_or("hosted_platform");
+        let failure = TextCompletionFailure::new(501, Some("UnavailableAdapter"), slug.to_owned());
+        return Err(failure);
+    }
+    let mut chat = chat_input(call.request)?;
     let control = ControlOptions::default();
     let runtimes = Runtimes {
-        anthropic: Some(runtime),
+        anthropic: Some(calls.anthropic()?),
         regional: Some(regional),
+        self_hosted: calls.state.self_hosted_runtime.runtime.as_ref().ok(),
+        subscription: Some(&calls.state.subscription_runtime),
         azure: &calls.state.azure_runtime.composition,
     };
     mark_text_stream_absent(&mut chat, call, runtimes);
@@ -125,7 +128,6 @@ pub(super) async fn chat_bridge(
     Ok(ChatCallAnswer::Buffered(text_result(answer)))
 }
 
-// Only the Anthropic and regional adapters read a runtime, so every other deployment keeps the route's stream.
 async fn streamed_answer(
     calls: &CompletionCalls,
     call: &TextCompletionCallInput<'_>,
@@ -135,7 +137,12 @@ async fn streamed_answer(
 ) -> Result<TextStreamAnswer, TextCompletionFailure> {
     if !matches!(
         Provider::from_deployment(&call.deployment, runtimes.azure),
-        Ok(Provider::Anthropic(_) | Provider::Regional(_) | Provider::EmbeddingRerank(_))
+        Ok(Provider::Anthropic(_)
+            | Provider::Regional(_)
+            | Provider::EmbeddingRerank(_)
+            | Provider::HostedPlatform(_)
+            | Provider::SelfHosted(_)
+            | Provider::Subscription(_))
     ) {
         return streaming::streamed(calls, call, chat, control).await;
     }
@@ -144,45 +151,48 @@ async fn streamed_answer(
         usage: StreamUsage::Text,
         anthropic: runtimes.anthropic,
         regional: runtimes.regional,
+        self_hosted: runtimes.self_hosted,
+        subscription: runtimes.subscription,
         azure: runtimes.azure,
     };
     let started = Instant::now();
     let answered = provider_stream(executor, &call.deployment, chat, control, route).await;
     let (result, headers) = answered.map_err(|error| chat_call_failure(error, calls))?;
-    // a MiniMax or compatible arm answers the provider's own OpenAI stream, read by the route's shared path
+    answered_stream(calls, call, result, headers, started.elapsed())
+}
+
+fn answered_stream(
+    calls: &CompletionCalls,
+    call: &TextCompletionCallInput<'_>,
+    result: OperationResult,
+    headers: HeaderMap,
+    took: Duration,
+) -> Result<TextStreamAnswer, TextCompletionFailure> {
+    let model = call.request.model.as_deref();
+    let options = call.request.stream_options.as_ref();
+    let usage = options.is_some_and(|flag| flag.include_usage == Some(true));
     if let OperationResult::Stream(stream) = result {
-        let options = call.request.stream_options.as_ref();
-        let usage = options.is_some_and(|flag| flag.include_usage);
-        return Ok(chat_stream_answer(
-            *stream,
-            call.request.model.as_deref(),
-            usage,
-            started.elapsed(),
-        ));
+        let shared = Arc::clone(&calls.state.executor);
+        return Ok(chat_stream_answer(*stream, model, usage, took, shared));
     }
-    let Some(frames) = provider_frames(result) else {
-        return Err(TextCompletionFailure::internal(MISMATCHED));
-    };
+    let (frames, chunk_usage) =
+        if let OperationResult::SelfHosted(SelfHostedResult::Stream(frames)) = result {
+            (frames, ChunkUsage::Chat(usage))
+        } else if let OperationResult::Anthropic(AnthropicResult::Stream(frames))
+        | OperationResult::Regional(RegionalResult::Stream(frames)) = result
+        {
+            (frames, ChunkUsage::Anthropic)
+        } else {
+            return Err(TextCompletionFailure::internal(MISMATCHED));
+        };
     let chunks = ChatChunks {
         bytes: frames,
         parser: SseParser::default(),
-        model: call.request.model.as_deref().unwrap_or_default().to_owned(),
-        usage: ChunkUsage::Anthropic,
+        model: model.unwrap_or_default().to_owned(),
+        usage: chunk_usage,
     };
-    Ok(frames_answer(chunks, headers, started.elapsed()))
-}
-
-// Both adapters rebuild their provider's chunks as the same LiteLLM frames, and each result shape is read as it came.
-fn provider_frames(
-    result: OperationResult,
-) -> Option<BoxStream<'static, Result<Vec<u8>, HttpError>>> {
-    if let OperationResult::Anthropic(AnthropicResult::Stream(frames)) = result {
-        return Some(frames);
-    }
-    if let OperationResult::Regional(RegionalResult::Stream(frames)) = result {
-        return Some(frames);
-    }
-    None
+    let shared = Arc::clone(&calls.state.executor);
+    Ok(frames_answer(chunks, headers, took, shared))
 }
 
 // The Messages reply read back as the chat response LiteLLM's text conversion takes; its tool calls and thinking drop out.

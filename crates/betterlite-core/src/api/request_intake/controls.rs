@@ -1,0 +1,142 @@
+use crate::api::request_destination::RequestData;
+use betterlite_models::decisions::Json;
+// ast-grep-ignore: no-long-names - the B1104 helper keeps its published name
+use crate::api::request_metadata_safety::strip::strip_untrusted_request_header_controls;
+
+use super::json_ext::as_object_mut;
+
+const METADATA_FIELD: &str = "metadata";
+const LITELLM_METADATA_FIELD: &str = "litellm_metadata";
+const HEADERS_KEY: &str = "headers";
+const USER_API_KEY_PREFIX: &str = "user_api_key_";
+
+// every proxy-owned root key a caller may not set, in LiteLLM's tuple order
+pub const UNTRUSTED_ROOT_CONTROL_FIELDS: [&str; 35] = [
+    "weights",
+    "_router_weights",
+    "proxy_server_request",
+    "standard_logging_object",
+    "secret_fields",
+    "mock_response",
+    "mock_tool_calls",
+    "disable_global_guardrails",
+    "disable_global_guardrail",
+    "enable_prompt_caching",
+    "opted_out_global_guardrails",
+    "applied_guardrails",
+    "applied_policies",
+    "policy_sources",
+    "guardrail_scan_ids",
+    "guardrail_scan_metadata",
+    "routing_decision",
+    "litellm_gateway_injected_cache",
+    "pillar_response_headers",
+    "_guardrail_pipelines",
+    "_pipeline_managed_guardrails",
+    "callbacks",
+    "service_callback",
+    "logger_fn",
+    "litellm_trusted_callback_vars",
+    "litellm_disabled_callbacks",
+    "_agentic_loop_depth",
+    "_agentic_loop_fingerprints",
+    "_code_interpreter_interception_active",
+    "_code_interpreter_interception_converted_stream",
+    "_code_interpreter_interception_sandbox_key",
+    "_code_interpreter_interception_session_scoped",
+    "_headroom_interception_converted_stream",
+    "max_agentic_loops",
+    "client_side_timeout",
+];
+
+pub(super) const CLIENT_MOCK_CONTROL_FIELDS: [&str; 2] = ["mock_response", "mock_tool_calls"];
+
+// the metadata members stripped after the string-to-object parse, on both metadata slots
+pub(super) const METADATA_CONTROL_FIELDS: [&str; 29] = [
+    "disable_global_guardrails",
+    "disable_global_guardrail",
+    "opted_out_global_guardrails",
+    "pillar_response_headers",
+    "_pillar_response_headers_trusted",
+    "pillar_flagged",
+    "pillar_scanners",
+    "pillar_evidence",
+    "pillar_evidence_truncated",
+    "pillar_session_id_response",
+    "applied_guardrails",
+    "applied_policies",
+    "policy_sources",
+    "guardrail_scan_ids",
+    "guardrail_scan_metadata",
+    "routing_decision",
+    "litellm_gateway_injected_cache",
+    "_session_deployment_affinity_ttl",
+    "_consumed_request_tags",
+    "_routing_request_tags",
+    "internal_call_origin",
+    "standard_logging_object",
+    "proxy_server_request",
+    "secret_fields",
+    "_guardrail_pipelines",
+    "_pipeline_managed_guardrails",
+    "client_disconnected",
+    "error_information",
+    "_pre_call_executed_guardrails",
+];
+
+// sorted, so a snapshot lists them the way tuple(sorted(...)) does
+pub(super) const TRANSPORT_ONLY_CREDENTIAL_KEYS: [&str; 3] =
+    ["api_key", "headers", "provider_specific_header"];
+
+pub(super) fn strip_root_controls(data: &mut RequestData, allow_mock: bool) {
+    for key in UNTRUSTED_ROOT_CONTROL_FIELDS {
+        if allow_mock && CLIENT_MOCK_CONTROL_FIELDS.contains(&key) {
+            continue;
+        }
+        data.shift_remove(key);
+    }
+}
+
+pub(super) fn strip_user_api_key_prefix(data: &mut RequestData) {
+    for field in [METADATA_FIELD, LITELLM_METADATA_FIELD] {
+        if let Some(bucket) = data.get_mut(field).and_then(as_object_mut) {
+            bucket.retain(|key, _value| !key.starts_with(USER_API_KEY_PREFIX));
+        }
+    }
+}
+
+pub(super) fn strip_late_metadata_controls(data: &mut RequestData, allow_opt_out: bool) {
+    for field in [METADATA_FIELD, LITELLM_METADATA_FIELD] {
+        if let Some(bucket) = data.get_mut(field).and_then(as_object_mut) {
+            if let Some(headers) = bucket.get_mut(HEADERS_KEY).and_then(as_object_mut) {
+                // ast-grep-ignore: no-long-names - the B1104 helper keeps its published name
+                strip_untrusted_request_header_controls(headers, allow_opt_out);
+            }
+            bucket.retain(|key, _value| {
+                !key.starts_with(USER_API_KEY_PREFIX)
+                    && !METADATA_CONTROL_FIELDS.contains(&key.as_str())
+            });
+        }
+    }
+}
+
+pub(super) fn find_header<'headers, I, V>(mut headers: I, name: &str) -> Option<&'headers V>
+where
+    I: Iterator<Item = (&'headers String, &'headers V)>,
+{
+    headers
+        .find(|(header, _value)| header.eq_ignore_ascii_case(name))
+        .map(|(_header, value)| value)
+}
+
+pub(super) fn credential_fields(data: &RequestData) -> Json {
+    Json::List(
+        TRANSPORT_ONLY_CREDENTIAL_KEYS
+            .iter()
+            .filter(|name| data.contains_key(**name))
+            .map(|name| Json::Text((*name).to_owned()))
+            .collect(),
+    )
+}
+
+mod tests;

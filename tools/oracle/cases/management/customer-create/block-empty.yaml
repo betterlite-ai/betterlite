@@ -1,0 +1,21 @@
+name: customer-create-block-empty
+config: |
+  general_settings:
+    master_key: oracle-master-block-empty
+env: {}
+request:
+  method: POST
+  path: /customer/block
+  headers:
+    Authorization: Bearer oracle-master-block-empty
+  body:
+    user_ids: []
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

@@ -1,0 +1,212 @@
+use super::BatchListRouteState;
+use super::{credentials, response, transport};
+use crate::auth::auth_model_patterns::ModelPatternRule;
+use axum::Json;
+use axum::response::{IntoResponse as _, Response};
+use betterlite_auth::auth_identity::records::Principal;
+use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
+use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
+use betterlite_core::api::batch_list_route::BatchListRouteInput;
+use betterlite_core::api::batch_list_route::page::BatchListRouteResult;
+use betterlite_core::api::file_credentials::routing::authorized_credentials;
+use betterlite_core::api::file_credentials::team::{TeamCredentialError, apply_team_credentials};
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::deployment::Provider as DeploymentProvider;
+use std::convert::Infallible;
+use std::sync::Arc;
+pub(super) enum ModelListKind {
+    Model,
+    Target,
+}
+
+pub(super) struct ModelListRequest<'request> {
+    pub(super) input: &'request BatchListRouteInput,
+    pub(super) model: &'request str,
+    pub(super) principal: Option<&'request Principal>,
+    pub(super) rule: Arc<ModelPatternRule>,
+    pub(super) max_recurse_depth: i64,
+    pub(super) kind: ModelListKind,
+}
+pub(super) async fn list_model_or_target(
+    state: &BatchListRouteState,
+    request: ModelListRequest<'_>,
+) -> Response {
+    let ModelListRequest {
+        input,
+        model,
+        principal,
+        rule,
+        max_recurse_depth,
+        kind,
+    } = request;
+    if matches!(&kind, ModelListKind::Target)
+        && !state
+            .server
+            .executor
+            .deployments
+            .iter()
+            .any(|deployment| deployment.model_group == model)
+    {
+        return Json(BatchListRouteResult::merged(Vec::new())).into_response();
+    }
+    let credentials = match authorized_model_credentials(
+        state,
+        principal,
+        rule,
+        max_recurse_depth,
+        model,
+    )
+    .await
+    {
+        Ok(credentials) => credentials,
+        Err(response) => return *response,
+    };
+    match kind {
+        ModelListKind::Target => list_target_deployments(state, input, model).await,
+        ModelListKind::Model => list_model_page(state, input, model, credentials).await,
+    }
+}
+async fn list_target_deployments(
+    state: &BatchListRouteState,
+    input: &BatchListRouteInput,
+    model: &str,
+) -> Response {
+    let deployments: Vec<_> = state
+        .server
+        .executor
+        .deployments
+        .iter()
+        .filter(|deployment| deployment.model_group == model)
+        .collect();
+    let mut pages = Vec::with_capacity(deployments.len());
+    for deployment in deployments {
+        let provider = match &deployment.provider {
+            DeploymentProvider::OpenAi { .. } => "openai",
+            DeploymentProvider::Unsupported { .. } => continue,
+        };
+        let provider_input = transport::provider_input(
+            provider,
+            input,
+            Some(deployment.api_base.clone()),
+            deployment.api_key.clone(),
+            deployment.organization.clone(),
+        );
+        if let Ok(page) = run_provider_page(state, provider_input).await {
+            pages.push(page);
+        }
+    }
+    Json(BatchListRouteResult::merged(pages)).into_response()
+}
+async fn list_model_page(
+    state: &BatchListRouteState,
+    input: &BatchListRouteInput,
+    model: &str,
+    credentials: JsonObject,
+) -> Response {
+    let provider = credentials::text_field(&credentials, "custom_llm_provider")
+        .unwrap_or_else(|| String::from("openai"));
+    list_credential_page(state, input, &provider, credentials, Some(model)).await
+}
+async fn authorized_model_credentials(
+    state: &BatchListRouteState,
+    principal: Option<&Principal>,
+    rule: Arc<ModelPatternRule>,
+    max_recurse_depth: i64,
+    model: &str,
+) -> Result<JsonObject, Box<Response>> {
+    if state.server.executor.deployments.is_empty() {
+        return Err(Box::new(response::no_router_failure()));
+    }
+    let Some(caller) = principal else {
+        return Err(Box::new(response::no_router_failure()));
+    };
+    let catalog = credentials::RouteCatalog {
+        server: &state.server,
+    };
+    let grants = credentials::RouteModelGrant {
+        rule,
+        max_recurse_depth,
+    };
+    authorized_credentials(Some(&catalog), &grants, model, caller, "batch listing")
+        .await
+        .map_err(|error| Box::new(credentials::failure_response(error, model)))
+}
+pub(super) async fn list_provider_page(
+    state: &BatchListRouteState,
+    input: &BatchListRouteInput,
+    provider: &str,
+    principal: Option<&Principal>,
+) -> Response {
+    if state.server.executor.deployments.is_empty() {
+        return response::no_router_failure();
+    }
+    let data = match provider_data(state, input, provider, principal) {
+        Ok(data) => data,
+        Err(error) => {
+            let text = error.to_string();
+            return response::proxy_failure("internal_server_error", None, "500", &text);
+        }
+    };
+    list_credential_page(state, input, provider, data, None).await
+}
+async fn list_credential_page(
+    state: &BatchListRouteState,
+    input: &BatchListRouteInput,
+    provider: &str,
+    data: JsonObject,
+    model: Option<&str>,
+) -> Response {
+    let provider_input = transport::provider_input(
+        provider,
+        input,
+        credentials::text_field(&data, "api_base"),
+        credentials::text_field(&data, "api_key").map(secrecy::SecretString::from),
+        credentials::text_field(&data, "organization"),
+    );
+    match run_provider_page(state, provider_input).await {
+        Ok(page) => match model {
+            Some(model_name) => Json(page.encode_for_model(model_name)).into_response(),
+            None => Json(page).into_response(),
+        },
+        Err(error) => transport::failure_response(&error),
+    }
+}
+fn provider_data(
+    state: &BatchListRouteState,
+    input: &BatchListRouteInput,
+    provider: &str,
+    principal: Option<&Principal>,
+) -> Result<JsonObject, ProviderDataError> {
+    let mut data = input.data.clone();
+    if let Some(caller) = principal {
+        let catalog = credentials::RouteCatalog {
+            server: &state.server,
+        };
+        let expansion = ExpansionContext {
+            providers: &credentials::NoProviders,
+            credentials: &CredentialSnapshot::default(),
+            deployments: None,
+        };
+        apply_team_credentials(&mut data, Some(&catalog), caller, provider, &expansion)
+            .map_err(|error| ProviderDataError::TeamCredentials(Box::new(error)))?;
+    }
+    Ok(data)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ProviderDataError {
+    #[error("team provider credential resolution failed")]
+    TeamCredentials(#[source] Box<TeamCredentialError<Infallible>>),
+}
+async fn run_provider_page(
+    state: &BatchListRouteState,
+    input: transport::ProviderInput,
+) -> Result<BatchListRouteResult, transport::ProviderError> {
+    transport::list(
+        &state.server.shared.client,
+        &state.provider_settings,
+        &state.xai_settings,
+        input,
+    )
+    .await
+}

@@ -1,11 +1,11 @@
 mod tests;
 
-use betterlite_server::public_endpoints::providers::catalog::provider_catalog;
-use betterlite_server::public_endpoints::providers::endpoints::{
+use betterlite_server_ops::public_endpoints::providers::catalog::provider_catalog;
+use betterlite_server_ops::public_endpoints::providers::endpoints::{
     build_endpoints_from_json, clean_display_name, load_bundled_endpoints,
 };
-use betterlite_server::public_endpoints::providers::error::ProvidersError;
-use betterlite_server::public_endpoints::providers::get_supported_providers;
+use betterlite_server_ops::public_endpoints::providers::error::ProvidersError;
+use betterlite_server_ops::public_endpoints::providers::get_supported_providers;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::future::Future;

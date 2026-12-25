@@ -111,6 +111,7 @@ pub struct Thinking {
 pub enum ThinkingType {
     Enabled,
     Adaptive,
+    Auto,
     Disabled,
 }
 

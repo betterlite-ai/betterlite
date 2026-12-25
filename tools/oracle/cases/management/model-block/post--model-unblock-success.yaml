@@ -1,0 +1,20 @@
+kind: helper
+name: model-unblock-success
+# Unblock mirrors block: the stored row and the returned row carry blocked=false, and a proxy admin
+# without a user id is recorded under the default proxy admin name.
+call:
+  b1214:
+    action: unblock
+    model_id: m1
+    store_model_in_db: true
+    caller: {user_id: null, is_proxy_admin: true}
+    row:
+      model_id: m1
+      model_name: m1
+      litellm_params: {model: openai/gpt-4o}
+      model_info: {id: m1, db_model: true}
+      blocked: true
+    router_ids: [m1]
+    reload: {still_desired: [m1], live_after: [m1]}
+env: {}
+compare: {ignore: []}

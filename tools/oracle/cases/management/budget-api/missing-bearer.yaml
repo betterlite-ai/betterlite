@@ -1,0 +1,20 @@
+# A request without a bearer is refused before the handler; only the status is comparable.
+name: budget-api-missing-bearer
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: budget-api-no-database}
+request:
+  method: POST
+  path: /budget/new
+  headers:
+    content-type: application/json
+  body: {}
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: ""
+      why: LiteLLM answers a generic internal-server-error body for the missing key and betterlite answers a plain 500

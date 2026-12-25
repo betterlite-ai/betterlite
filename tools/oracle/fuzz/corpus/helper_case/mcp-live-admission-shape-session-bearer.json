@@ -1,0 +1,14 @@
+{
+  "kind": "helper",
+  "name": "shape-session-bearer",
+  "env": {},
+  "call": {
+    "b4679": {
+      "operation": "shape",
+      "value": "Bearer llm_session_x"
+    }
+  },
+  "compare": {
+    "ignore": []
+  }
+}

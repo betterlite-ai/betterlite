@@ -1,0 +1,16 @@
+# A helper seed the corpus replay decodes without running LiteLLM.
+kind: helper
+name: user-fields-defaults-seed
+call:
+  user_fields:
+    calls:
+      - function: new_user
+        data: {user_email: seed@example.com, teams: [seed-team], models: []}
+        user_role: internal_user
+        defaults: {models: [gpt-4o]}
+        max_budget: 10.0
+        budget_duration: 1d
+      - function: strip_password
+        response: {user_id: seed-user, data: {password: hidden}}
+env: {}
+compare: {ignore: []}

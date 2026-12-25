@@ -1,0 +1,99 @@
+kind: helper
+name: virtual-key-auth-public-metrics-and-dev-mode
+call:
+  b052:
+    scenarios:
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: false
+        has_database: false
+        method: GET
+        path: /metrics
+        headers: {}
+        body: '{}'
+        model: null
+      - mode: http
+        master_key: null
+        allow_user_auth: false
+        metrics_required: false
+        has_database: false
+        method: GET
+        path: /metrics
+        headers: {}
+        body: '{}'
+        model: null
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: GET
+        path: /metrics
+        headers: {}
+        body: '{}'
+        model: null
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: GET
+        path: /metrics
+        headers:
+          authorization: Bearer sk-master
+        body: '{}'
+        model: null
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: false
+        has_database: false
+        method: GET
+        path: /metrics/
+        headers: {}
+        body: '{}'
+        model: null
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: GET
+        path: /health/liveliness
+        headers: {}
+        body: '{}'
+        model: null
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: GET
+        path: /test
+        headers: {}
+        body: '{}'
+        model: null
+      - mode: http
+        master_key: null
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: POST
+        path: /v1/chat/completions
+        headers:
+          authorization: Bearer sk-anything
+        body: '{"model": "test"}'
+        model: null
+      - mode: http
+        master_key: null
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: POST
+        path: /v1/chat/completions
+        headers: {}
+        body: '{"model": "test"}'
+        model: null
+env: {}
+compare: {ignore: []}

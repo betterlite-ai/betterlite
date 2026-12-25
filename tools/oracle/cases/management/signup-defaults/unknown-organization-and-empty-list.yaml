@@ -1,0 +1,8 @@
+kind: helper
+name: signup-defaults-unknown-organization-and-empty-list
+call: {"b1657": {"path": "/update/default_team_settings", "body": "{\"organization_id\":\"\"}", "config": {}, "teams": [], "organizations": [], "connected": true, "enabled": true, "failed_team": null, "fail_save": false}}
+calls:
+  - {"b1657": {"path": "/update/default_team_settings", "body": "{\"organization_id\":\"org\"}", "config": {}, "teams": [], "organizations": ["org"], "connected": true, "enabled": true, "failed_team": null, "fail_save": false}}
+  - {"b1657": {"path": "/update/internal_user_settings", "body": "{\"teams\":[]}", "config": {}, "teams": [], "organizations": [], "connected": false, "enabled": true, "failed_team": null, "fail_save": false}}
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,26 @@
+kind: helper
+name: messages-advisor-context-injection
+call:
+  messages_advisor:
+    settings: {allow_client_side_credentials: false, user_url_validation: true, tls_verification_disabled: false}
+    call:
+      model: executor-model
+      messages:
+        - {role: system, content: system prompt}
+        - {role: user, content: hello}
+        - {role: assistant, content: [{type: server_tool_use, name: advisor, id: old-1}, {type: advisor_tool_result, tool_use_id: old-1, content: [{type: text, text: Old advice}]}, {type: text, text: kept, provider_specific_fields: {span: s1}}]}
+        - {role: user, content: next}
+      tools:
+        - {type: advisor_20260301, model: advisor-model}
+      max_tokens: 512
+      custom_llm_provider: openai
+      stream: false
+      metadata: null
+      kwargs: {litellm_call_id: call-5}
+    executor:
+      - {id: msg-1, type: message, role: assistant, content: [{type: text, text: Thinking., provider_specific_fields: {span: x}}, {type: tool_use, name: advisor, id: tu-9}]}
+      - {id: msg-2, type: message, role: assistant, content: [{type: text, text: done}]}
+    advisor:
+      - {id: msg-3, type: message, role: assistant, content: [{type: text, text: Fresh}]}
+env: {}
+compare: {ignore: []}

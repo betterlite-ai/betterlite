@@ -1,0 +1,12 @@
+kind: helper
+name: default-user-teams-seed
+call:
+  default_user_teams:
+    defaults:
+      teams:
+        - team-alpha
+        - team_id: team-beta
+          user_role: admin
+          max_budget_in_team: 12.5
+env: {}
+compare: {ignore: []}

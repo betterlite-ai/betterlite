@@ -1,0 +1,235 @@
+use std::fmt::Display;
+use std::sync::{Arc, PoisonError};
+
+use betterlite_http::error::HttpError;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_openai::stream::SseParser;
+use futures_util::StreamExt as _;
+use futures_util::stream::BoxStream;
+
+use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, finish_stream};
+use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
+use crate::server::error::STREAM_FAILURE_MESSAGE;
+use crate::sse_data_generator::types::{
+    FailureKind, FailureParam, FailureType, ItemStream, StreamFailure,
+};
+use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
+
+type Item = Result<StreamItem, StreamFailure>;
+
+// The provider's SSE as CustomStreamWrapper hands it to the generator, one chunk per event
+pub(crate) struct UpstreamItems {
+    pub(crate) upstream: BoxStream<'static, Result<Vec<u8>, HttpError>>,
+    pub(crate) model: String,
+    pub(crate) include_usage: bool,
+    pub(crate) executor: Arc<ChatExecutor>,
+    pub(crate) hidden: JsonObject,
+    pub(crate) end: StreamEnd,
+}
+
+#[derive(Clone, Copy)]
+enum Ending {
+    Open,
+    Finished,
+    Failed,
+}
+
+struct Read {
+    items: Vec<Item>,
+    ending: Ending,
+}
+
+enum Decoded {
+    Chunk(JsonObject),
+    Skipped,
+    Done,
+    Failed(StreamFailure),
+}
+
+// the generator writes its own [DONE], so the provider's never becomes an item
+pub(crate) fn upstream_items(source: UpstreamItems, deployment: &ChatDeployment) -> ItemStream {
+    let mut reader = Reader {
+        source,
+        origin: Origin::from(deployment),
+        parser: SseParser::default(),
+    };
+    async_stream::stream! {
+        loop {
+            let read = reader.read().await;
+            for item in read.items {
+                yield item;
+            }
+            match read.ending {
+                Ending::Open => {}
+                Ending::Finished => {
+                    finish_stream(&reader.source.end).await;
+                    return;
+                }
+                Ending::Failed => return,
+            }
+        }
+    }
+    .boxed()
+}
+
+struct Reader {
+    source: UpstreamItems,
+    origin: Origin,
+    parser: SseParser,
+}
+
+impl Reader {
+    async fn read(&mut self) -> Read {
+        let events = match self.source.upstream.next().await {
+            Some(Ok(bytes)) => match self.parser.push(&bytes) {
+                Ok(events) => events,
+                Err(error) => return failed_read(&error),
+            },
+            Some(Err(error)) => return failed_read(&error),
+            None => {
+                let rest = self.parser.finish();
+                let last = self.decoded(rest);
+                let ending = match last.ending {
+                    Ending::Open | Ending::Finished => Ending::Finished,
+                    Ending::Failed => Ending::Failed,
+                };
+                return Read {
+                    items: last.items,
+                    ending,
+                };
+            }
+        };
+        self.decoded(events)
+    }
+
+    fn decoded(&self, events: Vec<Vec<u8>>) -> Read {
+        let mut items = Vec::with_capacity(events.len());
+        for event in events {
+            match self.decode(&event) {
+                Decoded::Chunk(body) => items.push(Ok(self.logged_chunk(body))),
+                Decoded::Skipped => {}
+                Decoded::Done => {
+                    return Read {
+                        items,
+                        ending: Ending::Finished,
+                    };
+                }
+                Decoded::Failed(failure) => {
+                    items.push(Err(failure));
+                    return Read {
+                        items,
+                        ending: Ending::Failed,
+                    };
+                }
+            }
+        }
+        Read {
+            items,
+            ending: Ending::Open,
+        }
+    }
+
+    fn decode(&self, event: &[u8]) -> Decoded {
+        if event == b"[DONE]" {
+            return Decoded::Done;
+        }
+        let source = &self.source;
+        let redactor = Some(&source.executor.redactor);
+        let sanitized = match Event::decode(event, &source.model, &self.origin, redactor) {
+            Ok(Event::Chunk(bytes)) => bytes,
+            Ok(Event::Failed(envelope)) => return Decoded::Failed(provider_failure(&envelope)),
+            Err(error) => return Decoded::Failed(relay_failure(&error)),
+        };
+        match client_frame(
+            &sanitized,
+            &source.model,
+            source.include_usage,
+            &self.origin,
+        ) {
+            Ok(Some(Json::Object(body))) => Decoded::Chunk(body),
+            Ok(
+                Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
+                | None,
+            ) => Decoded::Skipped,
+            Err(error) => Decoded::Failed(relay_failure(&error)),
+        }
+    }
+
+    fn logged_chunk(&self, body: JsonObject) -> StreamItem {
+        self.source
+            .end
+            .log
+            .stream
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .chunks
+            .push(body.clone());
+        StreamItem::Chunk(StreamChunk {
+            body,
+            kind: ChunkKind::ModelStream,
+            hidden: self.source.hidden.clone(),
+        })
+    }
+}
+
+fn failed_read(error: &dyn Display) -> Read {
+    Read {
+        items: vec![Err(relay_failure(error))],
+        ending: Ending::Failed,
+    }
+}
+
+// a stream that breaks is an exception in CustomStreamWrapper, which the generator writes as its error event
+fn relay_failure(error: &dyn Display) -> StreamFailure {
+    tracing::warn!(%error, "the chat provider stream failed");
+    StreamFailure {
+        message: STREAM_FAILURE_MESSAGE.to_owned(),
+        error_type: FailureType::Null,
+        param: FailureParam::Null,
+        status_code: Some(500),
+        code: None,
+        body: None,
+        kind: FailureKind::Other,
+    }
+}
+
+// the provider's own error event, already classified and sanitized, raised with its type, param and status
+fn provider_failure(envelope: &[u8]) -> StreamFailure {
+    let mut failure = relay_failure(&"the provider sent an error event");
+    let error = match serde_json::from_slice::<JsonObject>(envelope) {
+        Ok(mut body) => body.shift_remove("error"),
+        Err(parse) => return relay_failure(&parse),
+    };
+    let Some(Json::Object(fields)) = error else {
+        return failure;
+    };
+    if let Some(Json::Text(message)) = fields.get("message") {
+        failure.message.clone_from(message);
+    }
+    failure.error_type = match fields.get("type") {
+        None => FailureType::Missing,
+        Some(Json::Text(text)) => FailureType::Text(text.clone()),
+        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            FailureType::Null
+        }
+    };
+    failure.param = match fields.get("param") {
+        None => FailureParam::Missing,
+        Some(Json::Text(text)) => FailureParam::Text(text.clone()),
+        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            FailureParam::Null
+        }
+    };
+    let status = match fields.get("code") {
+        Some(Json::Text(text)) => text.parse::<u16>().ok(),
+        Some(Json::Number(number)) => number.to_string().parse::<u16>().ok(),
+        Some(Json::Null | Json::Bool(_) | Json::List(_) | Json::Object(_)) | None => None,
+    };
+    failure.status_code = Some(status.unwrap_or(500));
+    failure
+}
+
+mod tests;

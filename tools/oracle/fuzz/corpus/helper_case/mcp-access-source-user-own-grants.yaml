@@ -1,0 +1,15 @@
+{
+  "kind": "helper",
+  "name": "mcp-access-source-user-own-grants",
+  "call": {
+    "b4671": {
+      "function": "source_own",
+      "fresh": false,
+      "explicit": false
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

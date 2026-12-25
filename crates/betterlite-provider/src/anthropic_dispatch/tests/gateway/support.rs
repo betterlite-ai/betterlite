@@ -17,7 +17,7 @@ use url::Url;
 
 use crate::anthropic_dispatch::Anthropic;
 use crate::anthropic_dispatch::base::Surface;
-use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
+use crate::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, beta_config};
 use crate::anthropic_dispatch::native::tests::support::wire;
 use crate::operation::{ChatOperation, OperationError, OperationRequest, OperationResult};
 use crate::prepared::deployment::Deployment;
@@ -132,6 +132,8 @@ pub(super) fn deployment(
         provider_affinity_header: None,
         anthropic: Some(runtime(client)),
         regional: None,
+        self_hosted: None,
+        subscription: None,
         model_id: None,
     }
 }
@@ -151,8 +153,13 @@ fn runtime(client: &ProxiedClient) -> Arc<AnthropicRuntime> {
         .load(TEST_CONFIG)
         .expect("the test config loads");
     Arc::new(
-        AnthropicRuntime::new(&config, client, Arc::new(ModelCatalog::default()))
-            .expect("the anthropic runtime"),
+        AnthropicRuntime::new(
+            &config,
+            client,
+            Arc::new(ModelCatalog::default()),
+            Arc::new(beta_config(&config, client)),
+        )
+        .expect("the anthropic runtime"),
     )
 }
 

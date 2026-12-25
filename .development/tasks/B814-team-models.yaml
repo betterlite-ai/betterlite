@@ -49,6 +49,9 @@ description: >-
 
 scope:
   paths:
+    - "crates/betterlite-server/src/routes.rs"
+    - "crates/betterlite-server/src/lib.rs"
+    - "crates/betterlite-server/src/auth/route_match.rs"
     - crates/betterlite-server-management/src/team_models.rs
     - crates/betterlite-server-management/src/team_models/**
     - crates/betterlite-server/Cargo.toml

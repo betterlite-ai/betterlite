@@ -1,0 +1,13 @@
+id: B10266
+milestone: M4 keys, spend and management
+title: A production key source reads virtual keys from Postgres through the combined key read
+status: done
+depends_on: [B2320, B738, B700, B714, B715, B716, B722, B1706, B2362, B781, B1645, B772, B1219, B10258]
+file: tasks/B10266-database-key-source.yaml
+covers: []
+parent: B052
+split_from: B10265
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 3829

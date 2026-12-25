@@ -26,7 +26,14 @@ fn lookup(answer: Answer, name: &'static str, model: &str) -> Result<bool, Capab
         Answer::Fail => Err(CapabilityError {
             name,
             model: model.to_owned(),
-            message: String::from("the capability lookup failed"),
+            source: {
+                use betterlite_models::lookup::info::ModelInfoError;
+
+                ModelInfoError::Unmapped {
+                    model: model.to_owned(),
+                    provider: String::from("groq"),
+                }
+            },
         }),
     }
 }

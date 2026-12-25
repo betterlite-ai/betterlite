@@ -1,0 +1,24 @@
+# With no database configured, both routes raise a bare exception in their own try body and
+# their own except block turns it into a 500 internal_server_error with param "None" and the
+# authentication-error message prefix.
+name: key-list-local-exception-shapes
+config: |
+  general_settings:
+    master_key: oracle-master-key-list-local-exception
+env: {ORACLE_CASE_GROUP: key-list-local-exception}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /key/list
+      headers:
+        authorization: Bearer oracle-master-key-list-local-exception
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /key/aliases
+      headers:
+        authorization: Bearer oracle-master-key-list-local-exception
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

@@ -1,0 +1,73 @@
+kind: helper
+name: key-patch-policy-org-throughput-trigger
+call:
+  key_patch_policy:
+    entry: validate
+    request: {key: hashed, organization_id: org-1}
+    existing: {token: hashed, user_id: owner, created_by: owner}
+    caller: {user_id: owner, user_role: null, team_id: null}
+    settings: null
+    teams: []
+    orgs:
+      - organization_id: org-1
+        budget_id: budget-org-1
+        created_by: admin
+        updated_by: admin
+    router: null
+    database: null
+    denies: []
+    normalize_mcp: null
+calls:
+  - key_patch_policy:
+      entry: validate
+      request: {key: hashed, tpm_limit: 5}
+      existing: {token: hashed, user_id: owner, created_by: owner}
+      caller: {user_id: owner, user_role: null, team_id: null}
+      settings: null
+      teams: []
+      orgs:
+        - organization_id: org-1
+          budget_id: budget-org-1
+          created_by: admin
+          updated_by: admin
+      router: null
+      database: null
+      denies: []
+      normalize_mcp: null
+  - key_patch_policy:
+      entry: validate
+      request:
+        key: hashed
+        metadata:
+          model_rpm_limit: {gpt-4: 5}
+      existing: {token: hashed, user_id: owner, created_by: owner}
+      caller: {user_id: owner, user_role: null, team_id: null}
+      settings: null
+      teams: []
+      orgs:
+        - organization_id: org-1
+          budget_id: budget-org-1
+          created_by: admin
+          updated_by: admin
+      router: null
+      database: null
+      denies: []
+      normalize_mcp: null
+  - key_patch_policy:
+      entry: validate
+      request: {key: hashed, organization_id: org-1}
+      existing: {token: hashed, user_id: owner, created_by: owner}
+      caller: {user_id: owner, user_role: null, team_id: null}
+      settings: null
+      teams: []
+      orgs:
+        - organization_id: org-1
+          budget_id: budget-org-1
+          created_by: admin
+          updated_by: admin
+      router: null
+      database: null
+      denies: [org_key_limits]
+      normalize_mcp: null
+env: {}
+compare: {ignore: []}

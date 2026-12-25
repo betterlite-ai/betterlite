@@ -1,0 +1,44 @@
+{
+  "kind": "helper",
+  "name": "mcp-ops-auth-initialize-order",
+  "call": {
+    "b8196": {
+      "operation": "initialize",
+      "server": {
+        "server_id": "one",
+        "name": "one",
+        "alias": "first",
+        "transport": "http",
+        "auth_type": "none"
+      },
+      "servers": [
+        {
+          "server_id": "one",
+          "name": "one",
+          "alias": "first",
+          "transport": "http",
+          "auth_type": "none",
+          "instructions": " first text "
+        },
+        {
+          "server_id": "two",
+          "name": "two",
+          "alias": "second",
+          "transport": "http",
+          "auth_type": "none",
+          "instructions": "second text"
+        }
+      ],
+      "per_server": null,
+      "fallback": null,
+      "oauth": null,
+      "raw": null,
+      "credential": null,
+      "user": null
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

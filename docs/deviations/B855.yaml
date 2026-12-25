@@ -1,0 +1,32 @@
+task: B855
+deviations:
+  - what: >-
+      The installed gateway runs neither the authenticated-admission stage nor the centralized-check
+      stage until the composition inserts their rules, so a request that reaches the server today
+      authenticates and skips the common checks, the model rewrites and the end-user fallback the
+      pinned LiteLLM runs inside user_api_key_auth.
+    why: >-
+      B052 owns the stage order and the composition that inserts the rules; both stages stay inert
+      without one, so they can never run before the caller is resolved, and the HTTP oracle cases
+      reach the provider on both proxies for exactly that reason.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3248-L3255
+  - what: >-
+      A failure raised by a failure callback or by building the failure identity inside the protected
+      block, and a failure of either model rewrite outside it, answers status 500 with the plain text
+      "Internal Server Error"; LiteLLM's unhandled exception handler answers
+      {"error":{"message":"Internal server error","type":"internal_server_error"}}.
+    why: >-
+      these failures leave the stage loop, which answers through the shared stage-failure helper, the
+      same plain 500 B757's outer failure path already answers for a raising hook and its test pins;
+      every rejection the admission stage renders through B757 keeps LiteLLM's envelope and type.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2049-L2078
+  - what: >-
+      A failure inside the standalone centralized-check stage is logged and passed to the failure hook
+      from the request alone; LiteLLM's _handle_authentication_error receives the auth object resolved
+      so far, so its log suffix and hook input name the rejected key's owner.
+    why: >-
+      the stage loop's shared failure path owns the request context, not the stage's token, and the
+      production caller of these checks in LiteLLM is the admission stage, which does pass the
+      resolved identity when it delegates the protected block to B757.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3318-L3326
+kept_bugs: []

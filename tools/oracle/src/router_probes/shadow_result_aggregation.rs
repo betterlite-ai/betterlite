@@ -1,4 +1,4 @@
-use betterlite_server::shadow_result_aggregation::aggregation::pct_of;
+use betterlite_server_inference::shadow_result_aggregation::aggregation::pct_of;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 

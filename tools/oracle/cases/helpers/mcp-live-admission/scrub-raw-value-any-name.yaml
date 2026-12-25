@@ -1,0 +1,29 @@
+{
+  "kind": "helper",
+  "name": "scrub-raw-value-any-name",
+  "env": {},
+  "call": {
+    "b4679": {
+      "operation": "scrub",
+      "admitted": false,
+      "headers": {
+        "oauth2_headers": {},
+        "raw_headers": [
+          [
+            "any",
+            "Bearer llm_srefresh_x"
+          ],
+          [
+            "keep",
+            "plain"
+          ]
+        ],
+        "mcp_auth_header": null,
+        "mcp_server_auth_headers": {}
+      }
+    }
+  },
+  "compare": {
+    "ignore": []
+  }
+}

@@ -99,7 +99,7 @@ pub struct VerifiedRefreshToken {
 #[derive(Clone, Copy, Debug)]
 pub struct BindingRequest<'request> {
     pub server: &'request MCPServer,
-    pub token_response: &'request JsonFields,
+    pub id_token: Option<&'request SecretString>,
     pub litellm_user_id: Option<&'request str>,
     pub grant_type: &'request str,
     pub refresh_ownership: Option<&'request RefreshOwnership>,
@@ -117,7 +117,7 @@ pub trait BindingValidator: Send + Sync {
 #[derive(Clone, Copy, Debug)]
 pub struct EnforceCall<'request> {
     pub server: &'request MCPServer,
-    pub token_response: &'request JsonFields,
+    pub id_token: Option<&'request SecretString>,
     pub litellm_user_id: Option<&'request str>,
     pub grant_type: &'request str,
     pub refresh_ownership: Option<&'request RefreshOwnership>,

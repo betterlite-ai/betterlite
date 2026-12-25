@@ -1,0 +1,13 @@
+id: B10284
+milestone: M8 platform
+title: OCR entries in the unified guardrail registry
+status: done
+depends_on: [B3680, B10179, B036]
+file: tasks/B10284-ocr-guardrail-entries.yaml
+covers: []
+parent: B8665
+split_from: B8665
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4095

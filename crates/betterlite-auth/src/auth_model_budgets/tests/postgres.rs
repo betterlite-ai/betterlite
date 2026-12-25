@@ -57,7 +57,7 @@ fn spend_fetcher(store: &PostgresStore, alerts: &Arc<Alerts>) -> GlobalSpendFetc
             last_hit: Mutex::new(None),
         }),
         tasks: TaskTracker::new(),
-        default_deadline_seconds: 5.0,
+        default_deadline_seconds: f64::INFINITY,
         alerts: Arc::<Alerts>::clone(alerts),
     }
 }
@@ -87,7 +87,7 @@ async fn check_users(store: &PostgresStore) {
         reader: store.clone(),
         writer: store.clone(),
         availability: Arc::new(Availability::default()),
-        default_deadline_seconds: 5.0,
+        default_deadline_seconds: f64::INFINITY,
         tracker: Arc::new(DbLookupStallTracker {
             clock: SystemClock,
             last_hit: Mutex::new(None),

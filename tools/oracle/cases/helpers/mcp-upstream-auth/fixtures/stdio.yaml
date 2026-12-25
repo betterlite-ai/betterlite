@@ -1,0 +1,280 @@
+{
+  "kind": "helper",
+  "name": "mcp-upstream-auth-stdio",
+  "call": {
+    "b8460": {
+      "server": {
+        "server_id": "one",
+        "name": "one",
+        "transport": "http",
+        "alias": "alias",
+        "env": null
+      },
+      "headers": [
+        [
+          "X-KEY",
+          "value"
+        ],
+        [
+          "X-Empty",
+          ""
+        ]
+      ],
+      "header_name": "authorization",
+      "auth": null,
+      "oauth2": null,
+      "byok": null,
+      "per_server": {},
+      "selected": null,
+      "subject": null,
+      "scope": null,
+      "materialized": null,
+      "failure_status": null
+    }
+  },
+  "calls": [
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "env": {}
+        },
+        "headers": [
+          [
+            "X-KEY",
+            "value"
+          ],
+          [
+            "X-Empty",
+            ""
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "env": {
+            "FOUND": " ${X-Key} ",
+            "EMPTY": "${X-Empty}",
+            "MISSING": "${X-No}",
+            "RAW": "  raw  ",
+            "LOWER": "${x-Key}",
+            "INCOMPLETE": "${X-}",
+            "BRACE": "${X-Key}}",
+            "SUFFIX": "${X-Key}tail"
+          }
+        },
+        "headers": [
+          [
+            "X-KEY",
+            "value"
+          ],
+          [
+            "X-Empty",
+            ""
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "env": {
+            "MISSING": "${X-No}"
+          }
+        },
+        "headers": [
+          [
+            "X-KEY",
+            "value"
+          ],
+          [
+            "X-Empty",
+            ""
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "stdio",
+          "alias": "alias",
+          "env": null
+        },
+        "headers": [
+          [
+            "X-KEY",
+            "value"
+          ],
+          [
+            "X-Empty",
+            ""
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "stdio",
+          "alias": "alias",
+          "env": {}
+        },
+        "headers": [
+          [
+            "X-KEY",
+            "value"
+          ],
+          [
+            "X-Empty",
+            ""
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "stdio",
+          "alias": "alias",
+          "env": {
+            "FOUND": " ${X-Key} ",
+            "EMPTY": "${X-Empty}",
+            "MISSING": "${X-No}",
+            "RAW": "  raw  ",
+            "LOWER": "${x-Key}",
+            "INCOMPLETE": "${X-}",
+            "BRACE": "${X-Key}}",
+            "SUFFIX": "${X-Key}tail"
+          }
+        },
+        "headers": [
+          [
+            "X-KEY",
+            "value"
+          ],
+          [
+            "X-Empty",
+            ""
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "stdio",
+          "alias": "alias",
+          "env": {
+            "MISSING": "${X-No}"
+          }
+        },
+        "headers": [
+          [
+            "X-KEY",
+            "value"
+          ],
+          [
+            "X-Empty",
+            ""
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    }
+  ],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

@@ -1,0 +1,10 @@
+kind: helper
+name: member-budget-patch-none-and-empty-list-unset
+call:
+  member_budget_patch:
+    function: has_meaningful_budget_limit
+    values:
+      max_budget: {kind: scalar, value: null}
+      allowed_models: {kind: list, items: []}
+env: {}
+compare: {ignore: []}

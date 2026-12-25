@@ -1,0 +1,11 @@
+kind: helper
+name: model-prompt-preview-classification-examples
+call:
+  b840:
+    transport: post
+    body:
+      context_window_size: 4
+      classification_rubric: chat
+      classification_examples: 'a greeting -> SIMPLE'
+env: {}
+compare: {ignore: []}

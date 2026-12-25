@@ -1,0 +1,9 @@
+task: B8592
+deviations:
+  - what: "A missing MCP feature never answers 404 \"Not Found\" on /mcp and /mcp/proxy."
+    why: "betterlite always compiles MCP in, so LiteLLM's is_mcp_available gate is always true and its 404 branch cannot run."
+    link: ""
+  - what: "relay_mcp_response waits for the handler's whole Response instead of for a Starlette http.response.start message."
+    why: "The port returns one streaming Response, so its head is ready when the future resolves; the 30 second wait, the 504 body, the streamed chunks and the cancellation on a dropped body are the same as LiteLLM's ASGI bridge."
+    link: ""
+kept_bugs: []

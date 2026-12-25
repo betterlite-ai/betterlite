@@ -15,11 +15,13 @@ use rstest::rstest;
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use crate::server::chat_setup::chat_executor;
+use crate::server::chat_setup::provider_call::Runtimes;
 use crate::server::shared_state::shared;
 use crate::state::regional_runtime;
 
@@ -114,8 +116,13 @@ fn embedding_router(executor: &Arc<ChatExecutor>, regional: &regional_runtime::S
         Arc::clone(executor),
         None,
         None,
-        &Arc::new(Composition::default()),
-        regional,
+        Runtimes {
+            anthropic: None,
+            regional: regional.runtime.as_ref().ok(),
+            self_hosted: None,
+            subscription: None,
+            azure: &Arc::new(Composition::default()),
+        },
     )
 }
 
@@ -201,12 +208,13 @@ async fn run(scenario: Scenario) {
     let executor = Arc::new(
         chat_executor(&config, &inputs.environment, StdRng::seed_from_u64(5)).expect("executor"),
     );
-    let state_shared = shared(
+    let mut state_shared = shared(
         Arc::clone(&executor.bundled_catalog),
         executor.client.clone(),
         inputs.environment.clone(),
     )
     .expect("shared");
+    state_shared.live_secrets.environment = Arc::new(AsyncMutex::new(inputs.environment.clone()));
     let regional = regional_runtime::Slot::new(&config, &state_shared);
     let served = embedding_router(&executor, &regional);
     let mut served_upstream = JoinSet::new();

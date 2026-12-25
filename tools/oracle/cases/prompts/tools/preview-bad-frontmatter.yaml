@@ -1,0 +1,19 @@
+name: prompts-preview-bad-frontmatter
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: gpt-4o-mini
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+request:
+  method: POST
+  path: /prompts/test
+  headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+  body: {"dotprompt_content": "---\nmodel: [broken\n---\nHello"}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /detail, why: The gateway writes its own error message.}

@@ -1,0 +1,79 @@
+id: B10248
+title: ProxyRouter moves from betterlite-server into a new betterlite-router-ports crate, so the server and the Python router build the same one
+description: >-
+  B8630 and B8631 write the adapters behind the router ports of B6020 (crates/betterlite-sdk/src/router_completion/ports.rs), B6021 (router_generic/ports.rs) and B8352 (router_single_calls/ports.rs), and B6022's Python `NativeRouter` needs the very same adapters. betterlite-python may not depend on betterlite-server (deny.toml), so the adapters get a home below both: a new crate, betterlite-router-ports, that depends on betterlite-sdk and betterlite-router. Every adapter reads the router B8611 built, `ProxyRouter` in crates/betterlite-server/src/proxy_router/router.rs, for its catalog snapshot, alias map, routing group index, inferred provider, cost lookup, router settings and usage Redis. ProxyRouter is server code, and its build in build.rs (set_model_list's catalog seeding with invalid entries logged and skipped, the routing group conversion, the cost lookup and the inferred provider) is what LiteLLM's Router.__init__ does for the Python Router as well. Left in the server, the Python crate would have to write it a second time. This task creates the crate and moves ProxyRouter into it. What the router does stays the same.
+
+
+  The crate. crates/betterlite-router-ports, package betterlite-router-ports, with version, edition, license and publish from the workspace, `[lints] workspace = true`, and only the dependencies the moved code imports (betterlite-bedrock, betterlite-config, betterlite-context, betterlite-core, betterlite-models, betterlite-redis, betterlite-router and the external crates router.rs, build.rs, parts.rs and error.rs use), in name order. The workspace's `crates/*` member glob picks it up. Its lib.rs declares four modules: `pub mod proxy_router;` and `pub mod router_source;` for this task, and `pub mod completion_ports;` and `pub mod call_ports;` over empty files src/completion_ports.rs and src/call_ports.rs. B8630 fills completion_ports and B8631 fills call_ports, and neither may edit lib.rs, so both lines have to exist when this task merges. In deny.toml, add "betterlite-router-ports" to the wrappers list of the betterlite-router entry, and add `{ crate = "betterlite-router-ports", wrappers = ["betterlite", "betterlite-python", "betterlite-server"] }` right after it, so only the server, the wheel and the binary's test support reach the crate. betterlite-sdk has no entry in deny.toml and needs none. betterlite-server takes the new crate as a dependency, and crates/betterlite takes it under [dev-dependencies].
+
+
+  What moves. router.rs, build.rs, parts.rs and error.rs leave crates/betterlite-server/src/proxy_router/ for crates/betterlite-router-ports/src/proxy_router/ under the same names, with src/proxy_router.rs declaring `pub mod error;`, `pub mod parts;`, `pub mod router;` and `mod build;` as the server's module file does today. The code stays as it is, apart from three things. `catalog_snapshot`, `catalog_queries` and `model_group_aliases` become pub, because router_views/view.rs and proxy_router/source.rs call them from betterlite-server. `model_entry` becomes pub only if a server file still calls it. And `RouterParts` carries the model list as betterlite-router's `ModelEntry` (crates/betterlite-router/src/catalog_updates/entries.rs, which derives Deserialize) in a field `entries: Vec<ModelEntry>` in place of `deployments: Vec<ModelDeployment>`: `RouterParts::from_config` maps config.model_list through model_entry, exactly as build does today, and build logs the initialized model names and seeds the catalog from parts.entries. Config's LiteLlmParams holds eleven typed keys, so the Python settings text, whose model_list entries may carry any litellm_params key LiteLLM accepts (custom_llm_provider, aws_region_name and the rest), has to reach the catalog as ModelEntry values.
+
+
+  What stays. handle.rs (RouterHandle, the install-once slot the database sync writes), source.rs (the model info sources router_views reads) and the server's proxy_router/tests.rs stay in crates/betterlite-server/src/proxy_router/. The server's proxy_router.rs keeps `pub mod handle;`, `pub(crate) mod source;` and `pub(crate) mod tests;`, and replaces the four moved declarations with `pub(crate) use betterlite_router_ports::proxy_router::{error, parts, router};`, so every `crate::proxy_router::router::ProxyRouter` path in the server and in the open tasks that name one keeps compiling, the way the server split keeps its moved modules reachable (.development/decisions/2026-11-29-server-split.md). Outside the server only test support names the moved types: crates/betterlite/src/model_read_through/tests/support.rs imports ProxyRouter and RouterParts from betterlite_router_ports, and it and crates/betterlite-server/src/shared_ports/tests/support.rs build RouterParts with `entries: Vec::new()`.
+
+
+  The router source. Module `router_source` (crates/betterlite-router-ports/src/router_source.rs and router_source/) holds the one trait every port adapter reads the router through, `pub trait RouterSource: Send + Sync { fn current(&self) -> Result<Arc<ProxyRouter>, NoRouter>; }`, called once per port call so a router installed later is the one the next call reads. `NoRouter` is a unit thiserror error whose message is LiteLLM's CommonProxyErrors.no_llm_router, "No models configured on proxy". The crate implements RouterSource for `Arc<ProxyRouter>`, which always answers Ok with a clone of itself: B6022's NativeRouter, which owns one router, and the adapter tests in this crate use that implementation. B8630 implements it for the server's RouterHandle, where an empty handle answers NoRouter.
+
+
+  Tests. The build_ and flags_ tests in crates/betterlite-server/src/proxy_router/tests.rs move with the code into crates/betterlite-router-ports/src/proxy_router/tests.rs, with the fixtures they read. The handle_ tests and the helpers other server tests import (load_config, router_from_config, model_id_of, TEAM_PUBLIC and TEAM_WILDCARD, used by router_views, passthrough_route_helpers and shared_ports) stay in the server's tests.rs. Add `build_keeps_untyped_litellm_params` to the moved tests: RouterParts with one entry whose litellm_params carry custom_llm_provider and aws_region_name next to model builds a router whose deployment keeps both keys. Add `an_owned_router_is_always_current` in router_source/tests.rs: an `Arc<ProxyRouter>` answers Ok twice with the same router (`Arc::ptr_eq`).
+
+
+  What users see: nothing.
+scope:
+  paths:
+    - crates/betterlite-router-ports/**
+    - crates/betterlite-server/src/proxy_router.rs
+    - crates/betterlite-server/src/proxy_router/**
+    - crates/betterlite-server/src/shared_ports/tests/support.rs
+    - crates/betterlite/src/model_read_through/tests/support.rs
+    - deny.toml
+    - Cargo.lock
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4396
+    why: CommonProxyErrors.no_llm_router, the text NoRouter carries.
+dod:
+  - text: betterlite-router-ports exists with ProxyRouter, RouterParts, ProxyRouterError and the build helpers, betterlite-server declares none of them, lib.rs declares the empty completion_ports and call_ports modules, and deny.toml lets only the server, the wheel and the binary depend on the crate.
+    proof: [router-move]
+  - text: The moved build and flag tests pass in the new crate, RouterParts keeps every untyped litellm_params key of a ModelEntry, and an owned router is always current through RouterSource.
+    proof: [router-ports-tests]
+  - text: The server and binary tests that build or read a ProxyRouter pass with only paths and the RouterParts field changed.
+    proof: [server-router-tests, binary-router-tests]
+checks:
+  optional: []
+  commands:
+    - id: router-move
+      why: the server still holds the router, the crate is missing a module B8630 or B8631 fills, or deny.toml lets other crates reach it
+      run: |-
+        grep -qF 'crate = "betterlite-router-ports", wrappers = ["betterlite", "betterlite-python", "betterlite-server"]' deny.toml &&
+        grep -qF 'pub struct ProxyRouter' crates/betterlite-router-ports/src/proxy_router/router.rs &&
+        grep -qF 'pub trait RouterSource' crates/betterlite-router-ports/src/router_source.rs &&
+        grep -qx 'pub mod completion_ports;' crates/betterlite-router-ports/src/lib.rs &&
+        grep -qx 'pub mod call_ports;' crates/betterlite-router-ports/src/lib.rs &&
+        test -z "$(grep -rlE 'pub (struct (ProxyRouter|RouterParts)|enum ProxyRouterError)\b' crates/betterlite-server/src)"
+    - id: router-ports-tests
+      why: a moved build or flag behavior changed, an untyped litellm_params key is dropped, or the owned router source answers another router
+      run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::/) | test(/^router_source::/)'
+    - id: server-router-tests
+      why: a server module that reads the router or builds one in its tests broke with the move
+      run: test -f crates/betterlite-router-ports/src/proxy_router/router.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_router::/) | test(/^router_views::/) | test(/^shared_ports::/) | test(/^passthrough_route_helpers::/)'
+    - id: binary-router-tests
+      why: the model read-through tests no longer build their router
+      run: test -f crates/betterlite-router-ports/src/proxy_router/router.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^model_read_through::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The adapters behind the router ports: B8630 (B6020's) and B8631 (B6021's and B8352's). The RouterSource implementation over RouterHandle: B8630."
+  - "Building the startup router into ServerState: B8610. The router views and the model info sources: B8611, unchanged."
+  - "The Python NativeRouter that builds a ProxyRouter from its settings text: B6022."
+pitfalls:
+  - "The gate counts a moved line twice (git diff --numstat --no-renames), so move each file once and change nothing in it beyond visibility, paths and the entries field; a rewrite on top of the move does not fit the budget."
+  - "`pub use` is denied by the workspace lints; the server keeps the old paths with `pub(crate) use`, and code outside betterlite-server imports betterlite_router_ports directly."
+  - "Server tests in router_views, passthrough_route_helpers and shared_ports import load_config and router_from_config from crate::proxy_router::tests, so those helpers and the CONFIG fixture they load stay in the server even though the build tests move."
+  - "source.rs implements nothing on ProxyRouter; it only calls catalog_snapshot and catalog_queries, so it stays in the server once those two are pub."
+  - "log_initialized_models prints every model_name the list holds, invalid entries included, so it reads the names from parts.entries before any entry is validated."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

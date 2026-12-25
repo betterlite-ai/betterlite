@@ -1,0 +1,27 @@
+# The key is granted the route, so the route gate admits it; the team exists and the
+# key's user is neither its admin nor an org admin, so update_team answers 403.
+name: team-merge-patch-executor-permission
+config: |
+  general_settings:
+    master_key: oracle-team-merge-patch-permission
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: bob}
+    keys:
+      - {token: sk-bob, user_id: bob, role: internal_user, allowed_routes: [/team]}
+    teams:
+      - {team_id: team-1, team_alias: Team One}
+request:
+  method: PATCH
+  path: /team/team-1
+  headers: {authorization: Bearer sk-bob, content-type: application/json}
+  body: {team_alias: Renamed}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: "the denial wording is a management contract; status, type, null param and code are the route contract"}

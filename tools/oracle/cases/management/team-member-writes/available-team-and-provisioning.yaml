@@ -1,0 +1,112 @@
+name: team-member-available-team-and-provisioning
+config: |
+  general_settings:
+    master_key: oracle-master-available-team
+  litellm_settings:
+    default_internal_user_params:
+      available_teams:
+        - team-open
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - user_id: joiner
+        user_email: joiner@example.com
+      - user_id: boss
+        user_email: boss@example.com
+    keys:
+      - token: sk-joiner
+        user_id: joiner
+        role: internal_user
+      - token: sk-boss
+        user_id: boss
+        team_id: team-guarded
+        role: internal_user
+    teams:
+      - team_id: team-open
+        team_alias: Team Open
+      - team_id: team-guarded
+        team_alias: Team Guarded
+    scim:
+      teams:
+        - team_id: team-open
+          members_with_roles: []
+        - team_id: team-guarded
+          members_with_roles:
+            - user_id: boss
+              role: admin
+steps:
+  - request:
+      method: POST
+      path: /team/member_add
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-joiner
+      body:
+        team_id: team-open
+        member:
+          user_id: joiner
+          role: user
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /created_at
+          why: the two fixtures seed their team rows at different instants
+        - pointer: /updated_at
+          why: each gateway stamps the team row's update at its own instant
+        - pointer: /updated_users/0/created_at
+          why: the two fixtures seed their user rows at different instants
+        - pointer: /updated_users/0/updated_at
+          why: each gateway stamps the user row's update at its own instant
+      expected_difference:
+        - pointer: /spend
+          reference: 0.0
+          rust: 0
+          why: LiteLLM's team spend is a float and prints 0.0, while betterlite reads the same zero from its DOUBLE PRECISION column as an exact decimal and prints 0
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L191
+        - pointer: /updated_team_memberships/0/spend
+          reference: 0.0
+          rust: 0
+          why: LiteLLM's membership spend is a float and prints 0.0, while betterlite reads the same zero from its DOUBLE PRECISION column as an exact decimal and prints 0
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L788
+        - pointer: /updated_team_memberships/0/total_spend
+          reference: 0.0
+          rust: 0
+          why: LiteLLM's membership total_spend is a float and prints 0.0, while betterlite reads the same zero from its DOUBLE PRECISION column as an exact decimal and prints 0
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L789
+  - request:
+      method: POST
+      path: /team/member_add
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-joiner
+      body:
+        team_id: team-open
+        member:
+          user_id: other-user
+          role: user
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /team/member_add
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-boss
+      body:
+        team_id: team-guarded
+        member:
+          user_id: ghost
+          role: user
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

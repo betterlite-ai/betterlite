@@ -139,6 +139,7 @@ fn tls_config() -> Config {
             master_key: None,
         }),
         router_settings: Box::default(),
+        document: Box::default(),
         litellm_settings: LiteLlmSettings {
             ssl_verify: None,
             ssl_certificate: None,

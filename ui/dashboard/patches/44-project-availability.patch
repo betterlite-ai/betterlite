@@ -1,0 +1,206 @@
+diff --git a/ui/litellm-dashboard/src/app/(dashboard)/hooks/projects/useProjectDetails.ts b/ui/litellm-dashboard/src/app/(dashboard)/hooks/projects/useProjectDetails.ts
+--- a/ui/litellm-dashboard/src/app/(dashboard)/hooks/projects/useProjectDetails.ts
++++ b/ui/litellm-dashboard/src/app/(dashboard)/hooks/projects/useProjectDetails.ts
+@@ -1,2 +1,3 @@
++import { ApiError } from "@/lib/http/client";
+ import { useQuery, useQueryClient } from "@tanstack/react-query";
+ import { getProxyBaseUrl, getGlobalLitellmHeaderName, deriveErrorMessage, handleError } from "@/components/networking";
+@@ -20,8 +21,8 @@
+
+   if (!response.ok) {
+-    const errorData = await response.json();
++    const errorData = await response.json().catch(() => ({ message: `HTTP ${response.status}` }));
+     const errorMessage = deriveErrorMessage(errorData);
+     handleError(errorMessage);
+-    throw new Error(errorMessage);
++    throw new ApiError(errorMessage, response.status, errorData);
+   }
+
+@@ -36,4 +37,5 @@
+
+   return useQuery<ProjectResponse>({
++    retry: false,
+     queryKey: projectKeys.detail(projectId!),
+     queryFn: async () => fetchProjectDetails(accessToken!, projectId!),
+diff --git a/ui/litellm-dashboard/src/app/(dashboard)/hooks/projects/useProjects.ts b/ui/litellm-dashboard/src/app/(dashboard)/hooks/projects/useProjects.ts
+--- a/ui/litellm-dashboard/src/app/(dashboard)/hooks/projects/useProjects.ts
++++ b/ui/litellm-dashboard/src/app/(dashboard)/hooks/projects/useProjects.ts
+@@ -1,2 +1,3 @@
++import { ApiError } from "@/lib/http/client";
+ import { useQuery } from "@tanstack/react-query";
+ import { createQueryKeys } from "../common/queryKeysFactory";
+@@ -60,8 +61,8 @@
+
+   if (!response.ok) {
+-    const errorData = await response.json();
++    const errorData = await response.json().catch(() => ({ message: `HTTP ${response.status}` }));
+     const errorMessage = deriveErrorMessage(errorData);
+     handleError(errorMessage);
+-    throw new Error(errorMessage);
++    throw new ApiError(errorMessage, response.status, errorData);
+   }
+
+@@ -75,4 +76,5 @@
+
+   return useQuery<ProjectResponse[]>({
++    retry: false,
+     queryKey: projectKeys.list({}),
+     queryFn: async () => fetchProjects(accessToken!),
+diff --git a/ui/litellm-dashboard/src/app/(dashboard)/projects/_components/ProjectDetailsPage.tsx b/ui/litellm-dashboard/src/app/(dashboard)/projects/_components/ProjectDetailsPage.tsx
+--- a/ui/litellm-dashboard/src/app/(dashboard)/projects/_components/ProjectDetailsPage.tsx
++++ b/ui/litellm-dashboard/src/app/(dashboard)/projects/_components/ProjectDetailsPage.tsx
+@@ -1,2 +1,4 @@
++import { ApiError } from "@/lib/http/client";
++import { uiHref } from "@/utils/uiHref";
+ import { useProjectDetails } from "@/app/(dashboard)/hooks/projects/useProjectDetails";
+ import { useTeam } from "@/app/(dashboard)/hooks/teams/useTeams";
+@@ -22,7 +24,24 @@
+ const utilisationTone = (percent: number) => (percent >= 90 ? "over" : percent >= 70 ? "warning" : "default");
+
++export function ProjectLoadError({ error, retry }: { error: Error; retry: () => void }) {
++  const unavailable = error instanceof ApiError && error.status === 404;
++  return (
++    <div className="space-y-4 p-8">
++      <p role="alert">{unavailable ? "Project management is unavailable in this build" : error.message}</p>
++      <div className="flex items-center gap-4">
++        {!unavailable && <Button onClick={retry}>Retry</Button>}
++        <a className="underline" href={uiHref("teams")}>
++          Teams
++        </a>
++      </div>
++    </div>
++  );
++}
++
+ export function ProjectDetail({ projectId, onBack }: ProjectDetailProps) {
+-  const { data: project, isLoading } = useProjectDetails(projectId);
+-  const { data: teamInfo } = useTeam(project?.team_id ?? undefined);
++  const { data: project, error, refetch, isLoading, isFetching, isFetchedAfterMount } = useProjectDetails(projectId);
++  // A list cache hit can supply a team ID before the detail endpoint has responded.
++  const loading = isLoading || (isFetching && !isFetchedAfterMount);
++  const { data: teamInfo } = useTeam(loading || error ? undefined : project?.team_id ?? undefined);
+   const [isEditModalVisible, setIsEditModalVisible] = useState(false);
+
+@@ -39,5 +58,5 @@
+   }, [project?.model_spend]);
+
+-  if (isLoading) {
++  if (loading) {
+     return (
+       <div className="p-6 px-12">
+@@ -54,5 +73,5 @@
+   }
+
+-  if (!project) {
++  if (error || !project) {
+     return (
+       <div className="p-6 px-12">
+@@ -60,5 +79,9 @@
+           <ArrowLeftIcon className="size-4" />
+         </Button>
+-        <p className="py-8 text-center text-sm text-muted-foreground">Project not found</p>
++        {error ? (
++          <ProjectLoadError error={error} retry={() => void refetch()} />
++        ) : (
++          <p className="py-8 text-center text-sm text-muted-foreground">Project not found</p>
++        )}
+       </div>
+     );
+diff --git a/ui/litellm-dashboard/src/app/(dashboard)/projects/_components/ProjectsPage.tsx b/ui/litellm-dashboard/src/app/(dashboard)/projects/_components/ProjectsPage.tsx
+--- a/ui/litellm-dashboard/src/app/(dashboard)/projects/_components/ProjectsPage.tsx
++++ b/ui/litellm-dashboard/src/app/(dashboard)/projects/_components/ProjectsPage.tsx
+@@ -1,3 +1,3 @@
+-import { useProjects } from "@/app/(dashboard)/hooks/projects/useProjects";
++import { type ProjectResponse, useProjects } from "@/app/(dashboard)/hooks/projects/useProjects";
+ import { useTeams } from "@/app/(dashboard)/hooks/teams/useTeams";
+ import { Folder, Plus, SearchIcon, X } from "lucide-react";
+@@ -8,12 +8,9 @@
+ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
+ import { CreateProjectModal } from "./ProjectModals/CreateProjectModal";
+-import { ProjectDetail } from "./ProjectDetailsPage";
++import { ProjectDetail, ProjectLoadError } from "./ProjectDetailsPage";
+ import { ProjectsTable } from "./ProjectsTable";
+ import { useClearProjectKeysTableState, useProjectsTableState } from "./useProjectsUrlState";
+
+ export function ProjectsPage() {
+-  const { data: projects, isLoading } = useProjects();
+-  const { data: teams, isLoading: isTeamsLoading } = useTeams();
+-
+   const [selectedProjectId, setSelectedProjectId] = useQueryState(
+     "project",
+@@ -21,4 +18,40 @@
+   );
+   const clearProjectKeysTableState = useClearProjectKeysTableState();
++  const closeProject = () => {
++    void setSelectedProjectId(null, { history: "replace" });
++    clearProjectKeysTableState();
++  };
++
++  if (selectedProjectId) {
++    return <ProjectDetail projectId={selectedProjectId} onBack={closeProject} />;
++  }
++
++  return <ProjectList onProjectClick={(id) => void setSelectedProjectId(id)} />;
++}
++
++interface ProjectListProps {
++  onProjectClick: (id: string) => void;
++}
++
++function ProjectList({ onProjectClick }: ProjectListProps) {
++  const { data: projects, error, refetch, isFetching, isFetchedAfterMount } = useProjects();
++  if (error) return <ProjectLoadError error={error} retry={() => void refetch()} />;
++  if (!projects || (isFetching && !isFetchedAfterMount)) {
++    return (
++      <ProjectsTable
++        projects={[]}
++        isLoading
++        isFiltered={false}
++        onProjectClick={onProjectClick}
++        teamAliasMap={new Map()}
++        isTeamsLoading
++      />
++    );
++  }
++  return <LoadedProjects projects={projects} onProjectClick={onProjectClick} />;
++}
++
++function LoadedProjects({ projects, onProjectClick }: ProjectListProps & { projects: ProjectResponse[] }) {
++  const { data: teams, isLoading: isTeamsLoading } = useTeams();
+   const { search: searchText, setSearch: setSearchText } = useProjectsTableState();
+   const [isCreateModalVisible, setIsCreateModalVisible] = useState(false);
+@@ -33,8 +66,7 @@
+
+   const filteredProjects = useMemo(() => {
+-    const list = projects ?? [];
+-    if (!searchText) return list;
++    if (!searchText) return projects;
+     const lower = searchText.toLowerCase();
+-    return list.filter((p) => {
++    return projects.filter((p) => {
+       const alias = teamAliasMap.get(p.team_id ?? "") ?? "";
+       return (
+@@ -46,13 +78,4 @@
+     });
+   }, [projects, searchText, teamAliasMap]);
+-
+-  const closeProject = () => {
+-    void setSelectedProjectId(null, { history: "replace" });
+-    clearProjectKeysTableState();
+-  };
+-
+-  if (selectedProjectId) {
+-    return <ProjectDetail projectId={selectedProjectId} onBack={closeProject} />;
+-  }
+
+   return (
+@@ -92,7 +115,7 @@
+       <ProjectsTable
+         projects={filteredProjects}
+-        isLoading={isLoading}
++        isLoading={false}
+         isFiltered={searchText.trim().length > 0}
+-        onProjectClick={(id) => void setSelectedProjectId(id)}
++        onProjectClick={onProjectClick}
+         teamAliasMap={teamAliasMap}
+         isTeamsLoading={isTeamsLoading}

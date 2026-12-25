@@ -1,0 +1,76 @@
+name: team-member-update-role
+config: |
+  general_settings:
+    master_key: oracle-master-update-role
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - user_id: role-user
+        user_email: role@example.com
+      - user_id: peer-user
+        user_email: peer@example.com
+    keys:
+      - token: sk-role-user
+        user_id: role-user
+        team_id: team-role
+        role: internal_user
+    teams:
+      - team_id: team-role
+        team_alias: Team Role
+    scim:
+      teams:
+        - team_id: team-role
+          members_with_roles:
+            - user_id: role-user
+              role: admin
+            - user_id: peer-user
+              role: user
+steps:
+  - request:
+      method: POST
+      path: /team/member_update
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-role-user
+      body:
+        team_id: team-role
+        user_id: peer-user
+        role: user
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /team/member_update
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-master-update-role
+      body:
+        team_id: team-role
+        user_id: role-user
+        role: user
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /team/member_update
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-role-user
+      body:
+        team_id: team-role
+        user_id: peer-user
+        role: user
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

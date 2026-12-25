@@ -1,0 +1,13 @@
+id: B10524
+milestone: M8 platform
+title: The DashScope family, Azure AI, Hugging Face and Fireworks AI rerank arms reach their providers, reading their keys and bases per call
+status: todo
+depends_on: [B10478, B10470, B8171, B8312, B8332]
+file: tasks/B10524-dashscope-family-rerank.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

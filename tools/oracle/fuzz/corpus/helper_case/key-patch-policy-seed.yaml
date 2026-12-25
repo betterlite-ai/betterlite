@@ -1,0 +1,20 @@
+kind: helper
+name: key-patch-policy-seed
+call:
+  key_patch_policy:
+    entry: validate
+    request: {key: hashed-key}
+    existing:
+      token: hashed-key
+      user_id: owner
+      created_by: owner
+    caller: {user_id: owner, user_role: null, team_id: null}
+    settings: null
+    teams: []
+    orgs: []
+    router: null
+    database: null
+    denies: []
+    normalize_mcp: null
+env: {}
+compare: {ignore: []}

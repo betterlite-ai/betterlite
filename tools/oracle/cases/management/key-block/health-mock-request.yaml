@@ -1,0 +1,52 @@
+# A key whose metadata carries logging runs test_key_logging: the mock completion is made
+# with model openai/litellm-key-health-test and mock_response "test response", so the
+# check answers healthy with no provider configured. An empty logging list and an unknown
+# callback name both produce the healthy details naming the listed callbacks in source
+# order, in Python's list repr.
+name: key-block-health-mock-request
+config: |
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+  general_settings:
+    master_key: oracle-master-key-block-health-mock-request
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: health-mock-named}
+      - {user_id: health-mock-empty}
+    keys:
+      - {token: sk-health-mock-named, user_id: health-mock-named, role: internal_user}
+      - {token: sk-health-mock-empty, user_id: health-mock-empty, role: internal_user}
+    scim:
+      keys:
+        - token: sk-health-mock-named
+          metadata:
+            logging:
+              - {callback_name: oracle_custom_logger, callback_vars: {}}
+        - token: sk-health-mock-empty
+          metadata:
+            logging: []
+steps:
+  - request:
+      method: POST
+      path: /key/health
+      headers: {authorization: Bearer sk-health-mock-named, content-type: application/json}
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /key/health
+      headers: {authorization: Bearer sk-health-mock-empty, content-type: application/json}
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

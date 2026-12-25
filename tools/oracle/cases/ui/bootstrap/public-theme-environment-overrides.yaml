@@ -1,0 +1,13 @@
+name: dashboard-bootstrap-public-theme-environment-overrides
+config: |
+  model_list: []
+  general_settings: {master_key: sk-bootstrap}
+env:
+  UI_LOGO_PATH: https://brand.example.test/logo.png
+  UI_LOGO_PATH_DARK: https://brand.example.test/logo-dark.png
+  LITELLM_FAVICON_URL: https://brand.example.test/favicon.ico
+upstream: []
+steps:
+  # public: the login shell reads it before anyone signs in
+  - request: {method: GET, path: /get/ui_theme_settings, headers: {}, body: null}
+    compare: {headers: [content-type], headers_present: [content-type], upstream_headers: [], ignore: []}

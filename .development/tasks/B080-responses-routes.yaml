@@ -32,8 +32,12 @@ description: >-
   wheel task's job, the way B158 binds completion; this task writes no wheel code.
   LiteLLM's rust_bridge accelerator is excluded by litellm.yaml and is not reimplemented.
 
-  All route comparisons boot both proxies with fixed test master key sk-test-master, independent
-  B1139 Redis/Postgres fixtures and a mock provider. Public sync/async dispatch is also exercised
+  All route comparisons boot both proxies with fixed test master key sk-test-master, an independent
+  B1139 Redis fixture and a mock provider, and no database (architect, 12-04): the oracle's LiteLLM
+  cannot boot with database_url, since its venv has no generated Prisma client and no oracle case gives
+  LiteLLM a database, so no case config names {{postgres}} and no case seeds users or keys. Polling
+  entries are seeded through the scenario's setup.polling (litellm:polling:response:<id> in Redis) and
+  read with the master key; owner mismatch and non-admin key behavior stay in responses_routes::tests. Public sync/async dispatch is also exercised
   through SdkHttpCall::ResponsesPublicDispatch, already on main as a placeholder: replace the Call and
   Outcome aliases in tools/oracle/src/sdk_http/responses_public_dispatch.rs (Call implements
   call_kind::CallKind, Outcome is the value of SdkResult::ResponsesPublicDispatch) and fill
@@ -59,11 +63,28 @@ description: >-
   /v1/ and no key, and asserts one upstream POST /v1/responses with Bearer fake-api-key; B040's responses case is
   the HTTP proof. About 40 lines on top of the OpenAI binding.
   B1100 registers routes/responses.rs as a stub, so fill only crates/betterlite-server/src/routes/responses.rs and leave routes.rs and state.rs as they are. The generator reaches the handlers through a port in the route state (B7324's AsyncDataGenerator): routes/responses.rs builds B8604's SseDataGenerator with pass-through hooks, B937's error state and a cleanup that does nothing, and B8636 later replaces that one construction with app::inference::stream_generator(state, cleanup).
+
+  Reading the polling settings. betterlite has to boot a config that carries litellm_settings.responses.background_mode, and no config section consumes those keys yet, so the loader refuses them as unsupported and the proxy exits. B935 already parses all three keys in loads_polling_settings in crates/betterlite-config/src/api/responses_poll_state.rs. Turn that module into a config section: make its Raw public, add `pub type Settings = PollingSettings`, implement Section for Raw with the existing selector, native_background_mode and ttl functions, and register responses_poll_state in the sections! list of crates/betterlite-config/src/sections.rs with `use crate::api::responses_poll_state;` the way the other api sections are. loads_polling_settings then calls the same convert, so the parsing is never copied. The route reads config.sections.responses_poll_state. Since this changes the config crate, rule mutants-on-core-crates applies: the mutants check runs on the whole Rust diff, and a test has to catch every mutant it lists.
 scope:
   paths:
+  - "tools/oracle/src/runner/http_scenarios/fixtures/run.rs"
+  - "tools/oracle/src/runner/http_scenarios/fixtures/run/redis.rs"
+  - "tools/oracle/src/http_scenarios/run.rs"
+  - "crates/betterlite-server/src/redis_cache_wiring/build.rs"
+  - "crates/betterlite-config/src/loader.rs"
+  - crates/betterlite-config/src/sections.rs
+  - crates/betterlite-config/src/api/responses_poll_state.rs
+  - crates/betterlite-config/src/api/responses_poll_state/**
+  - "crates/betterlite-server/src/state.rs"
+  - "crates/betterlite-server/src/pre_call_step.rs"
+  - "crates/betterlite-server/src/api/responses_read_routes/state.rs"
+  - "crates/betterlite-core/src/api/responses_poll_state/store.rs"
   - crates/betterlite-server/Cargo.toml
   - crates/betterlite-server/src/api/responses_routes.rs
   - crates/betterlite-server/src/api/responses_routes/**
+  - crates/betterlite-core/src/api/responses_stream_events/terminal.rs
+  - crates/betterlite-core/src/api/responses_stream_events/pipeline.rs
+  - crates/betterlite-server/src/spend/estimates/counter.rs
   - crates/betterlite-server/src/routes/responses.rs
   - crates/betterlite-server/src/routes/responses/**
   - crates/betterlite-core/Cargo.toml
@@ -73,8 +94,8 @@ scope:
   - crates/betterlite-core/src/operation/responses/**
   - crates/betterlite-core/src/dispatch/responses.rs
   - crates/betterlite-core/src/dispatch/responses/**
+  - crates/betterlite-sdk/src/completion_call/target.rs
   - tools/oracle/cases/api/responses-routes/**
-  - tools/oracle/fixtures/responses-routes/**
   - tools/oracle/src/sdk_http/responses_public_dispatch.rs
   - tools/oracle/src/sdk_http/responses_public_dispatch/**
   - tools/oracle/sdk_http/responses_public_dispatch.py
@@ -180,8 +201,15 @@ dod:
   proof: [openai-operation]
 - text: New public-dispatch SDK seeds and route fixtures exercise production composition rather than helper handlers.
   proof: [sdk-corpus, oracle, python-sdk]
+- text: >-
+    stream_usage_estimate streams a create whose response.completed carries no usage: the client gets usage
+    estimated from the request input and the streamed text, with its usage.cost, as LiteLLM's terminal estimate
+    and stamp give it. A response.completed that carries usage keeps the provider's fields and gains only cost.
+    The core stream tests pass with the terminal step moved into terminal.rs.
+  proof: [stream-estimate]
 checks:
-  optional: []
+  optional: [mutants]
+  mutants_tests: 'test(/^api::responses_routes::/) | test(/^dispatch::responses::/) | test(/^api::responses_poll_state::/)'
   commands:
   - id: openai-operation
     why: the OpenAI or hosted_vllm Responses binding never reaches the upstream request or changes its items
@@ -213,6 +241,12 @@ checks:
   - id: sdk-corpus
     why: the public SDK operation lacks a newly added decoder seed
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/fuzz/corpus/sdk_http_case/responses-public-dispatch-*)" && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/^sdk_http::tests::replays_corpus$/)'
+  - id: stream-estimate
+    why: a terminal event without usage stays unpriced, the stream polls a port without awaiting it, or moving the terminal step changed the core stream
+    run: >-
+      ! git grep -n -E 'NoEstimate|now_or_never' -- crates/betterlite-server/src/api/responses_routes ':(exclude,glob)**/tests.rs' ':(exclude,glob)**/tests/**'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::tests::stream_usage_estimate($|::)/)'
+      && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::(responses_stream_events|responses_stream_driver)::/)'
 oracle_cases:
 - tools/oracle/cases/api/responses-routes/openai-provider-operation.yaml
 - tools/oracle/cases/api/responses-routes/create-route-aliases.yaml
@@ -237,7 +271,11 @@ out_of_scope:
 - B3673 owns blocked-response/SSE construction, with B3663's blocked usage; B8801 owns the pre-call step of common request processing, B004 the rest, required parameters and error envelopes, B8399 failure callback dispatch.
 - B955 owns MCP and emulated file-search internals; B930 affinity is installed by its router owner B324, not by this create route.
 - Enterprise managed-file storage after the import is unreachable in this checkout; its warning-and-skip/storage-error paths are excluded with the enterprise implementation.
+- "Python package re-exports (completion_extras/__init__.py, response_polling/__init__.py) have no Rust counterpart: responses_api_bridge_check, should_use_polling_for_request, ResponsePollingStore and BackgroundStreaming stay public at their own module paths, and nothing re-exports them, since clippy::pub_use is denied workspace-wide and no crate carries an expect for it."
 - Accelerator selection in litellm/rust_bridge is excluded; the Python module binding around the retained public call signature belongs to a later wheel task, as B158 does it for completion.
+- "Keyless and non-bearer requests to the create paths are answered by the shared auth stage, not by this route (architect, 12-04): B052 wires virtual_key_auth into every route, and it answers LiteLLM's 401 auth_error envelope. The route builds no missing-key or malformed-key envelope of its own, the oracle cases send only authenticated requests, and docs/deviations/B080.yaml has no row for it."
+- "Streamed output items carry no oracle ignore pointer for phase or logprobs (architect, 12-04). The oracle compares them: where LiteLLM's stream leaves a field out because the provider did, the create stream leaves it out too, with the id rewrite kept; where LiteLLM writes null, betterlite already matches. Neither case is a deviation row."
+- "The terminal usage estimate and usage.cost are this route's (architect, 12-04, after B10251 made the usage and cost ports async in PR 3725). Keep the stream loop in stream.rs and do not move it onto core's LiveStream: that needs production stream hooks and a logging dispatch no task has built. (1) Accumulate: build one ResponsesStreamBaseState with core's base_stream_state from live.setup (model, provider, metadata, request_data, call_type) and SharedResponsesApiBase, and feed every decoded event to core's deltas::accumulate as a ResponsesAPIStreamingResponse, with no delta matching of your own. (2) One terminal step: move the block in store_terminal (crates/betterlite-core/src/api/responses_stream_events/pipeline.rs: the generated text, the request Json, EstimateRequest, EstimatedUsage and terminal::bill) into one pub async fn in responses_stream_events/terminal.rs that takes the event, its Terminal kind, the base state and the optional tokenization and calculator and skips the estimate on Failed as today; store_terminal and the create stream both call it. (3) Tokenization port: a server type implementing core's UsageTokenization. messages() is core's responses_input_messages::input_messages over InputRequest with input = request_input and instructions from responses_api_request, replay_reasoning false (LiteLLM's _estimate_usage_from_text leaves transform_responses_api_input_to_messages at its default), and the cache from core's shadow_requests::surfaces::environment::empty_cache() the way routes/responses_input_tokens.rs builds it. count() sends one TokenRequest to the router-wide Arc<Counter> extension (server.rs, Extension(counter); routes/completions.rs takes it the same way) with count_response_tokens Some(request.count_response_tokens); if similarity pairs it with TokenizerCounter::count_text in spend/estimates/counter.rs, give that type the flag and call it from both. (4) StreamCost: response_cost is async and awaits completion_cost; now_or_never and NoEstimate go. (5) Write-back: after the bill, a terminal body that had no response.usage takes the whole stamped usage object, and one that had usage takes only cost, so the provider's own fields stay as sent; the oracle case settles the null fields of an estimated usage. Add api::responses_routes::tests::stream_usage_estimate for both terminal kinds. No usage.cost ignore pointer and no deviation row."
 pitfalls:
 - Polling's admission exceptions do not enter the normal branch's ModifyResponseException success handler.
 - A native queued response imports the missing enterprise module before checking whether a managed-files hook exists.
@@ -245,5 +283,5 @@ pitfalls:
 - Every create alias enables responses_stream_errors on the data generator; omitting it loses response.failed framing.
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 4000
   max_new_expects: 0

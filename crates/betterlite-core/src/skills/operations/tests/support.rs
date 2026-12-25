@@ -24,6 +24,7 @@ use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use tokio::runtime::{Builder, Runtime};
 
+use crate::skills::operations::hosted::HostedSkillHandler;
 use crate::skills::operations::{HostedSkillOps, SkillTarget, SkillUpload, SkillUploadType};
 use crate::skills::store::repository::{SkillRepository, SkillWrite};
 use crate::skills::store::{HostedSkillStore, SkillPage};
@@ -60,6 +61,12 @@ fn fixed_clock() -> Clock {
 pub(crate) fn ops(repository: ScriptedRepository) -> HostedSkillOps<ScriptedRepository> {
     let store = HostedSkillStore::new(repository, fixed_ids(), fixed_clock()).unwrap();
     HostedSkillOps { store }
+}
+
+pub(crate) fn handler(repository: ScriptedRepository) -> HostedSkillHandler<ScriptedRepository> {
+    HostedSkillHandler {
+        ops: ops(repository),
+    }
 }
 
 pub(crate) fn target<'request>(

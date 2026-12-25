@@ -1,0 +1,28 @@
+name: aliases-and-wildcard-order
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: first
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-first}
+    - model_name: "openai/gpt-4o-mini-2024*"
+      litellm_params:
+        model: "openai/gpt-4o-mini-2024*"
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-wildcard}
+  router_settings:
+    model_group_alias:
+      alias-first: first
+env: {}
+request:
+  method: GET
+  path: /model/info
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

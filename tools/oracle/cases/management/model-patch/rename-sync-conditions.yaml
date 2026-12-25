@@ -1,0 +1,42 @@
+kind: helper
+name: model-patch-rename-sync-conditions
+# A genuine rename runs the access-group then allowlist pair once with the old and new names, while a
+# patch naming the row's current name matches none of the three conditions and runs neither.
+call:
+  b835:
+    stored:
+      model_name: oracle-model
+      litellm_params: {model: openai/gpt-4o}
+      model_info: {id: m-1, db_model: true, member_auto_router: false}
+      blocked: false
+    patch:
+      model_name: renamed-model
+    user_id: admin-user
+    user_role: admin
+    database: connected
+    storage: enabled
+    config_model_ids: []
+    member: false
+    denial: allowed
+    reload: live
+    failure: none
+calls:
+  - b835:
+      stored:
+        model_name: oracle-model
+        litellm_params: {model: openai/gpt-4o}
+        model_info: {id: m-1, db_model: true, member_auto_router: false}
+        blocked: false
+      patch:
+        model_name: oracle-model
+      user_id: admin-user
+      user_role: admin
+      database: connected
+      storage: enabled
+      config_model_ids: []
+      member: false
+      denial: allowed
+      reload: live
+      failure: none
+env: {}
+compare: {ignore: []}

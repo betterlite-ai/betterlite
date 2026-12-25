@@ -1,0 +1,124 @@
+id: B10456
+title: GET /v1/models and /v1/models/{model_id} hide a model whose every deployment the health cache marks unhealthy
+description: >-
+  LiteLLM's model listing takes `healthy_only` on GET /v1/models and /models (model_list, proxy_server.py
+  L11545-L11559) and on GET /v1/models/{model_id} and /models/{model_id} (model_info, L11787-L11801). Both await
+  get_hidden_unhealthy_model_names (healthy_model_filter.py L60-L79; L11647 and L11844): when the query flag is true or
+  general_settings.model_list_healthy_only is a real true (L34-L57), it asks the router for
+  async_get_fully_unhealthy_model_names (router.py L11769-L11818), the model names, team_public_model_name aliases
+  included, whose every deployment the health cache marks unhealthy, and nothing when an allowed_fails_policy is set
+  or no health state exists. The listing drops those names (L11745-L11746). The retrieve drops them from the caller's
+  models before validate_model_access (L11849-L11888, utils.py L8861-L8893), so a hidden model answers 404 "The model
+  `{model_id}` does not exist or is not accessible". Hiding is presentation only: the model stays callable.
+
+
+  betterlite's routes (crates/betterlite-server/src/model_list.rs) read the flag and ignore it. B10437 builds the
+  deployment health cache in the routing Runtime (`state.token_limits`, io_token_limits::Runtime's `health`) and
+  replaces /v1/model/info's NoHealth with a RouterHealth implementation over that cache and the mounted router, in
+  routes/model_info_v1/effects.rs, and leaves these two routes out (its out_of_scope). This task gives them the
+  same reader. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  One reader. Move B10437's RouterHealth implementation out of routes/model_info_v1/effects.rs into
+  routing/cooldown_state/listing_health.rs (declare it in routing/cooldown_state.rs) as a pub(crate) type built from
+  `&ServerState`, unchanged in what it reads, and make effects.rs build it from there, so the cache read and
+  fully_unhealthy_model_names have one caller-side home. If its Error is model_info_v1's ModelInfoError, make it
+  std::convert::Infallible when the read cannot fail, or this module's own error enum otherwise, and let each route
+  map it.
+
+
+  The routes. list_models and retrieve_model take `Extension<Arc<ServerState>>` (with_key_auth layers it over the
+  whole application, so routes.rs stays as it is) and call betterlite-server-management's
+  model_visibility::healthy::hidden_unhealthy_model_names with the parsed flag, config.sections.model_visibility and
+  the moved reader, Some only when `state.shared.router` holds a router, as LiteLLM passes llm_router. list_models
+  drops every group whose name is hidden. retrieve_model answers the 404 above with ModelError::Detail when the
+  requested group is hidden, before its provider lookup. The groups stay the config's, as today; listing the live
+  router's names is not this task.
+
+
+  Tests in model_list/tests.rs, names starting with `healthy_only_`, over a ServerState with a routing Runtime and a
+  config of two groups whose deployments carry model_info ids, with the Runtime's health cache written the way
+  B10437's routes::model_info_v1 healthy_only_ tests write it: `?healthy_only=true` hides the group whose every
+  deployment is unhealthy and keeps the one with a healthy deployment; without the flag both are listed; with
+  general_settings.model_list_healthy_only true the group is hidden without the flag; `?healthy_only=false` does not
+  undo the proxy-wide setting; GET /v1/models/{hidden}?healthy_only=true answers 404 and the visible group answers
+  200; an allowed_fails_policy in router_settings hides nothing.
+
+
+  HTTP cases. The health loop's first cycle races a request at startup (B10448's out_of_scope), so hiding is proven by
+  the tests above. Two cases in tools/oracle/cases/models/ prove the flags parse and fail open with no health state:
+  healthy-only-list-fail-open.yaml (GET /v1/models?healthy_only=true with general_settings.model_list_healthy_only
+  true and no background_health_checks lists every group) and healthy-only-retrieve-fail-open.yaml (the same for GET
+  /v1/models/oracle-azure?healthy_only=true). Compare status, body and content-type, as the cases in that folder do.
+scope:
+  paths:
+  - crates/betterlite-server/src/model_list.rs
+  - crates/betterlite-server/src/model_list/**
+  - crates/betterlite-server/src/routing/cooldown_state.rs
+  - crates/betterlite-server/src/routing/cooldown_state/listing_health.rs
+  - crates/betterlite-server/src/routing/cooldown_state/listing_health/**
+  - crates/betterlite-server/src/routes/model_info_v1/effects.rs
+  - crates/betterlite-server/src/routes/model_info_v1/world.rs
+  - tools/oracle/cases/models/healthy-only-list-fail-open.yaml
+  - tools/oracle/cases/models/healthy-only-retrieve-fail-open.yaml
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11545-L11559
+  why: model_list's two paths and its healthy_only parameter.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11643-L11653
+  why: The listing computes the hidden names, blocked and unhealthy.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11745-L11746
+  why: The listing drops the hidden names.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11787-L11888
+  why: model_info's two paths, its healthy_only parameter and the hidden names it drops before the access check.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/healthy_model_filter.py#L34-L79
+  why: The query flag and model_list_healthy_only turn the filter on, and an empty health state hides nothing.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L11769-L11818
+  why: async_get_fully_unhealthy_model_names, the names B10437's reader answers.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L8861-L8893
+  why: validate_model_access answers the 404 for a model that is not in the caller's list.
+dod:
+- text: >-
+    /v1/models with healthy_only or model_list_healthy_only drops a model whose every deployment the health cache
+    marks unhealthy, and keeps every model without health state.
+  proof: [healthy-only-tests, oracle]
+- text: /v1/models/{model_id} answers 404 for a hidden model and the model otherwise.
+  proof: [healthy-only-tests, oracle]
+- text: >-
+    The listing routes and /v1/model/info read health through one RouterHealth implementation, and it no longer lives
+    in model_info_v1.
+  proof: [one-reader, regressions]
+checks:
+  optional: []
+  commands:
+  - id: healthy-only-tests
+    why: a route still ignores healthy_only or model_list_healthy_only, or hides a model with a healthy deployment
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^model_list::tests::healthy_only_/)'
+  - id: one-reader
+    why: the health reader is still private to model_info_v1, or the listing routes built a second one
+    run: >-
+      test -s crates/betterlite-server/src/routing/cooldown_state/listing_health.rs &&
+      test -z "$(grep -n 'impl RouterHealth for' crates/betterlite-server/src/routes/model_info_v1/effects.rs crates/betterlite-server/src/model_list.rs)"
+  - id: regressions
+    why: moving the reader broke /v1/model/info or the existing model list tests
+    run: >-
+      test -s crates/betterlite-server/src/routing/cooldown_state/listing_health.rs &&
+      cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^model_list::/) | test(/^routes::model_info_v1::/) | test(/^routing::cooldown_state::/)'
+oracle_cases:
+- tools/oracle/cases/models/healthy-only-list-fail-open.yaml
+- tools/oracle/cases/models/healthy-only-retrieve-fail-open.yaml
+deviations: []
+out_of_scope:
+- "The health cache, its writer and the /v1/model/info reader: B10437. The production health loop: B10448."
+- "get_fully_blocked_model_names on these routes (a model whose every deployment has model_info.blocked true is hidden too): B10491, which lists the live router."
+- "The rest of LiteLLM's model_list (key and team models, access groups, wildcard routes, include_metadata, the Anthropic format, listing callbacks and team public names): B007 built the config listing, B8635 adds the key and team models, wildcards and listing callbacks, and B10490 and B10491 finish the port."
+- "/cursor/models and /cursor/v1/models: B940, whose DoD keeps ?healthy_only=true ignored there."
+pitfalls:
+- "LiteLLM fails open: no router, an allowed_fails_policy or an empty health state hides nothing, and hidden_unhealthy_model_names already logs the debug line for an empty set."
+- "healthy_only=false is the unset default and never turns model_list_healthy_only off; only a real true in general_settings counts, and config.sections.model_visibility already parses it that way."
+- "The retrieve answers the hidden model's 404 before its provider-prefix check, so a hidden bare model never reaches the Unsupported answer."
+- "routes::tests::state_for builds a state without a routing Runtime; the healthy_only_ tests need one with the health cache, as B10437's tests build it."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

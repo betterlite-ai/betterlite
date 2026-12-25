@@ -25,6 +25,7 @@ fn user(user_id: &str) -> UserRow {
     UserRow {
         user_id: user_id.to_owned(),
         user_email: None,
+        models: Vec::new(),
     }
 }
 
@@ -34,6 +35,13 @@ fn key(token: &str, user_id: &str, team_id: Option<&str>) -> KeyRow {
         user_id: user_id.to_owned(),
         team_id: team_id.map(ToOwned::to_owned),
         role: None,
+        blocked: None,
+        expires: None,
+        models: Vec::new(),
+        allowed_routes: Vec::new(),
+        access_group_ids: Vec::new(),
+        project_id: None,
+        metadata: BTreeMap::new(),
     }
 }
 
@@ -41,6 +49,9 @@ fn team(team_id: &str) -> TeamRow {
     TeamRow {
         team_id: team_id.to_owned(),
         team_alias: None,
+        models: Vec::new(),
+        access_group_ids: Vec::new(),
+        metadata: BTreeMap::new(),
     }
 }
 
@@ -48,6 +59,7 @@ fn membership(user_id: &str, team_id: &str) -> Membership {
     Membership {
         user_id: user_id.to_owned(),
         team_id: team_id.to_owned(),
+        budget_id: None,
     }
 }
 
@@ -66,6 +78,7 @@ fn spend_log(request_id: &str, key_index: usize) -> SpendLogSeed {
         custom_llm_provider: None,
         user: None,
         team_id: None,
+        organization_id: None,
         end_user: None,
         session_id: None,
         status: None,
@@ -148,11 +161,15 @@ fn tool_log() -> SpendLogSeed {
 pub(super) fn sample_dashboard() -> DashboardSeed {
     DashboardSeed {
         logs: vec![blocked_log(), tool_log()],
+        error_logs: Vec::new(),
     }
 }
 
 pub(super) fn empty_dashboard() -> DashboardSeed {
-    DashboardSeed { logs: Vec::new() }
+    DashboardSeed {
+        logs: Vec::new(),
+        error_logs: Vec::new(),
+    }
 }
 
 fn sample_metrics() -> Vec<GuardrailMetricRow> {
@@ -256,13 +273,17 @@ pub(super) fn seed_with(
             membership("alice", "team-red"),
             membership("alice", "team-blue"),
         ],
+        organization_memberships: Vec::new(),
         budgets: Vec::new(),
+        projects: Vec::new(),
+        access_groups: Vec::new(),
         jwt_mappings: Vec::new(),
         daily_usage: None,
         finops: Some(key_alias_metadata()),
         scim: None,
         discovery_skills: None,
         search_tools: None,
+        credentials: None,
         dashboard,
         dashboard_governance: governance,
     }

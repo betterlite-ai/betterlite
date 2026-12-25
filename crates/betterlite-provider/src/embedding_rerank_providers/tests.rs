@@ -82,6 +82,8 @@ fn deployment(model: &str, api_base: &str, api_key: Option<&str>) -> Deployment 
         provider_affinity_header: None,
         anthropic: None,
         regional: None,
+        self_hosted: None,
+        subscription: None,
         model_id: None,
     }
 }

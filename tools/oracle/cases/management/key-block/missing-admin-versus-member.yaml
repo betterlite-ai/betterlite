@@ -1,0 +1,67 @@
+# One missing hashed key, two callers. A proxy admin passes the access check and reaches
+# the route's second read, which raises the handler's own ProxyException 404. An unrelated
+# ordinary member fails inside _check_key_admin_access first, so the envelope is FastAPI's
+# HTTPException detail.error naming the hash. The supplied 64-hex value is not an sk- key,
+# so both peers look it up exactly as sent.
+name: key-block-missing-admin-versus-member
+config: |
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+  general_settings:
+    master_key: oracle-master-key-block-missing-admin-versus-member
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: missing-admin}
+      - {user_id: missing-member}
+    keys:
+      - {token: sk-missing-admin, user_id: missing-admin, role: proxy_admin}
+      - {token: sk-missing-member, user_id: missing-member, role: internal_user}
+steps:
+  - request:
+      method: POST
+      path: /key/block
+      headers: {authorization: Bearer sk-missing-admin, content-type: application/json}
+      body: {key: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+  - request:
+      method: POST
+      path: /key/unblock
+      headers: {authorization: Bearer sk-missing-admin, content-type: application/json}
+      body: {key: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+  - request:
+      method: POST
+      path: /key/block
+      headers: {authorization: Bearer sk-missing-member, content-type: application/json}
+      body: {key: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail/error, why: betterlite writes its own message}
+  - request:
+      method: POST
+      path: /key/unblock
+      headers: {authorization: Bearer sk-missing-member, content-type: application/json}
+      body: {key: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail/error, why: betterlite writes its own message}

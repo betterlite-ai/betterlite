@@ -2,7 +2,7 @@ use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -19,7 +19,7 @@ pub enum PreCallMode {
 }
 
 pub struct PreCallRequest<'call> {
-    pub call_type: CallType,
+    pub call_type: HookCallType,
     pub mode: PreCallMode,
     pub endpoint_type: EndpointType,
     // None when no logging object was built for the call, which LiteLLM's prompt check also requires
@@ -38,7 +38,7 @@ pub trait EndpointPreCallHook: Send + Sync {
         &self,
         user_api_key_dict: &UserAPIKeyAuth,
         data: &mut JsonMap,
-        call_type: CallType,
+        call_type: HookCallType,
         endpoint_type: EndpointType,
     ) -> Result<PreCallReturn, ProxyHookError>;
 }

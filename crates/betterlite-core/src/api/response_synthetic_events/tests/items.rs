@@ -2,11 +2,11 @@
 
 use super::*;
 
-#[test]
-fn function_call_arguments_chunk_and_finish() {
+#[tokio::test]
+async fn function_call_arguments_chunk_and_finish() {
     let output = r#"[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"f","arguments":"{\"a\":1}","status":"completed"}]"#;
     let mut transformed = response(output);
-    let items = build(&mut transformed, None, 5);
+    let items = build(&mut transformed, None, 5).await;
     assert_eq!(
         deltas(&items, "response.function_call_arguments.delta"),
         [r#"{"a":"#, "1}"]
@@ -23,7 +23,7 @@ fn function_call_arguments_chunk_and_finish() {
     );
     let empty_output = r#"[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"f","arguments":"","status":"completed"}]"#;
     let mut empty_transformed = response(empty_output);
-    let empty_items = build(&mut empty_transformed, None, 5);
+    let empty_items = build(&mut empty_transformed, None, 5).await;
     assert!(events_of(&empty_items, "response.function_call_arguments.delta").is_empty());
     assert_eq!(
         text(field(
@@ -34,14 +34,14 @@ fn function_call_arguments_chunk_and_finish() {
     );
 }
 
-#[test]
-fn custom_tool_call_emits_only_item_events() {
+#[tokio::test]
+async fn custom_tool_call_emits_only_item_events() {
     let output = concat!(
         r#"[{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hi","annotations":[],"logprobs":null}]},"#,
         r#"{"type":"custom_tool_call","id":"ct_1","call_id":"call_1","name":"g","input":"raw","status":"completed"}]"#
     );
     let mut transformed = response(output);
-    let items = build(&mut transformed, None, 5);
+    let items = build(&mut transformed, None, 5).await;
     assert!(
         !kinds(&items)
             .iter()
@@ -64,12 +64,12 @@ fn custom_tool_call_emits_only_item_events() {
     assert_eq!(completed_custom, custom);
 }
 
-#[test]
-fn unknown_item_with_summary_emits_only_item_events() {
+#[tokio::test]
+async fn unknown_item_with_summary_emits_only_item_events() {
     let output =
         r#"[{"type":"mystery","id":"m_1","summary":[{"type":"summary_text","text":"x"}]}]"#;
     let mut transformed = response(output);
-    let items = build(&mut transformed, None, 5);
+    let items = build(&mut transformed, None, 5).await;
     assert_eq!(
         kinds(&items),
         [
@@ -82,14 +82,14 @@ fn unknown_item_with_summary_emits_only_item_events() {
     );
 }
 
-#[test]
-fn reasoning_summaries_emit_done_events_with_sequence_numbers() {
+#[tokio::test]
+async fn reasoning_summaries_emit_done_events_with_sequence_numbers() {
     let output = concat!(
         r#"[{"type":"reasoning","id":"rs_1","summary":["#,
         r#"{"type":"summary_text","text":"one"},{"type":"summary_text","text":"two"}]}]"#
     );
     let mut transformed = response(output);
-    let items = build(&mut transformed, None, 5);
+    let items = build(&mut transformed, None, 5).await;
     let deltas_with_index: Vec<(i64, String)> =
         events_of(&items, "response.reasoning_summary_text.delta")
             .iter()
@@ -131,27 +131,29 @@ fn reasoning_summaries_emit_done_events_with_sequence_numbers() {
     );
 }
 
-#[test]
-fn many_empty_summaries_with_a_huge_item_id_exceed_the_event_budget() {
+#[tokio::test]
+async fn many_empty_summaries_with_a_huge_item_id_exceed_the_event_budget() {
     let item_id = "i".repeat(64 * 1024);
     // 2500 empty summaries pass the byte limit at two id copies each, so the done charge counts
     let summaries = vec![r#"{"type":"summary_text","text":""}"#; 2_500].join(",");
     let output = format!(r#"[{{"type":"reasoning","id":"{item_id}","summary":[{summaries}]}}]"#);
     let mut transformed = response(&output);
-    let error =
-        build_synthetic_response_events(&mut transformed, None::<&FixedCost>, 1).unwrap_err();
+    let error = build_synthetic_response_events(&mut transformed, None::<&FixedCost>, 1)
+        .await
+        .unwrap_err();
     assert!(matches!(error, SyntheticEventsError::EventBudgetExceeded));
 }
 
-#[test]
-fn many_empty_function_calls_with_a_huge_response_id_exceed_the_event_budget() {
+#[tokio::test]
+async fn many_empty_function_calls_with_a_huge_response_id_exceed_the_event_budget() {
     // every call falls back to the 1 MiB response id and clones it into its done event
     let call = r#"{"type":"function_call","id":"","call_id":"call_1","name":"f","arguments":"","status":"completed"}"#;
     let calls = [call; 300].join(",");
     let mut transformed = response(&format!("[{calls}]"));
     transformed.id = "r".repeat(1024 * 1024);
-    let error =
-        build_synthetic_response_events(&mut transformed, None::<&FixedCost>, 1).unwrap_err();
+    let error = build_synthetic_response_events(&mut transformed, None::<&FixedCost>, 1)
+        .await
+        .unwrap_err();
     assert!(matches!(error, SyntheticEventsError::EventBudgetExceeded));
 }
 
@@ -165,8 +167,7 @@ fn oversized_output_is_rejected_before_it_is_copied() {
     drop(output);
     drop(input);
     let allocations = Region::new(GLOBAL);
-    let error =
-        build_synthetic_response_events(&mut transformed, None::<&FixedCost>, 1).unwrap_err();
+    let error = build_unstamped_events(&mut transformed, 1).unwrap_err();
     let allocated = allocations.change().bytes_allocated;
     assert!(matches!(error, SyntheticEventsError::EventBudgetExceeded));
     assert_eq!(transformed.output.len(), 1);
@@ -181,8 +182,7 @@ fn oversized_envelope_keeps_output_after_budget_error() {
     transformed.instructions = Some("i".repeat(90 * 1024 * 1024));
 
     let allocations = Region::new(GLOBAL);
-    let error =
-        build_synthetic_response_events(&mut transformed, None::<&FixedCost>, 1).unwrap_err();
+    let error = build_unstamped_events(&mut transformed, 1).unwrap_err();
     let allocated = allocations.change().bytes_allocated;
 
     assert!(matches!(error, SyntheticEventsError::EventBudgetExceeded));
@@ -190,11 +190,11 @@ fn oversized_envelope_keeps_output_after_budget_error() {
     assert!(allocated < 32 * 1024 * 1024);
 }
 
-#[test]
-fn reasoning_summary_must_be_a_list() {
+#[tokio::test]
+async fn reasoning_summary_must_be_a_list() {
     let output = r#"[{"type":"reasoning","id":"rs_1","summary":"oops"}]"#;
     let mut transformed = response(output);
-    let items = build(&mut transformed, None, 5);
+    let items = build(&mut transformed, None, 5).await;
     assert_eq!(
         kinds(&items),
         [
@@ -221,13 +221,13 @@ fn reasoning_summary_must_be_a_list() {
     );
 }
 
-#[test]
-fn completed_event_is_last_for_failed_and_incomplete_responses() {
+#[tokio::test]
+async fn completed_event_is_last_for_failed_and_incomplete_responses() {
     let extra = r#","error":{"code":"server_error"}"#;
     let mut transformed = parse::<ResponsesApiResponse>(&format!(
         r#"{{"id":"resp_a","created_at":1700000000,"status":"failed","output":[]{extra}}}"#
     ));
-    let items = build(&mut transformed, None, 2);
+    let items = build(&mut transformed, None, 2).await;
     assert_eq!(
         kinds(&items),
         [
@@ -246,7 +246,7 @@ fn completed_event_is_last_for_failed_and_incomplete_responses() {
     let mut message_transformed = parse::<ResponsesApiResponse>(&format!(
         r#"{{"id":"resp_a","created_at":1700000000,"status":"incomplete","output":{message_output}}}"#
     ));
-    let message_items = build(&mut message_transformed, None, 1);
+    let message_items = build(&mut message_transformed, None, 1).await;
     assert_eq!(kind(message_items.last().unwrap()), "response.completed");
     assert_eq!(
         text(at(message_items.last().unwrap(), &["response", "status"])),

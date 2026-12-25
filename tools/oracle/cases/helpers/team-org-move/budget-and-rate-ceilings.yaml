@@ -1,0 +1,221 @@
+kind: helper
+name: budget-and-rate-ceilings
+call:
+  team_org_move:
+    calls:
+      - function: validate_team_org_change
+        team:
+          team_id: team-a
+          models: [gpt-4]
+          members_with_roles: []
+          max_budget: 100.0
+          tpm_limit: 1000
+          rpm_limit: 1000
+        organization:
+          organization_id: org-1
+          organization_alias: Org One
+          budget_id: budget-org-1
+          spend: 0.0
+          metadata: {}
+          models: []
+          model_spend: {}
+          created_by: seed
+          updated_by: seed
+          litellm_budget_table:
+            budget_id: budget-org-1
+            max_budget: 100.0
+            tpm_limit: 1000
+            rpm_limit: 1000
+          members: []
+          teams: []
+          created_at: '2026-01-01T00:00:00Z'
+          updated_at: '2026-01-01T00:00:00Z'
+        is_proxy_admin: true
+calls:
+  - team_org_move:
+      calls:
+        - function: validate_team_org_change
+          team:
+            team_id: team-a
+            members_with_roles: []
+            max_budget: 150.0
+          organization:
+            organization_id: org-1
+            organization_alias: Org One
+            budget_id: budget-org-1
+            spend: 0.0
+            metadata: {}
+            models: []
+            model_spend: {}
+            created_by: seed
+            updated_by: seed
+            litellm_budget_table:
+              budget_id: budget-org-1
+              max_budget: 100.0
+            members: []
+            teams: []
+            created_at: '2026-01-01T00:00:00Z'
+            updated_at: '2026-01-01T00:00:00Z'
+          is_proxy_admin: true
+  - team_org_move:
+      calls:
+        - function: validate_team_org_change
+          team:
+            team_id: team-a
+            members_with_roles: []
+            max_budget: 5.0
+          organization:
+            organization_id: org-1
+            organization_alias: Org One
+            budget_id: budget-org-1
+            spend: 0.0
+            metadata: {}
+            models: []
+            model_spend: {}
+            created_by: seed
+            updated_by: seed
+            litellm_budget_table:
+              budget_id: budget-org-1
+              max_budget: 0.0
+            members: []
+            teams: []
+            created_at: '2026-01-01T00:00:00Z'
+            updated_at: '2026-01-01T00:00:00Z'
+          is_proxy_admin: true
+  - team_org_move:
+      calls:
+        - function: validate_team_org_change
+          team:
+            team_id: team-a
+            members_with_roles: []
+          organization:
+            organization_id: org-1
+            organization_alias: Org One
+            budget_id: budget-org-1
+            spend: 0.0
+            metadata: {}
+            models: []
+            model_spend: {}
+            created_by: seed
+            updated_by: seed
+            litellm_budget_table:
+              budget_id: budget-org-1
+              max_budget: 100.0
+            members: []
+            teams: []
+            created_at: '2026-01-01T00:00:00Z'
+            updated_at: '2026-01-01T00:00:00Z'
+          is_proxy_admin: true
+  - team_org_move:
+      calls:
+        - function: validate_team_org_change
+          team:
+            team_id: team-a
+            members_with_roles: []
+            tpm_limit: 1001
+          organization:
+            organization_id: org-1
+            organization_alias: Org One
+            budget_id: budget-org-1
+            spend: 0.0
+            metadata: {}
+            models: []
+            model_spend: {}
+            created_by: seed
+            updated_by: seed
+            litellm_budget_table:
+              budget_id: budget-org-1
+              max_budget: 100.0
+              tpm_limit: 1000
+              rpm_limit: 1000
+            members: []
+            teams: []
+            created_at: '2026-01-01T00:00:00Z'
+            updated_at: '2026-01-01T00:00:00Z'
+          is_proxy_admin: true
+  - team_org_move:
+      calls:
+        - function: validate_team_org_change
+          team:
+            team_id: team-a
+            members_with_roles: []
+            rpm_limit: 1001
+          organization:
+            organization_id: org-1
+            organization_alias: Org One
+            budget_id: budget-org-1
+            spend: 0.0
+            metadata: {}
+            models: []
+            model_spend: {}
+            created_by: seed
+            updated_by: seed
+            litellm_budget_table:
+              budget_id: budget-org-1
+              max_budget: 100.0
+              tpm_limit: 1000
+              rpm_limit: 1000
+            members: []
+            teams: []
+            created_at: '2026-01-01T00:00:00Z'
+            updated_at: '2026-01-01T00:00:00Z'
+          is_proxy_admin: true
+  - team_org_move:
+      calls:
+        - function: validate_team_org_change
+          team:
+            team_id: team-a
+            members_with_roles: []
+            tpm_limit: 5
+            rpm_limit: 5
+          organization:
+            organization_id: org-1
+            organization_alias: Org One
+            budget_id: budget-org-1
+            spend: 0.0
+            metadata: {}
+            models: []
+            model_spend: {}
+            created_by: seed
+            updated_by: seed
+            litellm_budget_table:
+              budget_id: budget-org-1
+              max_budget: 100.0
+              tpm_limit: 0
+              rpm_limit: 0
+            members: []
+            teams: []
+            created_at: '2026-01-01T00:00:00Z'
+            updated_at: '2026-01-01T00:00:00Z'
+          is_proxy_admin: true
+  - team_org_move:
+      calls:
+        - function: validate_team_org_change
+          team:
+            team_id: team-a
+            members_with_roles: []
+            max_budget: null
+            tpm_limit: null
+            rpm_limit: null
+          organization:
+            organization_id: org-1
+            organization_alias: Org One
+            budget_id: budget-org-1
+            spend: 0.0
+            metadata: {}
+            models: []
+            model_spend: {}
+            created_by: seed
+            updated_by: seed
+            litellm_budget_table:
+              budget_id: budget-org-1
+              max_budget: 100.0
+              tpm_limit: 10
+              rpm_limit: 10
+            members: []
+            teams: []
+            created_at: '2026-01-01T00:00:00Z'
+            updated_at: '2026-01-01T00:00:00Z'
+          is_proxy_admin: true
+env: {}
+compare: {ignore: []}

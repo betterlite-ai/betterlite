@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -32,7 +31,7 @@ use super::query::{CacheActivityQuery, decode};
 use super::routes;
 use super::store::{CacheActivityStore, DatabaseCacheActivityStore};
 use crate::auth::auth_identity::AuthContext;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::{empty_config, state_for};
 
 #[derive(Parser)]
@@ -865,23 +864,24 @@ async fn query_error_breakdown_counts_failures_with_unknown_for_missing_informat
 }
 
 fn application_for(config: &Config) -> Router {
-    router(
-        state_for(config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
+    router(state_for(config), Router::new(), Router::new())
 }
 
 #[tokio::test]
 async fn the_cache_activity_route_is_mounted_before_authentication() {
     let application = application_for(&empty_config());
-    let response = application
-        .oneshot(Request::get(REPORT_URI).body(Body::empty()).unwrap())
-        .await
+    let request = Request::get("/global/activity/cache_hits")
+        .body(Body::empty())
         .unwrap();
-    // without a master key no caller context reaches the handler, and an unmounted path would answer 404 instead
+    let response = application.oneshot(request).await.unwrap();
+    // without a master key the pipeline authenticates the request but projects no caller, so the mounted route's own guard answers 401 where an unmounted path would answer 404
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    // the guard's own body proves the mounted handler ran, not just some middleware answer
+    assert_eq!(
+        &*body,
+        br#"{"error":{"message":"the API key is not valid","type":"auth_error","param":"None","code":"401"}}"#
+    );
 }
 
 #[tokio::test]
@@ -901,7 +901,7 @@ async fn route_a_missing_credential_answers_401_before_the_missing_dates() {
     // the route answers the dependency's 401 with betterlite's own message, as the oracle case ignores it
     assert_eq!(
         &*body,
-        br#"{"error":{"message":"the API key is not valid","type":"auth_error","param":"None","code":"401"}}"#
+        br#"{"error":{"message":"Authentication Error, No api key passed in.","type":"auth_error","param":"None","code":"401"}}"#
     );
 }
 

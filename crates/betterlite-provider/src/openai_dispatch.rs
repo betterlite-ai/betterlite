@@ -1,22 +1,25 @@
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::response::ChatResponse;
+use betterlite_openai::credentials::stream_options::apply_stream_options;
 use betterlite_openai::embedding::EmbeddingResponse;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_transport::stream::CompletionStream;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
-use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use http::{HeaderMap, HeaderValue, Method};
+use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 
 use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
     OperationResult, RequestKind, success,
 };
-use crate::prepared::body::{
-    authorization_value, chat_fields, encode, header_value, parse, request_fields,
-};
+use crate::prepared::body::headers::openai_headers;
+use crate::prepared::body::{authorization_value, chat_fields, encode, parse, request_fields};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest, Upstream};
 use crate::provider::Adapter;
+use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use crate::transform_retry::{TransformRetry, send_with_retry};
 use betterlite_models::controls::json_value::JsonValue;
 
@@ -135,16 +138,19 @@ fn chat_request(
     catalog: &CatalogCapabilities,
     stream: bool,
 ) -> Result<PreparedRequest, OperationError> {
-    let body = encode(chat_fields(
-        &chat.request,
-        &chat.model,
-        catalog,
-        deployment,
-    )?)?;
+    let absent = !chat.request.stream
+        && chat
+            .request
+            .passthrough
+            .contains_key(TEXT_COMPLETION_STREAM_ABSENT);
+    let mut fields = chat_fields(&chat.request, &chat.model, catalog, deployment)?;
+    fields.shift_remove(TEXT_COMPLETION_STREAM_ABSENT);
+    stream_fields(&mut fields, &chat.request, deployment, absent);
+    let body = encode(fields)?;
     let http = PreparedHttp {
         method: Method::POST,
         url: deployment.endpoint.clone(),
-        headers: chat_headers(deployment, stream)?,
+        headers: openai_headers(deployment, Some(&chat.request))?,
         body,
         deadline: deployment.timeout,
         body_limit: None,
@@ -167,30 +173,23 @@ fn chat_request(
     })
 }
 
-fn chat_headers(deployment: &Deployment, stream: bool) -> Result<HeaderMap, OperationError> {
-    let authorization = deployment
-        .credential()
-        .ok_or(OperationError::MissingApiKey)?;
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        AUTHORIZATION,
-        authorization_value(authorization.expose_secret())?,
-    );
-    headers.insert(
-        ACCEPT,
-        HeaderValue::from_static(if stream {
-            "text/event-stream"
-        } else {
-            "application/json"
-        }),
-    );
-    if let Some(organization) = &deployment.organization {
-        headers.insert(
-            HeaderName::from_static("openai-organization"),
-            header_value(organization, "openai-organization")?,
-        );
+// LiteLLM's experimental OpenAI handler writes the stream flag it got and adds no stream_options; the SDK pops the flag for buffered calls
+fn stream_fields(
+    fields: &mut IndexMap<String, JsonValue>,
+    request: &ChatRequest,
+    deployment: &Deployment,
+    absent: bool,
+) {
+    let experimental = deployment
+        .regional
+        .as_deref()
+        .is_some_and(|runtime| runtime.hosted.experimental_handler);
+    if experimental && !absent {
+        fields.insert(String::from("stream"), JsonValue::Bool(request.stream));
     }
-    Ok(headers)
+    if !experimental && request.stream {
+        apply_stream_options(fields, &deployment.api_base);
+    }
 }
 
 fn embedding_request(

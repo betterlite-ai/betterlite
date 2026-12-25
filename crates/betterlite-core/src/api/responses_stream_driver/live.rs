@@ -32,8 +32,8 @@ pub type Event = ResponsesAPIStreamingResponse;
 pub struct StreamEngine<'stream, Transform, Tokenization, Calculator>
 where
     Transform: ResponsesEventTransform + Sync,
-    Tokenization: UsageTokenization + Sync,
-    Calculator: ResponsesCostCalculator + Sync,
+    Tokenization: UsageTokenization,
+    Calculator: ResponsesCostCalculator,
 {
     pub transform: Option<&'stream Transform>,
     pub tokenization: Option<&'stream Tokenization>,
@@ -46,8 +46,8 @@ where
 pub struct LiveStream<'stream, Transform, Tokenization, Calculator>
 where
     Transform: ResponsesEventTransform + Sync,
-    Tokenization: UsageTokenization + Sync,
-    Calculator: ResponsesCostCalculator + Sync,
+    Tokenization: UsageTokenization,
+    Calculator: ResponsesCostCalculator,
 {
     engine: StreamEngine<'stream, Transform, Tokenization, Calculator>,
     state: ResponsesStreamBaseState,
@@ -58,8 +58,8 @@ impl<'stream, Transform, Tokenization, Calculator>
     LiveStream<'stream, Transform, Tokenization, Calculator>
 where
     Transform: ResponsesEventTransform + Sync,
-    Tokenization: UsageTokenization + Sync,
-    Calculator: ResponsesCostCalculator + Sync,
+    Tokenization: UsageTokenization,
+    Calculator: ResponsesCostCalculator,
 {
     #[must_use]
     pub fn new(

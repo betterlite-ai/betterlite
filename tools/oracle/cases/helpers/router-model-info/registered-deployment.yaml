@@ -1,0 +1,9 @@
+kind: helper
+name: router-model-info-registered-deployment
+call:
+  b10260:
+    model: openai/first-backend
+    model_list:
+      - {"model_name": "group-one", "litellm_params": {"model": "openai/first-backend"}, "model_info": {"id": "id-first"}}
+compare: {ignore: []}
+env: {}

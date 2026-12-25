@@ -65,5 +65,17 @@ fn convert_info(raw: RawInfo, index: usize, lookup: Lookup<'_>) -> Result<ModelI
         .id
         .map(|text| resolve_string(text, &format!("model_list.{index}.model_info.id"), lookup))
         .transpose()?;
-    Ok(ModelInfo { id })
+    let access_groups = raw
+        .access_groups
+        .into_iter()
+        .enumerate()
+        .map(|(group_index, text)| {
+            resolve_string(
+                text,
+                &format!("model_list.{index}.model_info.access_groups.{group_index}"),
+                lookup,
+            )
+        })
+        .collect::<Result<Vec<_>, ConfigError>>()?;
+    Ok(ModelInfo { id, access_groups })
 }

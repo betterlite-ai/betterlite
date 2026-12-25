@@ -85,10 +85,11 @@ impl ResponsesStreamFailureTarget for Probe {
     }
 }
 
+#[async_trait]
 impl ResponsesCostCalculator for Probe {
     type Error = Infallible;
 
-    fn response_cost(&self, target: &CostTarget<'_>) -> Result<Option<Decimal>, Infallible> {
+    async fn response_cost(&self, target: &CostTarget<'_>) -> Result<Option<Decimal>, Infallible> {
         let id = match target {
             CostTarget::Model(response) => Json::Text(response.id.clone()),
             CostTarget::Object(fields) => fields.get("id").cloned().unwrap_or(Json::Null),

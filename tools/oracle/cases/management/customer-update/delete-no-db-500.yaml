@@ -1,0 +1,20 @@
+name: customer-update-delete-no-db
+config: |
+  general_settings:
+    master_key: oracle-master-delete-no-db
+# No database fixture: the delete handler raises Not connected to DB! before its first read.
+env:
+  ORACLE_CASE_GROUP: customer-update-delete-no-db
+request:
+  method: POST
+  path: /customer/delete
+  headers:
+    Authorization: Bearer oracle-master-delete-no-db
+  body:
+    user_ids: [no-db-delete-customer]
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

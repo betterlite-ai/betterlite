@@ -1,0 +1,48 @@
+name: copilot-stream-item-ids
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: gpt-5.3-codex
+      litellm_params:
+        model: github_copilot/gpt-5.3-codex
+        timeout: 30
+  router_settings: {num_retries: 0}
+env:
+  GITHUB_COPILOT_TOKEN_DIR: "{{files}}/copilot"
+files:
+  copilot/access-token: |
+    copilot-access-token
+  copilot/api-key.json: |
+    {"token": "copilot-file-key", "expires_at": 4102444800, "endpoints": {"api": "{{upstream}}"}}
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"type":"response.created","sequence_number":0,"response":{"id":"resp_a","object":"response","created_at":1741476542,"status":"completed","model":"gpt-5.3-codex","output":[{"type":"message","id":"copilot_item_anchor","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hello","annotations":[]}]}],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}}'
+      - '{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"copilot_item_anchor","status":"in_progress","role":"assistant","content":[]}}'
+      - '{"type":"response.output_text.delta","sequence_number":2,"item_id":"copilot_delta_one","output_index":0,"content_index":0,"delta":"hel"}'
+      - '{"type":"response.output_text.delta","sequence_number":3,"item_id":"copilot_delta_two","output_index":0,"content_index":0,"delta":"lo"}'
+      - '{"type":"response.output_item.done","sequence_number":4,"output_index":0,"item":{"type":"message","id":"copilot_done_three","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hello","annotations":[]}]}}'
+      - '{"type":"response.completed","sequence_number":5,"response":{"id":"resp_a","object":"response","created_at":1741476542,"status":"completed","model":"gpt-5.3-codex","output":[{"type":"message","id":"copilot_item_anchor","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hello","annotations":[]}]}],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}}'
+      - '[DONE]'
+request:
+  method: POST
+  path: /v1/responses
+  headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b10254-copilot-stream-ids}
+  body: {model: gpt-5.3-codex, input: hello, stream: true}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, copilot-integration-id, editor-version, editor-plugin-version, openai-intent, x-github-api-version, x-vscode-user-agent-library-version]
+  expected_difference:
+    - pointer: /5/response/usage/cost
+      reference: 0.000045499999999999995
+      rust: 0.0000455
+      why: LiteLLM sums the per-token products as Python floats (2 * 0.00000175 + 3 * 0.000014) and lands one ulp below the exact rate product, while betterlite prices in decimal and writes 0.0000455.
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L1706
+  ignore:
+    - {pointer: /0/response/id, why: the proxy encodes its own response id per gateway}
+    - {pointer: /5/response/id, why: the proxy encodes its own response id per gateway}
+    - {pointer: /2/item_id, why: item ids may be encrypted with a fresh random nonce}
+    - {pointer: /3/item_id, why: item ids may be encrypted with a fresh random nonce}

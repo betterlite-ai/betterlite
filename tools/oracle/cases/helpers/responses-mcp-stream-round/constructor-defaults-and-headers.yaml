@@ -1,0 +1,28 @@
+kind: helper
+name: constructor-defaults-and-headers
+call:
+  responses_mcp_stream_round:
+    operation: constructor_defaults_and_headers
+    scenarios:
+      - params: null
+        mcp_tools: []
+        base_events: null
+        discovery: []
+        advances: []
+      - params:
+          secret_fields:
+            raw_headers:
+              x-mcp-auth: Bearer old
+              x-mcp-alpha-authorization: Bearer scoped
+              authorization: Bearer oauth
+          tools:
+            - type: mcp
+              headers:
+                x-mcp-alpha-x-api-key: tool-key
+                x-client: tool
+        mcp_tools: []
+        base_events: null
+        discovery: []
+        advances: []
+env: {}
+compare: {ignore: []}

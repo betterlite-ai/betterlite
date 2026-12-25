@@ -1,0 +1,13 @@
+id: B10511
+milestone: M8 platform
+title: Rerank's get_llm_provider reads and the Voyage embedding key go through the live secret reader on every call
+status: todo
+depends_on: [B10478, B10471, B10493, B10476]
+file: tasks/B10511-rerank-identity-and-voyage-keys-live.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

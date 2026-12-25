@@ -1,5 +1,5 @@
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::app_setup::cors::cors_config;
+use betterlite_server_ops::app_setup::cors::cors_config;
 use serde::{Deserialize, Serialize};
 
 pub(crate) struct Op;

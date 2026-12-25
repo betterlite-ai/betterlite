@@ -1,11 +1,17 @@
+mod input;
+mod support;
+mod view;
+
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+
+use self::input::Input;
 
 pub(crate) struct Op;
 
 impl Helper for Op {
-    type Input = serde_json::Value;
+    type Input = Input;
 
-    fn run(_input: &Self::Input) -> HelperResult {
-        Self::not_built("responses_mcp_dispatch")
+    fn run(input: &Self::Input) -> HelperResult {
+        support::run(input)
     }
 }

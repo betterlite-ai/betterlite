@@ -1,0 +1,24 @@
+kind: helper
+name: responses_mcp_selection-empty-seed
+call:
+  responses_mcp_selection:
+    settings:
+      separator: "-"
+      short_prefix_enabled: false
+      disable_user_agent_tags: false
+      extra_spend_tag_headers: []
+    servers: []
+    database: false
+    toolset_found: []
+    toolset_errors: {}
+    permissions: {}
+    permission_error: null
+    tools: []
+    fetched_tools: []
+    allowed_servers: []
+    resolved_toolset_ids: []
+    resolved_mcp_servers: []
+    permission_context: null
+    parent_request: null
+env: {}
+compare: {ignore: []}

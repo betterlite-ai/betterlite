@@ -33,11 +33,14 @@ pub const MISSING_INPUT: &str = "Soniox transcription requires one of: a file ar
 pub const MISSING_INPUT_STATUS: i64 = 400;
 
 // The supplied response, audio and logger are updated in place, as LiteLLM's handler mutates its arguments
-pub struct PipelineTarget<'call, 'file> {
-    pub audio_file: Option<&'call mut AudioFile<'file>>,
+pub struct PipelineInput<'call, 'audio, 'file> {
+    pub audio_file: Option<&'audio mut AudioFile<'file>>,
     pub response: &'call mut SonioxTranscriptionResponse,
     pub logger: &'call mut (dyn SonioxLogger + Send),
 }
+
+// Existing callers may still borrow all three targets for the same lifetime.
+pub type PipelineTarget<'call, 'file> = PipelineInput<'call, 'call, 'file>;
 
 // Every id is invocation-local, so a failed call can only clean up what this invocation learned
 pub(super) struct JobState {
@@ -67,7 +70,7 @@ pub(super) fn begin<'run, P, S, T>(
     pipeline: &'run SonioxPipeline<'_, P, S>,
     call: &'run PipelineCall<'_>,
     prepared: Prepared,
-    target: PipelineTarget<'run, '_>,
+    target: PipelineInput<'run, '_, '_>,
     transport: &'run T,
 ) -> Result<Started<'run, T, S>, PipelineError>
 where
@@ -75,7 +78,7 @@ where
     S: Sleeper,
     T: RemoteTransport,
 {
-    let PipelineTarget {
+    let PipelineInput {
         mut audio_file,
         response,
         logger,

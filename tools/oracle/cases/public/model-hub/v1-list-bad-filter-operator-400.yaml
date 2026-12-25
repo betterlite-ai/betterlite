@@ -1,0 +1,30 @@
+kind: helper
+name: model-hub-v1-list-bad-filter-operator-400
+call:
+  b3193:
+    function: model_hub_list
+    groups:
+      "gpt":
+        model_group: null
+        providers: ["openai"]
+        mode: "chat"
+        max_input_tokens: null
+        max_output_tokens: null
+        input_cost_per_token: null
+        output_cost_per_token: null
+        input_cost_per_pixel: null
+        tpm: null
+        rpm: null
+        itpm: null
+        otpm: null
+        supports: []
+        supports_fast_mode: false
+        supported_openai_params: []
+    public_model_groups: ["gpt"]
+    database: false
+    health_mode: ok
+    health: []
+    query: "filter%5Bmode%5D%5Bcontains%5D=chat"
+    facet: "providers"
+env: {}
+compare: {ignore: []}

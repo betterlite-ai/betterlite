@@ -1,0 +1,356 @@
+id: B10360
+title: One routed store value, and the read replica for startup, auth and the server's state and routes
+description: >-
+  With DATABASE_URL_READ_REPLICA set, LiteLLM's prisma_client.db is a RoutingPrismaWrapper: the model reads (find_*,
+  count, group_by) and the top-level query_raw and query_first go to the reader while reader_unavailable is false,
+  everything else to the writer, and WriterPinnedClient, writer_wrapper, writer_db and use_writer=True keep the writer.
+  B714 built that choice into betterlite-db (`PrismaTableRepository::access`, `RoutingDatabase`, `WriterPinnedClient`)
+  and B10358 opens the reader pool (`Running.reader`). But every place that fills a reader slot is handed the writer
+  store, and 86 `Availability::default()` calls in 74 production files build a private flag, so the reader degrade
+  B10358 records on the shared `Arc<Availability>` never reaches them. Counted on main 3f46709: 86 `PrismaClient {
+  writer, reader, availability }` literals, about 35 literals of betterlite-auth's stores with a `reader` field, 19
+  `WriterPinnedClient::Writer` over a StoreTableClient, 38 `db:` read sides of TeamRepository and UserRepository, 6
+  daily activity `reader:` slots and `DatabaseHandle::client`. This task builds the one routed value and fixes the
+  slots in betterlite-db, betterlite, betterlite-auth, betterlite-guardrails and betterlite-server's state/**, auth/**
+  and routes/**. B10363 does the management, ops, spend, MCP and logging crates and the rest of betterlite-server.
+
+
+  betterlite-db, new database_replica/stores.rs (declare `pub mod stores;` in database_replica.rs): `#[derive(Clone)]
+  pub struct RoutedStores { pub writer: Arc<PostgresStore>, pub reader: Arc<PostgresStore>, pub availability:
+  Arc<Availability> }`. Without a replica the reader is the writer's Arc, so no site branches on one.
+
+  - `writer_only(writer: Arc<PostgresStore>) -> RoutedStores`: reader is the same Arc and availability a new one. Only
+  routed_stores below calls it, for a server built without the startup database.
+
+  - `client(&self) -> PrismaClient<'_>` over the three. Every PrismaClient literal below becomes a call to it.
+  PrismaTableRepository already reads the reader unless reader_unavailable or `with_writer()`, and writes the writer.
+
+  - `read_target(&self) -> &PostgresStore`: the writer while reader_unavailable is set, the reader otherwise, as
+  LiteLLM's read_db and read_target. For slots that take one store or one session for reads only.
+
+  - `routing(&self, attributes: &'static [&'static str]) -> RoutingDatabase<StoreTableClient<'_>>`: a writer and a
+  reader StoreTableClient over a snapshot of the shared flags (reader_url None), built per call, for repositories that
+  take a WriterPinnedClient and pick use_writer themselves. key_reassignment's `read_availability` takes the same
+  snapshot; B10363 moves it onto this.
+
+  daily_activity_repository/database.rs: `PostgresDailyActivityDatabase::query_raw` runs on `self.writer`. LiteLLM's
+  DailyActivityRepository runs query_raw through prisma_client.db, so make it read `self.reader.unwrap_or(self.writer)`
+  as count_daily and find_daily already do. B729 kept it on the writer on the belief that B714 does, but B714's
+  `RoutingDatabase::attribute` sends TOP_LEVEL_READ_METHODS (query_raw included) to the read target. Its test
+  daily_activity_repository/tests/postgres/routing.rs `raw_writer_table_reader_routing` asserts the writer's rows for
+  aggregated, key_page and search_keys; rename it `raw_and_table_reads_route_to_the_reader` and assert the reader's.
+
+
+  Carrier. betterlite's `DatabaseHandle` (deployment_sync/ports.rs) gains `pub reader: Arc<PostgresStore>` beside B10359's
+  `reconnect`, and `client()` fills its reader from it; `impl From<&DatabaseHandle> for RoutedStores` in ports.rs clones the three Arcs.
+  startup_checks/database_steps/open.rs sets the reader to `NativePool::store()` of B10358's `Running.reader` pool, and
+  to the writer's Arc without one. B8610's StartupOutputs (betterlite-server server/inputs.rs) gains `routed_db:
+  Option<RoutedStores>`, the hand-off (lifespan/handoff.rs) sets it from `Started.database`, Shared (state/shared.rs)
+  gains `routed_db` from it where B8610 builds Shared (server/shared_state.rs), and `StartupOutputs::in_memory()` leaves
+  it None. B8610's `db` stays the writer store, so the write-only stores keep cli_writer_store. Every site reads the value
+  through one function in state/shared.rs, `pub(crate) fn routed_stores(state: &ServerState) -> Option<RoutedStores>`:
+  `state.shared.routed_db` when set, otherwise `cli_writer_store(state)` wrapped by `writer_only`. The tests that set a
+  database URL in their config and build Shared from `StartupOutputs::in_memory()` keep their database that way, and
+  once B10205 points cli_writer_store at `shared.db` the fallback answers the startup writer. B10286's
+  DatabaseGuardrailRows (betterlite-guardrails guardrail_registry/postgres_rows.rs) reads its rows through a
+  PrismaClient over B10298's store slot. `new` also takes `reader: Arc<OnceLock<Arc<PostgresStore>>>` and its client
+  reads that slot; B10298's Started (lifespan/started.rs) gains the `reader_slot` start makes empty beside the store
+  slot and fills with DatabaseHandle.reader right after it fills the store slot, and B10296's boot_guardrails
+  (lifespan/guardrail_boot.rs) passes it to the rows.
+
+
+  Sites. Each takes a RoutedStores where it took the writer store, reads through `client()`, `read_target()` or
+  `WriterPinnedClient::Routed(&routing(..))`, and takes `Arc::clone(&stores.availability)` where it built its own.
+  The production `Availability::default()` calls in these files go.
+
+  - betterlite: deployment_sync/config_params.rs (ConfigParamTables, `WriterPinnedClient::Writer` over the handle's
+  writer; get_generic_data reads through prisma_client.db), model_read_through.rs (DeploymentModelSync's `store` and
+  `availability`; _resync_model_deployments reads ModelRepository without use_writer) and
+  db_config_overlay/runtime_sink/rows.rs (read_config_param's Writer pin), the last wherever B10315 leaves the one
+  LiteLLM_Config row read. deployment_sync/database.rs keeps `pinned_to_writer`, LiteLLM's WriterPinnedClient for the
+  model and credential reloads.
+
+  - betterlite-auth: auth_key_lookup/database.rs (DatabaseKeySource reads through `WriterPinnedClient::Writer`; it takes
+  a RoutedStores and `Routed(&routing(&[QUERY_FIRST_METHOD, DEPRECATED_TOKEN_TABLE]))`, so get_data reads the reader
+  and a check_db_only read the writer), auth_key_lookup/jwt.rs (DatabaseJwtMappings' lone `reader` becomes a
+  RoutedStores read through `read_target()` per call, so a reader degrade falls back) and sso_mappings/repository.rs
+  (DatabaseSsoSettings' PrismaClient). The other auth stores (BudgetTable, DatabaseEndUsers, DatabaseOrgStore,
+  PermissionTable, DatabaseTeamStore, DatabaseUserStore, DatabaseTeamMembership) already route between their reader and
+  writer fields; only their builders change.
+
+  - betterlite-server state/** and auth/**: the auth store literals with `reader:` set to the writer in
+  state/central_auth_checks/build.rs (team_lookup), build/stores.rs (permission_store, org_lookup), build/memberships.rs,
+  state/end_user_identity.rs (two), state/entity_model_access/content.rs (four), state/jwt_auth/key_resolution.rs (the
+  DatabaseJwtMappings literal and one PrismaClient), state/jwt_provisioning/build.rs and state/auth_key_validation.rs;
+  state/auth_key_lookup/compose.rs (DatabaseKeySource and its two permission stores). PortsInstall::install's store
+  closure answers `Option<RoutedStores>` from `routed_stores(state)`, so auth/auth_admission/install.rs,
+  auth/master_database_auth.rs and routes/key_bulk_update/services.rs pass it, and api/vector_search_routes.rs hands
+  `Stores::new` (vector_search_routes/registry.rs) the routed value for user_lookup and permission_store.
+
+  - betterlite-server routes/**, PrismaClient literals: bulk_user/collaborators.rs, bulk_user/keys.rs,
+  key_bulk_update/run.rs, key_info.rs, key_list/list.rs, key_management/generation.rs, key_regenerate/master.rs,
+  key_regenerate/run.rs, key_update/context.rs, login/session.rs, master_key_rotation.rs, model_block.rs,
+  model_create/ports.rs, model_group_budget.rs, model_group_read.rs, model_group_write.rs, model_info_v1/effects.rs,
+  model_info_v1/world.rs, model_info_v2/world.rs, model_management/access.rs, model_patch/ports.rs,
+  organization_activity.rs, tag_writes/budget.rs, team_activity.rs, team_create.rs (two), team_lists.rs,
+  team_member_writes/service.rs, team_update/effects/db.rs, team_update/effects/org.rs (three), user_info/support.rs,
+  user_management.rs and user_management/generation.rs. Auth store literals: bulk_user/backend.rs, key_delete/deps.rs
+  (two), key_management/effects.rs (four), key_regenerate/run.rs, key_regenerate/wiring.rs (two),
+  organization_update.rs, team_delete/engine.rs, team_member_delete/engine.rs, team_state/live.rs (three) and
+  user_delete/engine.rs. TeamRepository and UserRepository `db:` read sides (`db` gets the read
+  target, `writer_db` the writer): bulk_user/collaborators.rs, key_management/generation.rs,
+  key_management/handlers.rs, team_merge_patch.rs, team_state/live.rs and team_update/effects/db.rs. Daily activity
+  `reader:` slots (a session of `read_target()`, the writer session beside it): customer_read/http.rs,
+  organization_activity.rs, tag_reads/daily.rs, team_activity.rs and user_activity.rs. A route state that held
+  `Option<Arc<PostgresStore>>` from cli_writer_store holds `Option<RoutedStores>` from `routed_stores(state)`. Stores of the other crates, such as betterlite-server-management's
+  `key_info::access_support::team_lookup`, keep their signatures here and get `Arc::clone(&stores.writer)` until B10363
+  switches them.
+
+
+  Keep the writer where LiteLLM keeps it. A site already on `with_writer()`, `use_writer: true` or a writer-only store
+  stays there; a LiteLLM WriterPinnedClient becomes `pin_writer` over the routed value, never `reader: writer`.
+
+
+  Tests run against the nextest Postgres server with two fixture databases, the second standing in for the replica,
+  seeded with rows that differ, as B714's replica_case does. database_replica/tests/stores.rs (`mod stores;` in
+  tests.rs): `routed_client_reads_the_reader_until_it_is_marked_unavailable` (a PrismaTableRepository read through
+  `client()` answers the reader's row, a `with_writer()` read the writer's, and after reader_unavailable is set on the
+  shared Arc a clone's client answers the writer's); `routed_read_target_follows_the_shared_flag`;
+  `routed_routing_keeps_use_writer_reads_on_the_writer` (a VerificationTokenRepository read through
+  `Routed(&routing(..))` answers the reader's row, a writer_wrapper read the writer's).
+  daily_activity_repository/tests/postgres/routing.rs: the renamed `raw_and_table_reads_route_to_the_reader`. auth_key_lookup/database/tests.rs:
+  `key_source_reads_the_replica_and_check_db_only_reads_the_writer`. auth_key_lookup/tests/database.rs:
+  `jwt_mappings_fall_back_to_the_writer_when_the_reader_is_unavailable`. guardrail_registry/tests/postgres.rs:
+  `guardrail_rows_read_the_replica`. database_steps/tests/lifecycle_tests.rs:
+  `open_database_hands_the_reader_store_to_the_handle` (with DATABASE_URL_READ_REPLICA naming the second database the
+  handle's reader answers it, and without one `Arc::ptr_eq` with the writer). lifespan/handoff/tests.rs:
+  `handoff_outputs_carry_the_routed_stores` (StartupOutputs.routed_db holds Started.database's three Arcs). deployment_sync/config_params/tests.rs:
+  `config_params_read_the_replica`. betterlite-server server/inputs/tests.rs: `inputs_routed_db_reaches_shared` (the
+  Shared value's availability is `Arc::ptr_eq` with the StartupOutputs one). state/central_auth_checks/tests/replica.rs
+  (`mod replica;` in tests.rs): `team_lookup_reads_the_replica`. state/auth_key_lookup/tests.rs:
+  `key_lookup_reads_the_replica`. routes/model_group_read/tests.rs: `group_info_reads_the_replica`.
+  routes/team_activity/tests.rs: `team_activity_reads_the_replica`.
+scope:
+  paths:
+    - crates/betterlite-db/src/database_replica.rs
+    - crates/betterlite-db/src/database_replica/stores.rs
+    - crates/betterlite-db/src/database_replica/tests.rs
+    - crates/betterlite-db/src/database_replica/tests/stores.rs
+    - crates/betterlite-db/src/database_replica/tests/fixtures/postgres.rs
+    - crates/betterlite-db/src/daily_activity_repository/database.rs
+    - crates/betterlite-db/src/daily_activity_repository/tests/postgres/routing.rs
+    - crates/betterlite/src/deployment_sync/ports.rs
+    - crates/betterlite/src/deployment_sync/config_params.rs
+    - crates/betterlite/src/deployment_sync/config_params/tests.rs
+    - crates/betterlite/src/model_read_through.rs
+    - crates/betterlite/src/model_read_through/**
+    - crates/betterlite/src/db_config_overlay/runtime_sink.rs
+    - crates/betterlite/src/db_config_overlay/runtime_sink/**
+    - crates/betterlite/src/startup_checks/database_steps/open.rs
+    - crates/betterlite/src/startup_checks/database_steps/tests.rs
+    - crates/betterlite/src/startup_checks/database_steps/tests/lifecycle_tests.rs
+    - crates/betterlite/src/startup_checks/database_steps/tests/migrations_tests.rs
+    - crates/betterlite/src/startup_checks/stores/tests.rs
+    - crates/betterlite/src/startup_checks/stores/tests/health.rs
+    - crates/betterlite/src/startup_checks/stores/tests/support.rs
+    - crates/betterlite/src/background_jobs/tests/support.rs
+    - crates/betterlite/src/background_jobs/adapters/tests/support.rs
+    - crates/betterlite/src/background_jobs/adapters/tests/tuning_baseline.rs
+    - crates/betterlite/src/background_jobs/bodies/tests/support.rs
+    - crates/betterlite/src/db_object_sync/object_rows/tests.rs
+    - crates/betterlite/src/lifespan.rs
+    - crates/betterlite/src/lifespan/started.rs
+    - crates/betterlite/src/lifespan/started/**
+    - crates/betterlite/src/lifespan/startup.rs
+    - crates/betterlite/src/lifespan/startup/**
+    - crates/betterlite/src/lifespan/guardrail_boot.rs
+    - crates/betterlite/src/lifespan/guardrail_boot/**
+    - crates/betterlite/src/lifespan/handoff.rs
+    - crates/betterlite/src/lifespan/handoff/**
+    - crates/betterlite/src/lifespan/handoff_tests.rs
+    - crates/betterlite/src/lifespan/handoff_tests/**
+    - crates/betterlite-auth/src/auth_key_lookup/database.rs
+    - crates/betterlite-auth/src/auth_key_lookup/database/tests.rs
+    - crates/betterlite-auth/src/auth_key_lookup/jwt.rs
+    - crates/betterlite-auth/src/auth_key_lookup/tests/database.rs
+    - crates/betterlite-auth/src/jwt_key_resolution/tests/postgres.rs
+    - crates/betterlite-auth/src/sso_mappings/repository.rs
+    - crates/betterlite-auth/src/sso_mappings/tests/**
+    - crates/betterlite-guardrails/src/guardrail_registry/postgres_rows.rs
+    - crates/betterlite-guardrails/src/guardrail_registry/tests/postgres.rs
+    - crates/betterlite-server/src/state/shared.rs
+    - crates/betterlite-server/src/server/inputs.rs
+    - crates/betterlite-server/src/server/inputs/**
+    - crates/betterlite-server/src/server/shared_state.rs
+    - crates/betterlite-server/src/state/auth_key_lookup.rs
+    - crates/betterlite-server/src/state/auth_key_lookup/**
+    - crates/betterlite-server/src/state/auth_key_validation.rs
+    - crates/betterlite-server/src/state/central_auth_checks.rs
+    - crates/betterlite-server/src/state/central_auth_checks/**
+    - crates/betterlite-server/src/state/end_user_identity.rs
+    - crates/betterlite-server/src/state/entity_model_access.rs
+    - crates/betterlite-server/src/state/entity_model_access/**
+    - crates/betterlite-server/src/state/jwt_auth.rs
+    - crates/betterlite-server/src/state/jwt_auth/**
+    - crates/betterlite-server/src/state/jwt_provisioning.rs
+    - crates/betterlite-server/src/state/jwt_provisioning/**
+    - crates/betterlite-server/src/auth/auth_admission/install.rs
+    - crates/betterlite-server/src/auth/master_database_auth.rs
+    - crates/betterlite-server/src/auth/central_auth_checks/tests.rs
+    - crates/betterlite-server/src/auth/central_auth_checks/policy/tests.rs
+    - crates/betterlite-server/src/management/member_actions/backend.rs
+    - crates/betterlite-server/src/api/vector_search_routes.rs
+    - crates/betterlite-server/src/api/vector_search_routes/registry.rs
+    - crates/betterlite-server/src/routes/bulk_user.rs
+    - crates/betterlite-server/src/routes/bulk_user/**
+    - crates/betterlite-server/src/routes/customer_read.rs
+    - crates/betterlite-server/src/routes/customer_read/**
+    - crates/betterlite-server/src/routes/key_bulk_update.rs
+    - crates/betterlite-server/src/routes/key_bulk_update/**
+    - crates/betterlite-server/src/routes/key_delete.rs
+    - crates/betterlite-server/src/routes/key_delete/**
+    - crates/betterlite-server/src/routes/key_info.rs
+    - crates/betterlite-server/src/routes/key_info/**
+    - crates/betterlite-server/src/routes/key_list.rs
+    - crates/betterlite-server/src/routes/key_list/**
+    - crates/betterlite-server/src/routes/key_management.rs
+    - crates/betterlite-server/src/routes/key_management/**
+    - crates/betterlite-server/src/routes/key_regenerate.rs
+    - crates/betterlite-server/src/routes/key_regenerate/**
+    - crates/betterlite-server/src/routes/key_update.rs
+    - crates/betterlite-server/src/routes/key_update/**
+    - crates/betterlite-server/src/routes/login.rs
+    - crates/betterlite-server/src/routes/login/**
+    - crates/betterlite-server/src/routes/master_key_rotation.rs
+    - crates/betterlite-server/src/routes/master_key_rotation/**
+    - crates/betterlite-server/src/routes/model_block.rs
+    - crates/betterlite-server/src/routes/model_block/**
+    - crates/betterlite-server/src/routes/model_create.rs
+    - crates/betterlite-server/src/routes/model_create/**
+    - crates/betterlite-server/src/routes/model_group_budget.rs
+    - crates/betterlite-server/src/routes/model_group_budget/**
+    - crates/betterlite-server/src/routes/model_group_read.rs
+    - crates/betterlite-server/src/routes/model_group_read/**
+    - crates/betterlite-server/src/routes/model_group_write.rs
+    - crates/betterlite-server/src/routes/model_group_write/**
+    - crates/betterlite-server/src/routes/model_info_v1.rs
+    - crates/betterlite-server/src/routes/model_info_v1/**
+    - crates/betterlite-server/src/routes/model_info_v2.rs
+    - crates/betterlite-server/src/routes/model_info_v2/**
+    - crates/betterlite-server/src/routes/model_management.rs
+    - crates/betterlite-server/src/routes/model_management/**
+    - crates/betterlite-server/src/routes/model_patch.rs
+    - crates/betterlite-server/src/routes/model_patch/**
+    - crates/betterlite-server/src/routes/organization_activity.rs
+    - crates/betterlite-server/src/routes/organization_activity/**
+    - crates/betterlite-server/src/routes/organization_update.rs
+    - crates/betterlite-server/src/routes/organization_update/**
+    - crates/betterlite-server/src/routes/tag_reads.rs
+    - crates/betterlite-server/src/routes/tag_reads/**
+    - crates/betterlite-server/src/routes/tag_writes.rs
+    - crates/betterlite-server/src/routes/tag_writes/**
+    - crates/betterlite-server/src/routes/team_activity.rs
+    - crates/betterlite-server/src/routes/team_activity/**
+    - crates/betterlite-server/src/routes/team_create.rs
+    - crates/betterlite-server/src/routes/team_create/**
+    - crates/betterlite-server/src/routes/team_delete.rs
+    - crates/betterlite-server/src/routes/team_delete/**
+    - crates/betterlite-server/src/routes/team_lists.rs
+    - crates/betterlite-server/src/routes/team_lists/**
+    - crates/betterlite-server/src/routes/team_member_delete.rs
+    - crates/betterlite-server/src/routes/team_member_delete/**
+    - crates/betterlite-server/src/routes/team_member_writes.rs
+    - crates/betterlite-server/src/routes/team_member_writes/**
+    - crates/betterlite-server/src/routes/team_merge_patch.rs
+    - crates/betterlite-server/src/routes/team_merge_patch/**
+    - crates/betterlite-server/src/routes/team_state.rs
+    - crates/betterlite-server/src/routes/team_state/**
+    - crates/betterlite-server/src/routes/team_update.rs
+    - crates/betterlite-server/src/routes/team_update/**
+    - crates/betterlite-server/src/routes/user_activity.rs
+    - crates/betterlite-server/src/routes/user_activity/**
+    - crates/betterlite-server/src/routes/user_delete.rs
+    - crates/betterlite-server/src/routes/user_delete/**
+    - crates/betterlite-server/src/routes/user_info.rs
+    - crates/betterlite-server/src/routes/user_info/**
+    - crates/betterlite-server/src/routes/user_management.rs
+    - crates/betterlite-server/src/routes/user_management/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/routing_prisma_wrapper.py#L18-L35
+    why: The model read methods and the two top-level read methods that go to the reader.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/routing_prisma_wrapper.py#L64-L86
+    why: WriterPinnedClient and writer_wrapper, the two writer pins that stay on the writer.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/routing_prisma_wrapper.py#L135-L164
+    why: read_target and the reader flag every routed read consults.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/routing_prisma_wrapper.py#L295-L308
+    why: Every other attribute stays on the writer, and a model accessor routes per method.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4456-L4519
+    why: prisma_client.db is the routing wrapper whenever the reader was built, so every caller of it routes.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4564-L4582
+    why: writer_db and read_db, the two explicit sides.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L5182-L5193
+    why: get_data reads the combined key row through the routed client unless use_writer.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4759-L4763
+    why: get_generic_data reads the config row through ConfigRepository without use_writer, so config params read the reader.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/repositories/table_repositories.py#L24-L38
+    why: A repository reads writer_db with use_writer and the routed db otherwise.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/repositories/daily_activity_repository.py#L146-L150
+    why: The daily activity query_raw runs through prisma_client.db, so it reads the reader.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8089-L8092
+    why: The model reconcile pins the writer, and deployment_sync/database.rs keeps that pin.
+dod:
+  - text: RoutedStores hands every PrismaClient, read target and routing database the reader while it is available and the writer otherwise, with use_writer reads on the writer.
+    proof: [routed-stores]
+  - text: Startup puts the reader pool's store on DatabaseHandle and Shared, and the guardrail rows, config params and daily activity query_raw read it.
+    proof: [startup-reader, routed-stores]
+  - text: The key, JWT mapping, team and route reads of betterlite-auth and betterlite-server's state and routes read the replica, and a check_db_only key read the writer.
+    proof: [auth-reads, server-reads]
+checks:
+  optional: []
+  commands:
+    - id: routed-stores
+      why: the routed client reads the writer, ignores the shared flag, sends a use_writer read to the reader, query_raw stays on the writer, or a named test is missing
+      run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^database_replica::tests::stores::routed_client_reads_the_reader_until_it_is_marked_unavailable$/)' && cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^database_replica::tests::stores::routed_read_target_follows_the_shared_flag$/)' && cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^database_replica::tests::stores::routed_routing_keeps_use_writer_reads_on_the_writer$/)' && cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^daily_activity_repository::tests::postgres::routing::raw_and_table_reads_route_to_the_reader$/)'
+    - id: startup-reader
+      why: the handle's reader is not the reader pool's store, Shared holds another value, the guardrail rows or config params read the writer, or a named test is missing
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^startup_checks::database_steps::tests::lifecycle_tests::open_database_hands_the_reader_store_to_the_handle$/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^deployment_sync::config_params::tests::config_params_read_the_replica$/)' && cargo nextest run --locked -p betterlite-guardrails --no-tests=fail -E 'test(/^guardrail_registry::tests::postgres::guardrail_rows_read_the_replica$/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::inputs::tests::inputs_routed_db_reaches_shared$/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::handoff::tests::handoff_outputs_carry_the_routed_stores$/)'
+    - id: auth-reads
+      why: the key source reads the writer, a check_db_only read reaches the reader, a JWT mapping read stays on a degraded reader, or a named test is missing
+      run: cargo nextest run --locked -p betterlite-auth --no-tests=fail -E 'test(/^auth_key_lookup::database::tests::key_source_reads_the_replica_and_check_db_only_reads_the_writer$/)' && cargo nextest run --locked -p betterlite-auth --no-tests=fail -E 'test(/^auth_key_lookup::tests::database::jwt_mappings_fall_back_to_the_writer_when_the_reader_is_unavailable$/)'
+    - id: server-reads
+      why: a state or route store still reads the writer, or a named test is missing
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::central_auth_checks::tests::replica::team_lookup_reads_the_replica$/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::auth_key_lookup::tests::key_lookup_reads_the_replica$/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::model_group_read::tests::group_info_reads_the_replica$/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::team_activity::tests::team_activity_reads_the_replica$/)'
+    - id: replica-regression
+      why: the new module broke B714's routing, pinning or lifecycle tests or B729's daily activity tests
+      run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^database_replica::tests::/)' && cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^daily_activity_repository::tests::/)'
+    - id: auth-regression
+      why: the RoutedStores fields broke the key lookup, JWT mapping or SSO mapping tests
+      run: cargo nextest run --locked -p betterlite-auth --no-tests=fail -E 'test(/^auth_key_lookup::/)' && cargo nextest run --locked -p betterlite-auth --no-tests=fail -E 'test(/^sso_mappings::/)'
+    - id: startup-regression
+      why: the handle's reader field broke the database steps, deployment sync, background job or guardrail row tests
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^startup_checks::/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^deployment_sync::/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::/)' && cargo nextest run --locked -p betterlite-guardrails --no-tests=fail -E 'test(/^guardrail_registry::/)'
+    - id: server-regression
+      why: the routed stores broke a state or route test
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^auth::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::vector_search_routes::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "betterlite-server-management, -ops, -spend and -mcp, betterlite-logging's TeamRepository reads, betterlite-server's api/** (but vector_search_routes/registry.rs), spend/**, endpoints/**, management/**, organization_create, roi_settings, auto_router_read_api, shadow_eval_* and key_list_filters, and the builders of those crates' stores in routes/**: B10363."
+  - "Opening the reader pool, its token refresh, its recreate after the writer and the health probe over it: B10358."
+  - "Shared.db and cli_writer_store returning it: B8610 and B10205. The write-only stores keep that writer store."
+  - "read_db's stale prepared statement checks (utils.py L4835 and L6348): a native pool keeps no Prisma query engine plan cache to go stale."
+pitfalls:
+  - "Never build an Availability in production outside `writer_only`. A site with its own never sees the reader degrade B10358 records, keeps reading a dead replica, and a WriterPinnedClient never sees writer_unavailable."
+  - "Writes always go to RoutedStores.writer. read_target() is for reads only, and a TableOps or repository that also writes takes `Routed(&routing(..))`, never `Writer` over the read target."
+  - "RoutingDatabase owns its Availability, so routing() snapshots the shared flags per call; never keep a RoutingDatabase across calls."
+  - "Before this task reader and writer were one store, so a site that reads the writer on purpose may not say so. Check each site's LiteLLM read: WriterPinnedClient (model reconcile, credentials, model_management's _repo_team_table and credential lookup, bulk team member budgets), writer_wrapper, writer_db and use_writer=True keep the writer."
+  - "Without a replica the reader must be the writer's Arc (Arc::ptr_eq), not a second pool over the same URL."
+  - "state/central_auth_checks/tests.rs is at 999 of 1000 lines: add only `mod replica;` there."
+  - "A test that needs a replica sets Shared.routed_db from its two fixture pools; every other database test keeps working through routed_stores' cli_writer_store fallback, so leave those tests alone."
+  - "B729's task says B714 keeps raw queries on the writer. It does not (database_replica/routing.rs sends TOP_LEVEL_READ_METHODS to the read target), and LiteLLM's _query runs on prisma_client.db, so flip the routing test rather than keep the writer."
+  - "Keep each route's 503 or 500 for a missing database: `Option<RoutedStores>` is None exactly where `Option<Arc<PostgresStore>>` was."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

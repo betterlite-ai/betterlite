@@ -1,0 +1,85 @@
+# _validate_tag_list_date_range: both dates or neither, YYYY-MM-DD, and start on or before end.
+name: tag-reads-date-pair-and-reversal
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: tag-reads-date-pair-and-reversal}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: tag-admin}
+    keys:
+      - {token: sk-tag-admin, user_id: tag-admin, role: proxy_admin}
+    daily_usage:
+      - {table: tag, id: spend-late, entity_id: late-tag, model: gpt-4o, date: "2024-06-01", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
+steps:
+  - request:
+      method: GET
+      path: "/tag/list?start_date=2024-05-01"
+      headers:
+        authorization: Bearer oracle-master
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: "/tag/list?end_date=2024-05-01"
+      headers:
+        authorization: Bearer oracle-master
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: "/tag/list?start_date=2024-06-02&end_date=2024-05-01"
+      headers:
+        authorization: Bearer oracle-master
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # strptime's message for a month past December
+  - request:
+      method: GET
+      path: "/tag/list?start_date=2024-13-01&end_date=2024-06-01"
+      headers:
+        authorization: Bearer oracle-master
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # a valid window that ends before the only spend row
+  - request:
+      method: GET
+      path: "/tag/list?start_date=2024-05-01&end_date=2024-05-31"
+      headers:
+        authorization: Bearer oracle-master
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # the same day at both ends keeps the row, read from a two-sided inclusive window
+  - request:
+      method: GET
+      path: "/tag/list?start_date=2024-06-01&end_date=2024-06-01"
+      headers:
+        authorization: Bearer oracle-master
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

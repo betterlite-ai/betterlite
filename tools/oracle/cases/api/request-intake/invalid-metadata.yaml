@@ -1,0 +1,32 @@
+{
+  "name": "request-intake-invalid-metadata",
+  "config": "general_settings:\n  master_key: oracle-master\nmodel_list:\n  - model_name: g\n    litellm_params:\n      model: openai/up\n      api_base: http://127.0.0.1:9/v1\n      api_key: oracle-key\n",
+  "env": {},
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "headers": {
+      "content-type": "application/json",
+      "authorization": "Bearer oracle-master"
+    },
+    "body": {
+      "model": "g",
+      "messages": [],
+      "litellm_metadata": []
+    }
+  },
+  "upstream": [],
+  "compare": {
+    "headers": [
+      "content-type"
+    ],
+    "headers_present": [],
+    "upstream_headers": [],
+    "ignore": [
+      {
+        "pointer": "/error/message",
+        "why": "betterlite writes its own error message; status, type, param, and code remain compared"
+      }
+    ]
+  }
+}

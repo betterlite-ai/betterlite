@@ -2,20 +2,19 @@ use std::fmt;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::Request;
+use axum::http::{Extensions, Request};
 use betterlite_auth::auth_errors::conversion::{as_proxy_exception, other_message_exception};
-use betterlite_auth::auth_identity::records::CredentialRef;
-use betterlite_auth::auth_identity::roles::AuthMethod;
-use betterlite_auth::auth_key_lookup::{KeyAuthenticator, KeyLookupOutcome};
-use betterlite_auth::identity_store::principal::{Projection, principal_from_key};
+use betterlite_auth::auth_key_lookup::KeyAuthenticator;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
 use crate::auth_context;
+use crate::auth_context::key_context;
 use crate::error_body::AuthenticationFailure;
-use crate::state::ServerState;
+use crate::state::{ServerState, auth_key_lookup::Slot};
 
-pub(crate) mod key_headers;
+use super::master_database_auth;
+
 pub(crate) mod tests;
 
 // authenticate copies it from the middleware state, so a route merged after the state layer still compares it
@@ -28,6 +27,8 @@ pub struct KeyLookupStageInput {
     pub(crate) presented: Option<SecretString>,
     pub(crate) authenticator: Option<Arc<dyn KeyAuthenticator>>,
     master_key: Option<SecretString>,
+    state: Option<Arc<ServerState>>,
+    route: String,
 }
 
 impl fmt::Debug for KeyLookupStageInput {
@@ -36,6 +37,8 @@ impl fmt::Debug for KeyLookupStageInput {
             .field("presented", &self.presented.is_some())
             .field("authenticator", &self.authenticator.is_some())
             .field("master_key", &self.master_key.is_some())
+            .field("state", &self.state.is_some())
+            .field("route", &self.route)
             .finish()
     }
 }
@@ -43,33 +46,30 @@ impl fmt::Debug for KeyLookupStageInput {
 pub(crate) fn lookup_stage_input(request: &Request<Body>) -> StageInput {
     StageInput::AuthKeyLookup(Box::new(KeyLookupStageInput {
         presented: super::extract_key(request.headers()),
-        authenticator: authenticator_for(request),
+        authenticator: authenticator_for(request.extensions()),
         master_key: master_key_for(request),
+        state: state_for(request),
+        route: request.uri().path().to_owned(),
     }))
 }
 
-// An earlier stage that read the key leaves the identity here, and the master key stage only forwards it.
-pub(crate) fn master_stage_input(
-    request: &Request<Body>,
-    authenticated: Option<&AuthContext>,
-) -> StageInput {
-    authenticated.map_or_else(
-        || StageInput::MasterKey(super::extract_key(request.headers())),
-        |context| StageInput::Authenticated(Box::new(context.clone())),
-    )
+// The composition root's state reaches the request as an extension, and the master_and_database stage reads its slots from there.
+fn state_for(request: &Request<Body>) -> Option<Arc<ServerState>> {
+    request
+        .extensions()
+        .get::<Arc<ServerState>>()
+        .map(Arc::clone)
 }
 
 // A test or a later composition installs the authenticator as an extension or in the state slot.
-fn authenticator_for(request: &Request<Body>) -> Option<Arc<dyn KeyAuthenticator>> {
-    request
-        .extensions()
+pub(crate) fn authenticator_for(extensions: &Extensions) -> Option<Arc<dyn KeyAuthenticator>> {
+    extensions
         .get::<Arc<dyn KeyAuthenticator>>()
         .map(Arc::clone)
         .or_else(|| {
-            request
-                .extensions()
-                .get::<Arc<ServerState>>()
-                .and_then(|state| state.auth_key_lookup.authenticator.clone())
+            let state = extensions.get::<Arc<ServerState>>()?;
+            Slot::composed(&state.auth_key_lookup)
+                .map(|composed| Arc::clone(&composed.authenticator))
         })
 }
 
@@ -81,8 +81,19 @@ fn master_key_for(request: &Request<Body>) -> Option<SecretString> {
         .map(|key| key.0.clone())
 }
 
-// The master key wins as it does in LiteLLM, then the virtual key is read through get_key_object.
+// Installed master_and_database collaborators run before the legacy key lookup.
 pub(crate) async fn prefetch(stage: KeyLookupStageInput) -> Result<StageInput, StageFailure> {
+    if let (Some(state), Some(master_key)) = (stage.state.as_ref(), stage.master_key.as_ref())
+        && let Some(context) = master_database_auth::prefetch(
+            state,
+            stage.presented.as_ref(),
+            master_key,
+            &stage.route,
+        )
+        .await?
+    {
+        return Ok(StageInput::Authenticated(Box::new(context)));
+    }
     let master = match stage.master_key.as_ref() {
         Some(key) => master_key_context(stage.presented.as_ref(), key)?,
         None => None,
@@ -105,24 +116,6 @@ pub(crate) async fn prefetch(stage: KeyLookupStageInput) -> Result<StageInput, S
         Err(error) => Err(StageFailure::KeyLookup(Box::new(
             as_proxy_exception(&error.failure()).exception().clone(),
         ))),
-    }
-}
-
-// The fallback path projects the key exactly as IdentityStore::resolve_as does, so both paths agree.
-fn key_context(outcome: &KeyLookupOutcome) -> AuthContext {
-    let projection = Projection {
-        auth_method: AuthMethod::ApiKey,
-        issuer: None,
-        subject_fallback: Some(&outcome.hashed_token),
-        scopes: &[],
-        credential_ref: Some(CredentialRef {
-            key_id: None,
-            token_id: Some(outcome.hashed_token.clone()),
-        }),
-        network: None,
-    };
-    AuthContext {
-        principal: principal_from_key(&outcome.auth, projection),
     }
 }
 

@@ -87,7 +87,7 @@ where
 
 pub(super) fn secrets() -> SecretLookup {
     SecretLookup {
-        manager: None,
+        manager: Arc::default(),
         oidc_http: Arc::new(NoOidc),
         azure_tokens: Arc::new(NoOidc),
         clock: Arc::new(NoOidc),
@@ -106,6 +106,7 @@ pub(super) fn credential_cache() -> Result<Arc<CredentialCache>, Box<HelperError
     let cache = CredentialCache::new(DualLocalCache {
         memory: Arc::new(Mutex::new(memory)),
         default_in_memory_ttl: None,
+        scope: None,
         diagnostics,
     })
     .map_err(failure)?;

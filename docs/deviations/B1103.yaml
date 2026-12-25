@@ -1,0 +1,12 @@
+task: B1103
+deviations:
+  - what: The guardrail and applied-policy lists built from key, team and project metadata keep a stable order (key first, then team, then project, with policy-resolved guardrails sorted by name). LiteLLM collects them in Python sets and emits list(set), so their order follows the worker process's hash seed and changes between runs.
+    why: A request record whose guardrail list order changes per process cannot be compared or cached; the oracle cases sort these two lists on both sides and the behavior tests pin the deterministic order.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L3058
+  - what: The PROXY_PRE_CALL success service event is scheduled when the intake stage succeeds, before the guardrail, alias, credential and enforced-param tail runs. LiteLLM schedules it only after the enforced-params check passes, so a tail failure emits no success event there.
+    why: The event is owned by the intake stage (B1137), which schedules it before returning its result; the tail then runs as a second stage, and a failure in it cannot retract an already scheduled event.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L2569
+  - what: The debug record "[PROXY] returned data from litellm_pre_call_utils" logs the model field instead of the whole request and prints before the team and key alias rewrite, the credential copy and the enforced-params check; LiteLLM formats the whole data dict, whose raw headers a RedactedDict renders as RedactedDict(REDACTED), after the aliases and before the credential copy.
+    why: the request data carries the caller's raw Authorization and x-api-key header values in secret_fields, so formatting it would put secrets in the log; the same diagnostic in the intake stage also logs only the model. The alias rewrite, credential overrides and enforced-params check are one dependency service call (B1107's RequestModelOverridesService::apply), whose only public entry runs the whole sequence; the level, message and fallback (a log call that cannot fail the request) are kept.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L2547
+kept_bugs: []

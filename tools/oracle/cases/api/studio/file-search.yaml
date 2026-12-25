@@ -1,0 +1,53 @@
+kind: http_scenario
+name: studio-file-search
+config: |-
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+  environment_variables:
+    GEMINI_API_BASE: "{{upstream}}"
+    GEMINI_API_KEY: studio-key
+env: {}
+steps:
+  - name: create
+    request:
+      method: POST
+      path: /v1/vector_stores
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: vector-create}
+      body: {name: notes, custom_llm_provider: gemini}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {name: fileSearchStores/a, displayName: notes, createTime: "2025-01-01T00:00:00.000Z"}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      body: whole
+      upstream_headers: [x-goog-api-key, content-type]
+  - name: search
+    request:
+      method: POST
+      path: /v1/vector_stores/fileSearchStores/a/search
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: vector-search}
+      body: {query: hello, custom_llm_provider: gemini}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {candidates: []}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      body: whole
+      upstream_headers: [x-goog-api-key, content-type]
+  - name: search-short
+    request:
+      method: POST
+      path: /vector_stores/fileSearchStores/a/search
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: vector-search-short}
+      body: {query: [hello, world], custom_llm_provider: gemini, max_num_results: 3}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {candidates: []}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      body: whole
+      upstream_headers: [x-goog-api-key, content-type]

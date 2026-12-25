@@ -19,8 +19,6 @@ use crate::routes::chat::{CallContext, ErrorLayer, chat_routes_with_call_id, dis
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
-use crate::state::anthropic_runtime;
-use crate::state::regional_runtime;
 
 const SOURCE: &str = "model_list:\n  - {model_name: g, litellm_params: {model: openai/up, api_base: 'http://127.0.0.1:9/v1'}}\n";
 
@@ -99,10 +97,7 @@ async fn ask(
     );
     let mut state = ServerState::new(&config, Arc::clone(&executor), shared);
     state.model_read_through.read_through = read_through;
-    let slot = anthropic_runtime::Slot::new(&config, &state.shared);
-    let regional = regional_runtime::Slot::new(&config, &state.shared);
-    let calls =
-        ChatCalls::new(&config, executor, &slot, &state.azure_runtime, &regional).expect("calls");
+    let calls = ChatCalls::new(&config, executor, &state).expect("calls");
     let shared_state = Arc::new(state);
     let router = chat_routes_with_call_id(Arc::new(calls), false)
         .expect("routes")

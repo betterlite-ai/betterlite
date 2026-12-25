@@ -3,14 +3,9 @@ use std::error::Error as StdError;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_prompts::registry::prompt_endpoint_contracts::spec_conversion::PromptRowConversionError;
-use serde::Serialize;
 use thiserror::Error;
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
-}
 
 #[derive(Debug, Error)]
 pub(super) enum PromptReadError<TableError>

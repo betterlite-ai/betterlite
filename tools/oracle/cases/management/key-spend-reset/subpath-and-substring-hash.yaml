@@ -1,0 +1,31 @@
+kind: helper
+name: key spend reset hashes a path containing sk anywhere and reads a stored hash as is
+call:
+  b780:
+    key: task-sk-middle
+    body:
+      reset_to: 1.25
+    caller:
+      user_id: admin-1
+      user_role: proxy_admin
+    record:
+      spend: 2.5
+      max_budget: 5.0
+    team: null
+    now: "2026-01-01T00:00:00.123456+00:00"
+calls:
+  - b780:
+      key: deadbeef
+      body:
+        reset_to: 1.25
+      caller:
+        user_id: admin-1
+        user_role: proxy_admin
+      record:
+        spend: 2.5
+        max_budget: 5.0
+      team: null
+      now: "2026-01-01T00:00:00.123456+00:00"
+env: {}
+compare:
+  ignore: []

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use async_trait::async_trait;
 use betterlite_auth::auth_cache::{AuthCache, gateway_cache};
 use betterlite_cache::backend::BackendError;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
@@ -9,7 +10,7 @@ use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::ProxyTrust;
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_env::EnvError;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
@@ -21,7 +22,12 @@ use tokio_util::task::TaskTracker;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
+use crate::guardrails::callback_caps::traits::{GuardrailCallback, HookOverrides, ProxyCallback};
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
+use crate::proxy_logging::adapters::LimiterHookSet;
+use crate::proxy_logging::adapters::limiter::V3LimiterCallbacks;
+use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
+use crate::proxy_logging::adapters::limiter::testing_support::fake_limiter;
 use crate::proxy_logging::ports::{
     DuringCall, HeadersCall, PreCall, ProxyHooks, RequestStatusWriter, SuccessCall,
 };
@@ -43,7 +49,7 @@ pub enum TestingError {
 #[derive(Clone, Debug, Default)]
 pub struct RecordedCalls {
     pub pre_calls: usize,
-    pub during: Vec<CallType>,
+    pub during: Vec<HookCallType>,
     pub successes: usize,
     pub headers: usize,
     pub failures: usize,
@@ -109,7 +115,7 @@ impl RecordingProxyHooks {
         self.answers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn record_during(&self, call_type: CallType) -> Result<(), ProxyHookError> {
+    fn record_during(&self, call_type: HookCallType) -> Result<(), ProxyHookError> {
         self.lock_calls().during.push(call_type);
         let answer = self.lock_answers().during.clone();
         answer.unwrap_or(Ok(()))
@@ -249,6 +255,19 @@ pub fn proxy_logging() -> Result<TestProxyLogging, TestingError> {
     })
 }
 
+pub fn proxy_logging_with_limiter() -> Result<TestProxyLogging, TestingError> {
+    let harness = proxy_logging()?;
+    let fake = fake_limiter();
+    let factory = V3LimiterCallbacks {
+        batch_store: fake.batch_store,
+        window_size: 60,
+    };
+    let stashes = Arc::new(RequestStashes::default());
+    let set = LimiterHookSet::assemble(&factory, fake.hook, stashes);
+    harness.logging.install_limiter(set)?;
+    Ok(harness)
+}
+
 fn memory_auth_cache(clock: Clock) -> Result<AuthCache<DualCache<LocalMemoryOps>>, BackendError> {
     let ordinary = Arc::new(LocalMemoryOps::new(1024_i64, Arc::clone(&clock))?);
     let key_objects = Arc::new(LocalMemoryOps::new(1024_i64, clock)?);
@@ -265,4 +284,43 @@ fn memory_auth_cache(clock: Clock) -> Result<AuthCache<DualCache<LocalMemoryOps>
         },
         45.0_f64,
     ))
+}
+
+// a proxy callback that overrides nothing and answers to its name, for tests that only place or count callbacks
+struct StubCallback {
+    name: String,
+}
+
+#[async_trait]
+impl ProxyCallback for StubCallback {
+    fn overrides(&self) -> HookOverrides {
+        HookOverrides::default()
+    }
+
+    fn class_name(&self) -> &str {
+        &self.name
+    }
+
+    fn is_base_logger(&self) -> bool {
+        false
+    }
+
+    fn enforces_request_content(&self) -> bool {
+        false
+    }
+
+    fn use_native_lifecycle_hooks(&self) -> bool {
+        false
+    }
+
+    fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
+        None
+    }
+}
+
+#[must_use]
+pub fn stub_callback(name: &str) -> Arc<dyn ProxyCallback> {
+    Arc::new(StubCallback {
+        name: name.to_owned(),
+    })
 }

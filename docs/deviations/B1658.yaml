@@ -1,0 +1,49 @@
+task: B1658
+deviations:
+  - what: >-
+      The loaded configuration is not logged before a save; a failed add or delete reports only
+      the allowed-IP operation, never the config document that carried credentials.
+    why: >-
+      The pinned endpoints log the whole loaded config at debug, and unrelated config fields may
+      hold credentials, so betterlite omits that line for both operations.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L646
+  - what: >-
+      The config-audit record goes through B065's bounded admission, so an overloaded audit queue
+      can drop the record while the saved allowed-IP edit still answers success.
+    why: >-
+      LiteLLM detaches create_config_audit_log as an asyncio task whose failure is invisible to
+      the response as well; B065 bounds admission instead of detaching tasks.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L659-L666
+  - what: >-
+      A request body that is not UTF-8 or not JSON answers a json_invalid issue whose loc is
+      ["body"], and a body carrying a UTF-8 byte-order mark is refused; FastAPI appends the
+      position where decoding stopped, accepts the mark, and answers 400 "There was an error
+      parsing the body" for bytes that are not UTF-8.
+    why: >-
+      serde_json decodes standard UTF-8 JSON without BOM detection and its public syntax error
+      carries no position, while the issue type and message stay the same.
+    link: ""
+kept_bugs:
+  - what: >-
+      A failed add keeps the IP in the runtime allowed-IP list: the append is published before
+      the store_model_in_db guard and before the config load or save that can fail.
+    why: >-
+      A working setup observes the appended runtime value after the 500, and the task pins that
+      side effect, so betterlite copies it rather than rolling the list back.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L636-L640
+  - what: >-
+      Delete removes every runtime occurrence of the IP but only the first occurrence from the
+      persisted list, so the two lists can keep different duplicate counts after a save.
+    why: >-
+      The runtime assignment filters the whole sequence while the persisted list uses remove,
+      and a working setup sees the same stored list, so betterlite copies it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L693-L706
+  - what: >-
+      A failed delete keeps the IP removed from the runtime allowed-IP list: the removal is
+      published before the config load and save that can fail, and neither a 503 nor a 500
+      rolls it back.
+    why: >-
+      The source removes the runtime value before get_config and save_config, and a working
+      setup observes the removed value after the failure, so betterlite copies the side effect
+      instead of restoring the list.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L693-L708

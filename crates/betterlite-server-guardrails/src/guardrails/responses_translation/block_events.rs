@@ -13,11 +13,7 @@
 )]
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
-use betterlite_core::api::response_synthetic_events::{
-    builder,
-    error::SyntheticEventsError,
-    stamping::{CostTarget, ResponsesCostCalculator},
-};
+use betterlite_core::api::response_synthetic_events::{builder, error::SyntheticEventsError};
 use betterlite_guardrails::guardrail_message_scope::{StreamItem, fingerprint::stream_item_field};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -26,10 +22,8 @@ use betterlite_openai::api::responses_event_records::event_types::{
 };
 use betterlite_openai::api::responses_objects::{ResponseOutputItem, ResponsesApiResponse};
 use betterlite_server_base::stream_chunks::{ChunkKind, StreamChunk, serialize::serialize_chunk};
-use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 
 use betterlite_guardrails::guardrail_message_scope::blocked_usage::blocked_responses_stream_usage;
 use guardrail_json::{blocked_original_response, to_guardrail};
@@ -79,16 +73,6 @@ fn stream_index(event: &Value) -> Option<i64> {
         | GuardrailValue::Text(_)
         | GuardrailValue::Array(_)
         | GuardrailValue::Object(_) => None,
-    }
-}
-
-struct NoCost;
-
-impl ResponsesCostCalculator for NoCost {
-    type Error = Infallible;
-
-    fn response_cost(&self, _target: &CostTarget<'_>) -> Result<Option<Decimal>, Self::Error> {
-        Ok(None)
     }
 }
 
@@ -257,8 +241,7 @@ pub fn build_block_sse_chunks(
     let chunk_size = i64::try_from(message.chars().count())
         .unwrap_or(i64::MAX)
         .max(1);
-    // ast-grep-ignore: no-long-names
-    builder::build_synthetic_response_events(&mut response, Some(&NoCost), chunk_size)?
+    builder::build_unstamped_events(&mut response, chunk_size)?
         .iter()
         .map(|event| frame(&serde_json::to_value(event)?))
         .collect()

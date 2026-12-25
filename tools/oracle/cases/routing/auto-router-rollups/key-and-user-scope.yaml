@@ -1,0 +1,48 @@
+kind: probe
+name: auto-router-rollups-key-and-user-scope
+probes:
+- clock: {unix_millis: 1772323200000, monotonic_millis: 0}
+  samples: []
+  operation:
+    auto_router_rollups:
+      turns:
+        - request_id: turn-0
+          status: success
+          api_key: ""
+          user: owner
+          session_id: chat
+          model: a
+          model_group: fallback
+          startTime: "2026-03-01T00:00:00Z"
+          metadata:
+            routing_decision: {tier: economy}
+        - request_id: turn-1
+          status: success
+          api_key: key-hash
+          user: ""
+          session_id: chat
+          model: a
+          model_group: fallback
+          startTime: "2026-03-01T00:00:00Z"
+          metadata:
+            routing_decision: {router_model_name: router, router_type: quality, tier: high}
+        - request_id: turn-2
+          status: success
+          api_key: ""
+          user: ""
+          session_id: chat
+          model: a
+          model_group: fallback
+          startTime: "2026-03-01T00:00:00Z"
+          metadata:
+            routing_decision: {router_model_name: router, router_type: quality, tier: high}
+        - request_id: turn-3
+          status: success
+          api_key: key-hash
+          user: second
+          session_id: chat
+          model: a
+          model_group: fallback
+          startTime: "2026-03-01T00:00:00Z"
+          metadata:
+            routing_decision: {router_model_name: explicit, tier: "", savings_baseline_model: ""}

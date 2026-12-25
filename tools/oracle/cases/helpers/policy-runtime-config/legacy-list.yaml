@@ -1,0 +1,22 @@
+kind: helper
+name: legacy-list
+call:
+  b9320:
+    config:
+      policies:
+        legacy:
+          guardrails: [pii, toxicity]
+        empty-legacy:
+          guardrails: []
+        lists:
+          guardrails:
+            add: [pii]
+            remove: [toxicity]
+        add-only:
+          guardrails:
+            add: [pii]
+      policy_attachments:
+        - policy: legacy
+          scope: "*"
+env: {}
+compare: {ignore: []}

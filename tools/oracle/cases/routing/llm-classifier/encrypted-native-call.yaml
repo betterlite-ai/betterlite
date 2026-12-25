@@ -1,0 +1,21 @@
+kind: probe
+name: encrypted-native-call
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      llm_classifier:
+        kind: llm
+        prompt: ""
+        request_kwargs:
+          input:
+            - type: agent_message
+              id: item-1
+              content:
+                - {type: input_text, text: hello}
+                - {type: encrypted_content, encrypted_content: blob}
+        replies:
+          - {tier: COMPLEX, cost: "0.0012"}
+compare:
+  ignore:
+    - {pointer: /warnings, why: the LiteLLM Responses transformation raises a pydantic ReadOnly warning that the native probe has no source for}

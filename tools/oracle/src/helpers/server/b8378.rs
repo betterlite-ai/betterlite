@@ -2,7 +2,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::deployment_checks::{
+use betterlite_server_ops::deployment_checks::{
     DeploymentCheckError, check_access_windows, check_capability_limits,
     check_complexity_placement, check_max_agentic_loops, pin_complexity_model_id,
 };

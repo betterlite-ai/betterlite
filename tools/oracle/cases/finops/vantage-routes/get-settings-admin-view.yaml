@@ -1,0 +1,14 @@
+kind: helper
+name: vantage-routes-get-settings-admin-view
+call:
+  b3077:
+    calls:
+      - route: get
+        caller: {user_id: viewer, user_role: proxy_admin_viewer, team_id: null}
+        database: true
+        settings: {api_key: vantage-key-123456789, integration_token: vantage-token-987654321, base_url: "https://api.vantage.sh"}
+        body: null
+        registered: false
+env:
+  LITELLM_SALT_KEY: b3077-oracle-salt-key
+compare: {ignore: []}

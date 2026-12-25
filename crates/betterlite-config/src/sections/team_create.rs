@@ -1,1 +1,166 @@
-crate::sections::stub_section!();
+#[path = "team_create/tests.rs"]
+mod tests;
+
+use std::fmt::Display;
+
+use rust_decimal::Decimal;
+use serde::Deserialize;
+use serde::de::Error as DeserializeError;
+
+use crate::loader::{ConfigError, EnvironmentLookup};
+use crate::raw::RawNumber;
+use crate::resolve::{parse_money, resolve_number, resolve_string};
+use crate::sections::Section;
+use crate::sections::settings::JsonValue;
+use crate::sections::team_limits::DefaultTeamParams;
+
+pub const SETTINGS_PATH: &str = "litellm_settings.default_team_settings";
+
+// litellm.default_team_settings: the legacy per-team list; new_team reads max_budget from its first entry
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TeamDefaultSettings {
+    pub team_id: String,
+    pub max_budget: Option<Decimal>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Settings {
+    pub default_team_settings: Vec<TeamDefaultSettings>,
+}
+
+// default_team_params beats the legacy list, and the request beats both; the legacy list counts only its first entry
+#[must_use]
+pub fn effective_max_budget(
+    params: Option<&DefaultTeamParams>,
+    legacy: &Settings,
+) -> Option<Decimal> {
+    let defaults = match legacy.default_team_settings.as_slice() {
+        [] => None,
+        [first, ..] => first.max_budget,
+    };
+    params.and_then(|settings| settings.max_budget).or(defaults)
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct Raw {
+    #[serde(default)]
+    litellm_settings: RawLiteLlm,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawLiteLlm {
+    default_team_settings: Option<JsonValue>,
+}
+
+impl Section for Raw {
+    type Settings = Settings;
+
+    fn convert<L>(self, lookup: &L) -> Result<Settings, ConfigError>
+    where
+        L: EnvironmentLookup,
+    {
+        Ok(Settings {
+            default_team_settings: match self.litellm_settings.default_team_settings {
+                None | Some(JsonValue::Null) => Vec::new(),
+                Some(value) => team_settings(&value, lookup)?,
+            },
+        })
+    }
+}
+
+fn team_settings<L>(value: &JsonValue, lookup: &L) -> Result<Vec<TeamDefaultSettings>, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    let JsonValue::Array(entries) = value else {
+        return Err(yaml_error(SETTINGS_PATH, "the value must be a list"));
+    };
+    let mut settings = Vec::with_capacity(entries.len());
+    for (index, entry) in entries.iter().enumerate() {
+        settings.push(team_setting(entry, index, lookup)?);
+    }
+    Ok(settings)
+}
+
+fn team_setting<L>(
+    entry: &JsonValue,
+    index: usize,
+    lookup: &L,
+) -> Result<TeamDefaultSettings, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    let JsonValue::Object(fields) = entry else {
+        return Err(invalid_entry(index, type_name(entry)));
+    };
+    let Some(JsonValue::String(raw_team_id)) = fields.get("team_id") else {
+        let names = fields
+            .keys()
+            .map(|name| format!("'{name}'"))
+            .collect::<Vec<String>>()
+            .join(", ");
+        return Err(invalid_entry(
+            index,
+            format!("the entry's keys are [{names}]"),
+        ));
+    };
+    let path = format!("{SETTINGS_PATH}[{index}]");
+    let team_id = resolve_string(raw_team_id.clone(), &format!("{path}.team_id"), lookup)?;
+    let max_budget = match fields.get("max_budget") {
+        None | Some(JsonValue::Null) => None,
+        Some(amount) => {
+            let raw: RawNumber = serde_json::from_value(amount.clone()).map_err(|_error| {
+                yaml_error(&format!("{path}.max_budget"), "the value must be a number")
+            })?;
+            resolve_number(
+                Some(raw),
+                &format!("{path}.max_budget"),
+                lookup,
+                parse_money,
+            )?
+        }
+    };
+    Ok(TeamDefaultSettings {
+        team_id,
+        max_budget,
+    })
+}
+
+// LiteLLM reports every rejected entry as a missing team_id, dict or not
+fn invalid_entry<M>(index: usize, passed: M) -> ConfigError
+where
+    M: Display,
+{
+    yaml_error(
+        SETTINGS_PATH,
+        format!(
+            "team_id missing from default_team_settings at index={index}, passed in value={passed}"
+        ),
+    )
+}
+
+fn type_name(value: &JsonValue) -> &'static str {
+    match value {
+        JsonValue::Null => "null",
+        JsonValue::Bool(_) => "a boolean",
+        JsonValue::Number(number) => {
+            if number.is_f64() {
+                "a decimal number"
+            } else {
+                "a whole number"
+            }
+        }
+        JsonValue::String(_) => "a string",
+        JsonValue::Array(_) => "a list",
+        JsonValue::Object(_) => "a mapping",
+    }
+}
+
+fn yaml_error<M>(path: &str, message: M) -> ConfigError
+where
+    M: Display,
+{
+    ConfigError::Yaml {
+        source: <serde_saphyr::Error as DeserializeError>::custom(format!("{path}: {message}")),
+    }
+}

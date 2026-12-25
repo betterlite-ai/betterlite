@@ -1,4 +1,4 @@
-use betterlite_server::mcp::catalog_guard::types::MCPTool;
+use betterlite_server_mcp::mcp::catalog_guard::types::MCPTool;
 
 use super::{FromFixture, ToolInput};
 

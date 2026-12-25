@@ -7,13 +7,10 @@ use multipart_rs::{MultipartError, MultipartReader};
 use super::error::OcrRequestError;
 use super::upload::read_upload;
 use super::{FormField, FormValue, OcrDocument, ParsedForm};
-use charset::decode_part;
-use disposition::disposition_param_bytes;
-use raw_split::{RawItem, split_items};
+use crate::multipart_parts::charset::decode_part;
+use crate::multipart_parts::disposition::disposition_param_bytes;
+use crate::multipart_parts::raw_split::{RawItem, split_items};
 
-pub(crate) mod charset;
-pub(crate) mod disposition;
-pub(crate) mod raw_split;
 mod tests;
 
 const MAX_FILE_BYTES: usize = 50 * 1024 * 1024;

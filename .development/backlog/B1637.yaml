@@ -1,14 +1,14 @@
 id: B1637
 milestone: M4 keys, spend and management
 title: Reconcile SCIM rosters and revoke only SCIM-controlled key access
-status: todo
+status: done
 depends_on: [B171, B722, B723, B724, B726, B732, B734, B10024, B860, B1633]
 file: tasks/B1637-scim-access-reconciliation.yaml
 covers:
   - "litellm/proxy/management_endpoints/scim/scim_v2.py"
 parent: B064
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3935

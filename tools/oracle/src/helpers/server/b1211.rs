@@ -1,11 +1,16 @@
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 
+#[path = "b1211/tests/mod.rs"]
+mod adapter;
+
+use adapter::input::Input;
+
 pub(crate) struct Op;
 
 impl Helper for Op {
-    type Input = serde_json::Value;
+    type Input = Input;
 
-    fn run(_input: &Self::Input) -> HelperResult {
-        Self::not_built("b1211")
+    fn run(input: &Self::Input) -> HelperResult {
+        adapter::answers::run(input)
     }
 }

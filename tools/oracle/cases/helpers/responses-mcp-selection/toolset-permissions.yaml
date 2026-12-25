@@ -1,0 +1,93 @@
+kind: helper
+name: toolset-permissions
+call:
+  responses_mcp_selection:
+    settings:
+      separator: "-"
+      short_prefix_enabled: false
+      disable_user_agent_tags: false
+      extra_spend_tag_headers: []
+    servers: []
+    database: true
+    toolset_found: []
+    toolset_errors: {}
+    permissions:
+      srv-weather: [alerts, forecast]
+      srv-extra: [alerts]
+    permission_error: null
+    tools:
+      - type: mcp
+        server_url: litellm_proxy
+    fetched_tools: []
+    allowed_servers: []
+    resolved_toolset_ids: [ts-1]
+    resolved_mcp_servers: [srv-extra]
+    permission_context:
+      object_permission:
+        object_permission_id: op-1
+        mcp_servers: [srv-other]
+        mcp_access_groups: [group-a]
+        mcp_tool_permissions:
+          srv-weather: [alerts]
+        vector_stores: [vs-1]
+        agents: []
+        agent_access_groups: []
+        models: [gpt-4]
+        mcp_toolsets: [ts-old]
+        blocked_tools: [bad-tool]
+        search_tools: []
+        mcp_tool_search_enabled: true
+        skills: [review]
+      explicit_grants_only: false
+    parent_request: null
+calls:
+  - responses_mcp_selection:
+      settings:
+        separator: "-"
+        short_prefix_enabled: false
+        disable_user_agent_tags: false
+        extra_spend_tag_headers: []
+      servers: []
+      database: true
+      toolset_found: []
+      toolset_errors: {}
+      permissions:
+        srv-weather: [alerts, forecast]
+        srv-extra: [alerts]
+      permission_error: null
+      tools:
+        - type: mcp
+          server_url: litellm_proxy
+      fetched_tools: []
+      allowed_servers: []
+      resolved_toolset_ids: [ts-1]
+      resolved_mcp_servers: [srv-extra]
+      permission_context:
+        object_permission: null
+        explicit_grants_only: false
+      parent_request: null
+  - responses_mcp_selection:
+      settings:
+        separator: "-"
+        short_prefix_enabled: false
+        disable_user_agent_tags: false
+        extra_spend_tag_headers: []
+      servers: []
+      database: true
+      toolset_found: []
+      toolset_errors: {}
+      permissions: {}
+      permission_error: cache down
+      tools:
+        - type: mcp
+          server_url: litellm_proxy
+      fetched_tools: []
+      allowed_servers: []
+      resolved_toolset_ids: [ts-1]
+      resolved_mcp_servers: []
+      permission_context:
+        object_permission: null
+        explicit_grants_only: false
+      parent_request: null
+env: {}
+compare: {ignore: []}

@@ -50,7 +50,7 @@ description: >-
   preflight differently (it sends an empty body and no max-age by default), write the preflight answer in
   layers/cors.rs so the cases match, and keep B8591's cors_config as the only source of the settings.
 
-  3. Prometheus auth. B3886's PrometheusAuthMiddleware (crates/betterlite-server/src/prometheus_auth_middleware.rs),
+  3. Prometheus auth. B3886's PrometheusAuthMiddleware (crates/betterlite-server-ops/src/prometheus_auth_middleware.rs),
   built with the settings it reads (require_auth_for_metrics_endpoint, default true) and B052's virtual key auth from
   the server state, exactly as B3886's constructor asks. It acts only on /metrics and paths under /metrics/.
 

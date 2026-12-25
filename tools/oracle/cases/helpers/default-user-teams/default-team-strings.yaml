@@ -1,0 +1,12 @@
+kind: helper
+name: default-team-strings
+call:
+  default_user_teams:
+    defaults:
+      teams:
+        - team-alpha
+        - team-beta
+        - team-alpha
+        - ""
+env: {}
+compare: {ignore: []}

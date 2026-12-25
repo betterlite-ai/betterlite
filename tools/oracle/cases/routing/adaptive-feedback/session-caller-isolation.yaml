@@ -1,0 +1,65 @@
+kind: probe
+name: adaptive-feedback-session-caller-isolation
+probes:
+  - clock: {unix_millis: 1000000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      adaptive_feedback:
+        router_name: probe
+        available_models: [fast, smart]
+        steps:
+          - kind: success
+            at_millis: 1000000000000
+            litellm_params:
+              metadata:
+                adaptive_router_chosen_model: fast
+                user_api_key_hash: hash-a
+                user_api_key_user_id: user-1
+            messages:
+              - {role: system, content: policy}
+              - {role: user, content: "hello there"}
+              - {role: assistant, content: hi}
+              - {role: user, content: "write a python function"}
+            response: {content: "def f(): pass"}
+          - kind: success
+            at_millis: 1000000000001
+            litellm_params:
+              metadata:
+                adaptive_router_chosen_model: fast
+                user_api_key_hash: hash-b
+                user_api_key_user_id: user-1
+            messages:
+              - {role: system, content: policy}
+              - {role: user, content: "hello there"}
+              - {role: assistant, content: hi}
+              - {role: user, content: "write a python function"}
+            response: {content: "def f(): pass"}
+          - kind: success
+            at_millis: 1000000000002
+            litellm_params:
+              metadata:
+                adaptive_router_chosen_model: fast
+                user_api_key_hash: hash-a
+                user_api_key_user_id: user-1
+            messages:
+              - {role: system, content: policy}
+              - {role: user, content: "hello there"}
+              - {role: assistant, content: hi}
+              - {role: user, content: "write a python function"}
+            response: {content: "def f(): pass"}
+          - kind: success
+            at_millis: 1000000000003
+            litellm_params:
+              litellm_session_id: top
+              metadata: {adaptive_router_chosen_model: fast, session_id: nested}
+            messages:
+              - {role: user, content: hello}
+            response: {content: hi}
+          - kind: success
+            at_millis: 1000000000004
+            litellm_params:
+              metadata: {adaptive_router_chosen_model: fast, litellm_session_id: meta}
+            messages:
+              - {role: user, content: hello}
+            response: {content: hi}
+compare: {ignore: []}

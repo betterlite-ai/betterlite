@@ -179,7 +179,7 @@ fn observe(
     let resolver = OllamaModelInfo {
         settings: &fixture.settings,
         globals: &fixture.globals,
-        catalog: &fixture.catalog,
+        known: &fixture.catalog,
         transport: &transport,
     };
     let info = resolver.get_runtime_model_info(model, api_base, api_key);
@@ -236,7 +236,7 @@ fn static_catalog(input: &StaticCatalog) -> HelperResult {
         let resolver = OllamaModelInfo {
             settings: &fixture.settings,
             globals: &fixture.globals,
-            catalog: &fixture.catalog,
+            known: &fixture.catalog,
             transport: &transport,
         };
         let info = resolver

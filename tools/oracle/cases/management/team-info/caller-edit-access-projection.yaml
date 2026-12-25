@@ -1,0 +1,67 @@
+name: team-info-caller-edit-access-projection
+config: |
+  general_settings:
+    master_key: oracle-master
+    team_admin_editable_team_fields: [max_budget, tpm_limit]
+env: {}
+upstream:
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: u_alice, user_email: alice@example.com}
+      - {user_id: u_bob, user_email: bob@example.com}
+    keys:
+      - {token: sk-alice-team, user_id: u_alice, team_id: t1}
+    teams:
+      - {team_id: t1, team_alias: Team One}
+    memberships:
+      - {user_id: u_alice, team_id: t1}
+    scim:
+      users:
+        - {user_id: u_bob, user_alias: Bobby}
+      teams:
+        - team_id: t1
+          members_with_roles:
+            - {user_id: u_alice, role: admin}
+            - {user_id: u_bob, role: user}
+scenario:
+  steps:
+    - http:
+        request:
+          method: GET
+          path: /team/info?team_id=t1
+          headers:
+            Authorization: Bearer oracle-master
+          body: null
+        compare:
+          headers: [content-type]
+          headers_present: []
+          upstream_headers: []
+          ignore:
+            - pointer: /team_info/created_at
+              why: each peer stamps the seeded team row with its own clock
+            - pointer: /team_info/updated_at
+              why: each peer stamps the seeded team row with its own clock
+            - pointer: /keys
+              why: the dedicated key-collection-projection case compares key rows, whose timestamps each peer stamps with its own clock
+    - http:
+        request:
+          method: GET
+          path: /team/info?team_id=t1&key_limit=1
+          headers:
+            Authorization: Bearer oracle-master
+          body: null
+        compare:
+          headers: [content-type]
+          headers_present: []
+          upstream_headers: []
+          ignore:
+            - pointer: /team_info/created_at
+              why: each peer stamps the seeded team row with its own clock
+            - pointer: /team_info/updated_at
+              why: each peer stamps the seeded team row with its own clock
+            - pointer: /keys
+              why: the dedicated key-collection-projection case compares key rows, whose timestamps each peer stamps with its own clock

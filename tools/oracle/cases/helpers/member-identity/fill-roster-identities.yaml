@@ -1,0 +1,38 @@
+kind: helper
+name: member-identity-fill-roster-identities
+call:
+  member_identity:
+    op: resolve_member_identity
+    member:
+      user_id: known-user
+      role: user
+    updated_users:
+      - user_id: known-user
+        user_email: known@example.com
+calls:
+  - member_identity:
+      op: resolve_member_identity
+      member:
+        user_email: known@example.com
+        role: user
+      updated_users:
+        - user_id: known-user
+          user_email: known@example.com
+  - member_identity:
+      op: resolve_member_identity
+      member:
+        user_id: absent-user
+        role: user
+      updated_users:
+        - user_id: known-user
+          user_email: known@example.com
+  - member_identity:
+      op: resolve_member_identity
+      member:
+        user_email: ""
+        role: user
+      updated_users:
+        - user_id: empty-email-user
+          user_email: ""
+env: {}
+compare: {ignore: []}

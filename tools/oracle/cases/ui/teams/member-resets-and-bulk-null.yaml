@@ -1,0 +1,60 @@
+name: ui-teams-member-resets-and-bulk-null
+config: |
+  general_settings: {master_key: sk-test}
+env: {ORACLE_CASE_GROUP: ui-teams-resets}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: ann, user_email: ann@example.org}]
+    teams: [{team_id: core, team_alias: Core}]
+    budgets:
+      - {budget_id: shared, user_id: ann, max_budget: 4.5}
+      - {budget_id: custom, user_id: ann, max_budget: 12.5}
+    memberships: [{team_id: core, user_id: ann, budget_id: custom}]
+    scim:
+      users: [{user_id: ann, teams: [core]}]
+      teams:
+        - team_id: core
+          metadata: {team_member_budget_id: shared}
+          members_with_roles: [{user_id: ann, user_email: ann@example.org, role: user}]
+steps:
+  - request: {method: POST, path: /team/core/member/ann/reset_spend,
+      headers: &admin {authorization: Bearer sk-test, content-type: application/json}, body: {reset_to: 0}}
+    captures: [{name: reset_user, source: {body: {pointer: /user_id}}}]
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: &info {method: GET, path: "/team/info?team_id=core", headers: *admin, body: null}
+    captures: [{name: intact, source: {body: {pointer: /team_memberships/0/budget_id}}}]
+    compare: &detail {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /team_info/created_at, why: &clock Independent database clocks}, {pointer: /team_info/updated_at, why: *clock},
+      {pointer: /team_info/team_member_budget_table/created_at, why: *clock},
+      {pointer: /team_memberships/0/litellm_budget_table/created_at, why: *clock}]}
+  - request: {method: POST, path: /team/core/member/ann/reset_budget, headers: *admin, body: null}
+    captures: [{name: source, source: {body: {pointer: /budget_source}}}]
+    compare: *json
+  - request: *info
+    captures: [{name: default_id, source: {body: {pointer: /team_memberships/0/budget_id}}}]
+    compare: *detail
+  - request: {method: POST, path: /team/member_update, headers: *admin,
+      body: {team_id: core, user_id: ann, role: user, max_budget_in_team: 8.5}}
+    compare: *json
+  - request: *info
+    captures: [{name: override, source: {body: {pointer: /team_memberships/0/budget_id}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /team_info/created_at, why: *clock}, {pointer: /team_info/updated_at, why: *clock},
+      {pointer: /team_info/team_member_budget_table/created_at, why: *clock},
+      {pointer: /team_memberships/0/budget_id, why: &id The custom limit creates a new budget on each proxy},
+      {pointer: /team_memberships/0/litellm_budget_table/budget_id, why: *id},
+      {pointer: /team_memberships/0/litellm_budget_table/created_at, why: *clock}],
+      expected_difference: [{pointer: /team_memberships/0/litellm_budget_table/max_budget, reference: 8.5, rust: 8.5,
+        why: The reset must start with a custom cap distinct from the team default,
+        link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L3876"}]}
+  - request: {method: POST, path: /management/v1/teams/core/members/bulk_update, headers: *admin,
+      body: {members: [{user_id: ann, max_budget_in_team: null}, {user_id: missing, max_budget_in_team: null}]}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [], expected_difference: [
+      {pointer: /data/0/success, reference: true, rust: true, why: The existing member can be reset,
+        link: &bulk "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/management_v1/teams.py#L131"},
+      {pointer: /data/0/max_budget, reference: 4.5, rust: 4.5, why: The effective limit returns to the shared budget, link: *bulk},
+      {pointer: /data/1/success, reference: false, rust: false, why: The missing member fails independently, link: *bulk}]}
+  - request: *info
+    compare: *detail

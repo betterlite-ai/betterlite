@@ -1,0 +1,16 @@
+kind: helper
+name: decision-model-block
+call:
+  b8210:
+    input_type: response
+    texts: ["failed", "urgent", "skipped"]
+    max_input_chars: 100
+    unreachable_fallback: fail_open
+    checks:
+      - {name: risk, instructions: Check policy, action: block}
+      - {name: note, instructions: Check tone, action: log}
+    replies:
+      failed: null
+      urgent: {risk: 0.7, note: 0.9}
+env: {}
+compare: {ignore: []}

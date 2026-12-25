@@ -1,0 +1,27 @@
+name: model-unblock-unauthorized-caller
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /model/unblock
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-alice-token
+  body:
+    model_id: m1
+upstream: []
+# The dashboard seed installs the pinned history LiteLLM's Prisma key lookup selects columns from.
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: alice}]
+    keys: [{token: sk-alice-token, user_id: alice}]
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: both sides answer 401 auth_error with param "None"; betterlite writes its own denial wording

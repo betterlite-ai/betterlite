@@ -1,0 +1,70 @@
+kind: helper
+name: virtual-key-auth-malformed-body-auth-precedence
+call:
+  b052:
+    scenarios:
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: POST
+        path: /v1/chat/completions
+        headers: {}
+        body: '{bad'
+        model: null
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: true
+        method: POST
+        path: /v1/chat/completions
+        headers:
+          authorization: Bearer sk-unknown
+        body: '{bad'
+        model: null
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: POST
+        path: /v1/chat/completions
+        headers:
+          authorization: Bearer sk-master
+        body: '{bad'
+        model: null
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: true
+        method: POST
+        path: /v1/chat/completions
+        headers:
+          authorization: Bearer not-sk
+        body: '{bad'
+        model: null
+      - mode: http
+        master_key: null
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: POST
+        path: /v1/chat/completions
+        headers: {}
+        body: '{bad'
+        model: null
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: POST
+        path: /v1/chat/completions
+        headers: {}
+        body: '{"model": "test"}'
+        model: null
+env: {}
+compare: {ignore: []}

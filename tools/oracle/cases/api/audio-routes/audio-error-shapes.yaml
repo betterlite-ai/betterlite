@@ -1,0 +1,88 @@
+kind: http_scenario
+name: audio-error-shapes
+config: |-
+  model_list:
+    - model_name: tts
+      litellm_params:
+        model: openai/tts-1
+        api_key: sk-upstream
+        api_base: "{{upstream}}/v1"
+    - model_name: whisper
+      litellm_params:
+        model: openai/whisper-1
+        api_key: sk-upstream
+        api_base: "{{upstream}}/v1"
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+setup: {}
+steps:
+  - name: speech-provider-bad-request
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body: {model: tts, input: hello, voice: alloy}
+    upstream:
+      - status: 400
+        headers:
+          content-type: application/json
+        body: {message: bad-audio}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /error/message, why: "the SDK's message carries its own status prefix, betterlite words the provider message"}
+        - {pointer: /error/type, why: "betterlite writes its absent type as the literal None; LiteLLM's provider exception carries type None, which serializes as null"}
+        - {pointer: /error/param, why: "betterlite writes its absent param as the literal None; LiteLLM's provider exception carries param None, which serializes as null"}
+      body: whole
+  - name: transcription-provider-bad-request
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers:
+        authorization: Bearer sk-test
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: whisper}
+          - {name: response_format, text: json}
+          - {name: file, filename: a.mp3, content_type: audio/mpeg, text: audio-bytes}
+    upstream:
+      - status: 400
+        headers:
+          content-type: application/json
+        body: {message: bad-audio}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /error/message, why: "the SDK's message carries its own status prefix, betterlite words the provider message"}
+        - {pointer: /error/type, why: "betterlite writes its absent type as the literal None; LiteLLM's provider exception carries type None, which serializes as null"}
+        - {pointer: /error/param, why: "betterlite writes its absent param as the literal None; LiteLLM's provider exception carries param None, which serializes as null"}
+      body: whole
+  - name: transcription-missing-file
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers:
+        authorization: Bearer sk-test
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: whisper}
+          - {name: response_format, text: json}
+    upstream: []
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail/0/input, why: "betterlite's 422 envelope carries the rejected input, like B003's other validation answers"}
+      body: whole

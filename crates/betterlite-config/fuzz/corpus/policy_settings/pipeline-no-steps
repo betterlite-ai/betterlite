@@ -1,0 +1,4 @@
+policies:
+  tiered:
+    pipeline:
+      steps: []

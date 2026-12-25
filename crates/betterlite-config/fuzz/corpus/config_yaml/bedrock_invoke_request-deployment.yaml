@@ -1,0 +1,31 @@
+model_list:
+  - model_name: bedrock-invoke
+    litellm_params:
+      model: bedrock/cohere.command-r-plus
+      custom_prompt_dict:
+        local/template:
+          roles:
+            user:
+              pre_message: '['
+              post_message: ']'
+      hf_model_name: local/template
+      documents:
+        - {title: seed, text: document}
+      search_queries_only: false
+      preamble: ''
+      max_tokens: 0
+      temperature: 0.4
+      p: 0.9
+      k: 40
+      prompt_truncation: AUTO
+      frequency_penalty: 0.1
+      presence_penalty: 0.2
+      seed: 0
+      return_prompt: false
+      stop_sequences: [END]
+      raw_prompting: false
+litellm_settings:
+  preamble: global
+  max_tokens: 32
+  stop_sequences:
+    - STOP

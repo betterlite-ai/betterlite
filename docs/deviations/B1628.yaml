@@ -7,14 +7,6 @@ deviations:
       shared login settings loader takes no user count at all.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L1032-L1039
   - what: >-
-      Until B1613 lands, GET /sso/key/generate with source=litellm-cli answers 501 "the CLI SSO login is
-      not installed" where LiteLLM validates the litellm-cli flow and carries the CLI state into the
-      provider redirect.
-    why: >-
-      CLI login is deferred (value split, 2026-11-19); a 501 keeps a CLI login from turning into a plain
-      browser login without a word.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L1052-L1059
-  - what: >-
       A return_to the URL parser rejects, such as one whose port is not an integer, answers a typed 400
       detail on the OAuth and password branches, where LiteLLM's _persist_return_to_cookie raises out of
       the route as an unhandled 500.

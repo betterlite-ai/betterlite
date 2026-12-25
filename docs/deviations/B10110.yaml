@@ -1,0 +1,16 @@
+task: B10110
+deviations:
+  - what: >-
+      A key with no allowed_routes on an organization route is refused by betterlite's
+      route policy with the admin-only sentence and param "None", where LiteLLM's
+      organization check answers first with its 401 and param user_role or organization_id.
+      The organization cases grant their routes through the key's allowed_routes, so
+      betterlite's organization check answers first as LiteLLM's does.
+    why: >-
+      betterlite's route policy stage runs ahead of the common checks that carry the caller's
+      row, and the organization stage ahead of it is inert until its rule is inserted. LiteLLM runs organization_role_based_access_check before
+      _is_api_route_allowed. The stage order and the caller row belong to B052/B754 and
+      B10265; the key's allowed_routes grant is the same grant LiteLLM honors, so the common
+      checks' organization check is the one that answers, as it does in LiteLLM.
+    link: 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L1249-L1276'
+kept_bugs: []

@@ -1,0 +1,12 @@
+task: B4729
+deviations:
+  - what: OpenAPI failures use the native loader's Display text after "Failed to load OpenAPI spec".
+    why: B4683 preserves the missing-file message, but native HTTP and JSON errors differ from Python library messages; the response shape is unchanged.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L1677-L1683
+  - what: RequestError::Shape uses serde's message and value_error in the 422 validation envelope.
+    why: Pydantic's library-specific diagnostics have no native equivalent; body location, input and HTTP status are preserved.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L1688
+  - what: A cancelled runner returns HTTP 408 if the connection is still open.
+    why: The native runner propagates cancellation separately from operational error data, and the HTTP handler must finish without retrying cancelled work.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L1711-L1717
+kept_bugs: []

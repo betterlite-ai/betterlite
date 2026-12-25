@@ -1,0 +1,29 @@
+kind: http_scenario
+name: model-prompt-preview-post-success
+config: |-
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {}
+steps:
+  # the opening prompt editor's save-time preview: operator labels, rubric and both text sections
+  - name: edited-built-in-rubric
+    request:
+      method: POST
+      path: /auto_router/classifier/default_prompt
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-master
+      body:
+        context_window_size: 3
+        tier_labels:
+          SIMPLE: Cheap
+        classification_rubric: legacy
+        classification_prompt: Pick exactly one tier.
+        classification_examples: 'a greeting -> Cheap'
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      body: whole

@@ -1,0 +1,53 @@
+# Every logging entry needs a non-null callback_name. test_key_logging raises
+# ValueError("callback_name is required in key_logging") before the mock completion, and
+# key_health's own except answers 500 internal_server_error with param "None".
+name: key-block-health-missing-name-500
+config: |
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+  general_settings:
+    master_key: oracle-master-key-block-health-missing-name-500
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: health-absent-name}
+      - {user_id: health-null-name}
+    keys:
+      - {token: sk-health-absent-name, user_id: health-absent-name, role: internal_user}
+      - {token: sk-health-null-name, user_id: health-null-name, role: internal_user}
+    scim:
+      keys:
+        - token: sk-health-absent-name
+          metadata:
+            logging:
+              - {callback_vars: {gcs_bucket_name: oracle-health-bucket}}
+        - token: sk-health-null-name
+          metadata:
+            logging:
+              - {callback_name: null}
+steps:
+  - request:
+      method: POST
+      path: /key/health
+      headers: {authorization: Bearer sk-health-absent-name, content-type: application/json}
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+  - request:
+      method: POST
+      path: /key/health
+      headers: {authorization: Bearer sk-health-null-name, content-type: application/json}
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}

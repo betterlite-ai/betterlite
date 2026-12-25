@@ -6,11 +6,11 @@ use betterlite_mcp::credential_contracts::auth_config::AuthConfig;
 use betterlite_mcp::credential_contracts::auth_config::oauth::TokenExchangeConfig;
 use betterlite_mcp::credential_contracts::errors::{CredError, CredResult};
 use betterlite_mcp::credential_contracts::server_spec::ServerSpec;
-use betterlite_server::mcp::outbound_credentials::refresh_store::InProcessRefreshCoordinator;
-use betterlite_server::mcp::outbound_credentials::token_exchanger::{
+use betterlite_server_mcp::mcp::outbound_credentials::refresh_store::InProcessRefreshCoordinator;
+use betterlite_server_mcp::mcp::outbound_credentials::token_exchanger::{
     DEFAULT_TTL, EXPIRY_BUFFER, ExchangeRejection, MIN_TTL, OboTokenExchanger,
 };
-use betterlite_server::mcp::outbound_credentials::{
+use betterlite_server_mcp::mcp::outbound_credentials::{
     InMemoryTokenCacheBackend, OAuthToken, TokenCacheEntries, WallClock,
 };
 use chrono::{DateTime, Utc};

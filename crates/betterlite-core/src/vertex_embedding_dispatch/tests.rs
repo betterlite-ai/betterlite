@@ -22,6 +22,7 @@ use super::{Defaults, MULTIMODAL_EMBEDDING_MODELS, Native, SelectionRequest, pin
 const MODEL: &str = "text-embedding-005";
 const EMBED_CONTENT_MODEL: &str = "gemini-embedding-2";
 const ACCOUNT: &str = r#"{"type": "service_account", "client_email": "sa@example.iam", "private_key": "key", "project_id": "object-project"}"#;
+const OPTION_CREDENTIALS: &str = r#"{"vertex_credentials": "{\"type\": \"service_account\", \"client_email\": \"sa@example.iam\", \"private_key\": \"key\"}", "vertex_location": "option-location"}"#;
 
 #[derive(Clone, Default)]
 struct Captured(Arc<Mutex<Vec<u8>>>);
@@ -259,6 +260,7 @@ fn environment_aliases_fall_back_in_source_order() {
         project: Some("vertex-project".to_owned()),
         credentials: Some(Box::new(credentials("vertex-key"))),
         api_base: Some("https://vertex.example".to_owned()),
+        default_thinking_level_low: None,
         deployments: Vec::new(),
     };
     let vertex = VertexSettings {
@@ -340,6 +342,7 @@ fn the_section_input_is_the_last_fallback() {
         project: Some("vertex-project".to_owned()),
         credentials: None,
         api_base: Some("https://vertex.example".to_owned()),
+        default_thinking_level_low: None,
         deployments: Vec::new(),
     };
     let vertex = VertexSettings::default();
@@ -361,11 +364,10 @@ fn an_explicit_api_base_and_option_credentials_win() {
         project: None,
         credentials: None,
         api_base: Some("https://settings.example".to_owned()),
+        default_thinking_level_low: None,
         deployments: Vec::new(),
     };
-    let optional_params = params(
-        r#"{"vertex_credentials": "{\"type\": \"service_account\", \"client_email\": \"sa@example.iam\", \"private_key\": \"key\"}", "vertex_location": "option-location"}"#,
-    );
+    let optional_params = params(OPTION_CREDENTIALS);
     let resolved = select(
         SelectionRequest {
             model: MODEL,

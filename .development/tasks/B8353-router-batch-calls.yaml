@@ -24,14 +24,22 @@ description: >-
 
   Router adapters. B8631 builds `RouterCalls` in crates/betterlite-server/src/app/inference/router_calls but leaves
   this task out, since no core route uses the batch calls. Once this module is merged, implement the credential lookup
-  there over the startup router, one plain adapter as B8631 does: get_deployment_credentials_with_provider (B303's
-  deployment_clients.rs). Reuse B10142's model list and healthy list adapters from router_calls/batch_retrieve.rs.
-  Add `batch` to RouterCalls, built from the same RouterCompletionParts and executor list as RouterSingleCalls, and test
-  there that the credential lookup returns the deployment's own custom_llm_provider over the inferred one.
+  in B10248's crate betterlite-router-ports, module `call_ports::batch_calls` (crates/betterlite-router-ports/src/call_ports/batch_calls.rs
+  and its folder, tests in call_ports/batch_calls/tests.rs, with `pub mod batch_calls;` added to call_ports.rs), so B8355's
+  Python router builds the same one. It is one plain adapter as B8631 does, holding an `Arc<dyn RouterSource>` and calling
+  `current()` on every call: get_deployment_credentials_with_provider (B303's
+  deployment_clients.rs). Reuse B10142's model list and healthy list adapters from call_ports/batch_retrieve.rs.
+  Add `batch` to RouterCalls in router_calls.rs, built from the same RouterCompletionParts and executor list as
+  RouterSingleCalls, with the adapters over `state.shared.router`. Test in call_ports/batch_calls/tests.rs, over a
+  ProxyRouter built from RouterParts, that the credential lookup returns the deployment's own custom_llm_provider over
+  the inferred one.
 scope:
   paths:
   - crates/betterlite-sdk/src/router_batch_calls.rs
   - crates/betterlite-sdk/src/router_batch_calls/**
+  - crates/betterlite-router-ports/src/call_ports.rs
+  - crates/betterlite-router-ports/src/call_ports/batch_calls.rs
+  - crates/betterlite-router-ports/src/call_ports/batch_calls/**
   - crates/betterlite-server/src/app/inference/router_calls.rs
   - crates/betterlite-server/src/app/inference/router_calls/**
   lint_tables: false
@@ -55,6 +63,8 @@ dod:
     proof: [batch-calls-list]
   - text: Batch create and retrieve go to B10143's and B10142's objects with this object's executors, and a missing executor answers UnknownCallType.
     proof: [batch-calls-forward]
+  - text: The credential lookup adapter lives in betterlite-router-ports' call_ports and returns the deployment's own custom_llm_provider over the inferred one.
+    proof: [batch-calls-adapter]
 checks:
   optional: []
   commands:
@@ -73,6 +83,9 @@ checks:
   - id: batch-calls-forward
     why: Batch create or retrieve does not reach the split objects, or a missing executor is skipped silently.
     run: cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_batch_calls::tests::batch_forward_/)'
+  - id: batch-calls-adapter
+    why: The credential lookup adapter is missing from the shared crate or loses the deployment's provider.
+    run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^call_ports::batch_calls::/)'
 oracle_cases: []
 deviations:
   - what: Each call type reaches its provider function through an injected executor, and no `litellm.<call>` module function is looked up.

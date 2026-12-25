@@ -1,0 +1,64 @@
+kind: helper
+name: margin-global-fixed-and-thousand-percent
+call:
+  b1650:
+    calls:
+      - method: PATCH
+        path: /config/cost_margin_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {global: 10}
+        stored: {}
+      - method: PATCH
+        path: /config/cost_margin_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {global: 10.0001}
+        stored: {}
+      - method: PATCH
+        path: /config/cost_margin_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {openai: {fixed_amount: 0}}
+        stored: {}
+      - method: PATCH
+        path: /config/cost_margin_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {openai: {fixed_amount: -0.001}}
+        stored: {}
+      - method: PATCH
+        path: /config/cost_margin_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {openai: {percentage: 10, fixed_amount: 0.001}}
+        stored: {}
+      - method: PATCH
+        path: /config/cost_margin_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {openai: -1}
+        stored: {}
+      - method: PATCH
+        path: /config/cost_margin_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {not_a_provider: 0.1}
+        stored: {}
+env: {}
+compare:
+  ignore: []

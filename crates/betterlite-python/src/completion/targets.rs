@@ -14,7 +14,7 @@ use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_redact::secret::Redactor;
 use betterlite_sdk::call_wrapper::ports::{IdSource, WrapperClock};
 use betterlite_sdk::completion_call::bridge_facts::ModelBridgeFacts;
-use betterlite_sdk::completion_call::ports::{NoFoundryRules, NoMcpLoop, Sleeper};
+use betterlite_sdk::completion_call::ports::{McpLoopRunner, NoFoundryRules, Sleeper};
 use betterlite_sdk::completion_call::target::CompletionTarget;
 use betterlite_sdk::completion_request::args::CompletionSettings;
 use betterlite_sdk::completion_request::ports::CompletionPorts;
@@ -33,6 +33,7 @@ pub(crate) struct TargetSpec {
 pub(crate) struct CallScope<'core> {
     pub(crate) metadata: SessionMetadata<'core>,
     pub(crate) bridge: ModelBridgeFacts<'core, NoFoundryRules>,
+    pub(crate) mcp: &'core dyn McpLoopRunner,
     pub(crate) sleeper: &'core dyn Sleeper,
 }
 // One place builds every target, so the call path and the probes run through the same port set.
@@ -65,7 +66,7 @@ pub(crate) fn build<'scope>(
         ids: spec.ids,
         clock: spec.clock,
         redactor: spec.redactor,
-        mcp: &NoMcpLoop,
+        mcp: scope.mcp,
         sleeper: scope.sleeper,
         stream_bytes: TransportLimits::DEFAULT.body_bytes,
     }

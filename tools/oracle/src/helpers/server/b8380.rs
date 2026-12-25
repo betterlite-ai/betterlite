@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use betterlite_config::sections::settings::{DbRow, JsonValue, Section, SettingsStore};
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::proxy_config_state::error::ConfigStateError;
-use betterlite_server::proxy_config_state::state::ProxyConfigState;
+use betterlite_server_mcp::proxy_config_state::error::ConfigStateError;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

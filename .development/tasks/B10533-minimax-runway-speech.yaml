@@ -1,0 +1,105 @@
+id: B10533
+title: MiniMax and Runway text to speech reach their providers through the production speech path
+description: >-
+  LiteLLM's speech() sends minimax through MinimaxTextToSpeechConfig and the text_to_speech handler (main.py
+  L8621-L8650) and runwayml through RunwayMLTextToSpeechConfig.dispatch_text_to_speech, which creates a task, polls it
+  and downloads the audio (main.py L8590-L8620, runwayml/text_to_speech/transformation.py L67-L145 and L254-L384).
+  betterlite's production speech path is the audio route's speech.rs (api/audio_routes/production/speech.rs), which runs
+  B1084's SpeechDispatch (betterlite-core api/speech_call) over `SpeechProviderConfigs` (speech_providers/config_source.rs)
+  and `ProviderSpeechOperations` (speech_providers/operations.rs). SpeechDispatch already has LiteLLM's minimax and
+  runwayml branch rules (speech_call/branches/families.rs), but config_source answers None for
+  TextToSpeechConfigTag::Minimax and RunwayML, and operations.rs serves only elevenlabs and aws_polly, so a minimax
+  deployment answers "the speech operations do not serve the provider minimax" and a runwayml one LiteLLM's
+  "RunwayML Text-to-Speech configuration not found". The transforms exist: betterlite-openai minimax_speech (B8174:
+  params, request, reply) and betterlite-core api/runway/speech (mapping, request, response, dispatch) with
+  api/runway/tasks' TaskTransport and the ArtifactTransport for ProxiedClient. This task wires both into the core speech
+  path. Paths without a crate are under crates/betterlite-core/src/api/.
+
+
+  Configs. speech_providers/config_source.rs answers Some for Minimax, a SpeechConfigOperation over
+  betterlite-openai minimax_speech::params::map_openai_params (the voice, response_format and speed mapping and the
+  first non-empty voice_id, id or name), and for RunwayML, one over runway/speech/mapping.rs map_openai_params. Put
+  each in its own file under speech_providers/ (declared in speech_providers.rs).
+
+
+  Sends. operations.rs gains a "minimax" arm, operations/minimax.rs: the URL from minimax_speech get_complete_url over
+  the call's api_base and MINIMAX_API_BASE, the headers from validate_environment over `api_key or litellm.api_key or
+  MINIMAX_API_KEY` (minimax/text_to_speech/transformation.py L180-L205 and L394-L404), the body from
+  speech_request_body, and the reply through decode_speech_reply. And a "runwayml" arm, operations/runway.rs, over
+  runway/speech dispatch_text_to_speech with the operations' ProxiedClient as task and artifact transport and the tasks
+  MonotonicClock, reading `api_base or RUNWAYML_API_BASE or the default` and `api_key or RUNWAYML_API_SECRET or
+  RUNWAYML_API_KEY` (L95-L110, L201-L236). Every one of those names is read through B10470's LiveSecrets at the call
+  and only when LiteLLM would: ProviderSpeechOperations gains `secrets: &LiveSecrets`, and the server's speech.rs
+  passes `&state.shared.live_secrets`.
+
+
+  Tests in api::speech_providers::tests::minimax and ::runway (speech_providers/tests/minimax.rs and runway.rs, declared
+  in tests.rs), names starting `speech_`, over B10470's RecordingReader and a betterlite_http_fixture mock: a minimax
+  call with a key and an api_base on the mock posts MiniMax's t2a body with Bearer that key and answers the decoded
+  audio; a minimax call with no key asks for MINIMAX_API_KEY after litellm.api_key; a dict voice sends its first
+  non-empty voice_id, id or name; a runwayml call creates the task, polls until SUCCEEDED and answers the downloaded
+  bytes; a FAILED task answers Runway's error; a runwayml call with no key asks for RUNWAYML_API_SECRET then
+  RUNWAYML_API_KEY.
+
+
+  HTTP cases in tools/oracle/cases/audio/speech-providers/, kind http_scenario, POST /v1/audio/speech with a deployment on
+  "{{upstream}}": minimax-speech.yaml (compare status, content type, body bytes and the upstream path, auth and body)
+  and runway-speech-polling.yaml (task create, poll and artifact steps).
+scope:
+  paths:
+    - crates/betterlite-core/src/api/speech_providers.rs
+    - crates/betterlite-core/src/api/speech_providers/config_source.rs
+    - crates/betterlite-core/src/api/speech_providers/minimax_config.rs
+    - crates/betterlite-core/src/api/speech_providers/runway_config.rs
+    - crates/betterlite-core/src/api/speech_providers/operations.rs
+    - crates/betterlite-core/src/api/speech_providers/operations/minimax.rs
+    - crates/betterlite-core/src/api/speech_providers/operations/runway.rs
+    - crates/betterlite-core/src/api/speech_providers/tests.rs
+    - crates/betterlite-core/src/api/speech_providers/tests/**
+    - crates/betterlite-server/src/api/audio_routes/production/speech.rs
+    - tools/oracle/cases/audio/speech-providers/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8590-L8650
+    why: speech()'s runwayml and minimax branches.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/minimax/text_to_speech/transformation.py#L74-L404
+    why: MiniMax's parameters, voice id, key chain, request, reply and URL.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/runwayml/text_to_speech/transformation.py#L43-L384
+    why: Runway's dispatch, key and base chains, task polling and download.
+dod:
+  - text: >-
+      A minimax or runwayml speech deployment reaches its provider through the production speech path with LiteLLM's
+      URL, auth and body, Runway polling its task, and both read their names through LiveSecrets at the call.
+    proof: [speech-tests, oracle, new-cases]
+  - text: The speech provider and speech call tests still pass.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: speech-tests
+      why: minimax or runwayml still has no config or send arm, or a name is read out of LiteLLM's order
+      run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::speech_providers::tests::(minimax|runway)::/)'
+    - id: new-cases
+      why: the two providers have no booted-proxy comparison
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/audio/speech-providers)"
+    - id: regressions
+      why: the new arms or the secrets field broke a speech test
+      run: >-
+        grep -q 'minimax' crates/betterlite-core/src/api/speech_providers/operations.rs
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::speech_providers::/) | test(/^api::speech_call::/)'
+oracle_cases:
+  - tools/oracle/cases/audio/speech-providers/minimax-speech.yaml
+  - tools/oracle/cases/audio/speech-providers/runway-speech-polling.yaml
+deviations: []
+out_of_scope:
+  - "regional_host_dispatch/speech.rs (B8312's minimax arm over the B2452 handler): the core speech path is the production one, so that arm keeps no production caller; whether to delete it with its b8312 helper cases is the architect's call."
+  - "The ElevenLabs, Deepgram, Soniox and hosted_vllm speech keys and Polly's region: B10502 and B10503."
+  - "Runway images and video: B10532 and B046."
+pitfalls:
+  - "MiniMax puts litellm.api_key before MINIMAX_API_KEY, so a global key means the variable is never asked."
+  - "Runway's task poll ends on SUCCEEDED, FAILED or the call's timeout; use the tasks module's poll with its clock, never a fixed sleep."
+  - "operations.rs sits near 50 lines; keep each arm in its own file so the dispatch stays one match."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

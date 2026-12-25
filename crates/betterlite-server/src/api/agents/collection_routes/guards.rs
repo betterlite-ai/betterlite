@@ -4,15 +4,10 @@ use axum::response::{IntoResponse, Response};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_identity::roles::Role;
 use betterlite_core::api::responses_input_content::is_truthy;
+use betterlite_error::envelope::DetailBody;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use serde::Serialize;
 
 pub const MISSING_KEY_DETAIL: &str = "Gemini managed-agent endpoints require a caller-supplied Gemini api_key (via 'litellm_params_template'). Falling back to the proxy's GOOGLE_API_KEY / GEMINI_API_KEY env vars is only permitted for proxy admins.";
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: &'static str,
-}
 
 // the caller's own api_key is the only credential source a non-admin may use; admins keep the env fallback
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

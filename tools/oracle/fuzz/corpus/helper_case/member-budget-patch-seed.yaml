@@ -1,0 +1,11 @@
+kind: helper
+name: member-budget-patch-seed
+call:
+  member_budget_patch:
+    function: member_budget_patch
+    fields:
+      max_budget_in_team: 5.0
+      allowed_models: [gpt-4o]
+      budget_duration: null
+env: {}
+compare: {ignore: []}

@@ -106,6 +106,7 @@ fn response_choice(choice: RawChoice, structured_output: bool, ids: &dyn IdSourc
             annotations: None,
             audio: None,
             refusal: None,
+            reasoning_content: None,
             provider_specific_fields: MessageProviderFields::default(),
         },
         finish_reason: Some(mapped_reason),
@@ -153,6 +154,7 @@ fn convert_function_call(
 fn chat_usage(usage: &TokenUsage) -> ChatUsage {
     let converted = convert_usage(usage);
     ChatUsage {
+        passthrough: BTreeMap::new(),
         prompt_tokens: converted.prompt_tokens,
         completion_tokens: converted.completion_tokens,
         total_tokens: converted.total_tokens,

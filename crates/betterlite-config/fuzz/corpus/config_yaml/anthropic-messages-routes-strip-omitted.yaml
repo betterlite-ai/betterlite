@@ -1,0 +1,3 @@
+litellm_settings:
+  model_alias_map:
+    messages-alias: messages-test

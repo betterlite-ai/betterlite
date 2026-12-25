@@ -1,0 +1,6 @@
+task: B10390
+deviations:
+  - what: A guardrail rollup upsert whose pooled session could not be handed out (the pool timed out waiting or was closed) counts as a connect failure, so it is retried and then requeued for the next flush, where LiteLLM retries only httpx.ConnectError and drops a row that fails any other way.
+    why: No statement left the process in either case, so a retry cannot double count, and dropping the row loses guardrail usage that a later flush could still write.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4574
+kept_bugs: []

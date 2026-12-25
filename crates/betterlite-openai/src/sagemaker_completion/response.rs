@@ -42,6 +42,7 @@ pub fn transform_response(
                 annotations: None,
                 audio: None,
                 refusal: None,
+                reasoning_content: None,
                 provider_specific_fields: MessageProviderFields::default(),
             },
             finish_reason: Some(String::from("stop")),
@@ -49,6 +50,7 @@ pub fn transform_response(
             provider_specific_fields: BTreeMap::new(),
         }],
         usage: ChatUsage {
+            passthrough: BTreeMap::new(),
             prompt_tokens,
             completion_tokens,
             total_tokens: prompt_tokens.saturating_add(completion_tokens),

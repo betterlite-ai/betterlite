@@ -1,0 +1,13 @@
+kind: helper
+name: scim-access-state-active-and-marker
+call:
+  scim_access_state:
+    operation: active
+    metadata: {scim_active: false}
+calls:
+  - scim_access_state: {operation: active, metadata: {scim_active: "false"}}
+  - scim_access_state: {operation: user_active, user: {user_id: corpus, metadata: {}}}
+  - scim_access_state: {operation: key_was_scim_blocked, metadata: {scim_blocked: "true"}}
+  - scim_access_state: {operation: key_was_scim_blocked, metadata: {scim_blocked: true}}
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,47 @@
+task: B080
+deviations:
+  - what: >-
+      Native queued/in_progress background creation remains HTTP 500
+      internal_server_error,param=null,code="500" without managed storage; cache polling succeeds independently.
+    why: >-
+      Open-source LiteLLM behaves this way without the enterprise hook, and betterlite builds no managed files
+      (decision 2026-10-31).
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L389-L393
+  - what: >-
+      Polling IDs carry private trusted ownership; another owner receives 403 permission_error,param=null,code="403"
+      on lifecycle access.
+    why: >-
+      The architect's existing polling-ownership decision requires B080 to supply identity before the initial cache
+      write.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L327-L343
+  - what: >-
+      Until B955 lands, a create whose tools name the gateway MCP (server_url litellm_proxy) or need emulated file
+      search answers DispatchError::NotBuilt and makes no upstream call, where LiteLLM runs the gateway MCP loop or
+      the emulated file search.
+    why: >-
+      Responses MCP waits on the MCP gateway and the file search loop on vector stores (value split, 2026-11-19);
+      refusing keeps a gateway tool from reaching the provider as if it were native.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L967-L1124
+  - what: >-
+      LiteLLM's completion_extras package re-exports responses_api_bridge from its __init__.py, and the nested
+      litellm_responses_transformation package re-exports the same function; betterlite has no package-init layer,
+      so the bridge entry point stays public only as betterlite_core::responses_bridge::responses_api_bridge_check.
+    why: >-
+      clippy::pub_use is denied workspace-wide and B080's expect budget is zero, so a package-level re-export would
+      need an architect-approved #[expect]; B921 owns the implementation and the architect keeps the name at its
+      defining module path (decision 2026-12-03).
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/completion_extras/__init__.py#L1-L3
+  - what: >-
+      LiteLLM's proxy.response_polling package re-exports should_use_polling_for_request, ResponsePollingHandler and
+      background_streaming_task from its __init__.py; betterlite has no package-init layer, so
+      should_use_polling_for_request, ResponsePollingStore and BackgroundStreaming stay public only at their
+      defining module paths under api::responses_poll_state and api::responses_poll_stream.
+    why: >-
+      Same lint policy: clippy::pub_use is denied and the zero expect budget blocks a package-level re-export; B935
+      and B936 own the implementations and the architect keeps the names at their defining module paths (decision
+      2026-12-03).
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_polling/__init__.py#L1-L17
+kept_bugs:
+  - what: Native queued or in-progress background creation fails with the missing enterprise module error.
+    why: This is the observable result of the pinned open-source proxy without its managed-files hook.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L389-L393

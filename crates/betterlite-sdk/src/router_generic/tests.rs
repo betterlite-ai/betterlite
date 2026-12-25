@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod compaction;
 mod support;
 
 use std::collections::VecDeque;
@@ -694,7 +695,8 @@ fn assert_refusal_class(cause: FailureCause) {
         FailureCause::Class(_)
         | FailureCause::Passthrough(_)
         | FailureCause::Argument { .. }
-        | FailureCause::Messages { .. } => {
+        | FailureCause::Messages { .. }
+        | FailureCause::Hop { .. } => {
             panic!("a refused answer raises the content policy error")
         }
     }

@@ -90,8 +90,8 @@ description: >-
   database for the tag, the user or the customer-denial paths before its check passes.
 scope:
   paths:
-    - crates/betterlite-server/src/daily_activity_entities.rs
-    - crates/betterlite-server/src/daily_activity_entities/**
+    - crates/betterlite-server-spend/src/daily_activity_entities.rs
+    - crates/betterlite-server-spend/src/daily_activity_entities/**
     - tools/oracle/cases/helpers/daily-activity-entities/**
     - "tools/oracle/fuzz/corpus/helper_case/daily-activity-entities-*"
     - tools/oracle/helpers/b3095.py
@@ -140,25 +140,25 @@ checks:
   commands:
     - id: query-tests
       why: one of the four query shapes splits ids wrongly, sets include_current_utc_day, or gives the tag query exclusions
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_entities::tests::query_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_entities::tests::query_/)'
     - id: dispatch-tests
       why: the dispatch misses an entity, parse_entity_query picks the wrong shape, or a denial is not lifted into the Denied variant
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_entities::tests::dispatch_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_entities::tests::dispatch_/)'
     - id: tag-resolve-tests
       why: the tag resolver mishandles the key filter result, the entity ids or the metadata
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_entities::tests::tag_resolve_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_entities::tests::tag_resolve_/)'
     - id: organization-resolve-tests
       why: the organization resolver mishandles the returned ids, the metadata or B058's error
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_entities::tests::organization_resolve_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_entities::tests::organization_resolve_/)'
     - id: customer-resolve-tests
       why: the customer resolver lets a non-admin through, words the denial wrongly or queries before the check
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_entities::tests::customer_resolve_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_entities::tests::customer_resolve_/)'
     - id: agent-resolve-tests
       why: the Agent arm answers an empty scope or anything but NotBuilt
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_entities::tests::agent_resolve_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_entities::tests::agent_resolve_/)'
     - id: resolver-const-tests
       why: one of the four resolver constants differs from LiteLLM's
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_entities::tests::resolver_const_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_entities::tests::resolver_const_/)'
     - id: helper-python
       why: strict oracle adapter lint or type checks fail
       run: >-

@@ -32,7 +32,17 @@ pub async fn assembly_ai_route(
             return internal_error();
         }
     };
-    let key = deps.credentials.provider_key(ASSEMBLY_PROVIDER, region);
+    let key = match deps
+        .credentials
+        .provider_key(ASSEMBLY_PROVIDER, region)
+        .await
+    {
+        Ok(key) => key,
+        Err(error) => {
+            tracing::error!(%error, "the AssemblyAI pass-through credential lookup failed");
+            return internal_error();
+        }
+    };
     let streaming = match streaming_request(&mut request).await {
         Ok(streaming) => streaming,
         Err(response) => return *response,

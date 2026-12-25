@@ -13,11 +13,13 @@ use axum::routing::post;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use futures_util::stream::once;
 use secrecy::SecretString;
 use tower::ServiceExt as _;
 
-use super::{RequestBodySafetyStageInput, run_stage};
+use super::{RequestBodySafetyStageInput, run_stage, scan_object};
 use crate::auth::auth_identity::{
     AuthBackend, AuthContext, INSTALLED_STAGES, StageFailure, StageInput, dispatch,
 };
@@ -116,6 +118,29 @@ fn non_text_model_cannot_use_the_deployment_grant() {
 }
 
 #[test]
+fn a_merged_object_gets_the_stage_scan_unless_client_credentials_are_allowed() {
+    let mut body = JsonObject::new();
+    body.insert(
+        "api_base".to_owned(),
+        Json::Text("https://upstream.invalid".to_owned()),
+    );
+    let strict = state_for(&config(""));
+    let refused = scan_object(&strict.request_body_safety, &body)
+        .expect_err("a merged api_base is refused like a body one");
+    assert_eq!(refused.error_type, "auth_error");
+    assert_eq!(refused.code, "401");
+    assert!(
+        refused
+            .message
+            .contains("api_base is not allowed in request body"),
+        "{}",
+        refused.message
+    );
+    let opted_in = state_for(&config("  allow_client_side_credentials: true\n"));
+    scan_object(&opted_in.request_body_safety, &body).unwrap();
+}
+
+#[test]
 fn foreign_stage_input_is_an_auth_failure() {
     let master_key = SecretString::from(MASTER_KEY.to_owned());
     let wrong_stage = StageInput::MasterKey(Some(master_key.clone()));
@@ -161,9 +186,8 @@ async fn mark_called(Extension(reached): Extension<Arc<AtomicBool>>, body: Bytes
 }
 
 fn application(config: &Config, reached: &Arc<AtomicBool>) -> Router {
-    routes::router(
+    routes::tests::router(
         state_for(config),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),
     )
@@ -206,8 +230,8 @@ fn broken_body() -> Body {
 }
 
 #[tokio::test]
-async fn rejected_keys_answer_before_the_body_read() {
-    // a broken body under a rejected key never reaches the body read, so the master key stage answers first
+async fn unreadable_body_answers_before_authentication() {
+    // the body is read before the builder runs, so a failed stream answers the buffering 400 even under a rejected key
     let rejected = Request::builder()
         .method("POST")
         .uri(MODEL_ROUTE)
@@ -226,14 +250,7 @@ async fn rejected_keys_answer_before_the_body_read() {
         .expect("the response body is readable");
     let rejected_text =
         String::from_utf8(rejected_body.to_vec()).expect("the response body is UTF-8");
-    assert!(
-        rejected_text.contains("no_db_connection"),
-        "{rejected_text}"
-    );
-    assert!(
-        !rejected_text.contains("Failed to buffer the request body"),
-        "{rejected_text}"
-    );
+    assert_eq!(rejected_text, "Failed to buffer the request body");
     assert!(!reached.load(Ordering::Acquire));
 }
 
@@ -261,6 +278,14 @@ async fn unreadable_bodies_are_buffered_after_authentication() {
     assert!(!reached.load(Ordering::Acquire));
 }
 
+// a valid JSON object of exactly `size` bytes, so only the size bound decides what the request proves
+fn json_body_of(size: usize) -> String {
+    let padding = size.saturating_sub("{\"padding\":\"\"}".len());
+    let body = format!("{{\"padding\":\"{}\"}}", "x".repeat(padding));
+    assert_eq!(body.len(), size);
+    body
+}
+
 #[tokio::test]
 async fn oversized_bodies_are_refused_before_the_handler() {
     // with no configured size the auth read keeps the default JSON body cap, so one byte over it is a 413
@@ -278,7 +303,7 @@ async fn oversized_bodies_are_refused_before_the_handler() {
     assert!(!reached);
 
     // the configured max_request_size_mb lowers the bound, and a body exactly at it is still forwarded
-    let at_limit = "x".repeat(0x0010_0000);
+    let at_limit = json_body_of(0x0010_0000);
     let (at_status, _at_body, at_reached) = run_request_with(
         &config("  max_request_size_mb: 1\n"),
         "application/json",
@@ -288,7 +313,7 @@ async fn oversized_bodies_are_refused_before_the_handler() {
     assert_eq!(at_status, StatusCode::OK);
     assert!(at_reached);
 
-    let over = "x".repeat(0x0010_0001);
+    let over = json_body_of(0x0010_0001);
     let (over_status, over_body, over_reached) = run_request_with(
         &config("  max_request_size_mb: 1\n"),
         "application/json",

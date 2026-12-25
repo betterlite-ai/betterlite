@@ -3,7 +3,7 @@ title: MCP path routes for /mcp, /mcp/proxy, toolsets and named servers
 description: >-
   LiteLLM serves its MCP endpoint under several path spellings in proxy_server.py and forwards each to the one
   streamable HTTP handler with a rewritten path. Build those forwarding handlers in
-  crates/betterlite-server/src/mcp_path_routes.rs (declared by the skeleton) with `pub fn routes()`, error enum
+  crates/betterlite-server-mcp/src/mcp_path_routes.rs (declared by the skeleton) with `pub fn routes()`, error enum
   McpPathRouteError. Every route accepts GET, POST, PUT, DELETE, PATCH, OPTIONS and HEAD.
 
 
@@ -32,8 +32,8 @@ description: >-
   when true and DEFAULT_MCP_ACCESS_GROUP_NEGATIVE_CACHE_TTL when false.
 scope:
   paths:
-    - crates/betterlite-server/src/mcp_path_routes.rs
-    - crates/betterlite-server/src/mcp_path_routes/**
+    - crates/betterlite-server-mcp/src/mcp_path_routes.rs
+    - crates/betterlite-server-mcp/src/mcp_path_routes/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L20042-L20116
@@ -58,7 +58,7 @@ checks:
   commands:
     - id: mcp-path-tests
       why: an MCP path route, the token resolution or the relay differs from LiteLLM
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^mcp_path_routes::/)'
+      run: cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^mcp_path_routes::/)'
 oracle_cases: []
 deviations:
   - what: A missing MCP feature never answers 404 "Not Found" on /mcp and /mcp/proxy.

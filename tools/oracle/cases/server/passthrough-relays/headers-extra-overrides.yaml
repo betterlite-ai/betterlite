@@ -1,0 +1,12 @@
+kind: helper
+name: passthrough-relays-headers-extra-overrides
+call:
+  b3628:
+    function: assemble_headers
+    api_key: sk-test
+    path: /v1/models
+    extra_headers:
+      api-key: extra
+env: {}
+compare:
+  ignore: []

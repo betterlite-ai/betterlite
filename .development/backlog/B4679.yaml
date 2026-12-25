@@ -1,14 +1,14 @@
 id: B4679
 milestone: M9 agents and mcp
 title: MCP live credential checks and gateway credential scrubbing
-status: todo
+status: done
 depends_on: [B2314, B4651, B4653, B10115, B736, B738, B744, B883, B1100, B1217, B855]
 file: tasks/B4679-mcp-live-credential-checks.yaml
 covers:
   - "litellm/proxy/_experimental/mcp_server/auth/user_api_key_auth_mcp.py"
 parent: B137
 split_from: B137
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3678

@@ -225,6 +225,49 @@ fn standard_metadata_keeps_a_recorded_hash_when_the_key_is_not_a_digest() {
 }
 
 #[test]
+fn standard_metadata_takes_the_authenticated_hash_over_a_named_user_api_key() {
+    let caller_hash = "a".repeat(64);
+    let other_hash = "b".repeat(64);
+    let params = params(&format!(
+        r#"{{"metadata": {{"user_api_key": "{other_hash}"}},
+            "litellm_metadata": {{"user_api_key_hash": "{caller_hash}"}}}}"#
+    ));
+    let merged = merge_litellm_metadata(&params);
+    let mut request = metadata_request(Some(&merged));
+    request.params = Some(&params);
+    let record = get_standard_logging_metadata(&request).expect("record");
+    assert_eq!(record.user_api_key_hash, Some(caller_hash));
+}
+
+#[test]
+fn standard_metadata_drops_a_hash_when_the_authenticated_stamp_is_null() {
+    let other_hash = "b".repeat(64);
+    let params = params(&format!(
+        r#"{{"metadata": {{"user_api_key": "{other_hash}"}},
+            "litellm_metadata": {{"user_api_key_hash": null}}}}"#
+    ));
+    let merged = merge_litellm_metadata(&params);
+    let mut request = metadata_request(Some(&merged));
+    request.params = Some(&params);
+    let record = get_standard_logging_metadata(&request).expect("record");
+    assert_eq!(record.user_api_key_hash, None);
+}
+
+#[test]
+fn standard_metadata_keeps_the_user_api_key_override_without_an_authenticated_hash() {
+    let digest = "a".repeat(64);
+    let params = params(&format!(
+        r#"{{"metadata": {{"user_api_key": "{digest}"}},
+            "litellm_metadata": {{"model_group": "gpt-test"}}}}"#
+    ));
+    let merged = merge_litellm_metadata(&params);
+    let mut request = metadata_request(Some(&merged));
+    request.params = Some(&params);
+    let record = get_standard_logging_metadata(&request).expect("record");
+    assert_eq!(record.user_api_key_hash, Some(digest));
+}
+
+#[test]
 fn standard_metadata_takes_requester_metadata_from_the_nested_metadata_object() {
     let metadata = metadata(r#"{"metadata": {"session": "one"}}"#);
     let record = record(&metadata);

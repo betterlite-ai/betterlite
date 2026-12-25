@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use crate::benchmark_aggregates::group::{BenchmarkGroup, benchmark_group, summed_agg_row};
 use crate::benchmark_aggregates::row::SessionAggRow;
-use crate::router_dependencies::{StrategyRouterKind, classify_strategy_router_model};
+use betterlite_router::strategy_router_kind::{StrategyRouterKind, classify_strategy_router_model};
 
 // The parts of a Router deployment the idle-group list reads, already narrowed to strings
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

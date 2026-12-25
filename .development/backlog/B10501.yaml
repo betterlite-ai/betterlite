@@ -1,0 +1,13 @@
+id: B10501
+milestone: M8 platform
+title: Search providers read their keys and bases through LiveSecrets on every call, through one pre-read beside ServerCredential
+status: todo
+depends_on: [B10470, B8634, B8673]
+file: tasks/B10501-search-keys-read-live-secrets.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

@@ -1,0 +1,74 @@
+kind: http_scenario
+name: image-edit-form
+config: |-
+  model_list:
+    - model_name: gpt-image-1
+      litellm_params:
+        model: openai/gpt-image-1
+        api_base: "{{upstream}}"
+        api_key: sk-upstream
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: repeated-image-and-mask-uploads-with-a-numeric-field
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "image[]", filename: a.png, content_type: image/png, text: abc}
+          - {name: "image[]", filename: b.png, content_type: image/png, text: def}
+          - {name: "mask[]", filename: m.png, content_type: image/png, text: ghi}
+          - {name: "mask[]", filename: n.png, content_type: image/png, text: jkl}
+          - {name: model, text: gpt-image-1}
+          - {name: "n", text: "2"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {created: 1, data: [{b64_json: YQ==}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: the-single-image-spelling-reaches-the-provider-as-an-array
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: gpt-image-1}
+          - {name: prompt, text: paint}
+          - {name: image, filename: a.png, content_type: image/png, text: abc}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {created: 1, data: [{b64_json: YQ==}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: a-form-without-an-image-reaches-the-model-s-validation
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: gpt-image-1}
+          - {name: prompt, text: paint}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: each proxy words the missing positional argument its own way}

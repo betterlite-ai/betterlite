@@ -1,0 +1,7 @@
+model_list:
+  - model_name: complexity-sessions
+    litellm_params:
+      model: openai/gpt-4o
+      complexity_router_config:
+        classification_mode: sometimes
+        session_affinity_ttl_seconds: 0

@@ -1,0 +1,34 @@
+{
+  "kind": "helper",
+  "name": "mcp-ops-auth-extra-header-casing",
+  "call": {
+    "b8196": {
+      "operation": "headers",
+      "server": {
+        "server_id": "one",
+        "name": "one",
+        "alias": "first",
+        "transport": "http",
+        "auth_type": "none",
+        "extra_headers": [
+          "X-Trace",
+          "missing"
+        ]
+      },
+      "servers": [],
+      "per_server": null,
+      "fallback": null,
+      "oauth": null,
+      "raw": {
+        "x-trace": "trace",
+        "not-allowed": "secret"
+      },
+      "credential": null,
+      "user": null
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

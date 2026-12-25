@@ -1,0 +1,19 @@
+kind: helper
+name: blocked-key
+call:
+  b2326:
+    presented: sk-oracle-key-abcdefgh1234
+    master_key: sk-master-oracle-123456
+    has_database: true
+    route: /v1/models
+    now: "2026-06-01T12:00:00+00:00"
+    cached_token:
+      token: caafc6b7b1a171158dea24a53965d5722792b512d3f200cbfcf600655f5243ae
+      user_id: u-none
+      blocked: true
+      expires: null
+    db_token: null
+    end_user_row: null
+    user_row: null
+env: {}
+compare: {ignore: []}

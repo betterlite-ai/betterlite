@@ -1,0 +1,26 @@
+# A seeded key may call the route its allowed_routes names.
+name: virtual-key-routes-seeded-allowed-route
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+env: {ORACLE_CASE_GROUP: virtual-key-routes-seeded-allowed-route}
+request:
+  method: GET
+  path: /v1/models
+  headers:
+    authorization: Bearer sk-route-token
+  body: null
+database:
+  seed:
+    users: [{user_id: route-owner}]
+    keys:
+      - {token: sk-route-token, user_id: route-owner, role: internal_user, allowed_routes: [/v1/models]}
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

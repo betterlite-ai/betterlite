@@ -1,0 +1,47 @@
+name: v2-info-page
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: alpha
+      litellm_params:
+        model: openai/first-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-alpha}
+    - model_name: beta
+      litellm_params:
+        model: openai/second-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-beta}
+    - model_name: gamma
+      litellm_params:
+        model: openai/third-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-gamma}
+env: {}
+database: {seed: {}}
+upstream: []
+steps:
+  # page 2 of size 2 keeps the third row
+  - request:
+      method: GET
+      path: /v2/model/info?page=2&size=2
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  # past the end: empty data, but total_count and total_pages still describe the set
+  - request:
+      method: GET
+      path: /v2/model/info?page=3&size=2
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /v2/model/info?page=1&size=1
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

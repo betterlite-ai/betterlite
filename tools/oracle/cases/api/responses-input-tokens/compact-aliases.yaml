@@ -1,0 +1,29 @@
+kind: helper
+name: compact-aliases
+call:
+  b939:
+    calls:
+      # every alias reaches the same processor; the query's model never becomes the processor's model
+      - operation: compact
+        path: /v1/responses/compact?model=wrong
+        body: {model: gpt-4o, input: Hello}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: {object: response.compaction, output: []}
+        compact_failure: false
+      - operation: compact
+        path: /responses/compact?model=wrong
+        body: {model: gpt-4o, input: Hello}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: {object: response.compaction, output: []}
+        compact_failure: false
+      - operation: compact
+        path: /openai/v1/responses/compact
+        body: {model: gpt-4o, input: Hello}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: {object: response.compaction, output: []}
+        compact_failure: false
+env: {}
+compare: {ignore: []}

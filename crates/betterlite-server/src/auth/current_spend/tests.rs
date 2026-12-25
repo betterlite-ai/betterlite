@@ -34,7 +34,7 @@ use rust_decimal::Decimal;
 use tokio_util::task::TaskTracker;
 
 use super::spend_failure_exception;
-use crate::auth::auth_resource_grants::denial_response;
+use crate::error_body::denial_response;
 use crate::server::shared_state::shared;
 use crate::state::current_spend::Slot;
 

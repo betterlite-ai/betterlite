@@ -5,9 +5,9 @@ use betterlite_db::identity_rows::Payload;
 use betterlite_db::resource_rows::credential::{
     CredentialBase, CredentialItem as CredentialRow, CredentialItemFields,
 };
-use betterlite_server::credentials::store::{CredentialStore, CredentialStoreError};
-use betterlite_server::model_effective_fields::error::ModelFieldError;
+use betterlite_server_management::credential_store::{CredentialStore, CredentialStoreError};
 use betterlite_server_management::jobs::ptu::attribution::PtuAttribution;
+use betterlite_server_management::model_effective_fields::error::ModelFieldError;
 use serde_json::{Value, json};
 
 pub(super) struct Attribution(pub(super) bool);

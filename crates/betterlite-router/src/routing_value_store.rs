@@ -6,6 +6,7 @@ mod tests;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
+use betterlite_config::sections::local_ttl_cache as local_ttl;
 use betterlite_context::local_ttl_cache::{CacheError, LocalTtlCache};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -124,4 +125,19 @@ pub enum StoreError {
 
 pub struct RoutingValueStore {
     cache: Mutex<LocalTtlCache>,
+}
+
+pub fn local_store(
+    section: &local_ttl::Settings,
+    clock: Clock,
+) -> Result<RoutingValueStore, StoreError> {
+    RoutingValueStore::new(
+        StoreSettings {
+            max_size_in_memory: None,
+            default_ttl_seconds: None,
+            max_size_per_item: Some(1024),
+            loaded_max_size_per_item_kib: section.global_max_item_kib,
+        },
+        clock,
+    )
 }

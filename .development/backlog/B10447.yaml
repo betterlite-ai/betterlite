@@ -1,0 +1,13 @@
+id: B10447
+milestone: M8 platform
+title: router_settings updates swap the running router's routing groups and aliases and reach its tag and weighted failover settings
+status: todo
+depends_on: [B10438]
+file: tasks/B10447-runtime-router-indexes-and-flags.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

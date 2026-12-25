@@ -1,0 +1,20 @@
+kind: helper
+name: management-budgets-empty-and-past-last-page
+call:
+  b1703:
+    caller_role: proxy_admin
+    database: true
+    fail: false
+    total: 0
+    rows: []
+    query: ""
+calls:
+  - b1703:
+      caller_role: proxy_admin
+      database: true
+      fail: false
+      total: 3
+      rows: []
+      query: "page=4&page_size=2"
+env: {}
+compare: {ignore: []}

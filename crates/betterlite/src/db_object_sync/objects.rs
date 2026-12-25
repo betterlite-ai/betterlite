@@ -4,15 +4,17 @@ use betterlite_auth::agent_policy::AgentResponse;
 use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_auth::agent_registry::AgentRegistryError;
 use betterlite_config::sections::settings::SettingsStore;
-use betterlite_server::proxy_config_state::supported_db_objects::should_load_db_object;
+use betterlite_server_mcp::proxy_config_state::supported_db_objects::should_load_db_object;
 use thiserror::Error;
 
 use super::DbObjectSync;
 use super::ports::{DbObjectStore, DbObjectStoreError};
 use super::prompts::load_prompts;
 use super::search_tools::load::load_search_tools;
+use super::vector_loaders::load_rows;
 use super::{
     AGENTS, GUARDRAILS, MCP, PASS_THROUGH_ENDPOINTS, POLICIES, PROMPTS, SEARCH_TOOLS, TOOLS,
+    VECTOR_STORE_INDEXES, VECTOR_STORES,
 };
 
 #[derive(Debug, Error)]
@@ -32,7 +34,10 @@ pub(super) async fn sync_objects(
 ) {
     run_gated(general, GUARDRAILS, db.sync_guardrails_from_db()).await;
     run_gated(general, POLICIES, sync_policies(db)).await;
-    // vector_stores and vector_store_indexes stay empty for B9998, so mcp follows the policies directly
+    let stores = load_rows(db.vector_stores_from_db(), &sync.vector_stores.stores);
+    run_gated(general, VECTOR_STORES, stores).await;
+    let indexes = load_rows(db.vector_indexes_from_db(), &sync.vector_stores.indexes);
+    run_gated(general, VECTOR_STORE_INDEXES, indexes).await;
     run_gated(general, MCP, sync.init_mcp_servers_from_db()).await;
     run_gated(general, AGENTS, sync_agents(sync, db)).await;
     run_gated(general, PASS_THROUGH_ENDPOINTS, sync_pass_through(db)).await;

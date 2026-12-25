@@ -1,0 +1,36 @@
+name: customer-update-empty-id
+config: |
+  general_settings:
+    master_key: oracle-master-update-empty-id
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  # An empty user_id is a string, so the create accepts it and the row the update pre-reads exists.
+  - request:
+      method: POST
+      path: /customer/new
+      headers:
+        Authorization: Bearer oracle-master-update-empty-id
+      body:
+        user_id: ""
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # The empty id still passes the value filter, then the length check raises before the row write.
+  - request:
+      method: POST
+      path: /customer/update
+      headers:
+        Authorization: Bearer oracle-master-update-empty-id
+      body:
+        user_id: ""
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

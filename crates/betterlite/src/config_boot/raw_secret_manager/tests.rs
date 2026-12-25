@@ -1,6 +1,8 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::loader::{ConfigLoader, EnvironmentLookup, parse_view};
@@ -10,13 +12,15 @@ use betterlite_config::sections::secret_manager_bootstrap::Raw as BootstrapRaw;
 use betterlite_config::sections::secret_manager_bootstrap::Settings as BootstrapSettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_secret_managers::custom_interface::CustomParams;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_lookup::{SecretLookup, SecretValue};
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
+use betterlite_server_management::python_hooks::PythonHooks;
 use secrecy::{ExposeSecret as _, SecretString};
+use tempfile::{TempDir, tempdir};
 
 use super::{RawSecretManager, RawSecretManagerError};
 use crate::config_boot::error::ConfigBootError;
@@ -51,9 +55,135 @@ fn initialize_with(
         .unwrap();
 }
 
+const CUSTOM_MANAGER_BASE: &str = r#"class CustomSecretManager:
+    def __init__(self, secret_manager_name=None, **kwargs):
+        self.secret_manager_name = (
+            "custom_secret_manager" if secret_manager_name is None else secret_manager_name
+        )
+"#;
+
+const CUSTOM_MANAGER_MODULE: &str = r#"
+from betterlite.integrations.custom_secret_manager import CustomSecretManager
+
+class Manager(CustomSecretManager):
+    async def async_read_secret(self, secret_name, optional_params=None, timeout=None):
+        return self.sync_read_secret(secret_name, optional_params)
+
+    def sync_read_secret(self, secret_name, optional_params=None, timeout=None):
+        with open(__MARKER__, "a") as marker:
+            marker.write(secret_name + "\n")
+        if secret_name == "ORACLE_KEY":
+            return "sk-python-oracle"
+        return None
+"#;
+
+const CUSTOM_SETTINGS: &str = "general_settings:\n  key_management_system: custom\n  key_management_settings:\n    custom_secret_manager: custom_manager.Manager\n";
+
+const CUSTOM_WRITE_ONLY_SETTINGS: &str = "general_settings:\n  key_management_system: custom\n  key_management_settings:\n    custom_secret_manager: custom_manager.Manager\n    access_mode: write_only\n";
+
+fn custom_workspace(module: &str) -> (TempDir, PathBuf, PathBuf) {
+    let directory = tempdir().unwrap();
+    let config_path = directory.path().join("config.yaml");
+    fs::write(&config_path, "model_list: []\n").unwrap();
+    let package = directory.path().join("betterlite").join("integrations");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(directory.path().join("betterlite/__init__.py"), "").unwrap();
+    fs::write(
+        directory.path().join("betterlite/integrations/__init__.py"),
+        "",
+    )
+    .unwrap();
+    fs::write(
+        package.join("custom_secret_manager.py"),
+        CUSTOM_MANAGER_BASE,
+    )
+    .unwrap();
+    let marker = directory.path().join("calls.txt");
+    let marker_path = marker.to_str().unwrap();
+    let marker_literal = format!("{marker_path:?}");
+    fs::write(
+        directory.path().join("custom_manager.py"),
+        module.replace("__MARKER__", &marker_literal),
+    )
+    .unwrap();
+    (directory, config_path, marker)
+}
+
+fn load_custom_state(
+    source: &str,
+    environment: &BTreeMap<String, String>,
+) -> (TempDir, PathBuf, RawSecretManager) {
+    let (directory, config_path, marker) = custom_workspace(CUSTOM_MANAGER_MODULE);
+    let projection = project(source, environment);
+    let hooks = Arc::new(PythonHooks::new(Some(config_path.clone())));
+    let mut state = RawSecretManager {
+        lookup: secret_lookup(None),
+        settings: None,
+        python_hooks: hooks,
+    };
+    state
+        .initialize(&projection, Some(&config_path), environment, None)
+        .unwrap();
+    (directory, marker, state)
+}
+
+#[test]
+fn python_custom_reads_through_installed_manager() {
+    let environment = env(&[("ORACLE_KEY", "from-environment")]);
+    let (_directory, marker, state) = load_custom_state(CUSTOM_SETTINGS, &environment);
+    let value = state
+        .lookup
+        .get_secret(&environment, "os.environ/ORACLE_KEY", None)
+        .unwrap();
+    let Some(SecretValue::Text(secret)) = value else {
+        panic!("expected the manager's text secret");
+    };
+    assert_eq!(secret.expose_secret(), "sk-python-oracle");
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "ORACLE_KEY\n");
+}
+
+#[test]
+fn python_custom_none_answer_reads_environment() {
+    let environment = env(&[("ENV_ONLY", "env-value")]);
+    let (_directory, marker, state) = load_custom_state(CUSTOM_SETTINGS, &environment);
+    let value = state
+        .lookup
+        .get_secret(&environment, "os.environ/ENV_ONLY", None)
+        .unwrap();
+    let Some(SecretValue::Text(secret)) = value else {
+        panic!("expected the environment text secret");
+    };
+    assert_eq!(secret.expose_secret(), "env-value");
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "ENV_ONLY\n");
+}
+
+#[test]
+fn python_custom_write_only_access_reads_environment_without_manager() {
+    let environment = env(&[("ORACLE_KEY", "from-environment")]);
+    let (_directory, marker, state) = load_custom_state(CUSTOM_WRITE_ONLY_SETTINGS, &environment);
+    let value = state
+        .lookup
+        .get_secret(&environment, "os.environ/ORACLE_KEY", None)
+        .unwrap();
+    let Some(SecretValue::Text(secret)) = value else {
+        panic!("expected the environment text secret");
+    };
+    assert_eq!(secret.expose_secret(), "from-environment");
+    assert!(!marker.exists());
+}
+
 fn primary_secret_name(state: &RawSecretManager) -> Option<&str> {
     let settings = state.settings.as_ref()?;
     settings.primary_secret_name.as_deref()
+}
+
+fn snapshot(state: &RawSecretManager) -> Option<Arc<ManagerState>> {
+    state
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 struct RecordingReader {
@@ -82,6 +212,7 @@ fn recording_manager(client: Arc<dyn SyncSecretReader>) -> ManagerState {
         access_mode: SecretAccessMode::ReadOnly,
         // the credential is the only managed key, so every other name must fall through to the environment
         hosted_keys: Some(vec![String::from("MODEL_KEY")]),
+        writer: None,
     }
 }
 
@@ -102,7 +233,7 @@ impl EnvironmentLookup for StagedLookup<'_> {
 
 // a Vault read needs its server, so the staged load is served from the recording reader instead
 fn staged_load_with(
-    state: &mut RawSecretManager,
+    state: &RawSecretManager,
     source: &str,
     environment: &BTreeMap<String, String>,
     value: &'static str,
@@ -112,7 +243,11 @@ fn staged_load_with(
         reads: Arc::clone(&reads),
         value,
     });
-    state.lookup.manager = Some(recording_manager(client));
+    *state
+        .lookup
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(recording_manager(client)));
     let config = ConfigLoader {
         lookup: StagedLookup {
             secrets: &state.lookup,
@@ -133,7 +268,7 @@ fn staged_load_with(
 
 #[test]
 fn absent_system_noop() {
-    let mut state = RawSecretManager::new(secret_lookup(None));
+    let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let projection = project(
         "general_settings:\n  key_management_settings:\n    hosted_keys: [token]\n",
         &env(&[]),
@@ -141,11 +276,23 @@ fn absent_system_noop() {
     state
         .initialize(&projection, None, &env(&[]), None)
         .unwrap();
-    assert!(state.lookup.manager.is_none());
+    let current = state
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert!(current.is_none());
     assert!(state.settings.is_none());
     let numeric = project("general_settings:\n  key_management_system: 5\n", &env(&[]));
     state.initialize(&numeric, None, &env(&[]), None).unwrap();
-    assert!(state.lookup.manager.is_none());
+    let after_numeric = state
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert!(after_numeric.is_none());
 }
 
 #[test]
@@ -159,22 +306,34 @@ fn system_from_environment() {
         projection.key_management_system.as_deref(),
         Some("os.environ/KMS")
     );
-    let mut state = RawSecretManager::new(secret_lookup(None));
+    let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     state
         .initialize(&projection, None, &environment, None)
         .unwrap();
-    let manager = state.lookup.manager.as_ref().unwrap();
+    let current = state
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let manager = current.as_ref().unwrap();
     assert_eq!(manager.system, Some(KeyManagementSystem::HashicorpVault));
     assert_eq!(manager.client.class_name(), "HashicorpSecretManager");
     let missing = project(
         "general_settings:\n  key_management_system: os.environ/ABSENT\n",
         &environment,
     );
-    let mut absent = RawSecretManager::new(secret_lookup(None));
+    let mut absent = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     absent
         .initialize(&missing, None, &environment, None)
         .unwrap();
-    assert!(absent.lookup.manager.is_none());
+    let absent_current = absent
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert!(absent_current.is_none());
 }
 
 #[test]
@@ -183,7 +342,8 @@ fn literal_system_errors_are_reported() {
         "general_settings:\n  key_management_system: bogus\n",
         &env(&[]),
     );
-    let mut unsupported_state = RawSecretManager::new(secret_lookup(None));
+    let mut unsupported_state =
+        RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let error = unsupported_state
         .initialize(&unsupported, None, &env(&[]), None)
         .unwrap_err();
@@ -197,7 +357,8 @@ fn literal_system_errors_are_reported() {
         "general_settings:\n  key_management_system: ''\n",
         &env(&[]),
     );
-    let mut empty_state = RawSecretManager::new(secret_lookup(None));
+    let mut empty_state =
+        RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let rejected = empty_state
         .initialize(&empty, None, &env(&[]), None)
         .unwrap_err();
@@ -207,7 +368,13 @@ fn literal_system_errors_are_reported() {
             source: ConfigBootError::InvalidKeyManagementSystem
         }
     ));
-    assert!(empty_state.lookup.manager.is_none());
+    let empty_current = empty_state
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert!(empty_current.is_none());
 }
 
 #[test]
@@ -216,7 +383,10 @@ fn existing_client_skips_new_settings() {
         reads: Arc::new(Mutex::new(Vec::new())),
         value: "sk-manager",
     });
-    let mut state = RawSecretManager::new(secret_lookup(Some(recording_manager(client))));
+    let mut state = RawSecretManager::new(
+        secret_lookup(Some(recording_manager(client))),
+        Arc::new(PythonHooks::new(None)),
+    );
     let projection = project(
         "general_settings:\n  key_management_system: aws_secret_manager\n  key_management_settings:\n    access_mode: bogus\n",
         &env(&[]),
@@ -229,7 +399,13 @@ fn existing_client_skips_new_settings() {
             None,
         )
         .unwrap();
-    let manager = state.lookup.manager.as_ref().unwrap();
+    let current = state
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let manager = current.as_ref().unwrap();
     assert_eq!(manager.system, Some(KeyManagementSystem::HashicorpVault));
     assert_eq!(manager.client.class_name(), "HashicorpSecretManager");
     assert!(state.settings.is_none());
@@ -247,7 +423,7 @@ fn raw_config_unchanged() {
         ("KMS_ID", "kms-id"),
         ("TAG", "Prod"),
     ]);
-    let mut state = RawSecretManager::new(secret_lookup(None));
+    let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     state
         .initialize(&projection, None, &environment, None)
         .unwrap();
@@ -275,11 +451,17 @@ fn settings_before_selection() {
         "general_settings:\n  key_management_system: aws_secret_manager\n  key_management_settings:\n    primary_secret_name: primary\n    access_mode: read_and_write\n",
         &environment,
     );
-    let mut state = RawSecretManager::new(secret_lookup(None));
+    let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     state
         .initialize(&projection, None, &environment, None)
         .unwrap();
-    let manager = state.lookup.manager.as_ref().unwrap();
+    let current = state
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let manager = current.as_ref().unwrap();
     assert_eq!(manager.system, Some(KeyManagementSystem::AwsSecretManager));
     assert_eq!(manager.access_mode, SecretAccessMode::ReadAndWrite);
     assert_eq!(
@@ -299,7 +481,7 @@ fn selection_error_keeps_settings() {
         "general_settings:\n  key_management_system: custom\n  key_management_settings:\n    custom_secret_manager: package.Manager\n    access_mode: write_only\n",
         &env(&[]),
     );
-    let mut state = RawSecretManager::new(secret_lookup(None));
+    let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let error = state
         .initialize(&projection, None, &env(&[]), None)
         .unwrap_err();
@@ -309,7 +491,13 @@ fn selection_error_keeps_settings() {
             source: ConfigBootError::CustomManagerConfigPath
         }
     ));
-    assert!(state.lookup.manager.is_none());
+    let current = state
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert!(current.is_none());
     let settings = state.settings.as_ref().unwrap();
     assert_eq!(settings.access_mode, SecretAccessMode::WriteOnly);
     assert_eq!(
@@ -321,7 +509,7 @@ fn selection_error_keeps_settings() {
 #[test]
 fn settings_without_a_mapping_are_retained() {
     let environment = env(&[("AWS_REGION_NAME", "us-east-1")]);
-    let mut state = RawSecretManager::new(secret_lookup(None));
+    let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     initialize_with(
         &mut state,
         "general_settings:\n  key_management_system: aws_secret_manager\n  key_management_settings:\n    primary_secret_name: primary\n",
@@ -340,8 +528,14 @@ fn settings_without_a_mapping_are_retained() {
         &environment,
     );
     assert_eq!(primary_secret_name(&state), Some("primary"));
+    let current = state
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     assert_eq!(
-        state.lookup.manager.as_ref().unwrap().system,
+        current.as_ref().unwrap().system,
         Some(KeyManagementSystem::AwsSecretManager)
     );
 }
@@ -353,11 +547,12 @@ fn missing_azure_uri_can_retry() {
         "general_settings:\n  key_management_system: azure_key_vault\n",
         &env(&[]),
     );
-    let mut state = RawSecretManager::new(secret_lookup(None));
+    let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     state
         .initialize(&projection, None, &env(&[]), None)
         .unwrap();
-    let missing = state.lookup.manager.as_ref().unwrap();
+    let current = snapshot(&state);
+    let missing = current.as_ref().unwrap();
     assert!(missing.system.is_none());
     assert_eq!(missing.client.class_name(), "NoneType");
     assert_eq!(
@@ -370,7 +565,8 @@ fn missing_azure_uri_can_retry() {
     state
         .initialize(&projection, None, &environment, None)
         .unwrap();
-    let manager = state.lookup.manager.as_ref().unwrap();
+    let retried = snapshot(&state);
+    let manager = retried.as_ref().unwrap();
     assert_eq!(manager.system, Some(KeyManagementSystem::AzureKeyVault));
     assert!(manager.settings.is_some());
     assert_eq!(
@@ -385,13 +581,19 @@ fn missing_azure_uri_can_retry() {
 fn manager_only_credential_resolves_on_first_load() {
     let source = "model_list:\n- model_name: gpt\n  litellm_params:\n    model: openai/gpt-4o-mini\n    api_key: os.environ/MODEL_KEY\ngeneral_settings:\n  key_management_system: hashicorp_vault\n";
     let environment = env(&[("HCP_VAULT_TOKEN", "token")]);
-    let mut state = RawSecretManager::new(secret_lookup(None));
+    let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     initialize_with(&mut state, source, &environment);
+    let current = state
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     assert_eq!(
-        state.lookup.manager.as_ref().unwrap().system,
+        current.as_ref().unwrap().system,
         Some(KeyManagementSystem::HashicorpVault)
     );
-    let (api_key, reads) = staged_load_with(&mut state, source, &environment, "sk-manager");
+    let (api_key, reads) = staged_load_with(&state, source, &environment, "sk-manager");
     assert_eq!(api_key.as_deref(), Some("sk-manager"));
     // azure_url_policy and bedrock_services_search resolve it too, so count names, not reads
     assert!(!reads.is_empty());
@@ -401,8 +603,146 @@ fn manager_only_credential_resolves_on_first_load() {
         "general_settings:\n  key_management_system: aws_secret_manager\n",
         &environment,
     );
+    let still_installed = state
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     assert_eq!(
-        state.lookup.manager.as_ref().unwrap().system,
+        still_installed.as_ref().unwrap().system,
         Some(KeyManagementSystem::HashicorpVault)
     );
+}
+
+#[test]
+fn initialize_reaches_a_lookup_cloned_before_it() {
+    let environment = env(&[("HCP_VAULT_TOKEN", "token")]);
+    let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
+    let lookup_clone = state.lookup.clone();
+    initialize_with(
+        &mut state,
+        "general_settings:\n  key_management_system: hashicorp_vault\n",
+        &environment,
+    );
+    let current = lookup_clone
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let manager = current.as_ref().unwrap();
+    assert_eq!(manager.system, Some(KeyManagementSystem::HashicorpVault));
+    assert_eq!(manager.client.class_name(), "HashicorpSecretManager");
+}
+
+#[test]
+fn initialize_keeps_a_manager_another_holder_installed() {
+    let environment = env(&[("AWS_REGION_NAME", "us-east-1")]);
+    let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
+    let holder = state.lookup.clone();
+    let client: Arc<dyn SyncSecretReader> = Arc::new(RecordingReader {
+        reads: Arc::new(Mutex::new(Vec::new())),
+        value: "sk-manager",
+    });
+    *holder
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(recording_manager(client)));
+    initialize_with(
+        &mut state,
+        "general_settings:\n  key_management_system: aws_secret_manager\n  key_management_settings:\n    primary_secret_name: primary\n",
+        &environment,
+    );
+    assert!(state.settings.is_none());
+    let current = holder
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let manager = current.as_ref().unwrap();
+    assert_eq!(manager.system, Some(KeyManagementSystem::HashicorpVault));
+    assert_eq!(manager.client.class_name(), "HashicorpSecretManager");
+}
+
+#[test]
+fn initialize_selects_after_another_holder_cleared_it() {
+    let environment = env(&[("HCP_VAULT_TOKEN", "token")]);
+    let source = "general_settings:\n  key_management_system: hashicorp_vault\n";
+    let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
+    let holder = state.lookup.clone();
+    initialize_with(&mut state, source, &environment);
+    *holder
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = None;
+    initialize_with(&mut state, source, &environment);
+    let current = holder
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let manager = current.as_ref().unwrap();
+    assert_eq!(manager.system, Some(KeyManagementSystem::HashicorpVault));
+    assert_eq!(manager.client.class_name(), "HashicorpSecretManager");
+}
+
+#[test]
+fn bootstrap_resolves_embedded_environment_prefixes_once() {
+    let environment = env(&[("KMS", "aws_kms"), ("os.environ/KMS", "hashicorp_vault")]);
+    let state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
+    let resolved = state
+        .resolve_system("os.environ/os.os.environ/environ/KMS", &environment, None)
+        .unwrap();
+    assert_eq!(resolved.as_deref(), Some("hashicorp_vault"));
+}
+
+#[test]
+fn environment_system_resolution_ignores_a_newer_manager() {
+    let environment = env(&[("KMS", "hashicorp_vault")]);
+    let state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
+    let reads: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let client: Arc<dyn SyncSecretReader> = Arc::new(RecordingReader {
+        reads: Arc::clone(&reads),
+        value: "unrelated-manager-secret",
+    });
+    let mut manager = recording_manager(client);
+    manager.hosted_keys = None;
+    *state
+        .lookup
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(manager));
+    let resolved = state
+        .resolve_system("os.environ/KMS", &environment, None)
+        .expect("the environment system resolves");
+    assert_eq!(resolved.as_deref(), Some("hashicorp_vault"));
+    let oidc = state
+        .resolve_system("os.environ/oidc/env/KMS", &environment, None)
+        .expect("the OIDC system resolves");
+    assert_eq!(oidc.as_deref(), Some("hashicorp_vault"));
+    assert!(
+        reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    );
+}
+
+#[test]
+fn environment_system_resolution_uses_the_initial_snapshot() {
+    let environment = env(&[("KMS", "from-environment")]);
+    let state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
+    let reads: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let client: Arc<dyn SyncSecretReader> = Arc::new(RecordingReader {
+        reads: Arc::clone(&reads),
+        value: "from-snapshot",
+    });
+    let mut manager = recording_manager(client);
+    manager.hosted_keys = None;
+    let resolved = state
+        .resolve_system("os.environ/KMS", &environment, Some(&manager))
+        .expect("the snapshot system resolves");
+    assert_eq!(resolved.as_deref(), Some("from-snapshot"));
+    let recorded = reads.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    assert_eq!(recorded, vec!["KMS".to_owned()]);
 }

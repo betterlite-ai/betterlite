@@ -2,6 +2,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use betterlite_error::error::ErrorClass;
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use tokio::time::sleep;
 
@@ -26,7 +27,7 @@ async fn completion_wraps_a_chat_stream_with_the_sync_fallback() {
     call.insert(String::from("include_fallback_errors"), Json::Bool(true));
     let answer = harness
         .router
-        .completion(call)
+        .completion(call, None, None)
         .await
         .expect("the sync call answers");
     let SyncAnswer::Stream(mut stream) = answer else {
@@ -92,7 +93,7 @@ async fn completion_ignores_the_default_priority() {
     let harness = Harness::new(options, deployment("group", "dep-model"));
     harness
         .router
-        .completion(chat_request("group"))
+        .completion(chat_request("group"), None, None)
         .await
         .expect("the sync call answers");
     assert!(lock(&harness.scheduler.priorities).is_empty());
@@ -106,7 +107,7 @@ async fn completion_skips_the_pre_call_check_for_a_model_id() {
     lock(&harness.routing.model_ids).push(String::from("group"));
     harness
         .router
-        .completion(chat_request("group"))
+        .completion(chat_request("group"), None, None)
         .await
         .expect("the sync call answers");
     assert!(lock(&harness.routing.sync_checks).is_empty());
@@ -120,7 +121,7 @@ async fn completion_attempt_stamps_an_error() {
         .push_back(Err(CallError::from(bad_gateway("the provider is down"))));
     let error = harness
         .router
-        .completion(chat_request("group"))
+        .completion(chat_request("group"), None, None)
         .await
         .err()
         .expect("the sync call fails");
@@ -137,7 +138,7 @@ async fn completion_blocks_a_blocked_response() {
     harness.routing.blocked.store(true, Ordering::SeqCst);
     let error = harness
         .router
-        .completion(chat_request("group"))
+        .completion(chat_request("group"), None, None)
         .await
         .err()
         .expect("the blocked answer fails");
@@ -160,7 +161,7 @@ async fn completion_starts_a_blocking_silent_mirror() {
     *lock(&harness.fallbacks.async_reply) = Some(Json::Null);
     harness
         .router
-        .completion(chat_request("group"))
+        .completion(chat_request("group"), None, None)
         .await
         .expect("the sync call answers");
     assert!(
@@ -192,7 +193,7 @@ async fn completion_keeps_the_client_for_the_matching_dynamic_key() {
     call.insert(String::from("api_key"), text("k1"));
     harness
         .router
-        .completion(call)
+        .completion(call, None, None)
         .await
         .expect("the sync call answers");
     let seen = lock(&harness.sync_target.seen);
@@ -208,7 +209,7 @@ async fn completion_drops_the_client_for_a_mismatched_dynamic_key() {
     call.insert(String::from("api_key"), text("k2"));
     harness
         .router
-        .completion(call)
+        .completion(call, None, None)
         .await
         .expect("the sync call answers");
     let seen = lock(&harness.sync_target.seen);
@@ -222,6 +223,7 @@ async fn completion_buffered_source_closes_the_remaining_chunks() {
         model_response: Json::List(vec![chunk("one"), chunk("two")]),
         json_mode: false,
         converted_from_mock: false,
+        additional_headers: AdditionalHeaders::new(),
     };
     let hidden = object(&[("model_id", text("dep-1"))]);
     let mut source = buffered_source(

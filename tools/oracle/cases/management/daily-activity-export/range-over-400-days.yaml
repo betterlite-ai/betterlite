@@ -1,0 +1,15 @@
+kind: helper
+name: daily-activity-export-range-over-400-days
+call:
+  b3098:
+    calls:
+      - method: GET
+        path: /user/daily/activity/export
+        query:
+          start_date: '2023-01-01'
+          end_date: '2024-12-31'
+        caller:
+          user_id: admin
+          user_role: proxy_admin
+env: {}
+compare: {ignore: []}

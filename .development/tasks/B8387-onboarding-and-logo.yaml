@@ -49,6 +49,8 @@ description: >-
   local path, and the /get_image and /get_favicon redirects.
 scope:
   paths:
+    - "crates/betterlite-server-management/src/proxy_request_contracts.rs"
+    - "crates/betterlite-server-management/src/allowed_ip_routes/request.rs"
     - crates/betterlite-server-management/src/onboarding_routes.rs
     - crates/betterlite-server-management/src/onboarding_routes/**
     - tools/oracle/helpers/b8387.py

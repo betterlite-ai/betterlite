@@ -162,9 +162,8 @@ fn request_to(reached: &Arc<AtomicBool>) -> Request<Body> {
 }
 
 fn application(config: &Config, rule: Arc<ResourceGrantRule>) -> Router {
-    routes::router(
+    routes::tests::router(
         state_for(config),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),
     )

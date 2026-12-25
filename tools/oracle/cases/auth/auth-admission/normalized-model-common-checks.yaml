@@ -1,0 +1,54 @@
+# A master-key LLM request names the deployment a configured router alias points at, and both
+# proxies reach the provider with the request the common checks accepted. The alias rewrite and
+# the Claude-name normalization run outside the protected block before any common check; the
+# native tests auth_admission::tests::route_then_normalization and managed_input_precedence pin
+# that order, and betterlite-server's auth::auth_admission::tests::stage_is_registered proves the
+# installed stage runs the checks once on the normalized request.
+name: auth-admission-normalized-model-common-checks
+config: |
+  general_settings:
+    master_key: oracle-master
+  router_settings:
+    model_group_alias:
+      normalized-model: admission-model
+  model_list:
+    - model_name: admission-model
+      litellm_params:
+        model: openai/admission-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-admission-normalized
+  body:
+    model: admission-model
+    messages:
+      - {role: user, content: Say hello.}
+    stream: false
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-admission-normalized}
+    body:
+      id: chatcmpl-admission-normalized
+      object: chat.completion
+      created: 1700000020
+      model: gpt-admission-normalized-upstream-2024
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 5
+        completion_tokens: 2
+        total_tokens: 7
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

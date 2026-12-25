@@ -1,0 +1,51 @@
+kind: helper
+name: team-member-budgets-roster-identity
+call:
+  team_member_budgets:
+    op: roster_user_id
+    user_id: u2
+    user_email: null
+    roster:
+      - user_id: u1
+        user_email: a@example.com
+        role: user
+      - user_id: u2
+        role: user
+calls:
+  - team_member_budgets:
+      op: roster_user_id
+      user_id: null
+      user_email: a@example.com
+      roster:
+        - user_id: u1
+          user_email: a@example.com
+          role: user
+        - user_id: u2
+          role: user
+  - team_member_budgets:
+      op: roster_user_id
+      user_id: missing
+      user_email: null
+      roster:
+        - user_id: u1
+          user_email: a@example.com
+          role: user
+        - user_id: u2
+          role: user
+  - team_member_budgets:
+      op: roster_user_id
+      user_id: null
+      user_email: a@example.com
+      roster: []
+  - team_member_budgets:
+      op: roster_user_id
+      user_id: null
+      user_email: b@example.com
+      roster:
+        - user_email: b@example.com
+          role: user
+        - user_id: u3
+          user_email: b@example.com
+          role: user
+env: {}
+compare: {ignore: []}

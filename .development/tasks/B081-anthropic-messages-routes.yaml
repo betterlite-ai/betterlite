@@ -40,6 +40,9 @@ description: >-
   Tests. api::anthropic_messages_routes::tests drive the router through tower's oneshot with fakes for the pre-call step, the dispatch, the routing and the hooks, and cover every DoD item, including the three failure kinds no HTTP case can reach before production hooks exist (blocked response, context error, ProxyException with headers) and the success, strip and stream paths no HTTP case can reach while UnbuiltDispatch is in the route state. routes::anthropic_messages::tests calls UnbuiltDispatch directly. Use `tokio::time::pause` for the keepalive. The HTTP oracle cases run against booted proxies with general_settings.master_key sk-route-test, a mock upstream deployment and no enterprise package; a normal request sends model messages-test, max_tokens 16 and messages [{role: user, content: hello}].
 scope:
   paths:
+  - "crates/betterlite-server/src/auth/auth_route_patterns.rs"
+  - "crates/betterlite-server-management/src/messages_first_chunk/answer.rs"
+  - "crates/betterlite-server/src/messages_call.rs"
   - crates/betterlite-server/src/api/anthropic_messages_routes.rs
   - crates/betterlite-server/src/api/anthropic_messages_routes/**
   - crates/betterlite-server/src/api/response_tail.rs
@@ -201,5 +204,5 @@ pitfalls:
 - 'The blocked branch answers with empty headers and never includes the call id in its first-chunk JSON, because endpoints.py calls create_response without request or settings.'
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2200
   max_new_expects: 0

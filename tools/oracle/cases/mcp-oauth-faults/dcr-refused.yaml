@@ -1,0 +1,13 @@
+kind: helper
+name: dcr-refused
+call:
+  b7970: {"operation": "dcr", "status": 401, "body": "bad"}
+calls:
+  - b7970: {"operation": "dcr", "status": 401, "body": "{\"error\":3}"}
+  - b7970: {"operation": "dcr", "status": 401, "body": "{\"error\":\"\"}"}
+  - b7970: {"operation": "dcr", "status": 403, "body": "bad"}
+  - b7970: {"operation": "dcr", "status": 403, "body": "{\"error\":3}"}
+  - b7970: {"operation": "dcr", "status": 403, "body": "{\"error\":\"\"}"}
+env: {}
+compare:
+  ignore: []

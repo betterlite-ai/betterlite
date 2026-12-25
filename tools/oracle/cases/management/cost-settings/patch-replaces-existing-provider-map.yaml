@@ -1,0 +1,32 @@
+kind: helper
+name: patch-replaces-existing-provider-map
+call:
+  b1650:
+    calls:
+      - method: PATCH
+        path: /config/cost_discount_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {openai: 0.5}
+        stored: {litellm_settings: {num_retries: 2, cost_discount_config: {anthropic: 0.2, openai: 0.9}}}
+      - method: PATCH
+        path: /config/cost_margin_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {global: 0.05}
+        stored: {litellm_settings: {num_retries: 2, cost_margin_config: {global: 0.1, openai: 0.2}}}
+      - method: PATCH
+        path: /config/block_requests_for_models_without_pricing
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {enabled: true}
+        stored: {litellm_settings: {num_retries: 2}}
+env: {}
+compare:
+  ignore: []

@@ -6,9 +6,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_core::cost::completion::lookup::NoHfConfig;
+use betterlite_http::proxy::self_hosted_metadata::{SelfHostedCredentials, SelfHostedMetadata};
 use betterlite_models::decisions::Json as JsonValue;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
-use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_models::model_metadata_resolution::hf_config::HF_CONFIG_BASE_URL;
 use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
 use betterlite_models::model_metadata_resolution::{
@@ -57,7 +57,7 @@ pub(super) async fn lookup(
 ) -> Result<ModelInfoResponse, UtilityRouteError> {
     let metadata =
         MetadataState::build(&state.config, Arc::clone(&state.executor.bundled_catalog))?;
-    let mut typed = typed_model_info(&metadata, model, custom_llm_provider).await?;
+    let mut typed = typed_model_info(state, &metadata, model, custom_llm_provider).await?;
     let missing = || not_in_map(model, custom_llm_provider);
     let key = text_field(&typed, "key").ok_or_else(missing)?;
     let provider = text_field(&typed, "litellm_provider").ok_or_else(missing)?;
@@ -73,6 +73,7 @@ pub(super) async fn lookup(
 
 // litellm.get_model_info's typed fields with the provider overlay and the supported parameters list
 async fn typed_model_info(
+    state: &ServerState,
     metadata: &MetadataState,
     model: &str,
     custom_llm_provider: Option<&str>,
@@ -83,7 +84,7 @@ async fn typed_model_info(
         api_base: None,
         api_key: None,
     };
-    let mut typed = model_info_fields(metadata, &request).await?;
+    let mut typed = model_info_fields(state, metadata, &request).await?;
     let catalog = metadata.fireworks_catalog(custom_llm_provider, model);
     let query = MetadataQuery {
         catalog: &catalog,
@@ -101,8 +102,9 @@ async fn typed_model_info(
     Ok(typed)
 }
 
-// get_model_info_helper's answer from the static cost map and the resolver's tables
+// get_model_info_helper's answer from the self-hosted lookup, the static cost map and the resolver's tables
 async fn model_info_fields(
+    state: &ServerState,
     metadata: &MetadataState,
     request: &MetadataRequest<'_>,
 ) -> Result<IndexMap<String, JsonValue>, UtilityRouteError> {
@@ -118,11 +120,17 @@ async fn model_info_fields(
         client: NoHfConfig,
         base_url: HF_CONFIG_BASE_URL.to_owned(),
     };
+    let credentials = SelfHostedCredentials::from_config(&state.config);
+    let dynamic = SelfHostedMetadata {
+        client: &state.shared.client,
+        credentials: &credentials,
+        known: &metadata.cost_map.entries,
+    };
     let raw = get_model_info_helper(
         request,
         &environment,
         &mut ModelCostKeys::default(),
-        &NoDynamicMetadata,
+        &dynamic,
         &client,
     )
     .await

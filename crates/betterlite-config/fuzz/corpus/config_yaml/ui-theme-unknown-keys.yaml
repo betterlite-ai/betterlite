@@ -1,0 +1,6 @@
+other_settings: {}
+litellm_settings:
+  num_retries: 3
+  ui_theme_config:
+    brand_color: "#000000"
+    logo_url: https://cdn.example.com/logo.png

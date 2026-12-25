@@ -1,0 +1,91 @@
+name: copilot-chat-aliases
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: g
+      litellm_params:
+        model: github_copilot/gpt-4o
+        timeout: 30
+  router_settings: {num_retries: 0}
+env:
+  GITHUB_COPILOT_TOKEN_DIR: "{{files}}/copilot"
+files:
+  copilot/access-token: |
+    copilot-access-token
+  copilot/api-key.json: |
+    {"token": "copilot-file-key", "expires_at": 4102444800, "endpoints": {"api": "{{upstream}}"}}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: chatcmpl-copilot, object: chat.completion, created: 1700000001, model: gpt-4o, choices: [{index: 0, message: {role: assistant, content: hello from copilot}, finish_reason: stop}], usage: {prompt_tokens: 3, completion_tokens: 2, total_tokens: 5}}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: chatcmpl-copilot, object: chat.completion, created: 1700000001, model: gpt-4o, choices: [{index: 0, message: {role: assistant, content: hello from copilot}, finish_reason: stop}], usage: {prompt_tokens: 3, completion_tokens: 2, total_tokens: 5}}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: chatcmpl-copilot, object: chat.completion, created: 1700000001, model: gpt-4o, choices: [{index: 0, message: {role: assistant, content: hello from copilot}, finish_reason: stop}], usage: {prompt_tokens: 3, completion_tokens: 2, total_tokens: 5}}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: chatcmpl-copilot, object: chat.completion, created: 1700000001, model: gpt-4o, choices: [{index: 0, message: {role: assistant, content: hello from copilot}, finish_reason: stop}], usage: {prompt_tokens: 3, completion_tokens: 2, total_tokens: 5}}
+steps:
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b045-copilot-v1}
+      body: {model: g, messages: [{role: system, content: be nice}, {role: user, content: hi}], temperature: 0.2}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      # content-type and user-agent are not compared: LiteLLM's aiohttp transport joins the OpenAI SDK's
+      # values with the Copilot defaults, betterlite sends one value of each (docs/deviations/B045.yaml)
+      upstream_headers: [authorization, copilot-integration-id, editor-version, editor-plugin-version, openai-intent, x-github-api-version, x-vscode-user-agent-library-version]
+      ignore:
+        - {pointer: /id, why: response ids may be generated independently}
+        - {pointer: /created, why: response timestamps may be generated independently}
+        - {pointer: /choices/0/message/provider_specific_fields, why: betterlite writes the refusal holder that LiteLLM writes only when the reply carries a refusal}
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b045-copilot-plain}
+      body: {model: g, messages: [{role: system, content: be nice}, {role: user, content: hi}], temperature: 0.2}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      # content-type and user-agent are not compared: LiteLLM's aiohttp transport joins the OpenAI SDK's
+      # values with the Copilot defaults, betterlite sends one value of each (docs/deviations/B045.yaml)
+      upstream_headers: [authorization, copilot-integration-id, editor-version, editor-plugin-version, openai-intent, x-github-api-version, x-vscode-user-agent-library-version]
+      ignore:
+        - {pointer: /id, why: response ids may be generated independently}
+        - {pointer: /created, why: response timestamps may be generated independently}
+        - {pointer: /choices/0/message/provider_specific_fields, why: betterlite writes the refusal holder that LiteLLM writes only when the reply carries a refusal}
+  - request:
+      method: POST
+      path: /engines/g/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b045-copilot-engines}
+      body: {model: g, messages: [{role: system, content: be nice}, {role: user, content: hi}], temperature: 0.2}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      # content-type and user-agent are not compared: LiteLLM's aiohttp transport joins the OpenAI SDK's
+      # values with the Copilot defaults, betterlite sends one value of each (docs/deviations/B045.yaml)
+      upstream_headers: [authorization, copilot-integration-id, editor-version, editor-plugin-version, openai-intent, x-github-api-version, x-vscode-user-agent-library-version]
+      ignore:
+        - {pointer: /id, why: response ids may be generated independently}
+        - {pointer: /created, why: response timestamps may be generated independently}
+        - {pointer: /choices/0/message/provider_specific_fields, why: betterlite writes the refusal holder that LiteLLM writes only when the reply carries a refusal}
+  - request:
+      method: POST
+      path: /openai/deployments/g/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b045-copilot-deployments}
+      body: {model: g, messages: [{role: system, content: be nice}, {role: user, content: hi}], temperature: 0.2}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      # content-type and user-agent are not compared: LiteLLM's aiohttp transport joins the OpenAI SDK's
+      # values with the Copilot defaults, betterlite sends one value of each (docs/deviations/B045.yaml)
+      upstream_headers: [authorization, copilot-integration-id, editor-version, editor-plugin-version, openai-intent, x-github-api-version, x-vscode-user-agent-library-version]
+      ignore:
+        - {pointer: /id, why: response ids may be generated independently}
+        - {pointer: /created, why: response timestamps may be generated independently}
+        - {pointer: /choices/0/message/provider_specific_fields, why: betterlite writes the refusal holder that LiteLLM writes only when the reply carries a refusal}

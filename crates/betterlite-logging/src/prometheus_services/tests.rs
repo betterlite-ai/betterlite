@@ -9,6 +9,7 @@ use betterlite_prometheus::collector_registry::metric::sample::Sample;
 use betterlite_prometheus::collector_registry::metric::{
     Bucket, BucketError, CollectorKind, PrometheusMetric, prepare_buckets,
 };
+use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive as _;
@@ -513,6 +514,7 @@ fn service_success_hook_leaves_a_gauge_service_alone() {
         event_metadata: Some(ServiceEventMetadata {
             gauge_labels: Some("queue_a".to_owned()),
             gauge_value: Some(3.0_f64),
+            fields: IndexMap::new(),
         }),
         ..success(ServiceType::PodLockManager, 1.0)
     };
@@ -558,6 +560,7 @@ fn service_failure_hook_leaves_a_gauge_service_alone() {
         event_metadata: Some(ServiceEventMetadata {
             gauge_labels: Some("queue_a".to_owned()),
             gauge_value: Some(3.0_f64),
+            fields: IndexMap::new(),
         }),
         ..failure(ServiceType::PodLockManager, 1.0)
     };
@@ -575,6 +578,7 @@ fn async_service_failure_hook_leaves_a_gauge_service_alone() {
         event_metadata: Some(ServiceEventMetadata {
             gauge_labels: Some("queue_a".to_owned()),
             gauge_value: Some(3.0_f64),
+            fields: IndexMap::new(),
         }),
         ..failure(ServiceType::PodLockManager, 1.0)
     };
@@ -615,6 +619,7 @@ fn async_service_success_hook_updates_the_gauge_from_metadata() {
     event.event_metadata = Some(ServiceEventMetadata {
         gauge_labels: Some("queue_a".to_owned()),
         gauge_value: Some(3.0_f64),
+        fields: IndexMap::new(),
     });
     logger.async_service_success_hook(&event);
 

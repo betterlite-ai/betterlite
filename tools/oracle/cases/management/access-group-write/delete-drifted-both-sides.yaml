@@ -1,0 +1,42 @@
+kind: helper
+name: access-group-write-delete-drifted-both-sides
+call:
+  b822:
+    calls:
+      - route: delete
+        access_group_id: g1
+        caller: {user_id: remover, user_role: proxy_admin}
+        database:
+          groups:
+            - access_group_id: g1
+              access_group_name: drifted
+              access_model_names: []
+              access_mcp_server_ids: []
+              access_agent_ids: []
+              assigned_team_ids: [t1, ghost-team]
+              assigned_key_ids: [k1, ghost-key]
+              created_at: "2020-01-01T00:00:00"
+              updated_at: "2020-01-01T00:00:00"
+          teams:
+            - team_id: t1
+              team_alias: Team One
+              access_group_ids: [g2, g1]
+            - team_id: t2
+              team_alias: Team Two
+              access_group_ids: [g1]
+            - team_id: t3
+              team_alias: Team Three
+              access_group_ids: []
+          keys:
+            - token: k1
+              key_alias: Key One
+              access_group_ids: [g1, g2]
+            - token: k2
+              key_alias: Key Two
+              access_group_ids: [g1]
+            - token: k3
+              key_alias: Key Three
+              access_group_ids: []
+env: {}
+compare:
+  ignore: []

@@ -1,13 +1,13 @@
 id: B10246
 milestone: M5 api families
 title: The /v1/messages route gets its production dispatch over B1118's entry, B1134's public dispatch and the native and chat ports
-status: todo
+status: done
 depends_on: [B081, B10247, B1134, B1118, B982, B974, B9800, B9720, B8580, B5651, B4125, B972, B2432, B967, B014, B1440]
 file: tasks/B10246-messages-gateway-dispatch.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3681

@@ -1,7 +1,7 @@
 id: B987
 milestone: M5 api families
 title: Messages advisor
-status: todo
+status: done
 depends_on: [B002, B014, B061, B171, B967, B1087, B732, B1118, B10246]
 file: tasks/B987-messages-advisor.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/llms/anthropic/pass_through/messages/interceptors/__init__.py"
 parent: B081
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3715

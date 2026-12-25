@@ -1,0 +1,5 @@
+kind: helper
+name: ui-session-cleanup-seed
+call: {ui_session_cleanup: {calls: [{now: "2026-01-01T00:00:00+00:00", batch_size: 1000, rows: [{token: session-a}], lock: acquired, delete: {response: {deleted_keys: [session-a]}, rows: [{token: session-a}], failure: none}, hook: {failure: none}}]}}
+env: {}
+compare: {ignore: []}

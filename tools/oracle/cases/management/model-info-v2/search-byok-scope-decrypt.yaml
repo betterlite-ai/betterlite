@@ -1,0 +1,53 @@
+name: search-byok-scope-decrypt
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: alpha-backend
+      litellm_params:
+        model: openai/first-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-alpha}
+    - model_name: model_name_team-a_internal
+      litellm_params:
+        model: openai/team-a-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-team-a, team_id: team-a, team_public_model_name: shared-model}
+    - model_name: model_name_team-b_internal
+      litellm_params:
+        model: openai/team-b-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-team-b, team_id: team-b, team_public_model_name: shared-secret}
+env: {}
+database:
+  seed:
+    users: [{user_id: u1}]
+    teams: [{team_id: team-a, team_alias: Team A}]
+    keys:
+      - {token: sk-u1, user_id: u1, team_id: team-a, role: internal_user}
+upstream: []
+steps:
+  # an admin sees every BYOK row the term matches, under its public name
+  - request:
+      method: GET
+      path: /v2/model/info?search=shared
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  # a key scoped to team-a loses team-b's row
+  - request:
+      method: GET
+      path: /v2/model/info?search=shared
+      headers: {authorization: Bearer sk-u1}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  # non-team rows are not scoped
+  - request:
+      method: GET
+      path: /v2/model/info?search=alpha
+      headers: {authorization: Bearer sk-u1}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

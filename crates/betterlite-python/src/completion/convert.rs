@@ -6,6 +6,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::error::{CallError, class_name, class_status};
 use betterlite_sdk::completion_request::args::{CompletionFlags, CompletionSettings};
+use betterlite_sdk::mcp_loop::convert::McpServerSettings;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -96,6 +97,9 @@ pub(crate) struct SessionWire {
     // absent means the process environment, the snapshot LiteLLM reads its globals from at import
     pub(crate) environment: Option<BTreeMap<String, String>>,
     pub(crate) medium_thinking_budget: Option<u32>,
+    // litellm's mcp_servers global, keyed by the name a request's mcp tool names
+    #[serde(default)]
+    pub(crate) mcp_servers: BTreeMap<String, McpServerSettings>,
 }
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ConvertError {

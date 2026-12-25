@@ -1,0 +1,79 @@
+id: B10337
+title: max_budget_per_session_limiter and sensitive_data_routing as built hook objects over the usage cache
+description: >-
+  Two builtin hooks have their logic but no object init_callbacks can install: B3007's SessionBudgetHandler
+  (betterlite-auth session_budget.rs) and B3704's SensitiveDataRoutingHandler (betterlite-router
+  sensitive_data_routing.rs). Neither cache port has a production impl (session_budget/cache.rs L9,
+  sensitive_data_routing/ports.rs L8). LiteLLM builds both over the internal usage cache on every start
+  (max_budget_per_session_limiter.py L59-L130, sensitive_data_routing.py L36-L60, L164-L202), and the session budget
+  hook is also a success logger. This task builds both for B10336's map. Paths without a crate are under
+  crates/betterlite-server/src/.
+
+
+  In proxy_logging/session_hooks.rs and session_hooks/:
+
+  - `SessionBudgetCache` over the internal usage `DualCache<LocalMemoryOps>`: redis_configured, the increment script
+    registered through the cache's Redis when it has one, redis_spend and run_increment_script on the Redis side,
+    memory_spend and memory_set_spend on the memory side, as the handler's helpers call InternalUsageCache.
+
+  - `SessionBudgetHook`: one object over `SessionBudgetHandler::new(cache, ttl, resolver)` with the TTL from
+    LITELLM_MAX_BUDGET_PER_SESSION_TTL through the environment lookup with LiteLLM's default (L70-L77), B10318's
+    ProviderResolution over the router handle, the AgentRegistry and B10318's DeploymentSnapshot. As ProxyCallback
+    (class_name `_PROXY_MaxBudgetPerSessionHandler`) its pre_call passes the key's agent_id to async_pre_call_hook and
+    answers SessionBudgetError::Exceeded's ProxyRateLimitError as the 429 ProxyHookError with its headers, and the
+    other variants as a 500 naming the agent. As CallbackLogger it sets `reads_call_details`, and its
+    async_log_success_call builds the handler's SuccessEvent from `call.call_details["litellm_params"]` (charging.rs
+    reads session_id and agent_id from its metadata) and the payload's response_cost, then calls the handler's
+    async_log_success_event.
+
+  - `SensitiveRoutingCache` over the same usage cache.
+
+  - `SensitiveRoutingHook`: one object over SensitiveDataRoutingHandler (its fields are pub) with ttl_seconds from
+    betterlite-config's sensitive_data_routing section, where LITELLM_SENSITIVE_ROUTING_TTL already arrives (L45-L52). As ProxyCallback (class_name
+    `_PROXY_SensitiveDataRoutingHandler`) its pre_call runs async_pre_call_hook and writes the rerouted model back into
+    the data. It also implements betterlite-server-guardrails' SensitiveRouting (hook_execution/sensitive_route.rs) by
+    calling set_session_routing, so a guardrail's sticky reroute and the next request's pre-call share one store.
+
+  - `pub struct SessionHookInputs` and `pub fn session_hooks(inputs) -> SessionHooks` answering both Arcs.
+
+
+  Tests in proxy_logging/session_hooks/tests.rs (names start with `session_hooks_`) over a memory-only usage cache:
+  an agent with max_budget_per_session passes under it, its success logger adds the call's cost, and the next call of
+  the same session answers 429; another session of that agent passes; set_session_routing through the SensitiveRouting
+  side sends the next pre_call of that session to the routed model, and a request of another session keeps its model.
+scope:
+  paths:
+    - crates/betterlite-server/src/proxy_logging/session_hooks.rs
+    - crates/betterlite-server/src/proxy_logging/session_hooks/**
+    - crates/betterlite-server/src/proxy_logging.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/max_budget_per_session_limiter.py#L59-L269
+    why: The session budget hook, its pre-call and its success event.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/sensitive_data_routing.py#L36-L202
+    why: The sensitive routing hook and the session override it reads and writes.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2648-L2690
+    why: The guardrail exception path reaches the same hook through get_proxy_hook.
+dod:
+  - text: The session budget hook rejects a session over its agent's budget with 429 after its own success logger counted the spend.
+    proof: [session-hook-tests]
+  - text: A sticky reroute set through SensitiveRouting changes the model of that session's next pre-call only.
+    proof: [session-hook-tests]
+checks:
+  optional: []
+  commands:
+    - id: session-hook-tests
+      why: the budget logger and pre-call read different counters, or the reroute store is not the one pre_call reads
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::session_hooks::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Placing both objects in the builtin map and registering the budget logger: B10336, and B8742 calls them in application()."
+  - "The HTTP cases for session budgets: B071."
+pitfalls:
+  - "One SessionBudgetHook serves the pre-call and the logger; two objects would count spend where the pre-call never reads it."
+  - "The SensitiveRouting side and the pre-call must hold the same handler and cache, or a sticky reroute is never seen."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

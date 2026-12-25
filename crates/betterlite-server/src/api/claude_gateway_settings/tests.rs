@@ -1,8 +1,6 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -17,7 +15,7 @@ use tower::ServiceExt as _;
 use super::{
     ClaudeGatewaySettingsState, LOGS_PATH, MANAGED_SETTINGS_PATH, METRICS_PATH, TRACES_PATH, mount,
 };
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 
 const AUTHORIZATION: (&str, &str) = ("authorization", "Bearer oracle-master-gateway");
@@ -27,8 +25,8 @@ const OPAQUE_BODY: &[u8] = b"\x00\xffbinary\x80\x0a";
 const PRESENT_ETAG: &str =
     "\"sha256:97209060d6c0690a968faecaca9cd0bdaae0799518bed635288eaba212b18cd1\"";
 const PRESENT_BODY: &str = r#"{"uuid":"sha256:97209060d6c0690a968faecaca9cd0bdaae0799518bed635288eaba212b18cd1","checksum":"sha256:97209060d6c0690a968faecaca9cd0bdaae0799518bed635288eaba212b18cd1","settings":{"permissions":{"deny":["Bash"]},"env":{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1"}}}"#;
-const AUTH_ERROR_BODY: &str = r#"{"error":{"message":"the API key is not valid","type":"auth_error","param":"None","code":"401"}}"#;
-const NO_DB_BODY: &str = r#"{"error":{"message":"the API key is not valid","type":"no_db_connection","param":null,"code":"400"}}"#;
+const AUTH_ERROR_BODY: &str = r#"{"error":{"message":"Authentication Error, No api key passed in.","type":"auth_error","param":"None","code":"401"}}"#;
+const NO_DB_BODY: &str = r#"{"error":{"message":"No connected db.","type":"no_db_connection","param":null,"code":"400"}}"#;
 const DISABLED_BODY: &str = r#"{"detail":"Claude Code gateway is not enabled"}"#;
 
 const ENABLED_CONFIG: &str = "general_settings:
@@ -77,12 +75,7 @@ fn load_config(config_text: &str) -> Config {
 
 fn booted(config_text: &str) -> Router {
     let config = load_config(config_text);
-    router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
+    router(state_for(&config), Router::new(), Router::new())
 }
 
 async fn send(

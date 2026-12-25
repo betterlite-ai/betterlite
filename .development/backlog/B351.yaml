@@ -1,7 +1,7 @@
 id: B351
 milestone: M2 routing
 title: Pinned complexity evaluation corpus and bundled presets
-status: todo
+status: done
 depends_on: [B328, B329, B353, B358, B301]
 file: tasks/B351-complexity-evaluation.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/proxy/public_endpoints/autorouter_presets.json"
 parent: B021
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3861

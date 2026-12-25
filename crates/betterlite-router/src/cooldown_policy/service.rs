@@ -1,11 +1,10 @@
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
-use crate::cooldown_decisions::decision::{
-    CooldownDecision, CooldownRequest, DeploymentFacts, MinuteSamples, decide,
-};
+use crate::cooldown_decisions::decision::{CooldownDecision, CooldownRequest, decide};
 use crate::cooldown_decisions::failure::{FailureFacts, Seconds};
 use crate::cooldown_decisions::policy::CooldownPolicy;
+use crate::cooldown_policy::applied::AppliedPolicy;
 use crate::cooldown_policy::counter::AllowedFailsStore;
 use crate::cooldown_policy::error::CooldownPolicyError;
 use crate::cooldown_policy::event::{CooldownEvent, CooldownObserver, notify};
@@ -57,11 +56,11 @@ pub enum CooldownSource<'failure> {
 
 // Router's cooldown services: the cache B307 keeps entries in, the minute counters B304 keeps, the shared allowed-fails counters and the observers
 pub struct CooldownPolicyService<S: DeltaStore + 'static> {
-    pub(super) settings: CooldownPolicy,
-    pub(super) counters: RouterCounters<S>,
-    pub(super) cooldowns: CooldownCache,
-    pub(super) fails: AllowedFailsStore,
-    pub(super) observers: Vec<Arc<dyn CooldownObserver>>,
+    pub applied: AppliedPolicy,
+    pub counters: Arc<RouterCounters<S>>,
+    pub cooldowns: CooldownCache,
+    pub fails: AllowedFailsStore,
+    pub observers: RwLock<Vec<Arc<dyn CooldownObserver>>>,
 }
 
 impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
@@ -69,17 +68,28 @@ impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
     pub const fn new(
         settings: CooldownPolicy,
         cooldowns: CooldownCache,
-        counters: RouterCounters<S>,
+        counters: Arc<RouterCounters<S>>,
         fails: AllowedFailsStore,
         observers: Vec<Arc<dyn CooldownObserver>>,
     ) -> Self {
         Self {
-            settings,
+            applied: AppliedPolicy {
+                startup: settings,
+                source: RwLock::new(None),
+            },
             counters,
             cooldowns,
             fails,
-            observers,
+            observers: RwLock::new(observers),
         }
+    }
+
+    // B111 attaches its Prometheus logger after the server has built the service
+    pub fn attach_observer(&self, observer: Arc<dyn CooldownObserver>) {
+        self.observers
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(observer);
     }
 
     // Router.deployment_callback_on_failure and _set_cooldown_deployments: the guards, the minute failure and the decision
@@ -89,12 +99,13 @@ impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
         source: CooldownSource<'_>,
     ) -> impl Future<Output = Result<bool, CooldownPolicyError>> + Send + 'call + use<'call, S>
     {
-        let resolution = prepare(&self.counters, &self.settings, lookup, source);
+        let policy = self.applied.current();
+        let resolution = prepare(self.counters.as_ref(), &policy, lookup, source);
         async move {
             let Some(prepared) = resolution? else {
                 return Ok(false);
             };
-            self.finish_cooldown(&prepared).await
+            self.finish_cooldown(&policy, &prepared).await
         }
     }
 
@@ -119,16 +130,10 @@ impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
     // the sync prelude names the counter, the store counts, and the second decide applies B369's thresholds to that count
     async fn finish_cooldown(
         &self,
+        policy: &CooldownPolicy,
         prepared: &PreparedCooldown,
     ) -> Result<bool, CooldownPolicyError> {
-        let decision = self
-            .decide_with_counter(
-                &prepared.facts,
-                &prepared.failure,
-                prepared.minute,
-                prepared.time_to_cooldown,
-            )
-            .await;
+        let decision = self.decide_with_counter(policy, prepared).await;
         if !decision.cooldown {
             return Ok(false);
         }
@@ -139,6 +144,7 @@ impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
                 prepared.failure.status.cast_code(),
                 prepared.time_to_cooldown.map(|seconds| seconds.0),
             )
+            .await
             .map_err(|source| CooldownPolicyError::Cooldown {
                 model_id: prepared.deployment_id.clone(),
                 source,
@@ -150,25 +156,28 @@ impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
             provider: &prepared.event.provider,
             exception_status: &prepared.event.exception_status,
         };
-        notify(&self.observers, &event);
+        let observers = self
+            .observers
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        notify(&observers, &event);
         Ok(true)
     }
 
     async fn decide_with_counter(
         &self,
-        facts: &DeploymentFacts,
-        failure: &FailureFacts,
-        minute: MinuteSamples,
-        time_to_cooldown: Option<Seconds>,
+        policy: &CooldownPolicy,
+        prepared: &PreparedCooldown,
     ) -> CooldownDecision {
         let request = CooldownRequest {
-            policy: &self.settings,
-            deployment: Some(facts),
-            failure,
-            minute,
+            policy,
+            deployment: Some(&prepared.facts),
+            failure: &prepared.failure,
+            minute: prepared.minute,
             allowed_fails_before: 0,
             local_fails: None,
-            time_to_cooldown,
+            time_to_cooldown: prepared.time_to_cooldown,
         };
         let first = decide(&request);
         let Some(counter) = first.counter.clone() else {
@@ -188,6 +197,27 @@ impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
             time_to_cooldown: request.time_to_cooldown,
         };
         decide(&second)
+    }
+
+    // _get_cooldown_deployments: the memory tier alone, for a caller that reports without awaiting the shared read
+    pub fn local_cooling_ids(
+        &self,
+        model_ids: &[String],
+    ) -> Result<Vec<String>, CooldownPolicyError> {
+        let results = self.cooldowns.local_records(model_ids)?;
+        let active = self.cooldowns.active_from_results(model_ids, &results)?;
+        Ok(active
+            .into_iter()
+            .map(|cooldown| cooldown.model_id)
+            .collect())
+    }
+
+    // get_min_cooldown: the shortest configured time among the memory entries, else the router's default
+    pub fn local_min_cooldown(&self, model_ids: &[String]) -> Result<f64, CooldownPolicyError> {
+        self.cooldowns
+            .local_records(model_ids)
+            .map_err(CooldownPolicyError::from)
+            .map(|results| self.cooldowns.minimum_cooldown(&results))
     }
 
     // _async_get_cooldown_deployments and _get_cooldown_deployments: the same read reduced to the cooling ids

@@ -1,0 +1,10 @@
+kind: helper
+name: batch-managed-hook-unavailable
+call:
+  batch_route_support:
+    plan:
+      op: executed_batch_runner
+    litellm_settings: {}
+    environment: {}
+env: {}
+compare: {ignore: []}

@@ -14,13 +14,13 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
+use secrecy::SecretString;
 use serde::Deserialize;
 use thiserror::Error;
 
 use crate::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
-use crate::api::model_credentials::{CredentialSource, prepare_data_with_credentials};
+use crate::api::model_credentials::CredentialSource;
 
-// The UserAPIKeyAuth fields the provider search reads; a caller with no key, such as a JWT user, has none.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct KeyGrants {
@@ -29,7 +29,6 @@ struct KeyGrants {
     team_id: Option<String>,
 }
 
-// What get_team_provider_credentials reads once and both of its searches share.
 struct TeamScope {
     team_id: Option<String>,
     team_models: Vec<String>,
@@ -61,6 +60,10 @@ where
     Expansion(#[from] WildcardError),
 }
 
+type ProviderCredential = (JsonObject, Option<SecretString>);
+type ProviderCredentialResult<SourceError> =
+    Result<Option<ProviderCredential>, TeamCredentialError<SourceError>>;
+
 fn key_grants(principal: &Principal) -> Result<KeyGrants, serde_json::Error> {
     let Some(key) = principal.source_key.0.as_ref() else {
         return Ok(KeyGrants::default());
@@ -68,7 +71,6 @@ fn key_grants(principal: &Principal) -> Result<KeyGrants, serde_json::Error> {
     serde_json::from_value(serde_json::to_value(key)?)
 }
 
-// get_key_models over a restricted key; an empty list is unrestrained and a sentinel defers to the team.
 fn expanded_key_allowlist(
     raw_key_models: &[String],
     team_models: &[String],
@@ -90,7 +92,6 @@ fn expanded_key_allowlist(
         AccessGroupScope::default(),
     )
 }
-
 fn team_scope<Catalog>(
     catalog: &Catalog,
     principal: &Principal,
@@ -128,7 +129,6 @@ where
     })
 }
 
-// _key_may_use: an empty allowlist restrains nothing, and a restricted key needs a listed name.
 fn may_use(scope: &TeamScope, public_model_name: &str) -> bool {
     scope.key_allowlist.is_empty()
         || scope
@@ -137,13 +137,12 @@ fn may_use(scope: &TeamScope, public_model_name: &str) -> bool {
             .any(|allowed| allowed == public_model_name)
 }
 
-// _provider_credentials over a list of candidates: the first lookup that names this provider, without its model field.
 fn first_provider_credentials<Catalog>(
     catalog: &Catalog,
     candidates: Vec<String>,
     team_id: Option<&str>,
     provider: &str,
-) -> Result<Option<JsonObject>, TeamCredentialError<Catalog::Error>>
+) -> ProviderCredentialResult<Catalog::Error>
 where
     Catalog: CredentialSource,
 {
@@ -165,12 +164,13 @@ where
             .into_iter()
             .filter(|(name, _)| name != "model")
             .collect();
-        return Ok(Some(without_model));
+        return Ok(Some((
+            without_model,
+            catalog.provider_secret(&model_id, team_id),
+        )));
     }
     Ok(None)
 }
-
-// 1. the team's own BYOK rows: the deployments naming this team, with an id and a usable public name.
 fn byok_candidates(team: &str, scope: &TeamScope, deployments: &[DeploymentRow]) -> Vec<String> {
     let mut candidates = Vec::new();
     for deployment in deployments {
@@ -191,7 +191,6 @@ fn byok_candidates(team: &str, scope: &TeamScope, deployments: &[DeploymentRow])
     candidates
 }
 
-// 2. the deployments the caller may use, in B759 order; all-proxy-models on the team defers to the team-scoped list.
 fn fallback_candidates(
     scope: &TeamScope,
     expansion: &ExpansionContext<'_>,
@@ -224,13 +223,27 @@ fn fallback_candidates(
     Ok(dedup_first(models_to_try))
 }
 
-// get_team_provider_credentials: the team's BYOK row first, then the caller's deployments in B759 order.
 pub fn get_team_provider_credentials<Catalog>(
     catalog: Option<&Catalog>,
     principal: &Principal,
     provider: &str,
     expansion: &ExpansionContext<'_>,
 ) -> Result<Option<JsonObject>, TeamCredentialError<Catalog::Error>>
+where
+    Catalog: CredentialCatalog,
+{
+    match selected_provider_credentials(catalog, principal, provider, expansion)? {
+        Some((credentials, _secret)) => Ok(Some(credentials)),
+        None => Ok(None),
+    }
+}
+
+pub(crate) fn selected_provider_credentials<Catalog>(
+    catalog: Option<&Catalog>,
+    principal: &Principal,
+    provider: &str,
+    expansion: &ExpansionContext<'_>,
+) -> ProviderCredentialResult<Catalog::Error>
 where
     Catalog: CredentialCatalog,
 {
@@ -259,7 +272,6 @@ where
     first_provider_credentials(router, fallback, team_id, provider)
 }
 
-// apply_team_credentials: a miss leaves data untouched, so the caller keeps its own fallback.
 pub fn apply_team_credentials<Catalog>(
     data: &mut JsonObject,
     catalog: Option<&Catalog>,
@@ -270,11 +282,12 @@ pub fn apply_team_credentials<Catalog>(
 where
     Catalog: CredentialCatalog,
 {
-    let Some(credentials) = get_team_provider_credentials(catalog, principal, provider, expansion)?
-    else {
-        return Ok(());
-    };
-    // include_internal_credentials is false, as in the source, so the snapshot it could return is unused
-    let _snapshot = prepare_data_with_credentials(data, &credentials, None, false);
+    let found = get_team_provider_credentials(catalog, principal, provider, expansion)?;
+    if let Some(fields) = found {
+        for (name, value) in fields {
+            data.insert(name, value);
+        }
+        data.shift_remove("custom_llm_provider");
+    }
     Ok(())
 }

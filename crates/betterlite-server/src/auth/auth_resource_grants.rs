@@ -1,10 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use axum::Json;
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
-use axum::response::{IntoResponse as _, Response};
+use axum::http::Request;
 use betterlite_auth::auth_resource_grants::search::authorize_search_tool;
 use betterlite_auth::auth_resource_grants::vector_store::{
     deduped_vector_store_ids, permitted_vector_stores,
@@ -12,8 +10,6 @@ use betterlite_auth::auth_resource_grants::vector_store::{
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::budget_permission_rows::LiteLLMObjectPermissionTable;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
-use betterlite_error::proxy_exception::ProxyException;
 
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
 use crate::error_body::AuthenticationFailure;
@@ -92,26 +88,4 @@ pub(crate) fn stage_input(
             database: database_for_request(request),
         },
     )))
-}
-
-// ProxyException's response fields, with the code deciding the HTTP status as LiteLLM's handler does
-pub(crate) fn denial_response(exception: &ProxyException) -> Response {
-    let body = ErrorResponse {
-        error: ErrorObject {
-            message: exception.message.clone(),
-            error_type: WireField::Text(exception.error_type.clone()),
-            param: exception
-                .param
-                .clone()
-                .map_or(WireField::Null, WireField::Text),
-            code: WireField::Text(exception.code.clone()),
-        },
-    };
-    let status = exception
-        .code
-        .parse::<u16>()
-        .ok()
-        .and_then(|value| StatusCode::from_u16(value).ok())
-        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (status, Json(body)).into_response()
 }

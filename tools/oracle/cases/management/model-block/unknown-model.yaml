@@ -1,0 +1,13 @@
+kind: helper
+name: unknown-model
+# No stored row and no config deployment with that id: 404 not_found_error naming the model.
+call:
+  b1214:
+    action: block
+    model_id: ghost-model
+    store_model_in_db: true
+    caller: {user_id: admin-user, is_proxy_admin: true}
+    router_ids: []
+    reload: {still_desired: null, live_after: null}
+env: {}
+compare: {ignore: []}

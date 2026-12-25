@@ -1,0 +1,11 @@
+kind: helper
+name: token-upstream-reported
+call:
+  b7970: {"operation": "token", "status": 400, "body": "{\"error\": \"server_error\"}", "source": "caller_supplied"}
+calls:
+  - b7970: {"operation": "token", "status": 400, "body": "{\"error\": \"server_error\"}", "source": "gateway_stored"}
+  - b7970: {"operation": "token", "status": 400, "body": "{\"error\": \"temporarily_unavailable\"}", "source": "caller_supplied"}
+  - b7970: {"operation": "token", "status": 400, "body": "{\"error\": \"temporarily_unavailable\"}", "source": "gateway_stored"}
+env: {}
+compare:
+  ignore: []

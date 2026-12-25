@@ -1,0 +1,35 @@
+# A rejected API key on a protected inference route produces the same public envelope on both
+# proxies: the status, type, param and code match, and only the message text differs because
+# betterlite writes its own. The admission stage sends a common-check failure through the same
+# B757 handler and stops the route, which betterlite-server's
+# auth::auth_admission::tests::failure_stops_downstream proves with the type, code and the
+# unreached downstream handler.
+name: auth-admission-common-http-error-envelope
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: envelope-model
+      litellm_params:
+        model: openai/envelope-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    x-api-key: wrong-key
+  body:
+    model: envelope-model
+    messages:
+      - {role: user, content: Say hello.}
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes its own message

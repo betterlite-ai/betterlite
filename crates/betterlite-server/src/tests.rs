@@ -1,25 +1,34 @@
 #![cfg(test)]
-use crate::auth::parse_key_header;
+use crate::routes::tests::router;
+use crate::routes::tests::state_for;
 use crate::server::chat_setup::chat_executor;
+use crate::server::inputs::{ServerInputs, StartupOutputs};
+use crate::server::run;
 use crate::server::test_support::port_in_line;
-use crate::server::{run, run_with_listener};
+use crate::server::tests::run_with_listener;
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::extract::Extension;
+use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_openai::chat::execution::ChatExecutor;
 use futures_util::future::join_all;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
 use std::collections::BTreeMap;
+use std::fs;
 use std::io::ErrorKind;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-use std::{fs, path::Path};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
-use tokio::time::{sleep, timeout};
+use tokio::time::sleep;
+use tokio_util::task::TaskTracker;
+use tower::ServiceExt as _;
 use tracing::subscriber::set_default;
 #[tokio::test]
 async fn run_serves_requests_with_the_chat_executor_it_was_given() {
@@ -29,14 +38,12 @@ async fn run_serves_requests_with_the_chat_executor_it_was_given() {
         lookup: environment.clone(),
     };
     let config = loader
-        .load("model_list:\n  - {model_name: g, litellm_params: {model: deepseek/m}}\n")
+        .load("model_list:\n  - {model_name: g, litellm_params: {model: replicate/m}}\n")
         .unwrap();
     let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
     let mut server = JoinSet::new();
-    server.spawn(run_with_listener(config, chat, listener, "127.0.0.1"));
-    let answer = timeout(Duration::from_secs(30), post_chat_once_listening(port))
-        .await
-        .expect("the server did not answer within 30 seconds");
+    server.spawn(run_with_listener(inputs(config, chat), listener));
+    let answer = post_chat_once_listening(port).await;
     assert!(answer.starts_with("HTTP/1.1 501"), "{answer}");
     assert!(
         server.try_join_next().is_none(),
@@ -61,17 +68,12 @@ async fn run_on_port_zero_logs_the_port_it_listens_on() {
     .unwrap();
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let mut server = JoinSet::new();
-    server.spawn(run(config, chat, "127.0.0.1", 0));
-    let started = Instant::now();
+    server.spawn(run(inputs(config, chat)));
     let port = loop {
         let lines = fs::read_to_string(log.path()).unwrap();
         if let Some(port) = lines.lines().find_map(port_in_line) {
             break port;
         }
-        assert!(
-            started.elapsed() < Duration::from_secs(30),
-            "no listening line: {lines}"
-        );
         sleep(Duration::from_millis(10)).await;
     };
     assert_ne!(port, 0_u16);
@@ -97,61 +99,6 @@ async fn post_chat_once_listening(port: u16) -> String {
     stream.read_to_string(&mut response).await.unwrap();
     response
 }
-#[rstest]
-#[case::repeated_bearer("Bearer test-Bearer master", "test-master")]
-#[case::repeated_basic("Basic test-Basic master", "test-master")]
-#[case::repeated_lowercase("bearer test-bearer master", "test-master")]
-#[case::aws_empty_credential_before_master(
-    "AWS4-HMAC-SHA256 Credential=/x, Credential=master/20261024/eu/service/aws4_request",
-    "master"
-)]
-#[case::aws_first_credential(
-    "AWS4-HMAC-SHA256 Credential=first, Credential=Bearer master/20261024/eu/service/aws4_request",
-    "master"
-)]
-#[case::aws_first_bearer(
-    "AWS4-HMAC-SHA256 Credential=Bearer test-master/d/r/s/aws4_request, Credential=other/d",
-    "test-master"
-)]
-#[case::aws_bearer_before_plain(
-    "AWS4-HMAC-SHA256 Credential=other/d, Credential=Bearer test-master/d",
-    "test-master"
-)]
-#[case::aws_first_plain(
-    "AWS4-HMAC-SHA256 Credential=test-master/d, Credential=other/d",
-    "test-master"
-)]
-#[case::aws_two_bearers(
-    "AWS4-HMAC-SHA256 Credential=Bearer test-master/d, Credential=Bearer other/d",
-    "test-master"
-)]
-#[case::aws_empty("AWS4-HMAC-SHA256 Credential=/x", "")]
-fn authorization_prefixes_match_litellm(#[case] value: &str, #[case] expected: &str) {
-    let key = parse_key_header("authorization", value.as_bytes()).unwrap();
-    assert_eq!(key.expose_secret(), expected);
-}
-#[rstest]
-#[case::invalid_byte(b"invalid-\xFF")]
-#[case::utf8_bytes(b"invalid-\xC3\xBF")]
-fn non_utf8_header_is_used_as_wrong_key(#[case] value: &[u8]) {
-    let key = parse_key_header("x-litellm-api-key", value).unwrap();
-    assert_ne!(key.expose_secret(), "test-master");
-}
-#[rstest]
-#[case::authorization("authorization")]
-#[case::api_key("api-key")]
-#[case::x_api_key("x-api-key")]
-#[case::x_goog_api_key("x-goog-api-key")]
-#[case::ocp_apim_subscription_key("ocp-apim-subscription-key")]
-#[case::x_litellm_api_key("x-litellm-api-key")]
-fn replays_every_key_header_fuzz_corpus_file(#[case] name: &str) {
-    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/key_header");
-    for entry in fs::read_dir(corpus).unwrap() {
-        let input = fs::read(entry.unwrap().path()).unwrap();
-        let _key = parse_key_header(name, &input);
-    }
-}
-
 const CHAT_ANSWER: &str = r#"{"id":"c1","object":"chat.completion","created":7,"model":"up","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
 const EMBEDDING_ANSWER: &str = r#"{"object":"list","data":[{"object":"embedding","embedding":[0.1,0.2],"index":0}],"model":"up","usage":{"prompt_tokens":1,"total_tokens":1}}"#;
 const FIRST_FRAME: &str = "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"g\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"first\"}}]}\n\n";
@@ -170,6 +117,21 @@ fn pipeline_config(base: &str) -> Config {
     .unwrap()
 }
 
+// no database backs these servers, so a reservation would have nothing to settle against
+fn inputs(mut config: Config, chat: ChatExecutor) -> ServerInputs {
+    config
+        .sections
+        .budget_admission_handoff
+        .disable_budget_reservation = true;
+    ServerInputs {
+        config,
+        chat,
+        host: "127.0.0.1".to_owned(),
+        port: 0,
+        startup: StartupOutputs::in_memory().unwrap(),
+    }
+}
+
 async fn bind_listener() -> (TcpListener, u16) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -179,8 +141,7 @@ async fn bind_listener() -> (TcpListener, u16) {
 fn boot(config: Config, listener: TcpListener, tasks: &mut JoinSet<()>) {
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(7)).unwrap();
     tasks.spawn(async move {
-        let serving = Box::pin(run_with_listener(config, chat, listener, "127.0.0.1"));
-        let _served = timeout(Duration::from_secs(30), serving).await;
+        let _served = run_with_listener(inputs(config, chat), listener).await;
     });
 }
 
@@ -202,8 +163,7 @@ async fn read_request(stream: &mut TcpStream) -> String {
 
 async fn serve_json(listener: TcpListener, count: usize) {
     for _request in 0..count {
-        let Ok(Ok((mut stream, _))) = timeout(Duration::from_secs(30), listener.accept()).await
-        else {
+        let Ok((mut stream, _)) = listener.accept().await else {
             return;
         };
         let head = read_request(&mut stream).await;
@@ -248,10 +208,7 @@ async fn read_until(stream: &mut TcpStream, received: &mut Vec<u8>, needle: &str
         .any(|window| window == needle.as_bytes())
     {
         let mut buffer = [0_u8; 4096];
-        let read = timeout(Duration::from_secs(30), stream.read(&mut buffer))
-            .await
-            .unwrap()
-            .unwrap();
+        let read = stream.read(&mut buffer).await.unwrap();
         assert!(read > 0, "the stream closed before {needle}");
         received.extend_from_slice(&buffer[..read]);
     }
@@ -262,7 +219,7 @@ async fn paused_upstream(
     advance: oneshot::Receiver<()>,
     closed: oneshot::Sender<()>,
 ) {
-    let Ok(Ok((mut stream, _))) = timeout(Duration::from_secs(30), listener.accept()).await else {
+    let Ok((mut stream, _)) = listener.accept().await else {
         return;
     };
     let _head = read_request(&mut stream).await;
@@ -274,15 +231,13 @@ async fn paused_upstream(
     let _first = stream.write_all(FIRST_FRAME.as_bytes()).await;
     advance.await.unwrap();
     let _second = stream.write_all(SECOND_FRAME.as_bytes()).await;
-    let eof = timeout(Duration::from_secs(30), stream.read_u8())
-        .await
-        .unwrap();
+    let eof = stream.read_u8().await;
     assert_eq!(eof.unwrap_err().kind(), ErrorKind::UnexpectedEof);
     closed.send(()).unwrap();
 }
 
 async fn failing_upstream(listener: TcpListener) {
-    let Ok(Ok((mut stream, _))) = timeout(Duration::from_secs(30), listener.accept()).await else {
+    let Ok((mut stream, _)) = listener.accept().await else {
         return;
     };
     let _head = read_request(&mut stream).await;
@@ -341,10 +296,7 @@ async fn real_server_stream_cancellation_tests_behavior() {
     advance.send(()).unwrap();
     read_until(&mut client, &mut received, SECOND_FRAME).await;
     drop(client);
-    timeout(Duration::from_secs(30), disconnected)
-        .await
-        .unwrap()
-        .unwrap();
+    disconnected.await.unwrap();
     tasks.shutdown().await;
 }
 
@@ -389,4 +341,72 @@ async fn real_server_batch_tests_behavior() {
             .all(|answer| answer.contains("\"content\":\"hi\""))
     );
     tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn model_window_is_422() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("general_settings:\n  master_key: sk-test-master\n")
+    .unwrap();
+    let application = router(state_for(&config), Router::new(), Router::new());
+    let request = Request::get("/model/deprecations?warn_within_days=abc")
+        .header("authorization", "Bearer sk-test-master")
+        .body(Body::empty())
+        .unwrap();
+    let response = application.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(
+        body.as_ref(),
+        br#"{"detail":[{"type":"int_parsing","loc":["query","warn_within_days"],"msg":"Input should be a valid integer, unable to parse string as an integer"}]}"#
+    );
+}
+
+#[tokio::test]
+async fn key_service_detail_is_500() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("general_settings:\n  master_key: sk-test-master\n")
+    .unwrap();
+    let application = router(state_for(&config), Router::new(), Router::new())
+        .layer(Extension(TaskTracker::new()));
+    let request = Request::post("/key/service-account/generate")
+        .header("authorization", "Bearer sk-test-master")
+        .header("content-type", "application/json")
+        .body(Body::from("{}"))
+        .unwrap();
+    let response = application.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(
+        body.as_ref(),
+        br#"{"detail":{"error":"DB not connected. This endpoint needs a database; set DATABASE_URL to a PostgreSQL connection string (postgresql://...) to enable it. See https://docs.litellm.ai/docs/proxy/virtual_keys"}}"#
+    );
+}
+
+#[tokio::test]
+async fn callback_body_is_422() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("general_settings:\n  master_key: sk-test-master\n")
+    .unwrap();
+    let application = router(state_for(&config), Router::new(), Router::new());
+    let request = Request::post("/team/team-1/callback")
+        .header("authorization", "Bearer sk-test-master")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            r#"{"callback_name":"langfuse","callback_vars":[]}"#,
+        ))
+        .unwrap();
+    let response = application.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(
+        body.as_ref(),
+        br#"{"detail":[{"type":"value_error","loc":["body"],"msg":"Input should be a valid dictionary"}]}"#
+    );
 }

@@ -34,7 +34,7 @@ use super::store::{ClaudePluginReadStore, StoredPluginRow};
 use super::{ClaudePluginReadState, decode_claude_plugin_read, mount};
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 
 mod store;
@@ -294,12 +294,7 @@ fn booted(master_key: &str) -> Router {
     }
     .load(&format!("general_settings:\n  master_key: {master_key}\n"))
     .expect("the test config");
-    router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
+    router(state_for(&config), Router::new(), Router::new())
 }
 
 async fn booted_call(application: Router, path: &str, authorization: Option<&str>) -> Reply {
@@ -714,7 +709,7 @@ async fn auth_missing(#[case] path: &str) {
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
     assert_eq!(
         reply.text,
-        r#"{"error":{"message":"the API key is not valid","type":"auth_error","param":"None","code":"401"}}"#
+        r#"{"error":{"message":"Authentication Error, No api key passed in.","type":"auth_error","param":"None","code":"401"}}"#
     );
 }
 
@@ -729,7 +724,7 @@ async fn auth_invalid() {
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     assert_eq!(
         reply.text,
-        r#"{"error":{"message":"the API key is not valid","type":"no_db_connection","param":null,"code":"400"}}"#
+        r#"{"error":{"message":"No connected db.","type":"no_db_connection","param":null,"code":"400"}}"#
     );
 }
 

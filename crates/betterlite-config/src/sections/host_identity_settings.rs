@@ -21,7 +21,6 @@ pub struct Raw {
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
     pub clarifai_api_key: Option<SecretString>,
-    pub compactifai_api_key: Option<SecretString>,
     pub datarobot_api_token: Option<SecretString>,
     pub datarobot_endpoint: Option<String>,
 }
@@ -39,7 +38,7 @@ impl Settings {
     pub fn resolve_compactifai(&self, base: Base<'_>, key: Key<'_>) -> (String, SecretString) {
         (
             resolved_base(base, None, COMPACTIFAI_BASE),
-            resolved_key(key, self.compactifai_api_key.as_ref(), ""),
+            resolved_key(key, None, ""),
         )
     }
 
@@ -86,7 +85,6 @@ impl Section for Raw {
         };
         Ok(Settings {
             clarifai_api_key: key("CLARIFAI_API_KEY"),
-            compactifai_api_key: key("COMPACTIFAI_API_KEY"),
             datarobot_api_token: key("DATAROBOT_API_TOKEN"),
             // the pinned resolver tests the endpoint with `is None`, so a set-but-empty one still reaches the path edit
             datarobot_endpoint: lookup.lookup("DATAROBOT_ENDPOINT"),

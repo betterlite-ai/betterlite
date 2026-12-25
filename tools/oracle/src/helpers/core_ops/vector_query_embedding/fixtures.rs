@@ -1,3 +1,4 @@
+use betterlite_config::vertex::VertexDispatchSettings;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
@@ -68,6 +69,8 @@ pub(super) fn direct_executor() -> Result<DirectEmbeddingExecutor, Box<HelperErr
         ProxiedClient::outbound(&policy).map_err(|error| helper_error(error.to_string()))?;
     Ok(DirectEmbeddingExecutor {
         executor: ChatExecutor {
+            vertex_dispatch_settings: VertexDispatchSettings::default(),
+            vertex_chat: None,
             client,
             deployments: Vec::new(),
             catalog: CatalogCapabilities {

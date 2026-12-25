@@ -1,0 +1,147 @@
+id: B10266
+title: A production key source reads virtual keys from Postgres through the combined key read
+description: >-
+  The gateway has no way to read a virtual key from the database. betterlite-auth's KeyReader
+  (crates/betterlite-auth/src/auth_key_lookup/reader.rs, B738) reads through the `KeySource` trait, and the only
+  implementations are test fakes and the oracle's scripted source in
+  tools/oracle/src/helpers/server/auth_key_lookup/fixtures.rs. B2320 built the read itself: betterlite-db's
+  `combined_key_read::reader::KeyReader` over `combined_key_read::postgres::PostgresKeyDatabase` is PrismaClient.get_data's
+  combined_view branch with its backoff, its cached-plan retry and its deprecated-key grace hop. Its ports
+  (PlanReconnect, KeyReadDiagnostics, KeyFailureHook, DbServiceEventSink) only have fakes, and PostgresKeyDatabase needs a
+  DatabaseClient that answers the attribute names `query_first` (QUERY_FIRST_METHOD) and
+  `litellm_deprecatedverificationtoken` (DEPRECATED_TOKEN_TABLE). This task builds the production source and the ports it
+  needs. B10265 installs the source in the server, so no route changes here.
+
+
+  One table client. Two copies of a DatabaseClient over a PostgresStore exist today: `PostgresTokenClient` in
+  crates/betterlite-server/src/key_list_filters/postgres.rs (B781; key_limit_policy/reads.rs and
+  key_reassignment/existing_key.rs import it) and a private one with the same name in
+  crates/betterlite-server-management/src/management_display_names.rs (B1645). Both answer only TOKEN_TABLE_ATTRIBUTE
+  with the store's pool and turn every lifecycle step into a no-op. The key source would need a third, so move the type
+  once into betterlite-db: a new module crates/betterlite-db/src/postgres_store/table_client.rs (`pub mod table_client;` in
+  postgres_store.rs) with `pub struct StoreTableClient<'store> { pub store: &'store PostgresStore, pub attributes:
+  &'static [&'static str] }`. Its DatabaseLifecycle is the copies' (is_connected is `store.pool.is_some()`, connect,
+  disconnect, start_refresh and stop_refresh return Ok, recreate returns Ok(false), Error is Infallible, the
+  `#[cfg_attr(test, mutants::skip)]` lines stay). Its DatabaseClient has Attribute = Pool, answers
+  `Attribute::Model(pool)` for a name in `attributes` while the store has a pool and Ok(None) otherwise, and keeps
+  token_refresh_enabled false, token_label "database token" and minted_url Ok(None). Keep the one-line comment that
+  says why the lifecycle steps never run. Delete both copies and switch their four users to `StoreTableClient { store,
+  attributes: &[TOKEN_TABLE_ATTRIBUTE] }`.
+
+
+  The read ports. A new module crates/betterlite-db/src/combined_key_read/system.rs (`pub mod system;` in
+  combined_key_read.rs) holds the three ports a production read needs and nothing else yet supplies.
+  `TracingKeyDiagnostics` (KeyReadDiagnostics) writes each Diagnostic at the level get_data logs it: CachedPlan with
+  tracing::warn (the warning at utils.py L4841-L4846), and TokenHash, AttemptFailure, FailureTraceback, Backoff,
+  DeprecatedUsed and DeprecatedLookupFailed with tracing::debug (print_verbose and verbose_proxy_logger.debug at L5127,
+  L5210, L4245 and L5251-L5254). `NoPlanReconnect` (PlanReconnect, Handle = ()) reads an observation with generation 0
+  and no handle, and its attempt answers Ok(false): no reconnect engine exists in production, so the cached-plan path
+  retries the same query once, as LiteLLM's _query_first_with_cached_plan_fallback does after attempt_db_reconnect
+  returns False. `TracingDbSink` (DbServiceEventSink, Failure = Infallible) writes every success and failure event at
+  tracing::debug with the service name (`DbService::as_str`), call_type, duration_seconds and, for a failure, the
+  error. LiteLLM sends these events to ServiceLogging, and with litellm.service_callback unset that does nothing a user
+  can see.
+
+
+  The source. A new module crates/betterlite-auth/src/auth_key_lookup/database.rs (`pub mod database;` in
+  auth_key_lookup.rs), next to jwt.rs's DatabaseJwtMappings, defines `pub struct DatabaseKeySource` with public fields
+  store (PostgresStore), hook (`Arc<dyn KeyFailureHook>`), jitter (migration_ledger::lock::SystemJitter, built by the
+  caller with try_new), tasks (TaskTracker) and deprecated (`Arc<Mutex<DeprecatedKeyCache>>`). Its KeySource::read_key
+  builds, for each call, a StoreTableClient over the store with `&[QUERY_FIRST_METHOD, DEPRECATED_TOKEN_TABLE]`, a
+  `PostgresKeyDatabase { database: Some(WriterPinnedClient::Writer(&client)) }`, and a combined KeyReader with
+  reconnect `&NoPlanReconnect`, sink `Arc::new(TracingDbSink)`, ReadServices { clock: &SystemWriteClock, jitter:
+  &self.jitter, pause: &TokioPause (tool_spend), diagnostics: &TracingKeyDiagnostics, hook: self.hook.as_ref(),
+  resolver: &NoSpanResolver, tasks: &self.tasks } and cache `Arc::clone(&self.deprecated)`. It reads
+  `CombinedKeyRequest { token: Some(hashed_token), query_type: KeyQueryType::FindUnique, check_deprecated: true,
+  use_writer, parent_otel_span }`: the call _fetch_key_object_from_db_unbounded makes with table_name combined_view,
+  get_data's default check_deprecated=True and use_writer=True only for check_db_only (auth_checks.py L3771-L3811). The
+  grace cache is one per source and outlives each read, since LiteLLM's _deprecated_key_cache is a module-level
+  LimitedSizeOrderedDict(max_size=1000) that every get_data call shares (utils.py L4196).
+
+
+  Tests. crates/betterlite-db/src/combined_key_read/system/tests.rs: diagnostics_follow_get_data_levels (a capturing
+  tracing subscriber sees CachedPlan at WARN and the other six at DEBUG), db_events_are_traced (a success and a failure
+  event come out with service postgres, the call_type and, for the failure, the error text) and
+  plan_reconnect_reports_none (attempt answers false and read_target has no handle).
+  crates/betterlite-auth/src/auth_key_lookup/database/tests.rs, over a real Postgres provisioned with
+  `PostgresFixture::provision_with_statements(url, pinned_schema::statements().await?)` and POSTGRES_TEST_URL read
+  through clap the way combined_key_read/tests/postgres.rs does: reads_a_seeded_key (a user row and a key row for
+  sk-source-live with models '{}' and spend 1.5 come back with the hashed token, the user_id and the spend),
+  unknown_key_reads_none, writer_pinned_read_finds_the_key (use_writer true), and
+  grace_hits_survive_the_deprecated_row (a deprecated row for sk-source-old pointing at the live key with revoke_at an
+  hour ahead resolves to the live key; after the deprecated row is deleted, a second read through the same source still
+  resolves it from the shared cache, and a fresh source does not). The four switched callers keep their own tests.
+
+
+  Estimate about 420 changed lines outside tests: 90 for StoreTableClient, 150 for the two deleted copies and the four
+  switched imports, 100 for the three ports, 80 for DatabaseKeySource.
+scope:
+  paths:
+    - "crates/betterlite-server-management/src/team_info/source/postgres.rs"
+    - crates/betterlite-db/src/postgres_store.rs
+    - crates/betterlite-db/src/postgres_store/table_client.rs
+    - crates/betterlite-db/src/postgres_store/table_client/**
+    - crates/betterlite-db/src/combined_key_read.rs
+    - crates/betterlite-db/src/combined_key_read/system.rs
+    - crates/betterlite-db/src/combined_key_read/system/**
+    - crates/betterlite-auth/src/auth_key_lookup.rs
+    - crates/betterlite-auth/src/auth_key_lookup/database.rs
+    - crates/betterlite-auth/src/auth_key_lookup/database/**
+    - crates/betterlite-server/src/key_list_filters/postgres.rs
+    - crates/betterlite-server/src/key_list_filters/tests/postgres.rs
+    - crates/betterlite-server/src/key_limit_policy/reads.rs
+    - crates/betterlite-server/src/key_reassignment/existing_key.rs
+    - crates/betterlite-server-management/src/management_display_names.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4862-L4883
+    why: get_data's signature, with check_deprecated=True and use_writer=False as defaults.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L5122-L5130
+    why: The combined_view find_unique branch and its debug line for the hashed token.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L5189-L5212
+    why: The grace hop to the active key and its debug line.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4196-L4246
+    why: The module-level deprecated key cache every read shares, and the debug line for a skipped lookup.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4792-L4852
+    why: The cached-plan warning, the reconnect attempt and the single retry of the same query.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L5245-L5266
+    why: The failure path, its print and debug traceback, and the detached failure_handler task.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/log_db_metrics.py#L28-L140
+    why: The DB service events log_db_metrics sends to ServiceLogging on success and on a database failure.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L3771-L3811
+    why: The key fetch that calls get_data with table_name combined_view, pinned to the writer only for check_db_only.
+dod:
+  - text: One DatabaseClient over a PostgresStore lives in betterlite-db's postgres_store::table_client, both PostgresTokenClient copies are gone, and the key list, key limit, key reassignment and display name tests still pass through it.
+    proof: [one-table-client]
+  - text: The production read ports log every diagnostic at get_data's level, trace DB service events at debug, and report that no plan reconnect happened.
+    proof: [read-ports]
+  - text: DatabaseKeySource reads a seeded key, misses an unknown one, reads pinned to the writer, and keeps grace hits in one cache shared by its reads, over LiteLLM's pinned schema.
+    proof: [key-source]
+checks:
+  optional: []
+  commands:
+    - id: one-table-client
+      why: A PostgresTokenClient copy is still there, or a caller broke when it moved to the shared client.
+      run: test -f crates/betterlite-db/src/postgres_store/table_client.rs && ! grep -rq 'struct PostgresTokenClient' crates && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^key_list_filters::tests::/) | test(/^key_limit_policy::tests::/) | test(/^key_reassignment::tests::/)' && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^management_display_names::tests::/)'
+    - id: read-ports
+      why: A production read port is missing or logs at another level than get_data.
+      run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^combined_key_read::system::tests::/)'
+    - id: key-source
+      why: No production KeySource exists, it reads with other flags than LiteLLM's key fetch, or it loses grace hits between reads.
+      run: cargo nextest run --locked -p betterlite-auth --no-tests=fail -E 'test(/^auth_key_lookup::database::tests::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - Building the source, the auth cache, the permission stores and the failure hook into ServerState, and every HTTP case for a seeded key, are B10265's.
+  - A production reconnect engine for PrismaClient.attempt_db_reconnect. None exists on main (betterlite-server-ops db_settings_reload/ports.rs has only NoReconnect), so NoPlanReconnect and B10265's empty DbReconnect stand in for it.
+  - Sending DB service events to service_callback loggers (prometheus_system, datadog, otel). No betterlite DB read sends them anywhere yet; TracingDbSink is the place to change once one does.
+pitfalls:
+  - "PostgresKeyDatabase asks the client for the attribute `query_first` for the combined row and `litellm_deprecatedverificationtoken` for the grace row; `find_first` is only the method name the pool selection reads, so leaving either attribute out fails every read with `the database has no attribute named ...`."
+  - The grace cache must be a field of DatabaseKeySource, built once; a DeprecatedKeyCache made inside read_key forgets every grace hit and makes grace_hits_survive_the_deprecated_row fail.
+  - SystemJitter::try_new can fail on OS entropy, so the source takes a built SystemJitter and read_key never constructs one.
+  - management_display_names.rs keeps its own comment above the deleted struct; move the reason to the shared type once instead of leaving two comments.
+  - The deprecated row's revoke_at column is TIMESTAMP(3) without a time zone, so the test binds a NaiveDateTime from Utc::now() plus one hour, not a DateTime<Utc>.
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

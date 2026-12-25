@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod unmapped_call_types;
 mod wiring;
 
 use std::collections::BTreeMap;
@@ -42,18 +43,21 @@ use betterlite_prometheus::collector_registry::CollectorRegistry;
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
-use crate::guardrails::callback_caps::traits::{GuardrailCallback, HookOverrides, ProxyCallback};
-use crate::prometheus_hooks::budget::BudgetLookupPort;
-use crate::prometheus_hooks::hooks::{PrometheusHookPorts, PrometheusHooks};
-use crate::prometheus_hooks::settings::PrometheusHookSettings;
-use crate::prometheus_remaining_budget::fan_out::RemainingBudgetFanOut;
+use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::proxy_logging::adapters::BuiltinProxyHook;
+use crate::proxy_logging::adapters::builtin::BuiltinHooks;
 use crate::proxy_logging::ports::ScheduledAlertTasks;
 use crate::proxy_logging::startup::{self, PROXY_HOOKS, register_callback_loggers};
 use crate::proxy_logging::state::alerts::{self, AlertLoggers};
 use crate::proxy_logging::state::{
     ProxyLogging, ProxyLoggingParts, ProxyLoggingUpdate, callbacks, values,
 };
+use crate::proxy_logging::testing::stub_callback;
+use betterlite_server_ops::prometheus_hooks::budget::BudgetLookupPort;
+use betterlite_server_ops::prometheus_hooks::gauges::budget_gauges;
+use betterlite_server_ops::prometheus_hooks::hooks::{PrometheusHookPorts, PrometheusHooks};
+use betterlite_server_ops::prometheus_hooks::settings::PrometheusHookSettings;
+use betterlite_server_spend::prometheus_remaining_budget::fan_out::RemainingBudgetFanOut;
 
 fn environment() -> Arc<dyn EnvironmentLookup + Send + Sync> {
     Arc::new(BTreeMap::<String, String>::new())
@@ -391,69 +395,38 @@ fn a_threshold_update_with_stored_alerting_starts_the_deprecation_check() {
     assert_eq!(schedule.deprecation.load(Ordering::SeqCst), 1);
 }
 
-struct StubCallback {
-    name: String,
-}
-
-impl StubCallback {
-    fn new(name: &str) -> Self {
-        Self {
-            name: name.to_owned(),
-        }
-    }
-}
-
-#[async_trait]
-impl ProxyCallback for StubCallback {
-    fn overrides(&self) -> HookOverrides {
-        HookOverrides::default()
-    }
-
-    fn class_name(&self) -> &str {
-        &self.name
-    }
-
-    fn is_base_logger(&self) -> bool {
-        false
-    }
-
-    fn enforces_request_content(&self) -> bool {
-        false
-    }
-
-    fn use_native_lifecycle_hooks(&self) -> bool {
-        false
-    }
-
-    fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
-        None
-    }
-}
-
-fn stub_callback(name: &str) -> Arc<dyn ProxyCallback> {
-    Arc::new(StubCallback::new(name))
-}
-
-fn stub_builtins() -> BTreeMap<String, BuiltinProxyHook> {
+fn stub_builtin_entries() -> BTreeMap<String, BuiltinProxyHook> {
     PROXY_HOOKS
         .iter()
         .map(|(name, _requires_database)| {
-            let factory: BuiltinProxyHook =
-                Arc::new(|_: &Arc<DualCache<LocalMemoryOps>>| stub_callback(name));
+            let label = *name;
+            let factory: BuiltinProxyHook = Arc::new(
+                move |_: &Arc<DualCache<LocalMemoryOps>>| -> Arc<dyn ProxyCallback> {
+                    stub_callback(label)
+                },
+            );
             ((*name).to_owned(), factory)
         })
         .collect()
 }
 
-fn parts_with_builtins() -> ProxyLoggingParts {
-    let mut parts = default_parts();
-    parts.builtin_proxy_hooks = stub_builtins();
-    parts
+fn build_with_builtins(parts: ProxyLoggingParts) -> ProxyLogging {
+    let logging = build(parts);
+    let hooks = BuiltinHooks {
+        entries: stub_builtin_entries(),
+        loggers: Vec::new(),
+        skills: None,
+        routing: None,
+    };
+    logging
+        .install_builtin_hooks(hooks)
+        .expect("the stub builtin hooks install");
+    logging
 }
 
 #[tokio::test]
 async fn init_callbacks_registers_the_open_source_hooks() {
-    let logging = build(parts_with_builtins());
+    let logging = build_with_builtins(default_parts());
     startup::init_callbacks(&logging, Vec::new()).expect("the callbacks initialize");
     assert!(callbacks::get_proxy_hook(&logging, "parallel_request_limiter").is_some());
     assert!(callbacks::get_proxy_hook(&logging, "prompt_cache_prediction").is_some());
@@ -463,19 +436,24 @@ async fn init_callbacks_registers_the_open_source_hooks() {
 
 #[tokio::test]
 async fn init_callbacks_registers_the_database_hook_with_a_database() {
-    let mut parts = parts_with_builtins();
+    let mut parts = default_parts();
     parts.database_present = true;
-    let logging = build(parts);
+    let logging = build_with_builtins(parts);
     startup::init_callbacks(&logging, Vec::new()).expect("the callbacks initialize");
     assert!(callbacks::get_proxy_hook(&logging, "autorouter_baseline_cache").is_some());
-    assert_eq!(callbacks::callbacks(&logging).await.len(), 9);
+    let listed = callbacks::callbacks(&logging).await;
+    assert_eq!(listed.len(), 9);
+    assert_eq!(
+        listed.last().map(|callback| callback.class_name()),
+        Some("autorouter_baseline_cache")
+    );
 }
 
 #[tokio::test]
 async fn init_callbacks_replaces_configured_callbacks_in_place() {
-    let mut parts = parts_with_builtins();
+    let mut parts = default_parts();
     parts.configured_callbacks = vec!["custom".to_owned(), "otel".to_owned()];
-    let logging = build(parts);
+    let logging = build_with_builtins(parts);
     let custom = stub_callback("custom_instance");
     startup::init_callbacks(&logging, vec![("custom".to_owned(), custom)])
         .expect("the callbacks initialize");
@@ -494,6 +472,34 @@ async fn init_callbacks_replaces_configured_callbacks_in_place() {
 }
 
 #[tokio::test]
+async fn init_callbacks_appends_unplaced_hooks() {
+    let mut parts = default_parts();
+    parts.configured_callbacks = vec!["guard".to_owned()];
+    let logging = build_with_builtins(parts);
+    let hooks = vec![
+        ("guard".to_owned(), stub_callback("guard_placed")),
+        ("legacy".to_owned(), stub_callback("legacy_appended")),
+        ("guard".to_owned(), stub_callback("guard_appended")),
+    ];
+    startup::init_callbacks(&logging, hooks).expect("the callbacks initialize");
+    let names: Vec<String> = callbacks::callbacks(&logging)
+        .await
+        .iter()
+        .map(|callback| callback.class_name().to_owned())
+        .collect();
+    assert_eq!(names.len(), 11);
+    assert_eq!(names.first().map(String::as_str), Some("guard_placed"));
+    assert_eq!(
+        names.get(1).map(String::as_str),
+        Some("parallel_request_limiter")
+    );
+    assert_eq!(
+        names.get(9..),
+        Some(&["legacy_appended".to_owned(), "guard_appended".to_owned()][..])
+    );
+}
+
+#[tokio::test]
 async fn init_callbacks_builds_usage_cache_hooks_from_the_internal_cache() {
     let seen = Arc::new(Mutex::new(None::<Arc<DualCache<LocalMemoryOps>>>));
     let captured = Arc::clone(&seen);
@@ -501,11 +507,17 @@ async fn init_callbacks_builds_usage_cache_hooks_from_the_internal_cache() {
         *captured.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(cache));
         stub_callback("prompt_cache_prediction")
     });
-    let mut parts = parts_with_builtins();
-    parts
-        .builtin_proxy_hooks
-        .insert("prompt_cache_prediction".to_owned(), factory);
-    let logging = build(parts);
+    let mut entries = stub_builtin_entries();
+    let _previous = entries.insert("prompt_cache_prediction".to_owned(), factory);
+    let logging = build(default_parts());
+    logging
+        .install_builtin_hooks(BuiltinHooks {
+            entries,
+            loggers: Vec::new(),
+            skills: None,
+            routing: None,
+        })
+        .expect("the stub builtin hooks install");
     startup::init_callbacks(&logging, Vec::new()).expect("the callbacks initialize");
     let observed = seen
         .lock()
@@ -647,8 +659,11 @@ fn prometheus_logger() -> PrometheusHooks {
         settings.limits,
         settings.end_user,
     ));
-    let budget =
-        RemainingBudgetFanOut::new(Arc::clone(&port), Duration::from_secs(1_u64), &port.gauges);
+    let budget = RemainingBudgetFanOut::new(
+        Arc::clone(&port),
+        Duration::from_secs(1_u64),
+        &budget_gauges(collectors.as_ref()),
+    );
     PrometheusHooks::new(
         collectors,
         settings,

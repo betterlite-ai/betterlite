@@ -1,0 +1,15 @@
+kind: helper
+name: bulk-user-write-seed
+call:
+  bulk_user_write:
+    function: payload
+    users:
+      - index: 0
+        user_id: u-seed
+        row:
+          user_id: u-seed
+        teams: []
+    writes: []
+    failures: []
+env: {}
+compare: {ignore: []}

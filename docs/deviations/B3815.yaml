@@ -1,0 +1,9 @@
+task: B3815
+deviations:
+  - what: The end-user permission guardrail also reads user_api_key_end_user_id from metadata after the top level and litellm_metadata.
+    why: Chat completions store the end user in metadata. Missing that identity would expose every MCP tool to a restricted user.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/mcp_end_user_permission/mcp_end_user_permission.py#L136-L139
+  - what: A direct apply_guardrail call with response input leaves tools untouched.
+    why: The permission check runs only on requests. LiteLLM advertises pre_call but its method ignores input_type when called directly.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/mcp_end_user_permission/mcp_end_user_permission.py#L57-L65
+kept_bugs: []

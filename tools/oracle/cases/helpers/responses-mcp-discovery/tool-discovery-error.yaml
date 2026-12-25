@@ -1,0 +1,29 @@
+kind: helper
+name: tool-discovery-error
+call:
+  responses_mcp_discovery:
+    settings:
+      header_name: x-mcp-auth
+    request:
+      user_api_key_auth: {user_id: key-4}
+    servers:
+      - server_id: weather
+        name: WeatherName
+        transport: http
+        url: https://weather.example/mcp
+    database: true
+    toolset_errors:
+      broken: lookup down
+    tools: []
+    gateway_tools:
+      - type: mcp
+        server_url: litellm_proxy/mcp/broken
+      - type: mcp
+        server_url: litellm_proxy/mcp/weather
+    fetched_tools:
+      - name: broken-tool
+        description: null
+        inputSchema: {type: object}
+    allowed_server_ids: [weather]
+env: {}
+compare: {ignore: []}

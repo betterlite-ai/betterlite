@@ -3,8 +3,8 @@ use betterlite_db::resource_rows::ResourceRowsError;
 use betterlite_router::deployment_identity::error::InvalidDeployment;
 use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
-use betterlite_server::config_overlay_port::ConfigOverlayPortError;
 use betterlite_server_management::db_row_decrypt::error::DbRowDecryptError;
+use betterlite_server_ops::config_overlay_port::ConfigOverlayPortError;
 use thiserror::Error;
 
 use super::ports::ConfigParamError;

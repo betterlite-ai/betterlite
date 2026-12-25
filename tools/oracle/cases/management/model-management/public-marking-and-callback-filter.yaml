@@ -1,0 +1,27 @@
+kind: http_scenario
+name: public-marking-and-callback-filter
+config: |-
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_key: sk-openai
+    - model_name: text-embedding-3-small
+      litellm_params:
+        model: openai/text-embedding-3-small
+        api_key: sk-openai
+  litellm_settings:
+    public_model_groups:
+      - gpt-4o
+  general_settings:
+    master_key: sk-test
+env: {}
+steps:
+  - name: public-list-marks-its-groups-and-no-callback-hides-a-name
+    request:
+      method: GET
+      path: /model_group/info
+      headers:
+        authorization: Bearer sk-test
+    compare:
+      body: whole

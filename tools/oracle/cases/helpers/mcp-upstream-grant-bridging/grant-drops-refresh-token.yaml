@@ -1,0 +1,20 @@
+{
+  "kind": "helper",
+  "name": "mcp-upstream-grant-bridging-grant-drops-refresh-token",
+  "call": {
+    "b4666": {
+      "function": "grant_from_response",
+      "responses": [
+        {
+          "access_token": "a",
+          "refresh_token": "long-lived",
+          "expires_in": 0.4
+        }
+      ]
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

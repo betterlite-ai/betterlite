@@ -52,7 +52,7 @@ pub trait MessagesRouting: DeploymentLookup + Send + Sync {
 
     fn is_deployment_name(&self, model: &str) -> bool;
 
-    async fn anthropic_messages(
+    async fn route_call(
         &self,
         data: JsonMap,
         specific_deployment: bool,

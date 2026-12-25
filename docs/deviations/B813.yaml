@@ -1,0 +1,49 @@
+task: B813
+deviations:
+  - what: >-
+      A team row's inherited access-group models, MCP server IDs and agent IDs come back in
+      sorted order, where LiteLLM builds each list from a Python set whose iteration order the
+      language does not promise and which changes with hash randomization.
+    why: >-
+      The three unions are set-like: duplicates vanish and no caller can rely on an order Python
+      itself refuses to guarantee. A stable sorted list makes the response comparable across
+      runs, and the Rust Postgres test pins the union members.
+    link: 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5764-L5771'
+  - what: >-
+      A page value larger than i64 saturates the SQL offset and the echoed page, where LiteLLM
+      passes Python's unbounded int to Prisma.
+    why: >-
+      The query binding uses i64, and PostgreSQL's OFFSET is a bigint; a value beyond that range
+      cannot reach a query either way. LiteLLM's Prisma call rejects the out-of-range integer and
+      the request answers the generic 500, while betterlite keeps the query and echoes the largest
+      representable page. The route's own bounds (page >= 1, 1 <= page_size <= 100) are unaffected.
+    link: 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5684'
+  - what: >-
+      GET /team/list with a caller whose user row is absent reads the caller as having no
+      org-admin scope: an explicit own-user query answers that user's (empty) page, and any other
+      query answers 401.
+    why: >-
+      LiteLLM's _authorize_and_filter_teams calls get_user_object outside a try, so the
+      UserNotFoundError it raises for a missing row reaches the unhandled-exception handler as a
+      500. B1209's _get_org_admin_org_ids treats the same missing row as no org-admin scope, and
+      the legacy authorization now reuses that lookup, as the v2 access check already does; a
+      missing user row is a data condition no working setup relies on as a server failure.
+    link: 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5805-L5815'
+kept_bugs:
+  - what: >-
+      The legacy /team/list embeds every stored key row for a team, including the hashed token,
+      spend and budget fields, with no expiry filter and no token stripping.
+    why: >-
+      The endpoint has always returned the team's key rows this way, and a caller that reads team
+      budgets or key metadata from this response depends on it. The task explicitly asks for the
+      same behavior, and the Rust Postgres test pins one key per team and the unchanged fields.
+    link: 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5905-L5906'
+  - what: >-
+      GET /team/filter/ui has no role check even though its docstring calls it proxy-admin only,
+      so any authenticated caller the middleware admits can list every team.
+    why: >-
+      LiteLLM itself has only the authentication dependency on this route, and the task says to
+      use the middleware policy rather than the docstring. A deployment whose internal users use
+      this filter would break if betterlite added a check LiteLLM never had, so the oracle case
+      and the domain test keep the open behavior.
+    link: 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5982-L5985'

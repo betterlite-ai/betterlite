@@ -6,12 +6,14 @@ use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::public_endpoints::resource_hubs::agent_hub::public_agent_cards;
-use betterlite_server::public_endpoints::resource_hubs::error::ResourceHubsError;
-use betterlite_server::public_endpoints::resource_hubs::mcp_hub::public_mcp_servers as build_mcp_servers;
-use betterlite_server::public_endpoints::resource_hubs::plugin_table::{PluginRow, PluginTable};
-use betterlite_server::public_endpoints::resource_hubs::skill_hub::plugin_response;
 use betterlite_server_base::custom_url::CustomUrls;
+use betterlite_server_ops::public_endpoints::resource_hubs::agent_hub::public_agent_cards;
+use betterlite_server_ops::public_endpoints::resource_hubs::error::ResourceHubsError;
+use betterlite_server_ops::public_endpoints::resource_hubs::mcp_hub::public_mcp_servers as build_mcp_servers;
+use betterlite_server_ops::public_endpoints::resource_hubs::plugin_table::{
+    PluginRow, PluginTable,
+};
+use betterlite_server_ops::public_endpoints::resource_hubs::skill_hub::plugin_response;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio::runtime::Builder;

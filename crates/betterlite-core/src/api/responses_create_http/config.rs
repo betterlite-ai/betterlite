@@ -10,6 +10,7 @@ use betterlite_prompts::arguments::json::Object;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
+use crate::api::copilot_responses::stream::StreamItemIds;
 use crate::api::responses_compact_http::error::ConfigFailure;
 use crate::api::vector_store_http_write::error::{BaseLlmException, HeaderMap};
 
@@ -124,14 +125,18 @@ pub struct Signed {
 
 // The BaseResponsesAPIConfig members both create handlers call; B1114 adapts a provider config to this
 pub trait CreateConfig: Send + Sync {
+    // LiteLLM awaits validate_environment, which the subscription providers use to read their token
     fn validate_environment(
         &self,
         headers: Headers,
         model: &str,
         params: &CreateParams,
-    ) -> Result<Headers, ConfigFailure>;
+    ) -> impl Future<Output = Result<Headers, ConfigFailure>> + Send;
 
-    fn complete_url(&self, params: &CreateParams) -> Result<String, ConfigFailure>;
+    fn complete_url(
+        &self,
+        params: &CreateParams,
+    ) -> impl Future<Output = Result<String, ConfigFailure>> + Send;
 
     fn transform_request(
         &self,
@@ -172,6 +177,11 @@ pub trait CreateConfig: Send + Sync {
         state: &mut LoggingState,
         env: &PrePostEnv<'_>,
     ) -> Result<ResponsesReply, ConfigFailure>;
+
+    // LiteLLM's Copilot Responses config rewrites item ids with a map that lives for one stream
+    fn stream_item_ids(&self) -> Option<StreamItemIds> {
+        None
+    }
 
     fn error_class(&self, message: &str, status_code: u16, headers: HeaderMap) -> BaseLlmException;
 }

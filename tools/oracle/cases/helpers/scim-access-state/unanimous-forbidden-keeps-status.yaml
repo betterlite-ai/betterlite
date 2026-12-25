@@ -1,0 +1,10 @@
+kind: helper
+name: scim-access-state-unanimous-forbidden-keeps-status
+call:
+  b10024:
+    failures:
+      - {description: "add test-user-a to test-team-a: denied", status_code: 403}
+      - {description: "remove test-user-a from test-team-b: denied", status_code: 403}
+    attempted: 2
+env: {}
+compare: {ignore: []}

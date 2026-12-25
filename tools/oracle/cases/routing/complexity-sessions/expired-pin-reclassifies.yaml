@@ -1,0 +1,25 @@
+kind: probe
+name: expired-pin-reclassifies
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      complexity_sessions:
+        session_affinity: true
+        tiers:
+          SIMPLE: cheap-a
+          MEDIUM: mid
+        pins:
+          "complexity_router_session_affinity:v1:probe:unscoped:s1": {model: cheap-a, tier: SIMPLE}
+        expired_pins:
+          - "complexity_router_session_affinity:v1:probe:unscoped:s1"
+        steps:
+          - messages:
+              - {role: user, content: hello}
+            request_kwargs:
+              metadata: {session_id: s1}
+            classified:
+              model: mid
+              decision: {cause: heuristic_scorer, tier: MEDIUM}
+compare:
+  ignore: []

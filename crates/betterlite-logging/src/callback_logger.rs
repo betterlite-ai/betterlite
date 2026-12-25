@@ -1,5 +1,7 @@
 pub mod error;
 pub mod event;
+pub mod payload_reader;
+pub mod prometheus_jobs;
 pub mod resolver;
 mod tests;
 
@@ -8,12 +10,15 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use error::LoggerError;
-use event::LoggerEvent;
+use event::{LoggerEvent, SuccessCall};
+use payload_reader::RequestPayloadReader;
+use prometheus_jobs::PrometheusJobs;
 
 use crate::audit::payload::StandardAuditLogPayload;
 use crate::cold_storage_key::ColdStorageTarget;
 use crate::exporter_options::failure_counter::CallbackFailureCounter;
 use crate::mcp_tool_hook::types::{McpPostCallResponse, McpToolHookCall};
+use crate::spend_bodies::support::Fields;
 
 // CustomLogger's own body is pass, so a logger overrides only the events it handles
 #[async_trait]
@@ -43,6 +48,21 @@ pub trait CallbackLogger: Send + Sync {
         None
     }
 
+    // CustomLogger's cold storage read is only a docstring, so a logger answers nothing unless it overrides it
+    async fn cold_storage_request(&self, _object_key: &str) -> Result<Option<Fields>, LoggerError> {
+        Ok(None)
+    }
+
+    // only an AdditionalLoggingUtils logger serves a whole logged request by its id
+    fn payload_reader(&self) -> Option<&dyn RequestPayloadReader> {
+        None
+    }
+
+    // only the Prometheus logger serves the capture rate and budget refresh jobs, which look it up in the registry on every run
+    fn prometheus_jobs(&self) -> Option<&dyn PrometheusJobs> {
+        None
+    }
+
     fn log_success_event(&self, _event: &LoggerEvent) -> Result<(), LoggerError> {
         Ok(())
     }
@@ -57,6 +77,20 @@ pub trait CallbackLogger: Send + Sync {
 
     async fn async_log_success_event(&self, _event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
         Ok(())
+    }
+
+    // only a logger that reads the call details gets a SuccessCall, as LiteLLM passes kwargs only to CustomLogger
+    fn reads_call_details(&self) -> bool {
+        false
+    }
+
+    // the default keeps a logger that overrides only async_log_success_event working unchanged
+    async fn async_log_success_call(
+        &self,
+        event: Arc<LoggerEvent>,
+        _call: Arc<SuccessCall>,
+    ) -> Result<(), LoggerError> {
+        self.async_log_success_event(event).await
     }
 
     async fn async_log_failure_event(&self, _event: Arc<LoggerEvent>) -> Result<(), LoggerError> {

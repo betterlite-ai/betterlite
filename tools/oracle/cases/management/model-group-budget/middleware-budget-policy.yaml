@@ -1,0 +1,19 @@
+kind: helper
+name: model-access-group-budget-middleware-policy
+call:
+  b825:
+    calls:
+      - method: put
+        access_group: production-models
+        body: '{"max_budget": 5}'
+        authenticated: false
+        database: null
+        caller: {user_id: null}
+env: {}
+compare:
+  ignore:
+    - pointer: /value/0/body/error/message
+      why: >-
+        The 401 envelope's status, type, param and code match; the message wording belongs to
+        B052's authentication stage on both servers. The case pins that the auth gate answers
+        before the database check and before the body is read.

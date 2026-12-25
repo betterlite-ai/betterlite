@@ -1,0 +1,30 @@
+name: customer-create-new-existing-budget
+config: |
+  general_settings:
+    master_key: oracle-master-existing-budget
+env: {}
+request:
+  method: POST
+  path: /customer/new
+  headers:
+    Authorization: Bearer oracle-master-existing-budget
+  body:
+    user_id: existing-budget-customer
+    budget_id: seeded-budget
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: alice}]
+    budgets: [{budget_id: seeded-budget, user_id: alice, max_budget: 5}]
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  numeric:
+    - pointer: /litellm_budget_table/max_budget
+      absolute_tolerance: 0
+      why: the seeded amount is the same, but PostgreSQL writes an integral float without a decimal point and pydantic writes 5.0
+  ignore:
+    - pointer: /litellm_budget_table/created_at
+      why: the two fixtures seed the row at different instants

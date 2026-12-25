@@ -1,0 +1,22 @@
+name: customer-create-block-no-db
+config: |
+  general_settings:
+    master_key: oracle-master-block-no-db
+# No database fixture: the block handler raises its own diagnostic inside the try block.
+env:
+  ORACLE_CASE_GROUP: customer-create-block-no-db
+request:
+  method: POST
+  path: /customer/block
+  headers:
+    Authorization: Bearer oracle-master-block-no-db
+  body:
+    user_ids: [someone]
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /detail/error
+      why: LiteLLM re-wraps its own HTTPException through str(), which prefixes the status and Python's dict repr

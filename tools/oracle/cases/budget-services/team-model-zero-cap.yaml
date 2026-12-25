@@ -1,0 +1,82 @@
+# A team whose model_max_budget caps the requested model at 0 refuses its team key, which sets no cap of its own.
+name: budget-services-team-model-zero-cap
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-master
+    disable_auto_add_proxy_admin_to_teams: true
+  model_list:
+    - model_name: budget-capped-model
+      litellm_params:
+        model: openai/budget-capped-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+    - model_name: budget-uncapped-model
+      litellm_params:
+        model: openai/budget-uncapped-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+upstream: []
+database:
+  seed:
+    # one row is what makes the case boot with a database; the team and its key come from the routes below
+    users: [{user_id: budget-team-admin}]
+steps:
+  - request:
+      method: POST
+      path: /team/new
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {team_id: budget-team, model_max_budget: {budget-capped-model: {max_budget: 0, budget_duration: 1d}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /model_max_budget, why: LiteLLM echoes the cap as a parsed BudgetConfig; the refused request in the last step proves the stored cap}
+      expected_difference:
+        - pointer: /spend
+          reference: 0.0
+          rust: 0
+          why: Exact zero from float and decimal serializers
+          link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L191"
+  # the team is created by the route above, so each proxy mints the team key itself
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {team_id: budget-team}
+    captures:
+      - {name: team-key, source: {body: {pointer: /key}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer {{capture:team-key:raw}}
+      body:
+        model: budget-capped-model
+        messages:
+          - {role: user, content: Say hello.}
+        stream: false
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message

@@ -1,0 +1,34 @@
+kind: helper
+name: merged-card-basic
+call:
+  b4785:
+    upstream:
+      protocolVersion: "0.3.0"
+      name: Card Agent
+      description: An upstream agent.
+      url: http://upstream.test/a2a
+      version: "2.1.0"
+      capabilities:
+        streaming: true
+        pushNotifications: true
+      defaultInputModes:
+        - text
+        - file
+      defaultOutputModes: []
+      skills:
+        - id: chat
+          name: Chat
+          description: Conversational interaction.
+          tags:
+            - chat
+          examples:
+            - hello
+      preferredTransport: JSONRPC
+      iconUrl: https://upstream.test/icon.png
+      documentationUrl: https://upstream.test/docs
+    agent_id: agent-1
+    proxy_base: https://proxy.example.com
+    agent_name: writer
+env: {}
+compare:
+  ignore: []

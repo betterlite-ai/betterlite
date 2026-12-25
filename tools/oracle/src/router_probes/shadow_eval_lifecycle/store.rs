@@ -5,7 +5,7 @@ use std::sync::{Mutex, PoisonError};
 use betterlite_server::shadow_eval_lifecycle::store::{
     TargetKeyRow, TargetRows, TargetTeamRow, TargetUserRow,
 };
-use betterlite_server::shadow_result_aggregation::legs::LegRow;
+use betterlite_server_inference::shadow_result_aggregation::legs::LegRow;
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use thiserror::Error;

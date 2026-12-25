@@ -1,0 +1,118 @@
+# FastAPI's page bounds reject 0, 101 and a non-number before any database read; the spend role is refused to a plain user, and a tool that is not registered answers 404 on both reads while its logs stay an empty page.
+name: tool-reports-pagination-auth-and-missing
+config: |
+  general_settings:
+    master_key: oracle-b1607-page
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: admin1}
+      - {user_id: user1}
+    keys:
+      - {token: sk-b1607-admin, user_id: admin1, role: proxy_admin}
+      - {token: sk-b1607-user, user_id: user1, role: internal_user}
+    dashboard: {logs: []}
+    dashboard_governance:
+      tools:
+        - {tool_id: tool-a, tool_name: weather_tool}
+steps:
+  - request:
+      method: GET
+      path: /v1/tool/weather_tool/logs?page=0
+      headers: {authorization: Bearer sk-b1607-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /detail/0/input
+          why: FastAPI's validation issue also carries the rejected input, and betterlite's decoder omits it.
+        - pointer: /detail/0/ctx
+          why: FastAPI's detail also carries the context pydantic attaches to the check (a bound), and betterlite's issue carries only type, loc and msg.
+        - pointer: /detail/0/url
+          why: FastAPI's detail also carries the issue's documentation url, and betterlite's issue carries only type, loc and msg.
+  - request:
+      method: GET
+      path: /v1/tool/weather_tool/logs?page_size=101
+      headers: {authorization: Bearer sk-b1607-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /detail/0/input
+          why: FastAPI's validation issue also carries the rejected input, and betterlite's decoder omits it.
+        - pointer: /detail/0/ctx
+          why: FastAPI's detail also carries the context pydantic attaches to the check (a bound), and betterlite's issue carries only type, loc and msg.
+        - pointer: /detail/0/url
+          why: FastAPI's detail also carries the issue's documentation url, and betterlite's issue carries only type, loc and msg.
+  - request:
+      method: GET
+      path: /v1/tool/weather_tool/logs?page=abc
+      headers: {authorization: Bearer sk-b1607-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /detail/0/input
+          why: FastAPI's validation issue also carries the rejected input, and betterlite's decoder omits it.
+        - pointer: /detail/0/ctx
+          why: FastAPI's detail also carries the context pydantic attaches to the check (a bound), and betterlite's issue carries only type, loc and msg.
+        - pointer: /detail/0/url
+          why: FastAPI's detail also carries the issue's documentation url, and betterlite's issue carries only type, loc and msg.
+  - request:
+      method: GET
+      path: /v1/tool/spend
+      headers: {authorization: Bearer sk-b1607-user}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/tool/missing_tool
+      headers: {authorization: Bearer sk-b1607-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/tool/missing_tool/detail
+      headers: {authorization: Bearer sk-b1607-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/tool/weather_tool/logs
+      headers: {authorization: Bearer sk-b1607-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/tool/weather_tool/logs?page=2&page_size=7
+      headers: {authorization: Bearer sk-b1607-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

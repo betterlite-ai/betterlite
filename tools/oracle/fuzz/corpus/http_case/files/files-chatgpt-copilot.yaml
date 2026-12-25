@@ -1,0 +1,20 @@
+name: files-chatgpt-copilot
+config: |
+  general_settings:
+    master_key: oracle-master
+env:
+  CHATGPT_TOKEN_DIR: "{{files}}/chatgpt"
+  GITHUB_COPILOT_TOKEN_DIR: "{{files}}/copilot"
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {}
+  body: null
+upstream: []
+files:
+  chatgpt/auth.json: |
+    {"access_token": "chatgpt-token", "refresh_token": "chatgpt-refresh", "expires_at": 4102444800}
+  copilot/access-token: |
+    copilot-access-token
+  copilot/api-key.json: |
+    {"token": "copilot-api-key", "expires_at": 4102444800, "endpoints": {"api": "{{upstream}}"}}

@@ -1,0 +1,65 @@
+kind: http_scenario
+name: content-route-aliases
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+  environment_variables:
+    OPENAI_API_BASE: "{{upstream}}"
+    OPENAI_API_KEY: sk-upstream
+env: {}
+setup:
+  users:
+    - user_id: user-1
+  keys:
+    - token: sk-seeded
+      user_id: user-1
+steps:
+  - name: v1-alias
+    request:
+      method: GET
+      path: /v1/files/file-1/content
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: text/plain
+        body: raw-one
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - name: files-alias-with-a-seeded-key
+    request:
+      method: GET
+      path: /files/file-2/content
+      headers:
+        authorization: Bearer sk-seeded
+    upstream:
+      - status: 200
+        headers:
+          content-type: text/plain
+        body: raw-two
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - name: provider-alias
+    request:
+      method: GET
+      path: /openai/v1/files/file-3/content
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: text/plain
+        body: raw-three
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - name: a-slash-inside-the-file-id
+    request:
+      method: GET
+      path: /v1/files/dir/file-4/content
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: text/plain
+        body: raw-four
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

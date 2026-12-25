@@ -1,0 +1,13 @@
+kind: helper
+name: auth-jwt-key-resolution-inactive-mapping
+call:
+  jwt_key_resolution:
+    fields:
+      virtual_key_claim_field: role
+      virtual_key_mapping_cache_ttl: 1.5
+      unregistered_jwt_client_behavior: reject
+    claims: {role: admin, _litellm_jwt_issuer: "https://idp.example"}
+    mappings:
+      - {jwt_issuer: "https://idp.example", jwt_claim_name: role, jwt_claim_value: admin, token: hash-inactive, is_active: false}
+env: {}
+compare: {ignore: []}

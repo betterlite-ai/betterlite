@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_server::search_tool_refresh::RouterSearchRefresh as _;
+use betterlite_server_mcp::search_tool_refresh::RouterSearchRefresh as _;
 use tokio::time::timeout;
 
 use self::support::{
@@ -27,6 +27,8 @@ async fn loaders_run_in_litellm_order_and_finish_with_safe_overrides() {
             "guardrails",
             "policies",
             "attachments",
+            "vector_stores",
+            "vector_store_indexes",
             "agents",
             "pass_through",
             "prompts",

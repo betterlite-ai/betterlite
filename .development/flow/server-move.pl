@@ -209,11 +209,85 @@ for my $m (@mods) {
 }
 sub is_test { my $f = shift; return $testflag{$f} || $f =~ m{(^|/)tests?(/|\.rs$)} ? 1 : 0 }
 @rs = grep { /\.rs$/ } @files;
+# a [[test]], [[bench]] or [[example]] whose root sits in a moved module goes to the new crate's manifest, and its files are test code
+my $target_re = qr/^\[\[(?:test|bench|example)\]\]\n(?:[^\[\n][^\n]*\n)*/m;
+my $mods_re = join "|", map { quotemeta } @mods;
+my @moved_targets = grep { /^path = "src\/(?:$mods_re)[\/.]/m } slurp("$S/Cargo.toml") =~ /($target_re)/g;
+my %target_files;
+walk("$S/" . (/^path = "([^"]+)"/m)[0], 1, \%target_files) for @moved_targets;
+for my $f (sort keys %target_files) {
+    $testflag{$f} = 1;
+    my $c = strip(slurp($f));
+    while ($c =~ /\bbetterlite_server::(\w+)/g) {
+        die "$f, a file of a moved [[test]], names betterlite_server::$1, which stays\n" unless $moved{$1};
+    }
+}
+
+# ---- re-exports ----
+# a path through a module's top-level `pub(crate) use` names the use's target once that target sits in another module or crate (a target inside the same module may be private there)
+sub file_mod {
+    my $p = shift =~ s{^\Q$S\E/src/}{}r;
+    return () if $p !~ m{/} && $p =~ /^(?:lib|main)\.rs$/;
+    $p =~ s{(?:/mod)?\.rs$}{};
+    return split m{/}, $p;
+}
+my %reexport;
+for my $f (grep { /\.rs$/ && -f $_ } tracked("$S/src")) {
+    my @here = file_mod($f);
+    next unless @here;
+    my $c = strip(slurp($f));
+    while ($c =~ /^pub(?:\(crate\))? use\s+([^;]*);/mg) {
+        my @tok = $1 =~ /(\{|\}|,|::|\*|\w+)/g;
+        next if grep { $_ eq '*' || $_ eq 'as' } @tok;
+        for my $leaf (expand(\@tok, [])) {
+            my @t = @$leaf;
+            next if grep { $_ eq 'self' } @t[1 .. $#t];
+            if ($t[0] eq 'self') { @t = ('crate', @here, @t[1 .. $#t]) }
+            elsif ($t[0] eq 'super') {
+                my @up = @here;
+                while (@t && $t[0] eq 'super') { pop @up; shift @t }
+                @t = ('crate', @up, @t);
+            }
+            $reexport{ join "::", 'crate', @here, $leaf->[-1] } = [@t];
+        }
+    }
+}
+# $into_moved limits it to paths into the moved modules, as kept files need
+sub resolve {
+    my ($into_moved, @p) = @_;
+    return @p if $into_moved && !$moved{ $p[1] // "" };
+    my @r = @p;
+    for (1 .. 8) {
+        my $hit = 0;
+        for my $n (reverse 3 .. @r) {
+            my $t = $reexport{ join "::", @r[0 .. $n - 1] } or next;
+            @r = (@$t, @r[$n .. $#r]);
+            $hit = 1;
+            last;
+        }
+        last if !$hit || $r[0] ne 'crate';
+    }
+    return $r[0] eq 'crate' && $r[1] eq $p[1] ? @p : @r;
+}
+sub resolve_text {
+    my ($t, $into_moved) = @_;
+    $t =~ s{^([ \t]*)((?:pub(?:\([^)]*\))?\s+)?use\s+)crate::([^;]*);}{
+        my ($indent, $kw, $tree) = ($1, $2, $3);
+        my @tok = $tree =~ /(\{|\}|,|::|\*|\w+)/g;
+        my @leaves = (grep { $_ eq '*' || $_ eq 'as' || $_ eq 'self' } @tok) ? () : expand(\@tok, ['crate']);
+        my @new = map { [resolve($into_moved, @$_)] } @leaves;
+        my $changed = grep { join("::", @{ $leaves[$_] }) ne join("::", @{ $new[$_] }) } 0 .. $#leaves;
+        $changed ? join("\n", map { $indent . $kw . join("::", @$_) . ";" } @new) : "$indent${kw}crate::$tree;"
+    }mge;
+    $t =~ s{\bcrate((?:::\w+)+)}{join "::", resolve($into_moved, 'crate', split /::/, substr($1, 2))}ge;
+    return $t;
+}
+my %resolved = map { $_ => resolve_text(slurp($_), 0) } @rs;
 
 # ---- checks before anything changes ----
 my @stop;
 for my $f (@rs) {
-    my $c = strip(slurp($f));
+    my $c = strip($resolved{$f});
     my $n = 0;
     for my $l (split /\n/, $c) {
         $n++;
@@ -228,6 +302,20 @@ die "the module list is wrong:\n  " . join("\n  ", @stop) . "\n" if @stop;
 for my $f (@rs) {
     my $raw = slurp($f);
     die "$f uses a feature other than testing\n" if $raw =~ /feature\s*=\s*"(?!testing")/;
+}
+my $resolved_files = 0;
+for my $f (@rs) {
+    next if $resolved{$f} eq slurp($f);
+    spit($f, $resolved{$f});
+    $resolved_files++;
+}
+my %in_rs = map { $_ => 1 } @rs;
+for my $f (grep { /\.rs$/ && -f $_ && !$in_rs{$_} && !m{^\Q$S\E/fuzz/} } tracked("$S/src", "$S/tests", "$S/benches", "$S/examples")) {
+    my $raw = slurp($f);
+    my $t = resolve_text($raw, 1);
+    next if $t eq $raw;
+    spit($f, $t);
+    $resolved_files++;
 }
 
 # ---- dependencies of the moved files ----
@@ -274,6 +362,40 @@ for my $m (@mods) {
     git("mv", "$S/src/$m", "$C/src/$m") if -d "$S/src/$m";
 }
 my @moved_files = map { s{^\Q$S\E/}{$C/}r } @files;
+for my $f (map { s{^\Q$S\E/}{$C/}r } keys %target_files) {
+    my $t = slurp($f);
+    spit($f, $t) if $t =~ s/\bbetterlite_server::(?=(?:$mods_re)\b)/${LIB}::/g;
+}
+
+# files outside src that only moved modules include (data and asset JSON) move along; both crates sit in crates/, so the relative paths stay valid
+sub canon {
+    my @out;
+    for my $seg (split m{/}, shift) {
+        next if $seg eq '.' || $seg eq '';
+        if ($seg eq '..' && @out && $out[-1] ne '..') { pop @out } else { push @out, $seg }
+    }
+    return join "/", @out;
+}
+my %kept_include;
+for my $f (grep { /\.rs$/ && -f $_ } tracked("$S/src", "$S/tests", "$S/benches", "$S/examples")) {
+    my $t = slurp($f);
+    $kept_include{ canon(dirname($f) . "/$1") } = 1 while $t =~ /include_(?:str|bytes)!\(\s*"([^"]+)"/g;
+}
+my $included_moved = 0;
+for my $f (grep { /\.rs$/ } @moved_files) {
+    my $old_dir = dirname($f =~ s{^\Q$C\E/}{$S/}r);
+    my $t = slurp($f);
+    while ($t =~ /include_(?:str|bytes)!\(\s*"([^"]+)"/g) {
+        my $src = canon("$old_dir/$1");
+        next if $src !~ m{^\Q$S\E/} || $src =~ m{^\Q$S\E/fuzz/} || !-f $src;
+        die "$f includes $src, which stays in betterlite-server's src\n" if $src =~ m{^\Q$S\E/src/};
+        die "$src is included by $f and by kept code; move it by hand\n" if $kept_include{$src};
+        my $dst = $src =~ s{^\Q$S\E/}{$C/}r;
+        make_path(dirname($dst));
+        git("mv", $src, $dst);
+        $included_moved++;
+    }
+}
 
 # the references the moved files keep: other crates that took modules earlier
 my $refs = 0;
@@ -303,6 +425,7 @@ my $toml = "[package]\nname = \"$PKG\"\n" . join("", map { "$_\n" } @pkg_lines) 
 $toml .= "[features]\ntesting = []\n\n" if $has_testing;
 $toml .= "[dependencies]\n" . join("", map { "$dep{$_}\n" } sort { lc $a cmp lc $b } keys %dep) . "\n" if %dep;
 $toml .= "[dev-dependencies]\n" . join("", map { "$dev{$_}\n" } sort { lc $a cmp lc $b } keys %dev) . "\n" if %dev;
+$toml .= join "", map { "$_\n" } ($old =~ /($target_re)/g), @moved_targets;
 $toml .= "[lints]\nworkspace = true\n";
 spit("$C/Cargo.toml", $toml);
 my @attrs = slurp("$S/src/lib.rs") =~ /^(#!\[.*)$/mg;
@@ -332,6 +455,7 @@ elsif ($alias_line) { $lib =~ s/^((?:#\[.*\n)*(?:pub )?mod )/$alias_line$1/m or 
 spit("$S/src/lib.rs", $lib);
 # a rewrite of the dependency tables
 my $st = slurp("$S/Cargo.toml");
+$st =~ s/\Q$_\E\n?// for @moved_targets;
 $st = add_dep($st, "dependencies", "$PKG = { path = \"../$PKG\" }");
 if ($has_testing) {
     $st =~ s/^testing = \[(.*?)\]$/my @i = ($1 =~ m{"([^"]+)"}g, "$PKG\/testing"); my %u = map { $_ => 1 } @i; "testing = [" . join(", ", map { "\"$_\"" } sort keys %u) . "]"/me;
@@ -726,6 +850,8 @@ system("$cargo clippy --fix --allow-dirty --allow-staged --lib --locked -p $PKG"
 print "moved to $C: @mods\n";
 print "files moved: " . scalar(@moved_files) . " (" . scalar(@rs) . " rust), lines moved: $lines_moved\n";
 print "references rewritten: " . ($refs + $outside) . " ($refs inside the moved files, $outside outside)\n";
+print "files that now name a re-export's target: $resolved_files\n";
+print "included data files moved: $included_moved\n";
 print "items made pub: " . scalar(grep { !/^UNRESOLVED/ } @made_pub) . "\n";
 print "  $_\n" for @made_pub;
 print "fuzz targets moved: " . (@fuzz ? "@fuzz" : "none") . "\n";

@@ -1,0 +1,6 @@
+task: B804
+deviations:
+  - what: POST /team/new keeps succeeding beyond the source license's team-count cap instead of returning 403 with the license-over-limit message.
+    why: README Decisions specifies no paid tier and no user/team cap.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L1497-L1503
+kept_bugs: []

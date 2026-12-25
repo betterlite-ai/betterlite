@@ -1,0 +1,22 @@
+kind: helper
+name: key-info-model-budget-usage
+call:
+  b778:
+    route: get
+    caller: {role: proxy_admin, api_key: sk-admin, user_id: admin-1}
+    key: hash-model
+    keys: null
+    key_aliases: null
+    live:
+      token: hash-model
+      user_id: owner-1
+      model_max_budget:
+        gpt-4: {max_budget: 10.5, budget_duration: 1h}
+    deleted: null
+    rows: []
+    alias_rows: []
+    windows: {}
+    model_spend:
+      virtual_key_spend:hash-model:gpt-4:1h: 0.3
+env: {}
+compare: {ignore: []}

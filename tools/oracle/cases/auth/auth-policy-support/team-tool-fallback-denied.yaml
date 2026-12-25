@@ -1,0 +1,46 @@
+# A key without allowed_tools falls back to its team's metadata.allowed_tools, which denies a tool it leaves out.
+name: auth-policy-support-team-tool-fallback-denied
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: policy-tool-model
+      litellm_params:
+        model: openai/policy-tool-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {ORACLE_CASE_GROUP: auth-policy-support-team-tool-fallback-denied}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-policy-team-token
+  body:
+    model: policy-tool-model
+    messages:
+      - {role: user, content: Say hello.}
+    tools:
+      - {type: function, function: {name: get_weather, parameters: {type: object, properties: {}}}}
+      - {type: function, function: {name: run_query, parameters: {type: object, properties: {}}}}
+    stream: false
+database:
+  seed:
+    users: [{user_id: policy-team-owner}]
+    teams:
+      - team_id: policy-team
+        metadata:
+          allowed_tools: [get_weather]
+    memberships:
+      - {user_id: policy-team-owner, team_id: policy-team, budget_id: policy-team-member-budget}
+    budgets:
+      - {budget_id: policy-team-member-budget, user_id: policy-team-owner}
+    keys:
+      - {token: sk-policy-team-token, user_id: policy-team-owner, team_id: policy-team, role: internal_user}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: "betterlite writes its own message"}

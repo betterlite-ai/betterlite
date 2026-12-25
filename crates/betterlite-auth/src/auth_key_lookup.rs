@@ -1,4 +1,5 @@
 pub mod cache;
+pub mod database;
 pub mod error;
 pub mod jwt;
 pub mod key_object;

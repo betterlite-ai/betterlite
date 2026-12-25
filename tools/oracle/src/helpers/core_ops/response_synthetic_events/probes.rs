@@ -1,7 +1,8 @@
-use std::cell::Cell;
 use std::io;
 use std::str::FromStr as _;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use async_trait::async_trait;
 use betterlite_core::api::response_synthetic_events::billing::UsageEstimate;
 use betterlite_core::api::response_synthetic_events::stamping::{
     CostTarget, ResponsesCostCalculator,
@@ -15,7 +16,7 @@ use super::support::{CostSpec, value_error};
 pub(super) struct CostProbe {
     answer: Option<Decimal>,
     raises: bool,
-    pub(super) calls: Cell<usize>,
+    pub(super) calls: AtomicUsize,
 }
 
 impl CostProbe {
@@ -34,16 +35,20 @@ impl CostProbe {
         Ok(Some(Self {
             answer,
             raises,
-            calls: Cell::new(0),
+            calls: AtomicUsize::new(0),
         }))
     }
 }
 
+#[async_trait]
 impl ResponsesCostCalculator for CostProbe {
     type Error = io::Error;
 
-    fn response_cost(&self, _target: &CostTarget<'_>) -> Result<Option<Decimal>, Self::Error> {
-        self.calls.set(self.calls.get().saturating_add(1));
+    async fn response_cost(
+        &self,
+        _target: &CostTarget<'_>,
+    ) -> Result<Option<Decimal>, Self::Error> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
         if self.raises {
             return Err(io::Error::other("cost lookup failed"));
         }
@@ -53,12 +58,13 @@ impl ResponsesCostCalculator for CostProbe {
 
 pub(super) struct FixedEstimate {
     pub(super) answer: Option<ResponseApiUsage>,
-    pub(super) calls: Cell<usize>,
+    pub(super) calls: AtomicUsize,
 }
 
+#[async_trait]
 impl UsageEstimate for FixedEstimate {
-    fn estimate(&self) -> Option<ResponseApiUsage> {
-        self.calls.set(self.calls.get().saturating_add(1));
+    async fn estimate(&self) -> Option<ResponseApiUsage> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
         self.answer.clone()
     }
 }

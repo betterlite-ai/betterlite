@@ -1,0 +1,9 @@
+kind: helper
+name: batch-cost-status-completed
+call:
+  batch_cost_status:
+    status: completed
+    output_file_id: null
+    request_counts: {total: 2, completed: 0}
+env: {}
+compare: {ignore: []}

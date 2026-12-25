@@ -1,0 +1,9 @@
+kind: helper
+name: semantic-filter-startup-enabled-defaults
+# an enabled block with a router registers one hook with the default model, top_k and threshold
+call:
+  b138:
+    litellm_settings: {mcp_semantic_tool_filter: {enabled: true}}
+    router: true
+env: {}
+compare: {ignore: []}

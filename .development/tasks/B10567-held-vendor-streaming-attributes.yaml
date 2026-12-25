@@ -1,0 +1,107 @@
+id: B10567
+title: Held Bedrock, OpenAI moderation, Rubrik and Straiker guardrails answer their LiteLLM streaming attributes
+description: >-
+  B10566 gives GuardrailContract, VendorHook and GuardrailCallback a `streaming_attributes` method and feeds its
+  answer to B6260's stream hook through the stream translation, so a held guardrail's streaming_* attributes set the
+  hook's sampling rate, end-of-stream-only, transform mode and buffering, as LiteLLM's getattr on guardrail_to_apply
+  does (unified_guardrail.py L963-L1019). Four classes that set those attributes live in files other tasks hold, so
+  their answers wait here. Each answer is a `BTreeMap<String, GuardrailValue>` built with the name consts B10566 puts
+  in betterlite-guardrails unified_dispatch/flags.rs, holding only the attributes the LiteLLM class sets. Paths without
+  a crate are under crates/betterlite-server-guardrails/src/guardrail_dispatch/.
+
+
+  - Bedrock. BedrockHook (builtin_kinds/bedrock.rs) answers streaming_buffer_until_moderated,
+    streaming_sampling_rate, streaming_end_of_stream_only and streaming_buffer_release_on_scan
+    (bedrock_guardrails.py L322-L330). bedrock_stream.rs's `stream_flags` builds the same four by hand for Bedrock's own
+    iterator path. Move that map into one `pub(super)` function in bedrock_stream.rs that both stream_flags and
+    BedrockHook's answer call, so the values are written once. A held Bedrock guardrail reaches the stream translation
+    through B6370's effective_kind on an anthropic_messages route (proxy/utils.py L3956-L3968), where it runs the
+    unified hook with buffer_until_moderated_default true; until now it got the hook's defaults there.
+
+  - OpenAI moderation. The VendorHook B10305 writes in scan_vendors/openai_moderation.rs answers
+    streaming_end_of_stream_only and streaming_sampling_rate from OpenAiModerationGuardrail's resolved settings,
+    which hold LiteLLM's False and 5 when nothing is set (moderations.py L74-L79).
+
+  - Rubrik. The VendorHook B10305 writes in scan_vendors/rubrik.rs answers streaming_end_of_stream_only true and
+    streaming_buffer_until_moderated true. RubrikLogger sets both in its constructor and reads no config for them
+    (rubrik.py L196-L216).
+
+  - Straiker. The VendorHook B10306 writes in inspect_vendors/straiker.rs answers the same two, both true, set in
+    StraikerGuardrail's constructor (straiker.py L947-L948).
+
+
+  Then delete the first row of docs/deviations/B10342.yaml, the one B10566 narrowed to a held Bedrock guardrail on an
+  anthropic_messages stream, and keep the second row.
+
+
+  Tests, names starting `streaming_attributes_`: in builtin_kinds/tests/stream_hooks.rs, a held Bedrock guardrail
+  built with streaming_sampling_rate 3 and streaming_buffer_until_moderated false answers those, and one with
+  nothing set answers LiteLLM's true, 5, false and false; the existing stream_hooks tests still pass over the moved
+  map. In scan_vendors/tests.rs, a held OpenAI moderation guardrail answers its configured and its default values,
+  and a held Rubrik guardrail answers its two fixed values. In inspect_vendors/tests.rs, a held Straiker guardrail
+  answers its two.
+scope:
+  paths:
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/builtin_kinds/bedrock.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/builtin_kinds/bedrock_stream.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/builtin_kinds/tests/stream_hooks.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/scan_vendors/openai_moderation.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/scan_vendors/openai_moderation/**
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/scan_vendors/rubrik.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/scan_vendors/rubrik/**
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/scan_vendors/tests.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/scan_vendors/tests/**
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/inspect_vendors/straiker.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/inspect_vendors/straiker/**
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/inspect_vendors/tests.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/inspect_vendors/tests/**
+    - docs/deviations/B10342.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/bedrock_guardrails.py#L322-L330
+    why: Bedrock's four attributes and their reload on a guardrail update.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_initializers.py#L10-L51
+    why: Bedrock's streaming settings come from the top-level litellm_params extras only.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3956-L3968
+    why: effective_kind sends a Bedrock guardrail on an anthropic_messages stream to the unified hook.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/openai/moderations.py#L74-L79
+    why: OpenAI moderation's two attributes and their defaults.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/rubrik.py#L196-L216
+    why: Rubrik sets end-of-stream-only and buffering on itself.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/straiker/straiker.py#L947-L948
+    why: Straiker sets the same two on itself.
+dod:
+  - text: A held Bedrock guardrail answers its four streaming attributes with LiteLLM's defaults when unset, and Bedrock's own stream path builds its flags from the same function.
+    proof: [bedrock-attribute-tests]
+  - text: Held OpenAI moderation, Rubrik and Straiker guardrails answer the streaming attributes their LiteLLM classes set.
+    proof: [vendor-attribute-tests]
+  - text: docs/deviations/B10342.yaml keeps only the row about a guardrail whose settings cannot be found.
+    proof: [deviation-row]
+checks:
+  optional: []
+  commands:
+    - id: bedrock-attribute-tests
+      why: BedrockHook answers no attributes, or the moved map changed what Bedrock's own stream path scans
+      run: grep -q 'fn streaming_attributes' crates/betterlite-server-guardrails/src/guardrail_dispatch/builtin_kinds/bedrock.rs && cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::builtin_kinds::tests::stream_hooks::/)'
+    - id: vendor-attribute-tests
+      why: the OpenAI moderation, Rubrik or Straiker hook answers nothing or the wrong values
+      run: >-
+        cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::scan_vendors::tests::streaming_attributes_/)'
+        && cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::inspect_vendors::tests::streaming_attributes_/)'
+    - id: deviation-row
+      why: the first B10342 deviation row still claims a held guardrail streams with the hook defaults
+      run: test "$(grep -c -- '- what:' docs/deviations/B10342.yaml)" -eq 1
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The method, the feed and the other classes' answers: B10566. Holding OpenAI moderation and Rubrik: B10305; Straiker: B10306."
+  - "Booted-proxy stream cases for these vendors: B9464 (Straiker) and B8993's Anthropic stream cases; Bedrock's own stream path keeps its B3726 tests."
+pitfalls:
+  - "B10305 and B10306 hold these classes through local VendorHook structs, since the orphan rule keeps GuardrailContract off betterlite-guardrails types in this crate; the answer goes on those structs."
+  - "LiteLLM reads Bedrock's streaming settings from the top-level litellm_params extras only, never from optional_params (guardrail_initializers.py L15); answer from the parsed BedrockGuardrail params, which already follow that."
+  - "Rubrik and Straiker answer constants; reading them from config would let a config flip a value their LiteLLM classes fix."
+  - "bedrock.rs has 269 lines; the map lives in bedrock_stream.rs and BedrockHook's method only calls it."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

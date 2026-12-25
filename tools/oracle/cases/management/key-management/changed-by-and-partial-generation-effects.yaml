@@ -1,0 +1,61 @@
+name: changed-by-and-partial-generation-effects
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: user-1}]
+    teams: [{team_id: team-a, team_alias: Team A}]
+steps:
+  # changed-by-header-is-accepted
+  - request:
+      method: POST
+      path: /key/generate
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        litellm-changed-by: ops@example.com
+      body: {team_id: team-a, key_alias: changed-by-key}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+  # duplicate-alias-on-the-normal-route
+  - request:
+      method: POST
+      path: /key/generate
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        litellm-changed-by: ops@example.com
+      body: {team_id: team-a, key_alias: changed-by-key}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+  # duplicate-alias-on-the-service-route
+  - request:
+      method: POST
+      path: /key/service-account/generate
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {team_id: team-a, key_alias: changed-by-key}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}

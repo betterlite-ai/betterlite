@@ -26,9 +26,12 @@ impl CarriedContext for StageInput {
             Self::JwtDbTeams(stage) => Ok(stage.context.clone()),
             Self::ModelGrantIntersection(stage) => Ok(stage.context.clone()),
             Self::AuthCommonChecks(stage) => Ok(stage.context.clone()),
+            Self::AuthAdmission(stage) => Ok(stage.context.clone()),
+            Self::CentralAuthChecks(stage) => Ok(stage.context.clone()),
             Self::KeyContext(stage) => Ok(stage.context.clone()),
             Self::AuthKeyLookup(_)
             | Self::AuthIdentity(_)
+            | Self::Credential(_)
             | Self::JwtKeys(_)
             | Self::JwtTeamSelection(_)
             | Self::AuthContextSources(_)

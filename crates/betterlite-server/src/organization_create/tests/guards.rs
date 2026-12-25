@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, to_bytes};
+use axum::extract::Extension;
 use axum::http::{Request, StatusCode};
+use betterlite_config::loader::ConfigLoader;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use rstest::rstest;
@@ -14,8 +14,8 @@ use super::support::{
     Reply, TestApp, admin_caller, assert_number, key_caller, master_caller, parsed,
 };
 use crate::auth::auth_identity::AuthContext;
-use crate::routes::router;
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::router;
+use crate::routes::tests::state_for;
 
 const DEFAULT_BODY: &str = r#"{"organization_alias":"acme"}"#;
 const DB_NOT_CONNECTED: &str = CommonProxyErrors::DbNotConnectedError.as_str();
@@ -119,14 +119,8 @@ async fn assert_inherited_budget_row(app: &TestApp, budget_id: &str) {
         budget["allowed_models"],
         JsonData::Array(vec![JsonData::String(String::from("gpt-4"))])
     );
-    // the jsonified mapping columns are stored as JSON text, like every LiteLLM Prisma Json write
-    let JsonData::String(model_max_budget) = &budget["model_max_budget"] else {
-        panic!("model_max_budget is jsonified into the row");
-    };
-    assert_eq!(
-        serde_json::from_str::<JsonData>(model_max_budget).unwrap(),
-        parsed(r#"{"gpt-4":9}"#)
-    );
+    // the mapping column is stored as a JSON object, the way Prisma's Json column holds it
+    assert_eq!(budget["model_max_budget"], parsed(r#"{"gpt-4":9}"#));
 }
 
 fn assert_inherited_budget_table(reply: &Reply) {
@@ -328,23 +322,37 @@ async fn native_organization_routes_without_license() {
 }
 
 #[tokio::test]
-async fn production_router_rejects_creation_path() {
-    let application = router(
-        state_for(&empty_config()),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+async fn production_router_reaches_the_creation_handler() {
+    // the handler's role guard answers before any database read, so the URL only has to open the proxy pool
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  database_url: postgresql://seed:seed@127.0.0.1:1/betterlite\n")
+    .unwrap();
+    let application = router(state_for(&config), Router::new(), Router::new()).layer(Extension(
+        key_caller(Some("u1"), Some("internal_user"), &[]),
+    ));
     let response = application
         .oneshot(
             Request::post("/organization/new")
-                .body(Body::empty())
+                .header("content-type", "application/json")
+                .body(Body::from(DEFAULT_BODY))
                 .unwrap(),
         )
         .await
         .unwrap();
-    // the route-match gate does not admit the path, so the handler's mount is unreachable from the binary
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let reply = Reply {
+        status,
+        body: String::from_utf8(bytes.to_vec()).unwrap(),
+    };
+    // the route-match gate admits the path, so the handler's own admin check answers the non-admin
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        reply.detail_error(),
+        "Only admins can create orgs. Your role is = internal_user"
+    );
 }
 
 #[tokio::test]

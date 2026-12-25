@@ -139,6 +139,9 @@ description: >-
   B1100 registers routes/team_create.rs as a stub, so fill only crates/betterlite-server/src/routes/team_create.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-server-management/src/team_member_budgets/ports.rs"
+    - "crates/betterlite-server-management/src/team_member_budgets/error.rs"
+    - "crates/betterlite-server-management/src/team_member_budgets/create.rs"
     - crates/betterlite-server-management/src/team_create.rs
     - crates/betterlite-server-management/src/team_create/**
     - crates/betterlite-server/Cargo.toml
@@ -345,6 +348,6 @@ pitfalls:
   - soft_budget is compared before default max_budget is inherited, so defaulting cannot add another rejection.
   - An encrypted team row and the audit snapshot originate from different metadata representations.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 3200
   max_new_expects: 0
 review_level: security

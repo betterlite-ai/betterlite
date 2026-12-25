@@ -1,0 +1,202 @@
+id: B10619
+title: Config deployments declare PTU terms in model_info, and registration checks their bounds and declared ids as LiteLLM's Router does
+description: >-
+  LiteLLM's model_info is open (ModelInfo has extra="allow", types/router.py L303) and declares `ptu_count: int`,
+  `cost_per_ptu_per_hour: float`, `ptu_effective_from` and `ptu_effective_to: datetime` (L252-L258). get_config
+  resolves their os.environ/ references with the rest of the file (proxy_server.py L6069-L6071), and the proxy builds
+  its Router with ignore_invalid_deployments=True (L6992-L6999). set_model_list counts declared ids only from
+  model_info.id as the file wrote it (router.py L9538-L9543), warns when config rows declare PTU fields with
+  attribution off (L9545-L9559), and generates an id for a row without one only afterwards (L9571-L9576).
+  _create_deployment treats a row as config-sourced unless model_info.db_model is True (L8962), raises
+  ptu_config_error or ptu_identity_error only with attribution on (L8963-L8977), and builds Deployment(...), whose
+  __init__ builds ModelInfo(**model_info) for every row (types/router.py L654-L675); ModelInfo's _validate_ptu_bounds
+  (L286-L301) rejects a ptu_count outside 1 to 1000000, a cost_per_ptu_per_hour outside 0 to 1000000 and a window whose
+  end is not after its start, for config and database rows alike and whatever the flag. The except branch logs "Error
+  creating deployment" and skips that row (router.py L9056-L9075).
+
+
+  betterlite today. No config section claims model_list[].model_info.ptu_count, cost_per_ptu_per_hour,
+  ptu_effective_from, ptu_effective_to or db_model, so ConfigLoader::load fails with ConfigError::Unsupported on a
+  file LiteLLM loads. The boot router reads model_info from the raw document (crates/betterlite/src/lifespan/router_boot/models.rs
+  `run`), so once the loader accepts the keys they reach registration, where betterlite-router's prepare_params
+  (deployment_identity/construct.rs L84-L107) already ports the config and identity errors and the zeroed pricing,
+  and catalog_updates/updater.rs `set_model_list` already warns through warn_unattributed_ptu. Two parts are missing.
+  prepare_params never applies ModelInfo's bounds. And boot's Deployment::into_entry (router_boot/deployment.rs
+  L52-L78) writes the id it generated into model_info before set_model_list, so deployment_inputs
+  (catalog_updates/entries.rs L29-L69) counts it as declared: an attributed reservation without model_info.id passes
+  the identity check LiteLLM fails it on, and a generated id equal to another row's explicit id marks both rows taken.
+
+
+  Config. The deployment_construction section (betterlite-config sections/deployment_construction.rs, env-only after
+  B10366) gains a model_list view the way sections/access_windows.rs reads its key: per deployment, model_info's
+  ptu_count and cost_per_ptu_per_hour as raw.rs RawNumber, ptu_effective_from and ptu_effective_to as text, and db_model
+  as a YAML boolean or text. Settings gains `deployments: Vec<PtuDeclaration>`, index-aligned with model_list, each
+  with `ptu_count: Option<i64>`, `cost_per_ptu_per_hour: Option<Decimal>`, `ptu_effective_from` and `ptu_effective_to:
+  Option<DateTime<Utc>>` and `db_model: Option<bool>`. The numbers go through resolve.rs `resolve_number`, the count
+  with an i64 parser (a negative or oversized literal loads, since the router skips it as LiteLLM does) and the rate
+  with `parse_money`, as budget_windows reads max_budget; the instants through `resolve_string` and
+  betterlite-models' `decode_billed_at`; db_model takes a YAML boolean as given and reads an os.environ/ reference with
+  `betterlite_env::flag`, the way sections/model_info_v1.rs `bool_of` (L129) reads discoverable. As
+  docs/compatibility.md says, a literal of the wrong type (`db_model: 1`, `ptu_count: two`, a date that doesn't parse)
+  fails the load with the field's path, and a reference the shared parser can't read fails it with the variable's
+  name, which resolve_number and betterlite_env already report. Nothing reads Settings.deployments outside the
+  section's tests: boot reads the raw document, as it does for access_windows.
+
+
+  Bounds. betterlite-models ptu_pricing.rs gains `pub fn ptu_bounds_error(model_info: &PtuModelInfo<'_>) ->
+  Option<String>`: it reads a present ptu_count as a signed integer and cost_per_ptu_per_hour as a Decimal with
+  numeric.rs's existing lexeme readers (widen count_number and count_text to answer the sign rather than adding a
+  second reader), the instants through PtuInstantSource, builds lookup/info.rs `PtuBounds` and answers
+  `validated_ptu`'s ModelInfoError text, or a type message naming the field when a present value doesn't read, and
+  None otherwise. prepare_params calls it first, for every input whatever its db_model and the flag, and answers
+  `InvalidDeployment::Ptu { message }`, which ignore_or_raise logs and skips as LiteLLM's except branch does. The
+  database sync reaches the same prepare_params, so a stored row out of bounds is skipped too.
+
+
+  Declared ids. router_boot's Deployment::into_entry keeps writing a pinned complexity id into model_info, since
+  LiteLLM's pin writes the config row, but hands the id it generated back beside the entry rather than inside it.
+  models::run returns those ids with the entries, and boot_router puts them in a new `RouterParts.generated_ids:
+  Vec<Option<String>>`, index-aligned with entries and empty from every other builder. ProxyRouter::build
+  (betterlite-router-ports proxy_router/construction.rs L172) passes them to `set_model_list` and on to
+  `deployment_inputs`, which takes a row's id from them before it generates one, so `declared_id` and `duplicate_ids`
+  read model_info.id as the file wrote it. Every RouterParts literal gains the field.
+
+
+  Types at boot. router_boot resolves a model_info reference to text (raw.rs resolve_text), and convert_numeric_params
+  (deployment.rs) only converts litellm_params, so a PTU_COUNT reference of 2 would reach the router and the model list
+  as "2", where LiteLLM's ModelInfo(**model_info) holds the integer 2. Deployment::convert_numeric_params also converts
+  model_info's ptu_count to an integer and cost_per_ptu_per_hour to a number when the raw value was a reference, with
+  the same betterlite_env readers and number_error the litellm_params conversion uses; the instants stay text and
+  db_model stays the Bool get_secret answers.
+
+
+  Tests. betterlite-config sections::deployment_construction tests, names starting `declared_ptu_`: the four PTU keys and
+  db_model load from YAML literals and from os.environ/ references; `db_model: 1` and `db_model: "true"` fail the load
+  with the field's path; an os.environ/PTU_COUNT holding `two` fails naming PTU_COUNT and never printing its value;
+  `ptu_count: -1` and `ptu_count: 1000001` load. betterlite-models ptu_pricing tests, names starting `model_info_bounds_`, an
+  rstest over a count of 0, -1 and 1000001, a rate of -1 and 1000001, an inverted window, a count that is not an
+  integer and a valid row. betterlite-router deployment_identity tests, names starting `ptu_bounds_`: those rows are
+  skipped with attribution off and on and with db_model true, and the valid row registers. betterlite
+  lifespan::router_boot tests, names starting `declared_id_`: with attribution on, a complete reservation without
+  model_info.id is skipped; a row without an id whose generated id equals a valid reservation's explicit id leaves
+  that reservation registered; a row without PTU fields keeps the id boot generated. Names starting `ptu_values_`: a PTU_COUNT reference of 2 and a
+  rate reference of 3.5 reach the installed router's entry as numbers.
+
+
+  HTTP cases under tools/oracle/cases/chat/config-ptu/, each with the master key oracle-master, router_settings
+  num_retries 0 and openai/ deployments on api_base {{upstream}} with api_key oracle-key, shaped like
+  chat/deployments-path.yaml and chat/unknown-model.yaml. in-bounds-served.yaml: env {}, one deployment
+  reserved-model with model_info {id: reserved-id, ptu_count: 2, cost_per_ptu_per_hour: 3.5, ptu_effective_from:
+  "2026-01-01T00:00:00Z"}, a chat call that one upstream 200 answers; compare the body, x-litellm-model-id and the
+  upstream authorization. out-of-bounds-skipped.yaml: env {}, known-model without PTU fields and oversized-model with
+  model_info {id: oversized-id, ptu_count: 1000001, cost_per_ptu_per_hour: 3.5, ptu_effective_from:
+  "2026-01-01T00:00:00Z"}, a chat call to oversized-model with no upstream, comparing the status, error type and code and ignoring
+  /error/message, since both routers keep the name of a group whose only deployment was skipped.
+  reservation-without-id-skipped.yaml: env {LITELLM_ENABLE_PTU_COST_ATTRIBUTION: "true"}, known-model and
+  reserved-model with model_info {team_id: team-a, ptu_count: 2, cost_per_ptu_per_hour: 3.5, ptu_effective_from:
+  "2026-01-01T00:00:00Z"} and no id, a chat call to reserved-model with no upstream, compared the same way, which
+  LiteLLM skips for the missing explicit id.
+  attributed-database-row-served.yaml: env {LITELLM_ENABLE_PTU_COST_ATTRIBUTION: "true"}, stored-model with the same
+  PTU fields, no team_id and db_model true, which LiteLLM serves since no PTU rule applies to it, and one upstream
+  200. Before this task each case fails at config load.
+scope:
+  paths:
+    - crates/betterlite-config/src/sections/deployment_construction.rs
+    - crates/betterlite-config/src/sections/deployment_construction/tests.rs
+    - crates/betterlite-models/src/ptu_pricing.rs
+    - crates/betterlite-models/src/ptu_pricing/numeric.rs
+    - crates/betterlite-models/src/ptu_pricing/tests.rs
+    - crates/betterlite-models/src/ptu_pricing/tests/**
+    - crates/betterlite-router/src/deployment_identity/construct.rs
+    - crates/betterlite-router/src/deployment_identity/ptu.rs
+    - crates/betterlite-router/src/deployment_identity/tests.rs
+    - crates/betterlite-router/src/deployment_identity/tests/**
+    - crates/betterlite-router/src/catalog_updates/entries.rs
+    - crates/betterlite-router/src/catalog_updates/updater.rs
+    - crates/betterlite-router/src/catalog_updates/tests.rs
+    - crates/betterlite-router/src/catalog_updates/tests/**
+    - crates/betterlite-router-ports/src/proxy_router/parts.rs
+    - crates/betterlite-router-ports/src/proxy_router/construction.rs
+    - crates/betterlite-router-ports/src/proxy_router/tests.rs
+    - crates/betterlite-router-ports/src/proxy_router/tests/**
+    - crates/betterlite-router-ports/src/router_source/tests.rs
+    - crates/betterlite/src/lifespan/router_boot.rs
+    - crates/betterlite/src/lifespan/router_boot/models.rs
+    - crates/betterlite/src/lifespan/router_boot/deployment.rs
+    - crates/betterlite/src/lifespan/router_boot/tests.rs
+    - crates/betterlite/src/lifespan/router_boot/tests/**
+    - crates/betterlite/src/deployment_sync/router_port/build.rs
+    - crates/betterlite/src/background_jobs/adapters/tests/tuning_baseline.rs
+    - crates/betterlite/src/model_read_through/tests/support.rs
+    - crates/betterlite-server/src/shared_ports/tests/support.rs
+    - tools/oracle/src/helpers/server/b10259.rs
+    - tools/oracle/src/helpers/server/b10260.rs
+    - tools/oracle/src/router_probes/catalog_updates.rs
+    - tools/oracle/cases/chat/config-ptu/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L250-L303
+    why: ModelInfo's PTU fields and their declared types, the bounds validator and extra="allow".
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L647-L675
+    why: Deployment.__init__ builds ModelInfo from the dict for every row, so the validator runs at registration.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8942-L8999
+    why: _create_deployment's config_sourced rule, the PTU errors gated on the flag, the zeroed pricing and the Deployment build.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9056-L9075
+    why: With ignore_invalid_deployments the failed row is logged and skipped.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9538-L9576
+    why: Declared and duplicate ids come from the file's model_info.id before any id is generated, and the PTU warning skips db_model rows.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6992-L6999
+    why: The proxy builds its Router with ignore_invalid_deployments=True.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/ptu_pricing.py#L98-L170
+    why: ptu_identity_error and ptu_config_error, which betterlite-models already ports and this task feeds with the declared id.
+dod:
+  - text: A config file whose model_info declares ptu_count, cost_per_ptu_per_hour, ptu_effective_from, ptu_effective_to or db_model loads, wrong-typed literals and unreadable references fail the load naming the field or the variable, and the boot router receives the rows.
+    proof: [config-tests, oracle]
+  - text: Registration skips a row whose PTU values break ModelInfo's bounds, for config and database rows and whatever the flag, and keeps the rest.
+    proof: [bounds-tests, oracle]
+  - text: Only an id the file declared counts as declared or duplicate, the ids boot generates still reach the router as each row's id, and a PTU value read from a reference reaches it as a number.
+    proof: [declared-id-tests, regressions, oracle]
+checks:
+  optional: [mutants]
+  commands:
+    - id: config-tests
+      why: the section does not claim the PTU keys, a wrong literal loads, or a reference error loses its variable
+      run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::deployment_construction::tests::declared_ptu_/)'
+    - id: bounds-tests
+      why: the bounds reader or the registration check is missing, or a row out of bounds registers
+      run: cargo nextest run --locked -p betterlite-models --no-tests=fail -E 'test(/^ptu_pricing::tests::.*model_info_bounds_/)' && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^deployment_identity::tests::.*ptu_bounds_/)'
+    - id: declared-id-tests
+      why: boot still writes its generated id into model_info, so deployment_inputs counts it as declared
+      run: grep -q 'generated_ids' crates/betterlite-router-ports/src/proxy_router/parts.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::router_boot::tests::.*declared_id_/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::router_boot::tests::.*ptu_values_/)'
+    - id: regressions
+      why: the new RouterParts field, the bounds check or the declared-id change broke a router, boot or fixture test
+      run: >-
+        grep -q 'generated_ids' crates/betterlite-router-ports/src/proxy_router/parts.rs
+        && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^deployment_identity::/) | test(/^catalog_updates::/)'
+        && cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::/) | test(/^router_source::/)'
+        && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::router_boot::/) | test(/^deployment_sync::router_port::/) | test(/^model_read_through::/) | test(/^background_jobs::adapters::tests::tuning_baseline::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^shared_ports::/)'
+        && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::deployment_construction::/)'
+oracle_cases:
+  - tools/oracle/cases/chat/config-ptu/in-bounds-served.yaml
+  - tools/oracle/cases/chat/config-ptu/out-of-bounds-skipped.yaml
+  - tools/oracle/cases/chat/config-ptu/attributed-database-row-served.yaml
+  - tools/oracle/cases/chat/config-ptu/reservation-without-id-skipped.yaml
+deviations: []
+out_of_scope:
+  - "The PTU flag read at router build and RouterConstruction: B10366, before this task."
+  - "Manager-held PTU references at config load: B10441 resolves every reference through the manager before the typed load."
+  - "Which environment boot resolves model_list references against, before or after environment_variables: B10620."
+  - "The model info, model management and file content routes: B10607 and B10608, before this task, move them onto the installed router, so no route copy needs the PTU rows."
+pitfalls:
+  - "The rate keeps the digits an f64 holds: includes.rs read_config parses YAML numbers through serde_json, and resolve.rs number_text renders RawNumber::Float with to_string before parse_money, as budget_windows does for max_budget; LiteLLM's cost_per_ptu_per_hour is a float too, so this is the price LiteLLM charges, and no includes.rs change belongs here."
+  - "The section only validates and claims the keys; never lay its Settings over the boot entries, since that rebuilds the deferred reader B10366 removed and gives the router a second source for one value."
+  - "db_model is a database row only for a boolean true: a reference reaches the router as get_secret answers it (SecretValue::Bool for true or false text), which matches LiteLLM's `is not True`, while the section's betterlite_env::flag read only validates."
+  - "A negative ptu_count must load and then be skipped: config conversion through parse_integer's u32 would fail the whole load where LiteLLM skips one row."
+  - "Keep the ModelInfoError text validated_ptu already answers; the oracle compares the status and the error body of the skipped model's call, never the log line."
+  - "The PTU identity check reads declared_id and duplicate_ids only; the generated id must still land in the DeploymentInput's model_info, or the registered ids change."
+  - "Every RouterParts literal (parts.rs, router_boot.rs, deployment_sync/router_port/build.rs, the oracle helpers b10259 and b10260 and the test fixtures in scope) gains generated_ids; B10609 adds a field to the same literals, so merge main before you start."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -51,6 +51,8 @@ pub enum DispatchError {
     Lemonade(#[from] LemonadeError),
     #[error("api_base is required for triton. Please pass `api_base`")]
     MissingTritonApiBase,
+    #[error("api_base is required for {provider}. Please pass `api_base`")]
+    MissingApiBase { provider: String },
     #[error("Invalid input for ollama embeddings. input must be a string or a list of strings")]
     OllamaEmbeddingInput,
     #[error("the stream value must be a boolean")]
@@ -71,7 +73,10 @@ impl DispatchError {
             Self::Petals(error) => error.status(),
             Self::Handler(error) => error.status_code(),
             Self::Lemonade(_) | Self::Encode { .. } => None,
-            Self::MissingTritonApiBase | Self::OllamaEmbeddingInput | Self::StreamFlag => Some(400),
+            Self::MissingTritonApiBase
+            | Self::MissingApiBase { .. }
+            | Self::OllamaEmbeddingInput
+            | Self::StreamFlag => Some(400),
         }
     }
 }

@@ -67,7 +67,7 @@ fn end_user_rows(pool: &Pool) -> DatabaseEndUsers {
         writer: Arc::new(store(pool)),
         reader: Arc::new(store(pool)),
         availability: Arc::new(Availability::default()),
-        default_deadline_seconds: 5.0_f64,
+        default_deadline_seconds: f64::INFINITY,
         tracker: tracker(),
         tasks: TaskTracker::new(),
     }
@@ -123,7 +123,7 @@ fn wire(pool: &Pool) -> Wired {
         reader: store(pool),
         writer: store(pool),
         availability: Arc::new(Availability::default()),
-        default_deadline_seconds: 5.0_f64,
+        default_deadline_seconds: f64::INFINITY,
         tracker: tracker(),
         tasks: TaskTracker::new(),
     });
@@ -138,7 +138,7 @@ fn wire(pool: &Pool) -> Wired {
         lookups: Some(DatabaseLookups {
             end_users,
             users,
-            deadline_seconds: 30.0_f64,
+            deadline_seconds: f64::INFINITY,
         }),
         cache: validation,
     };

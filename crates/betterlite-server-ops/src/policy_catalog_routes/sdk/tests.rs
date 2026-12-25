@@ -1,0 +1,224 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant as WallInstant};
+
+use super::ports::{Deadline, Runtime};
+use super::{CompletionError, SdkSuggestModel, SuggestModelRequest, arguments};
+use crate::policy_catalog_routes::tests::{client as proxied_client, environment, start};
+use axum::Router;
+use axum::http::header;
+use axum::routing::post;
+use betterlite_config::{proxy::ProxyPolicy, types::ProxyTrust};
+use betterlite_core::api::chat_agentic_loop::{
+    ChatLoopResult, LoggingHandle, fake_stream::FakeStreamPort as _,
+};
+use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatFailure};
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_models::decisions::Json;
+use betterlite_models::params::{ChatParameters, ParameterPolicy};
+use betterlite_openai::chat::ChatRequest;
+use betterlite_policy::policy_suggester::{DEFAULT_MODEL, SUGGEST_TEMPERATURE, suggest_tool};
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_setup::correlation::CallOutcome;
+use betterlite_sdk::call_wrapper::ports::{IdSource as _, WrapperClock as _};
+use betterlite_sdk::completion_call::ports::{ModelFacts as _, Sleeper as _};
+use betterlite_sdk::completion_request::args::JsonObject;
+use betterlite_sdk::completion_request::call::PreparedTimeout;
+use betterlite_sdk::completion_request::ports::{
+    CompletionTimeout as _, ModelMetadata as _, ParameterMappingRequest, PromptManagement as _,
+    PromptRequest, TimeoutRequest,
+};
+use chrono::Local;
+use rstest::rstest;
+use serde_json::value::RawValue;
+use tokio::time::Instant;
+use uuid::Uuid;
+
+fn model() -> SdkSuggestModel {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    SdkSuggestModel::new(client, BTreeMap::new())
+}
+
+#[test]
+fn sdk_model_drop_policy() {
+    let client = model();
+    let request = SuggestModelRequest {
+        model: DEFAULT_MODEL.to_owned(),
+        system_prompt: String::new(),
+        user_prompt: String::new(),
+        tool: suggest_tool(),
+        temperature: SUGGEST_TEMPERATURE,
+    };
+    let args = arguments(&request).unwrap();
+    assert_eq!(args["drop_params"], Json::Bool(true));
+    assert_eq!(args["stream"], Json::Bool(false));
+    let parameters: ChatParameters =
+        serde_json::from_str(r#"{"model":"unused","tools":[],"temperature":0.2}"#).unwrap();
+    let mapping = client
+        .parameter_mapping(&ParameterMappingRequest {
+            model: "gpt-5-search-api",
+            custom_llm_provider: "openai",
+            base_model: None,
+            parameters: &parameters,
+            policy: &ParameterPolicy {
+                drop_params: true,
+                additional_drop_params: Vec::new(),
+                allowed_openai_params: Vec::new(),
+            },
+        })
+        .unwrap();
+    assert_eq!(mapping.dropped_fields, ["temperature", "tools"]);
+    assert!(mapping.provider_fields.is_empty());
+    let info = client.model_info(DEFAULT_MODEL, "openai").unwrap();
+    assert_eq!(info["model"], DEFAULT_MODEL);
+    assert!(client.model_info("unlisted", "openai").is_none());
+    let policy = client.chat_policy(DEFAULT_MODEL, "openai", None);
+    assert!(policy.mapper.is_none());
+    assert!(!policy.translates_developer_role);
+}
+
+#[tokio::test(start_paused = true)]
+async fn sdk_runtime() {
+    let runtime = Runtime {
+        start: WallInstant::now()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap(),
+    };
+    assert_ne!(runtime.next_call_id(), runtime.next_call_id());
+    Uuid::parse_str(&runtime.next_call_id()).unwrap();
+    assert!(runtime.monotonic() >= Duration::from_secs(1));
+    let before = Local::now();
+    assert!(runtime.now() >= before);
+    let start = Instant::now();
+    runtime.sleep(Duration::from_secs(1)).await;
+    assert_eq!(start.elapsed(), Duration::from_secs(1));
+    let deadline = Deadline(Duration::from_mins(100));
+    let timeout = deadline
+        .resolve(&TimeoutRequest {
+            model_timeout: None,
+            timeout: None,
+            request_timeout: None,
+            configured_request_timeout: None,
+            custom_llm_provider: "openai",
+        })
+        .unwrap();
+    assert_eq!(timeout, PreparedTimeout::Seconds(6000.0));
+    let raw = RawValue::from_string(String::from("{}")).unwrap();
+    let response =
+        runtime.wrap_model_response(raw, DEFAULT_MODEL, "openai", &LoggingHandle::Absent);
+    assert!(matches!(response,ChatLoopResult::Response(body) if body.get()=="{}"));
+}
+
+fn prompt() -> PromptRequest {
+    PromptRequest {
+        model: DEFAULT_MODEL.to_owned(),
+        messages: Vec::new(),
+        non_default_params: JsonObject::new(),
+        prompt_id: None,
+        prompt_variables: None,
+        prompt_label: None,
+        prompt_version: None,
+    }
+}
+
+#[tokio::test]
+async fn sdk_direct_prompts() {
+    let client = model();
+    let runtime = &client.runtime;
+    assert!(!runtime.should_run(None, &JsonObject::new(), None));
+    assert_eq!(
+        runtime
+            .get_chat_completion_prompt(prompt())
+            .await
+            .unwrap()
+            .model,
+        DEFAULT_MODEL
+    );
+    assert_eq!(
+        runtime
+            .async_completion_prompt(prompt())
+            .await
+            .unwrap()
+            .model,
+        DEFAULT_MODEL
+    );
+}
+
+#[tokio::test]
+async fn sdk_rejects_streaming() {
+    let client = model();
+    let request: ChatRequest = serde_json::from_str(r#"{"stream":true,"messages":[]}"#).unwrap();
+    assert!(matches!(
+        client.chat.prepare(&request),
+        Err(ChatFailure::Mismatched)
+    ));
+    let input = ChatCallInput {
+        deployment: client.deployment(DEFAULT_MODEL).unwrap(),
+        request: &request,
+    };
+    assert!(matches!(
+        client.chat.stream(input, ControlOptions::default()).await,
+        Err(ChatFailure::Mismatched)
+    ));
+}
+
+const JUDGE_ANSWER: &str = r#"{"id":"chatcmpl-judge","object":"chat.completion","created":1,"model":"gpt-suggest-upstream","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"judged"}}]}"#;
+
+fn json(text: &str) -> Json {
+    serde_json::from_str(text).unwrap()
+}
+
+#[tokio::test]
+async fn sdk_acompletion_sends_the_given_arguments() {
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let recorded = Arc::clone(&seen);
+    let handler = move |body: String| async move {
+        recorded.lock().unwrap().push(body);
+        ([(header::CONTENT_TYPE, "application/json")], JUDGE_ANSWER)
+    };
+    let app = Router::new().route("/chat/completions", post(handler));
+    let (url, mut server) = start(app).await;
+    let suggester = SdkSuggestModel::new(proxied_client(), environment(url));
+    let arguments: RequestMap = serde_json::from_str(
+        r#"{"model":"openai/gpt-suggest-upstream","messages":[{"role":"user","content":"judge this"}],"num_retries":0,"drop_params":true,"temperature":0.2}"#,
+    )
+    .unwrap();
+    let outcome = Box::pin(suggester.acompletion(arguments)).await.unwrap();
+    server.shutdown().await;
+    let CallOutcome::Response(Json::Object(answer)) = outcome else {
+        panic!("the call answered no completion object");
+    };
+    assert_eq!(
+        answer.get("id"),
+        Some(&Json::Text(String::from("chatcmpl-judge")))
+    );
+    let bodies = seen.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 1);
+    let sent: RequestMap = serde_json::from_str(&bodies[0]).unwrap();
+    assert_eq!(
+        sent.get("model"),
+        Some(&Json::Text(String::from("gpt-suggest-upstream")))
+    );
+    assert_eq!(
+        sent.get("messages"),
+        Some(&json(r#"[{"role":"user","content":"judge this"}]"#))
+    );
+    assert_eq!(sent.get("temperature"), Some(&json("0.2")));
+    assert!(!sent.contains_key("tools"));
+    assert!(!sent.contains_key("drop_params"));
+}
+
+#[rstest]
+#[case::absent(r#"{"messages":[{"role":"user","content":"hi"}]}"#)]
+#[case::null(r#"{"model":null,"messages":[{"role":"user","content":"hi"}]}"#)]
+#[case::number(r#"{"model":7,"messages":[{"role":"user","content":"hi"}]}"#)]
+#[tokio::test]
+async fn sdk_acompletion_refuses_arguments_without_a_text_model(#[case] text: &'static str) {
+    let arguments: RequestMap = serde_json::from_str(text).unwrap();
+    let refused = Box::pin(model().acompletion(arguments)).await;
+    assert!(matches!(refused, Err(CompletionError::MissingModel)));
+}

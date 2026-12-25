@@ -14,7 +14,7 @@ use betterlite_logging::verbose_hooks::VerboseHooks;
 use betterlite_models::decisions::Json;
 use betterlite_redact::structured::Payload;
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
-use betterlite_streaming::streamed_response_assembly::response::Response;
+use betterlite_streaming::streamed_response_assembly::response::{ChatResponse, Response};
 use betterlite_streaming::streamed_response_assembly::{Request, stream_chunk_builder};
 
 use crate::anthropic_sse::assemble_anthropic_sse_stream::{
@@ -160,6 +160,16 @@ impl SseAssembler for AnthropicAssembler<'_, '_> {
 
 // The passthrough handler's event decoder over the parsed frames, then B2227's builder over its chunks.
 async fn assemble_events(events: &[Json], services: &StreamServices<'_>) -> Option<ResponseRecord> {
+    let chat = assemble_anthropic_chat(events, services).await?;
+    let encoded = serde_json::to_string(&chat).ok()?;
+    serde_json::from_str(&encoded).ok()
+}
+
+// The chat response B2227's builder returns for the decoded events, without the id and model the assembler never carries through.
+pub async fn assemble_anthropic_chat(
+    events: &[Json],
+    services: &StreamServices<'_>,
+) -> Option<ChatResponse> {
     let mut converter = StreamEventConverter {
         state: StreamState::new(StreamOptions::default(), services.ids),
         counter: ZeroReasoning,
@@ -184,8 +194,7 @@ async fn assemble_events(events: &[Json], services: &StreamServices<'_>) -> Opti
     let Some(Response::Chat(chat)) = build_response(&chunks, services).await.ok()? else {
         return None;
     };
-    let encoded = serde_json::to_string(&chat).ok()?;
-    serde_json::from_str(&encoded).ok()
+    Some(*chat)
 }
 
 // The rewrite helpers read the OpenAI message shape; every other record field stays with the assembler.

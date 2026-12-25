@@ -1,0 +1,43 @@
+name: responses-read-polling-mutations
+config: |
+  model_list:
+    - model_name: mock-model
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: sk-mock
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+steps:
+  - request:
+      method: DELETE
+      path: /v1/responses/litellm_poll_mutate
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: DELETE
+      path: /v1/responses/litellm_poll_delete_missing
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/responses/litellm_poll_cancel_missing/cancel
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

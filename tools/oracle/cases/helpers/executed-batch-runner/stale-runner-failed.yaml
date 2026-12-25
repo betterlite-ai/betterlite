@@ -1,0 +1,36 @@
+kind: helper
+name: stale-runner-failed
+call:
+  executed_batch_runner:
+    operation:
+      op: fail_abandoned
+      batch:
+        id: litellm_batch_unified
+        completion_window: 24h
+        created_at: 1000
+        endpoint: /v1/chat/completions
+        input_file_id: file-input
+        object: batch
+        status: in_progress
+        cancelled_at: null
+        cancelling_at: null
+        completed_at: null
+        error_file_id: null
+        errors: null
+        expired_at: null
+        expires_at: 87400
+        failed_at: null
+        finalizing_at: null
+        in_progress_at: 1000
+        metadata: null
+        model: gpt-4o
+        output_file_id: null
+        request_counts: {completed: 0, failed: 0, total: 1}
+        usage: null
+      principal: {api_key: hashed-key, user_id: user-1}
+    script:
+      utc_now: "2026-11-17T12:00:00+00:00"
+      wall: [1700000000.0]
+      cas: [true]
+env: {}
+compare: {ignore: []}

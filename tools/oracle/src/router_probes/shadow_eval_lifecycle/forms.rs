@@ -1,6 +1,6 @@
 use betterlite_models::model_registration::JsonObject;
-use betterlite_server::shadow_eval_job_loading::jobs::ShadowEvalDirection;
-use betterlite_server::shadow_eval_models::ShadowEvalTargetType;
+use betterlite_server_inference::shadow_eval_job_loading::jobs::ShadowEvalDirection;
+use betterlite_server_inference::shadow_eval_models::ShadowEvalTargetType;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

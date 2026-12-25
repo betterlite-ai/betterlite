@@ -1,0 +1,80 @@
+# Every route requires the key first; with a key but no database each route answers its own not-connected text.
+name: tag-writes-auth-and-missing-services
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /tag/new
+      headers:
+        content-type: application/json
+      body: {}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /tag/update
+      headers:
+        content-type: application/json
+      body: {}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /tag/delete
+      headers:
+        content-type: application/json
+      body: {}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /tag/new
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        name: no-db-tag
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /tag/update
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        name: no-db-tag
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /tag/delete
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        name: no-db-tag
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
