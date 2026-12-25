@@ -9,7 +9,7 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use reqwest::Client;
 use tokio::sync::{Mutex as AsyncMutex, RwLock};
-use tokio::task::yield_now;
+use tokio::task::{JoinSet, yield_now};
 use tokio::time::timeout;
 
 use super::locked::{initialize_guardrail, reinitialize_guardrail};
@@ -54,13 +54,18 @@ fn agent_handler(secrets: &LiveSecrets) -> Arc<RwLock<InMemoryGuardrailHandler>>
 // the read runs on its own task, so a build that held the registry guard would leave it waiting
 async fn held_name(handler: &Arc<RwLock<InMemoryGuardrailHandler>>) -> Option<String> {
     let reading = Arc::clone(handler);
-    let read = tokio::spawn(async move {
+    let mut read = JoinSet::new();
+    read.spawn(async move {
         let registry = reading.read().await;
         registry
             .get_guardrail_by_id(AGENT_ID)
             .map(|held| held.guardrail_name.clone())
     });
-    timeout(READ_LIMIT, read).await.unwrap().unwrap()
+    timeout(READ_LIMIT, read.join_next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
 }
 
 #[tokio::test]
@@ -73,16 +78,21 @@ async fn build_outside_guard_reinitialize_lets_a_read_finish_then_replaces_the_e
         .unwrap();
     let barrier = secrets.environment.lock().await;
     let building = Arc::clone(&handler);
-    let rebuild = tokio::spawn(async move {
+    let mut tasks = JoinSet::new();
+    let rebuild = tasks.spawn(async move {
         let renamed = guardrail(Some(AGENT_ID), "agent-renamed", AGENT_PARAMS);
         reinitialize_guardrail(&building, &renamed, GuardrailDefinitionLocation::Db).await
     });
     yield_now().await;
     assert_eq!(held_name(&handler).await.as_deref(), Some("agent-check"));
-    assert!(handler.try_write().is_ok());
+    drop(
+        handler
+            .try_write()
+            .expect("the rebuild holds no registry guard while it builds"),
+    );
     assert!(!rebuild.is_finished());
     drop(barrier);
-    let installed = rebuild.await.unwrap().unwrap().unwrap();
+    let installed = tasks.join_next().await.unwrap().unwrap().unwrap().unwrap();
     assert_eq!(installed.guardrail_name, "agent-renamed");
     assert_eq!(held_name(&handler).await.as_deref(), Some("agent-renamed"));
     assert_eq!(
@@ -97,7 +107,8 @@ async fn build_outside_guard_initialize_lets_a_read_finish_then_installs_the_ent
     let handler = agent_handler(&secrets);
     let barrier = secrets.environment.lock().await;
     let building = Arc::clone(&handler);
-    let first_build = tokio::spawn(async move {
+    let mut tasks = JoinSet::new();
+    let first_build = tasks.spawn(async move {
         let fresh = guardrail(Some(AGENT_ID), "agent-check", AGENT_PARAMS);
         initialize_guardrail(&building, fresh, GuardrailDefinitionLocation::Config).await
     });
@@ -105,7 +116,7 @@ async fn build_outside_guard_initialize_lets_a_read_finish_then_installs_the_ent
     assert_eq!(held_name(&handler).await, None);
     assert!(!first_build.is_finished());
     drop(barrier);
-    first_build.await.unwrap().unwrap();
+    tasks.join_next().await.unwrap().unwrap().unwrap();
     assert_eq!(held_name(&handler).await.as_deref(), Some("agent-check"));
     assert_eq!(handler.read().await.all_callbacks().count(), 1);
 }
@@ -116,7 +127,8 @@ async fn build_outside_guard_initialize_keeps_an_entry_installed_while_it_built(
     let handler = agent_handler(&secrets);
     let barrier = secrets.environment.lock().await;
     let building = Arc::clone(&handler);
-    let slow = tokio::spawn(async move {
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
         let fresh = guardrail(Some(AGENT_ID), "agent-check", AGENT_PARAMS);
         initialize_guardrail(&building, fresh, GuardrailDefinitionLocation::Config).await
     });
@@ -130,7 +142,7 @@ async fn build_outside_guard_initialize_keeps_an_entry_installed_while_it_built(
         .await
         .unwrap();
     drop(barrier);
-    let kept = slow.await.unwrap().unwrap();
+    let kept = tasks.join_next().await.unwrap().unwrap().unwrap();
     assert_eq!(kept.guardrail_name, "bedrock-first");
     assert_eq!(held_name(&handler).await.as_deref(), Some("bedrock-first"));
     assert_eq!(handler.read().await.all_callbacks().count(), 1);
