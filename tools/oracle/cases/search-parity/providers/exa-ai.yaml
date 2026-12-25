@@ -1,0 +1,18 @@
+name: exa-ai
+# Exa sends x-api-key with numResults, includeDomains and the default contents.text=true; text becomes the snippet.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: parity-exa, litellm_params: {search_provider: exa_ai, api_key: sk-exa-fixture, api_base: "{{upstream}}"}}
+env: {}
+request:
+  method: POST
+  path: /v1/search/parity-exa
+  headers: {authorization: Bearer search-parity, content-type: application/json}
+  body: {query: neural search engines, max_results: 2, search_domain_filter: [exa.example.test]}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {requestId: exa-fixture-request, results: [{id: exa-1, title: Exa fixture result, url: "https://exa.example.test/neural", text: Exa result text., publishedDate: "2025-01-02T00:00:00.000Z"}]}
+compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [x-api-key, content-type], ignore: []}
