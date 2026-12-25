@@ -48,7 +48,10 @@ pub(super) async fn stepped_completion(
     let outcome = state.step.pre_call(input).await;
     match outcome {
         Ok(output) => Box::pin(routed_completion(state, request, hooks, output, caller)).await,
-        Err(error) => Box::pin(pre_call_failed(state, error, &hooks.key)).await,
+        Err(error) => {
+            let path = request.parts.uri.path();
+            Box::pin(pre_call_failed(state, error, &hooks.key, path)).await
+        }
     }
 }
 

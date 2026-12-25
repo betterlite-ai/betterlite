@@ -13,6 +13,7 @@ use crate::messages_call::steps::CallStepError;
 use crate::messages_call::{CallFailure, MessagesCallError};
 use crate::pre_call::failure::PreCallFailure;
 use crate::proxy_logging::adapters::rate_limited_exception;
+use crate::sse_error_frames::exception_detail_parts;
 
 // ProxyMissingRequiredParamError and RejectedRequestError are 400s, PermissionDeniedError a 403
 const BAD_REQUEST: u16 = 400;
@@ -150,6 +151,22 @@ impl From<ProxyHookError> for LlmApiFailure {
             | ProxyHookError::Other(_) => None,
         };
         Self::from(Raised { status, message })
+    }
+}
+
+// The exception post_call_failure_hook is handed: an HTTPException keeps its status and detail text, anything else that is no ProxyException goes by its text
+impl From<&LlmApiFailure> for ProxyHookError {
+    fn from(failure: &LlmApiFailure) -> Self {
+        match failure {
+            LlmApiFailure::Proxy(exception) => Self::Proxy(exception.clone()),
+            LlmApiFailure::Http { status, detail, .. } => Self::Http {
+                status: *status,
+                detail: exception_detail_parts(detail).0,
+            },
+            LlmApiFailure::Upstream { .. } | LlmApiFailure::Other(_) => {
+                Self::Other(failure.to_string())
+            }
+        }
     }
 }
 

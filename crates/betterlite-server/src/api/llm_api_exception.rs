@@ -33,7 +33,6 @@ use crate::proxy_logging::state::route_hooks::post_call_failure_hook;
 // ast-grep-ignore: no-long-names - ProxyLogging owns this hook name
 use crate::proxy_logging::state::route_hooks::post_call_response_headers_hook as header_hook;
 use crate::proxy_logging::state::{FailureCall as HookCall, ProxyLogging};
-use crate::sse_error_frames::exception_detail_parts;
 
 use self::answer::answer;
 
@@ -184,16 +183,7 @@ pub(crate) async fn replaced(
     target: HookTarget<'_>,
     proxy_logging: &ProxyLogging,
 ) -> LlmApiFailure {
-    let raised = match &failure {
-        LlmApiFailure::Proxy(exception) => ProxyHookError::Proxy(exception.clone()),
-        LlmApiFailure::Http { status, detail, .. } => ProxyHookError::Http {
-            status: *status,
-            detail: exception_detail_parts(detail).0,
-        },
-        LlmApiFailure::Upstream { .. } | LlmApiFailure::Other(_) => {
-            ProxyHookError::Other(failure.to_string())
-        }
-    };
+    let raised = ProxyHookError::from(&failure);
     let hook = HookCall {
         request_data: target.data,
         error: &raised,

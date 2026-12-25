@@ -7,6 +7,7 @@ use betterlite_core::dispatch::error::DispatchError;
 use betterlite_logging::logging_failure::FailureReport;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
+use crate::api::llm_api_exception::LlmApiFailure;
 use crate::app::inference::failure_logging::{FailureExit, HookStep, call_exception};
 use crate::failure_hook::hook::FailureKey;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -14,7 +15,6 @@ use crate::pre_call::failure::PreCallError;
 use crate::proxy_logging::state::FailureCall as HookCall;
 use crate::proxy_logging::state::route_hooks::post_call_failure_hook;
 use crate::routes::chat::call_hooks::RouteCall;
-use crate::routes::chat::call_hooks::failure::clause_step_exception;
 use crate::server::logging_start::SuccessInputsError;
 
 use super::CompletionState;
@@ -69,19 +69,22 @@ pub(super) async fn pre_call_failed(
     state: &CompletionState,
     error: PreCallError,
     key: &UserAPIKeyAuth,
+    path: &str,
 ) -> Response {
-    let raised = ProxyHookError::Proxy(Box::new(clause_step_exception(error.failure.clone())));
+    let raised = ProxyHookError::from(&LlmApiFailure::from(error.failure.clone()));
     let mut data = error.data.clone();
     let hook = HookCall {
         request_data: &mut data,
         error: &raised,
         auth: key,
         key: FailureKey {
-            request_route: None,
+            // auth stamps the request path on the key, and the hook logs a proxy-only error only on an LLM API route
+            request_route: Some(path.to_owned()),
             team_id: team_id(key).map(str::to_owned),
             logged_key_metadata: JsonMap::new(),
         },
         error_type: None,
+        // the completion's except clause passes the hook no route
         route: None,
         traceback: None,
         logging: None,

@@ -10,6 +10,8 @@ use tower::ServiceExt as _;
 
 use super::ANSWER;
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
+use crate::failure_hook::proxy_only::is_proxy_only_error;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::proxy_logging::failure_ports::tests::record_failures;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, hooked_app, posted};
 
@@ -116,4 +118,30 @@ async fn completions_log_upstream_500_logs_one_failure_and_runs_the_failure_hook
     assert_eq!(test.hooks.calls().failures, 1_usize);
     // the hook step hands the hook the request's own logging object
     assert_eq!(test.hooks.failure_logging().len(), 1_usize);
+}
+
+#[tokio::test]
+async fn completions_log_pre_call_rejection_reaches_the_hook_as_a_proxy_only_error() {
+    let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, state, test) = hooked_app(TEXT_MODEL, upstream.address, "").await;
+    let request = posted("/v1/completions", r#"{"model":7,"prompt":"hi"}"#);
+    let exchange = exchanged(app, request, upstream).await;
+    assert_eq!(
+        exchange.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        exchange.body
+    );
+    drain_tasks(&state).await;
+    // no logging object exists yet, so the hook builds its own
+    assert!(test.hooks.failure_logging().is_empty());
+    let handed = test.hooks.handed_failures();
+    assert_eq!(handed.len(), 1_usize);
+    let failure = &handed[0];
+    assert_eq!(failure.request_route.as_deref(), Some("/v1/completions"));
+    assert_eq!(failure.route, None);
+    assert!(matches!(failure.error, ProxyHookError::Proxy(_)));
+    let route = failure.request_route.as_deref();
+    assert!(is_proxy_only_error(&failure.error, None, route));
 }
