@@ -74,20 +74,6 @@ impl KeyHeaderName for AuthKeyHeader {
     }
 }
 
-// the config file as loaded, the LiteLLM_Config rows behind prisma_client and the live Slack alerting arguments
-fn views(shared: &Shared) -> AdminSettingsState {
-    AdminSettingsState {
-        config: Arc::clone(&shared.proxy_config),
-        database: shared
-            .routed_db
-            .clone()
-            .map(|stores| -> Arc<dyn ConfigFieldRows> {
-                Arc::new(TableConfigFieldRows { stores })
-            }),
-        alerting: Arc::<ProxyLogging>::clone(&shared.proxy_logging),
-    }
-}
-
 // update_config writes through prisma_client, records through the one audit pipeline and ends with add_deployment
 fn update_state(shared: &Shared) -> ConfigUpdateState {
     let sync = &shared.config_sync;
@@ -128,8 +114,19 @@ pub(crate) fn mount_config(router: Router, state: &Arc<ServerState>) -> Router {
         &shared.environment,
         Some(Arc::new(key_header)),
     );
+    // the config file as loaded, the LiteLLM_Config rows behind prisma_client and the live Slack alerting arguments
+    let views = AdminSettingsState {
+        config: Arc::clone(&shared.proxy_config),
+        database: shared
+            .routed_db
+            .clone()
+            .map(|stores| -> Arc<dyn ConfigFieldRows> {
+                Arc::new(TableConfigFieldRows { stores })
+            }),
+        alerting: Arc::<ProxyLogging>::clone(&shared.proxy_logging),
+    };
     router
-        .merge(admin_settings_views::routes(views(shared)))
+        .merge(admin_settings_views::routes(views))
         .merge(config_update::routes(update_state(shared)))
         .merge(config_fields::routes(
             fields,
