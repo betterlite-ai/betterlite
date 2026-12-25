@@ -20,6 +20,7 @@ use tower::ServiceExt as _;
 use crate::api::rerank_routes::routes as rerank_routes;
 use crate::cache_settings_update::manager::{CacheParams, CacheReinit as _};
 use crate::routes::chat::call_hooks::tests::{hooked_app, posted};
+use crate::routes::rerank::routes as mounted_rerank;
 use crate::state::ServerState;
 
 const CACHE_KEY: &str = "x-litellm-cache-key";
@@ -37,9 +38,18 @@ const TEXT_EVENTS: &str = concat!(
     "data: {\"id\":\"cmpl-stream\",\"object\":\"text_completion\",\"created\":1700000000,\"model\":\"gpt-3.5-turbo-instruct\",\"choices\":[{\"text\":\"\",\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\"}]}\n\n",
     "data: [DONE]\n\n",
 );
+const RERANK_MODEL: &str = "hosted_vllm/rerank-model";
+const RERANK_NO_CACHE: &str = r#","cache":{"no-cache":true}"#;
 const RERANK_ANSWER: &str = r#"{"id":"provider-id","results":[{"index":1,"relevance_score":0.2,"document":{"text":"b"}},{"index":0,"relevance_score":0.9}],"usage":{"total_tokens":5}}"#;
 const TRANSCRIPT: &str = r#"{"text":"Cached hello."}"#;
 const BOUNDARY: &str = "cache-family-boundary";
+
+// the rerank route without a router calls litellm.arerank itself, and the mounted route goes through the router's attempt
+#[derive(Clone, Copy)]
+enum RerankPath {
+    Direct,
+    Routed,
+}
 
 // a provider that answers every request with one reply and keeps each request body
 #[derive(Clone)]
@@ -117,11 +127,15 @@ impl Gateway {
         bodies.map(Result::unwrap).collect()
     }
 
-    fn rerank(&self, extra: &str) -> Request<Body> {
-        let base = format!("http://{}/v1/rerank", self.address);
-        let body = format!(
-            r#"{{"model":"hosted_vllm/rerank-model","query":"q","documents":["a","b"],"api_base":"{base}"{extra}}}"#
-        );
+    fn rerank(&self, path: RerankPath, extra: &str) -> Request<Body> {
+        let target = match path {
+            RerankPath::Direct => format!(
+                r#""model":"{RERANK_MODEL}","api_base":"http://{}/v1/rerank""#,
+                self.address
+            ),
+            RerankPath::Routed => String::from(r#""model":"routed""#),
+        };
+        let body = format!(r#"{{{target},"query":"q","documents":["a","b"]{extra}}}"#);
         let mut request = posted("/v1/rerank", &body);
         let host = HeaderValue::from_static("proxy.local");
         request.headers_mut().insert(HOST, host);
@@ -189,15 +203,21 @@ async fn text_stream_replays_as_sse() {
 }
 
 #[rstest]
-#[case::repeat("", 1)]
-#[case::no_cache(r#","cache":{"no-cache":true}"#, 2)]
+#[case::repeat(RerankPath::Direct, "", 1)]
+#[case::no_cache(RerankPath::Direct, RERANK_NO_CACHE, 2)]
+#[case::routed_repeat(RerankPath::Routed, "", 1)]
+#[case::routed_no_cache(RerankPath::Routed, RERANK_NO_CACHE, 2)]
 #[tokio::test(flavor = "multi_thread")]
-async fn rerank_second_call(#[case] extra: &str, #[case] calls: usize) {
-    let mut gateway = boot(TEXT_MODEL, JSON, RERANK_ANSWER).await;
-    let routes = rerank_routes(&gateway.state, None);
+async fn rerank_second_call(#[case] path: RerankPath, #[case] extra: &str, #[case] calls: usize) {
+    let mut gateway = boot(RERANK_MODEL, JSON, RERANK_ANSWER).await;
+    // mounted after the router boot, so the router's single calls send the caching flag it turned on
+    let routes = match path {
+        RerankPath::Direct => rerank_routes(&gateway.state, None),
+        RerankPath::Routed => mounted_rerank(&gateway.state),
+    };
     gateway.app = routes.layer(Extension(master_caller()));
-    let (first, missed) = gateway.send(gateway.rerank("")).await;
-    let (second, answered) = gateway.send(gateway.rerank(extra)).await;
+    let (first, missed) = gateway.send(gateway.rerank(path, "")).await;
+    let (second, answered) = gateway.send(gateway.rerank(path, extra)).await;
     let sent = gateway.sent_bodies();
     assert_eq!(sent.len(), calls);
     assert!(!first.contains_key(CACHE_KEY));

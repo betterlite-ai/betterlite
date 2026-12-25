@@ -1,6 +1,6 @@
 pub mod decode;
 
-mod cached;
+pub(crate) mod cached;
 pub(crate) mod direct;
 pub(crate) mod failure;
 pub(crate) mod handler;
@@ -21,7 +21,6 @@ use betterlite_core::api::rerank_call::AsyncRerankArgs;
 use betterlite_core::api::rerank_provider_plan::plan::RerankException;
 use betterlite_core::routes::CallType;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
-use tokio::sync::OnceCell;
 
 use crate::api::request_setup::{RoutePreparation, ServerPreparation};
 use crate::app::inference::response_cache::CacheStepSlot;
@@ -102,10 +101,7 @@ pub(crate) fn routes(
         router: optional_router,
         detailed_timing: state.config.sections.detailed_timing,
         limits: ApiLimits::default(),
-        cache: Some(RerankCache {
-            slot: Arc::new(OnceCell::new()),
-            server: Arc::clone(state),
-        }),
+        cache: Some(RerankCache::new(state)),
     };
     let app = Router::new()
         .route("/v2/rerank", post(handler::rerank))

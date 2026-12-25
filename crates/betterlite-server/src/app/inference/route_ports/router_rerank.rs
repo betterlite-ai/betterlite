@@ -21,10 +21,10 @@ use serde::Serialize;
 use serde_json::Number;
 
 use super::{ARERANK, HIDDEN_PARAMS};
-use crate::api::rerank_routes::RerankRouter as _;
-use crate::api::rerank_routes::RerankRouting;
+use crate::api::rerank_routes::cached::cached_rerank;
 use crate::api::rerank_routes::direct::DirectRerank;
 use crate::api::rerank_routes::failure::RerankFailure;
+use crate::api::rerank_routes::{RerankCache, RerankRouting};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::router_calls::router_calls;
@@ -44,6 +44,8 @@ const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
 pub(crate) struct RouterRerank {
     calls: Result<RerankCalls, Arc<RouterCallsError>>,
     direct: DirectRerank,
+    // the client decorator around the litellm.arerank call route_request makes when no router branch takes the model
+    cache: RerankCache,
     // model_registry_read_through, which route_request asks once for a model no branch takes
     read_through: Option<Arc<dyn ModelReadThrough>>,
     mock_allowed: bool,
@@ -65,6 +67,7 @@ pub(crate) fn rerank_router(state: &Arc<ServerState>) -> Arc<dyn RerankRouting> 
     Arc::new(RouterRerank {
         calls,
         direct: DirectRerank::from_server(state),
+        cache: RerankCache::new(state),
         read_through: state.model_read_through.read_through.clone(),
         mock_allowed: state.config.sections.mock_testing_params.allowed,
     })
@@ -120,11 +123,12 @@ impl RouterRerank {
                 }
                 routed(calls, data, input, specific_deployment).await
             }
-            MessagesRoute::Direct => self
-                .direct
-                .arerank(args.clone())
-                .await
-                .map_err(RerankFailure::from_exception),
+            MessagesRoute::Direct => {
+                let attempt = self.cache.direct(&data, &args.model).await;
+                cached_rerank(attempt, &self.direct, args.clone())
+                    .await
+                    .map_err(RerankFailure::from_exception)
+            }
             MessagesRoute::Blocked => Err(blocked(&args.model)),
             // data["model"] raises KeyError('model'), which prints as the quoted key; a rerank body without a model never decodes this far
             MessagesRoute::MissingModel => Err(RerankFailure::internal("'model'")),
