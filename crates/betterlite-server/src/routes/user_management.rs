@@ -41,7 +41,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tokio_util::task::TaskTracker;
 
 mod enrollment;
-mod error;
+pub(crate) mod error;
 mod generation;
 mod hook;
 mod input;
