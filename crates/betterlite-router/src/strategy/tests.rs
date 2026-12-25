@@ -32,7 +32,7 @@ use crate::routing_state::Settings as CounterSettings;
 use crate::routing_state::counter::RouterCounters;
 use crate::routing_state_store::RoutingStateStore;
 use crate::routing_state_store::test_support::FakeRedis;
-use crate::routing_value_store::RoutingValueStore;
+use crate::routing_value_store::{RouteKey, RoutingValueStore};
 use crate::simple_shuffle::{pick, scoped};
 use crate::static_eligibility::request::RequestFacts;
 use crate::strategy::{Strategy, select};
@@ -335,6 +335,20 @@ async fn stateful_usage_v2_picks_the_lowest_counted_usage() {
     assert!(cold.contains(&0) && cold.contains(&1), "{cold:?}");
 }
 
+// another instance counts 100 tokens on the window and pushes them through the shared store
+async fn push_from_elsewhere(shared: &Arc<RoutingStateStore>, window: &RouteKey) {
+    let elsewhere = window_counters(&Arc::new(in_flight_store()), Some(shared));
+    elsewhere
+        .increment_window_value(
+            window.as_ref(),
+            Decimal::from(100_i64),
+            Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+    assert!(elsewhere.sync_with_redis().await);
+}
+
 // a window another instance pushed through the shared store counts here, where memory never held it
 #[tokio::test]
 async fn stateful_usage_v2_counts_a_window_only_the_shared_store_holds() {
@@ -342,25 +356,31 @@ async fn stateful_usage_v2_counts_a_window_only_the_shared_store_holds() {
     let shared = Arc::new(shared_store(&server));
     let pool = stateful_pool();
     let keys = CounterKeys::for_deployments(&pool, Utc::now()).unwrap();
-    let busy = keys.tpm.first().unwrap();
-    let ttl = Duration::from_secs(60);
-    let elsewhere = window_counters(&Arc::new(in_flight_store()), Some(&shared));
-    elsewhere
-        .increment_window_value(busy.as_ref(), Decimal::from(100_i64), ttl)
-        .await
-        .unwrap();
-    assert!(elsewhere.sync_with_redis().await);
-    let here = UsageV2Accounting {
+    push_from_elsewhere(&shared, keys.tpm.first().unwrap()).await;
+    let here = CountedV2(UsageV2Accounting {
         counters: window_counters(&Arc::new(in_flight_store()), Some(&shared)),
-        ttl,
-    };
-    let counted = seeded_picks(
-        RoutingStrategy::UsageBasedRoutingV2,
-        &CountedV2(here),
-        &pool,
-    )
-    .await;
+        ttl: Duration::from_secs(60),
+    });
+    let counted = seeded_picks(RoutingStrategy::UsageBasedRoutingV2, &here, &pool).await;
     assert_eq!(counted, every(1));
+}
+
+// a window the store lacked at the first pick is not asked of it again inside the batch expiry, so a later push stays unseen
+#[tokio::test]
+async fn stateful_usage_v2_asks_the_store_for_a_missed_window_once_per_expiry() {
+    let server = FakeRedis::start().await;
+    let shared = Arc::new(shared_store(&server));
+    let pool = stateful_pool();
+    let keys = CounterKeys::for_deployments(&pool, Utc::now()).unwrap();
+    let here = CountedV2(UsageV2Accounting {
+        counters: window_counters(&Arc::new(in_flight_store()), Some(&shared)),
+        ttl: Duration::from_secs(60),
+    });
+    let first = seeded_picks(RoutingStrategy::UsageBasedRoutingV2, &here, &pool).await;
+    assert!(first.contains(&0) && first.contains(&1), "{first:?}");
+    push_from_elsewhere(&shared, keys.tpm.first().unwrap()).await;
+    let second = seeded_picks(RoutingStrategy::UsageBasedRoutingV2, &here, &pool).await;
+    assert_eq!(second, first);
 }
 
 // equal mirrored prices rank in the cost map's first-observation order, which only a recorded success changes

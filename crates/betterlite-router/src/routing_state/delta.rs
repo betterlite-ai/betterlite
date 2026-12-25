@@ -6,6 +6,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_cache::dual_cache::MAX_REDIS_BATCH_CACHE_SIZE;
+use betterlite_cache::dual_cache::limited_size::LimitedSizeOrderedDict;
+use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use tokio::time::timeout;
@@ -59,6 +62,8 @@ pub(super) struct SyncState<S: DeltaStore> {
     pub(super) flush_scheduled: AtomicBool,
     pub(super) tracked: Mutex<BTreeSet<RouteKey>>,
     pub(super) gate: FlushGate,
+    // DualCache.last_redis_batch_access_time: when a window memory lacked was last asked of the store
+    pub(super) shared_reads: Mutex<LimitedSizeOrderedDict<f64>>,
 }
 
 impl<S: DeltaStore> SyncState<S> {
@@ -70,6 +75,10 @@ impl<S: DeltaStore> SyncState<S> {
             flush_scheduled: AtomicBool::new(false),
             tracked: Mutex::new(BTreeSet::new()),
             gate: FlushGate::new(),
+            shared_reads: Mutex::new(LimitedSizeOrderedDict {
+                entries: IndexMap::new(),
+                max_size: MAX_REDIS_BATCH_CACHE_SIZE,
+            }),
         }
     }
 

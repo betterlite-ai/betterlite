@@ -2,7 +2,7 @@ mod apply;
 mod async_read;
 mod declared;
 mod prepare;
-mod reserve;
+pub mod reserve;
 mod shared;
 mod sync_read;
 mod value;
