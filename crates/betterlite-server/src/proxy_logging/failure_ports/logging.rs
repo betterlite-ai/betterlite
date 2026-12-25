@@ -62,7 +62,7 @@ fn failure_report(error: &ProxyHookError, traceback: &str) -> FailureReport {
 }
 
 // the response stamp is minted per dispatch, as LiteLLM builds one per redacted payload
-fn failure_deps(runtime: &FailureRuntime) -> FailureDeps<'_> {
+pub(crate) fn failure_deps(runtime: &FailureRuntime) -> FailureDeps<'_> {
     FailureDeps {
         redactor: runtime.redactor.as_ref(),
         payloads: &runtime.payloads,
