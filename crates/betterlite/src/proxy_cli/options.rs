@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt::Display;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -32,6 +33,7 @@ pub(crate) struct WorkerOptions {
     pub(crate) timeout_worker_healthcheck: Option<i64>,
     pub(crate) max_requests_before_restart: Option<i64>,
     pub(crate) max_requests_jitter: Option<i64>,
+    pub(crate) limit_concurrency: Option<NonZeroUsize>,
 }
 
 #[derive(Debug, Clone)]
@@ -68,11 +70,10 @@ pub(crate) fn resolve(
     cli: &Cli,
     environment: &BTreeMap<String, String>,
 ) -> Result<Resolved, RunError> {
-    // B4176 has no concurrency limit to hand the server, so the value is checked and dropped
     let concurrency = number_option(cli.limit_concurrency, environment, "LIMIT_CONCURRENCY")?;
-    let _checked = positive(concurrency, "--limit_concurrency")?;
+    let limit_concurrency = concurrency_limit(concurrency)?;
     let server = server_options(cli, environment)?;
-    let worker = worker_options(cli, environment)?;
+    let worker = worker_options(cli, environment, limit_concurrency)?;
     let api_version = cli
         .api_version
         .clone()
@@ -136,6 +137,7 @@ fn server_options(
 fn worker_options(
     cli: &Cli,
     environment: &BTreeMap<String, String>,
+    limit_concurrency: Option<NonZeroUsize>,
 ) -> Result<WorkerOptions, RunError> {
     let keepalive_timeout = number_option(cli.keepalive_timeout, environment, "KEEPALIVE_TIMEOUT")?;
     let timeout_worker_healthcheck = number_option(
@@ -158,6 +160,20 @@ fn worker_options(
         timeout_worker_healthcheck,
         max_requests_before_restart,
         max_requests_jitter,
+        limit_concurrency,
+    })
+}
+
+// click.IntRange(min=1) refuses 0 and negative values from the flag and LIMIT_CONCURRENCY alike
+fn concurrency_limit(value: Option<i64>) -> Result<Option<NonZeroUsize>, RunError> {
+    let Some(number) = value else {
+        return Ok(None);
+    };
+    let limit = usize::try_from(number).ok().and_then(NonZeroUsize::new);
+    limit.map(Some).ok_or_else(|| RunError::Usage {
+        message: format!(
+            "Invalid value for '--limit_concurrency': {number} is not in the range x>=1"
+        ),
     })
 }
 

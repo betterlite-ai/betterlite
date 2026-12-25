@@ -1,18 +1,19 @@
 use std::path::Path;
 
+use betterlite_server::server::listener::ListenerOptions;
 use betterlite_server_ops::worker_options::{Backend, LaunchOptions, launch_plan};
 
-use crate::proxy_cli::deps::CliParts;
+use super::Launch;
 use crate::proxy_cli::error::RunError;
-use crate::proxy_cli::options::Resolved;
 
 pub(super) async fn launch(
-    parts: &CliParts,
-    resolved: &Resolved,
+    launch: &Launch<'_>,
     backend: Backend,
     port: u16,
     directory: Option<&Path>,
+    listener: ListenerOptions,
 ) -> Result<(), RunError> {
+    let resolved = launch.resolved;
     let worker = &resolved.worker;
     let plan = launch_plan(&LaunchOptions {
         backend,
@@ -35,8 +36,16 @@ pub(super) async fn launch(
     .map_err(|source| RunError::Click {
         message: source.to_string(),
     })?;
-    let launcher = parts.backends.as_deref().ok_or(RunError::Unavailable {
-        feature: "the alternate server launchers",
-    })?;
-    launcher.launch(plan).await.map_err(RunError::from)
+    let launcher = launch
+        .ports
+        .parts
+        .backends
+        .as_deref()
+        .ok_or(RunError::Unavailable {
+            feature: "the alternate server launchers",
+        })?;
+    launcher
+        .launch(plan, listener)
+        .await
+        .map_err(RunError::from)
 }

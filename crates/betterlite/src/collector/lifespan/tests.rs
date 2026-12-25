@@ -5,6 +5,7 @@ use std::process;
 use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_server::server::listener::ListenerOptions;
 use betterlite_server_management::python_hooks::PythonHooks;
 use tracing::Level;
 use tracing::subscriber::set_default;
@@ -53,6 +54,7 @@ fn collector(
             serve: Arc::new(RecordingServe {
                 recorder: recorder.clone(),
             }),
+            listener: ListenerOptions::default(),
         },
         started: None,
     }

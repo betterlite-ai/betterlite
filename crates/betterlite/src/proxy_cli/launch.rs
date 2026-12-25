@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use betterlite_config::sections::callback_settings::Settings as ConfiguredCallbacks;
 use betterlite_config::types::Config;
+use betterlite_server::server::listener::ListenerOptions;
 use betterlite_server_ops::worker_options::callback_settings::CallbackSettings;
 use betterlite_server_ops::worker_options::dev_reload::configure_dev_reload;
 use betterlite_server_ops::worker_options::uvicorn_settings::{
@@ -21,6 +22,7 @@ use super::database::DatabaseSetup;
 use super::deps::ports::{LifespanRunner, RealLifespanRunner};
 use super::deps::{Ports, SharedWriter};
 use super::error::RunError;
+use super::listener::launch_listener;
 use super::options::{Resolved, ServerKind, server_kind};
 use super::style::{GREEN, YELLOW};
 use crate::startup_input::{LocalPortProber, PortProber, check_metrics_port, choose_port};
@@ -72,14 +74,17 @@ impl Launch<'_> {
             writeln!(output, "{SKIP_MESSAGE}")?;
             return Ok(0);
         }
+        let listener = launch_listener(self, &mut output)?;
         if let Some((endpoint, folder)) = metrics_port.zip(directory.as_deref()) {
             self.start_metrics(endpoint, folder, &mut output)?;
         }
         match server_kind(self.cli) {
-            ServerKind::Uvicorn => self.serve_uvicorn(config, port, &mut output).await?,
+            ServerKind::Uvicorn => {
+                self.serve_uvicorn(config, port, listener, &mut output)
+                    .await?;
+            }
             ServerKind::Alternate(backend) => {
-                let parts = self.ports.parts;
-                backends::launch(parts, self.resolved, backend, port, directory.as_deref()).await?;
+                backends::launch(self, backend, port, directory.as_deref(), listener).await?;
             }
         }
         Ok(0)
@@ -173,6 +178,7 @@ impl Launch<'_> {
         &mut self,
         mut config: Config,
         port: u16,
+        listener: ListenerOptions,
         output: &mut SharedWriter,
     ) -> Result<(), RunError> {
         self.configure_worker_options(&mut config, port, output)?;
@@ -180,7 +186,7 @@ impl Launch<'_> {
         if self.cli.reload > 0 {
             self.configure_reload(&mut config)?;
         }
-        let inputs = lifespan::inputs(self, config, port)?;
+        let inputs = lifespan::inputs(self, config, port, listener)?;
         let runner: Arc<dyn LifespanRunner> = match &self.ports.parts.lifespan {
             Some(runner) => Arc::clone(runner),
             None => Arc::new(RealLifespanRunner),
