@@ -22,7 +22,6 @@ use crate::state::ServerState;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 // B8276's systemone and decisions paths over the pre-call step, route_request through RouterCalls, ProxyLogging's hooks and _handle_llm_api_exception
-#[must_use]
 pub fn decisions_router(state: &Arc<ServerState>, calls: &RouterCalls) -> Router {
     routes(DecisionsRouteState {
         preparation: Arc::new(DecisionSetup {

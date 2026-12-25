@@ -33,9 +33,9 @@ impl DecisionHooks for DecisionLogging {
     // LiteLLM schedules the write with asyncio.create_task and answers without waiting for it
     fn update_request_status(&self, call_id: &str, status: RequestStatus) {
         let logging = Arc::clone(&self.logging);
-        let call_id = call_id.to_owned();
+        let id = call_id.to_owned();
         drop(self.tasks.spawn(async move {
-            update_request_status(&logging, &call_id, status).await;
+            update_request_status(&logging, &id, status).await;
         }));
     }
 
