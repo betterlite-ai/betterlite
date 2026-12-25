@@ -71,8 +71,8 @@ async fn pool_serves_every_timeout_from_the_shared_client() {
     let pool = SharedClientPool {
         client: state.shared.http.clone(),
     };
-    assert!(pool.client(Duration::from_secs(1)).is_ok());
-    assert!(pool.client(Duration::from_secs(600)).is_ok());
+    pool.client(Duration::from_secs(1)).unwrap();
+    pool.client(Duration::from_secs(600)).unwrap();
 }
 
 #[tokio::test]
@@ -114,6 +114,11 @@ async fn logs_build_the_call_as_litellm_logging_does() {
             expected_callbacks,
         )
     );
+}
+
+#[tokio::test]
+async fn logs_start_with_no_passthrough_guardrails_config() {
+    let logging = created(&TeamCallbackWiring::default());
     assert!(
         logging
             .passthrough_guardrails_config
