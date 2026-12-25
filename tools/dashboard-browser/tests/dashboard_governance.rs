@@ -7,6 +7,11 @@ mod support;
 
 use std::collections::BTreeMap;
 
+use betterlite_postgres_fixture::dashboard::DashboardSeed;
+use betterlite_postgres_fixture::dashboard_governance::DashboardGovernanceSeed;
+use betterlite_postgres_fixture::dashboard_governance::model::{
+    InputPolicy, OutputPolicy, ToolRow,
+};
 use betterlite_postgres_fixture::finops::FinOpsSeed;
 use betterlite_postgres_fixture::finops::model::KeyMetadataRow;
 use betterlite_postgres_fixture::seed::{FixtureSeed, KeyRow};
@@ -20,7 +25,7 @@ const CONFIG: &str = "model_list:\n  - model_name: browser-model\n    litellm_pa
 const LOCAL_TEMPLATES: [(&str, &str); 1] = [("LITELLM_LOCAL_POLICY_TEMPLATES", "True")];
 const CARE_KEY: &str = "sk-dashboard-browser-care-agent";
 
-// The admin plus one aliased key, which the attachment form and the policy simulator offer by alias.
+// The admin, one aliased key for the attachment form and the policy simulator, and one discovered tool per pass.
 fn governance_seed() -> FixtureSeed {
     FixtureSeed {
         keys: vec![KeyRow {
@@ -46,6 +51,30 @@ fn governance_seed() -> FixtureSeed {
             }],
             daily_usage: Vec::new(),
             config_rows: Vec::new(),
+        }),
+        // the tool table lives in the pinned schema, which only the dashboard seed installs
+        dashboard: Some(DashboardSeed {
+            logs: Vec::new(),
+            error_logs: Vec::new(),
+        }),
+        dashboard_governance: Some(DashboardGovernanceSeed {
+            metrics: Vec::new(),
+            usage_units: Vec::new(),
+            guardrail_index: Vec::new(),
+            tool_index: Vec::new(),
+            tools: Vec::from(["root", "prefixed"].map(|pass| ToolRow {
+                tool_id: format!("tool-notes-{pass}"),
+                tool_name: format!("notes_read_{pass}"),
+                origin: Some("mcp".to_owned()),
+                input_policy: InputPolicy::Untrusted,
+                output_policy: OutputPolicy::Trusted,
+                call_count: 3,
+                key_index: None,
+                team_id: None,
+                key_alias: None,
+                user_agent: None,
+                last_used_at: None,
+            })),
         }),
         ..admin_seed()
     }
