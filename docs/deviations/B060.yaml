@@ -1,8 +1,5 @@
 task: B060
 deviations:
-  - what: The model group route builds its Router from the config file alone, so a deployment stored in the database through the model-management writes is absent from /model_group/info and /model/deprecations.
-    why: The stored-model writes are B832-B840's and no shared router feeds them yet; the route reproduces load_config's Router.set_model_list over config.model_list, which is the same list a config-only LiteLLM serves.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7483-L7492
   - what: A wildcard model name in model_list is listed as written; LiteLLM expands it into the provider's model list through get_complete_model_list.
     why: The route injects no provider enumeration and no configured credentials, so ProviderModels.valid_models answers None; provider model lists are a live provider API this task does not own.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/model_checks.py#L265-L323
