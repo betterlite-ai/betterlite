@@ -6,6 +6,7 @@ use tokio::task::JoinError;
 
 use crate::health_access_and_connections::credential_scope::EnvironmentReference;
 
+// the causes are boxed, so the refusals that carry none stay small
 #[derive(Debug, Error)]
 pub enum UserRouterError {
     #[error("user_config must be an object")]
@@ -19,11 +20,11 @@ pub enum UserRouterError {
     #[error("the user_config document does not encode: {0}")]
     Encode(#[source] serde_json::Error),
     #[error(transparent)]
-    Load(#[from] ConfigError),
+    Load(Box<ConfigError>),
     #[error("the user router does not build: {0}")]
-    Router(#[from] ProxyRouterError),
+    Router(#[source] Box<ProxyRouterError>),
     #[error("the user router's blocking setup did not finish: {0}")]
-    Join(#[from] JoinError),
+    Join(#[source] Box<JoinError>),
     #[error("the user router's blocking setup gave no answer")]
     Unanswered,
 }

@@ -57,7 +57,7 @@ impl UserRouterSource {
             .join_next()
             .await
             .ok_or(UserRouterError::Unanswered)?;
-        let loaded = answer.map_err(UserRouterError::Join)??;
+        let loaded = answer.map_err(|source| UserRouterError::Join(Box::new(source)))??;
         let shared = &self.state.shared;
         // cache_responses only switches on a response cache the proxy already holds, never installs one
         let cache_enabled = loaded.cache_responses && shared.response_cache.get().is_some();
@@ -65,7 +65,7 @@ impl UserRouterSource {
         let router = Arc::new(RouterHandle::default());
         router
             .install_from_config(&loaded.config, cache_enabled, construction)
-            .map_err(UserRouterError::Router)?;
+            .map_err(|source| UserRouterError::Router(Box::new(source)))?;
         Ok(UserRouter { router })
     }
 }
@@ -104,7 +104,9 @@ fn load(
         lookup: environment,
     };
     Ok(LoadedConfig {
-        config: loader.load(&source)?,
+        config: loader
+            .load(&source)
+            .map_err(|error| UserRouterError::Load(Box::new(error)))?,
         cache_responses,
     })
 }
