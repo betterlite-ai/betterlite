@@ -36,7 +36,6 @@ use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 
-use crate::app::inference::chat_stream::snapshot::ChunkLog;
 use crate::routes::chat::call_hooks::RouteCall;
 use crate::routes::chat::headers::success_headers;
 use crate::routes::chat::streaming::recovery;
@@ -48,7 +47,7 @@ use self::pump::{FrameSource, Pump, next_frame};
 
 use super::CompletionCalls;
 use super::bridge::{chat_call_failure, converted};
-use super::success_log::stream_end;
+use super::success_log::StreamExits;
 
 // The route whose upstream rules a chat stream follows: only the chat route's provider adds stream usage
 #[derive(Clone, Copy)]
@@ -138,7 +137,7 @@ pub(super) async fn render(
     answer: TextStreamResult,
     deployment: &ChatDeployment,
     call: &RouteCall<'_>,
-    log: Option<ChunkLog>,
+    exits: Option<Arc<StreamExits>>,
 ) -> Response {
     let empty = HeaderMap::new();
     let upstream = match Origin::from(deployment) {
@@ -152,7 +151,7 @@ pub(super) async fn render(
     }
     let chunks = ChunkFrames {
         body: answer.body,
-        end: stream_end(call, log),
+        end: exits,
     };
     let pump = stream::unfold(Pump::new(chunks), next_frame::<_, io::Error>);
     first_answer(pump.boxed(), &headers, call.include_call_id).await

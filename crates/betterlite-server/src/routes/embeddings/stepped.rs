@@ -18,7 +18,7 @@ use crate::app::inference::success_logging::SuccessExit;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 use crate::routes::chat::call_hooks::failure::{
-    RaisedAt, exception, exception_response, hook_exception, pre_call_response,
+    RaisedAt, exception, exception_response, hook_exception,
 };
 use crate::routes::chat::call_hooks::{RouteCall, RouteHooks};
 use crate::routes::chat::headers::success_headers;
@@ -27,7 +27,8 @@ use crate::routing::router_weights::strip_untrusted_root_controls;
 use crate::state::ServerState;
 
 use super::cached::{Logged, Served, embedding_attempt};
-use super::{EmbeddingState, execute, internal_message, read_through, render};
+use super::failed::{pre_call_failed, step_failure};
+use super::{EmbeddingState, StepParts, execute, internal_message, read_through, render};
 
 pub(super) struct StepRequest<'req> {
     pub(super) server: Arc<ServerState>,
@@ -68,7 +69,7 @@ pub(super) async fn stepped_embedding(
     let outcome = step.pre_call(input).await;
     match outcome {
         Ok(output) => Box::pin(routed_embedding(state, request, hooks, output, caller)).await,
-        Err(error) => pre_call_response(error, include),
+        Err(error) => Box::pin(pre_call_failed(state, error, &hooks.key, server)).await,
     }
 }
 
@@ -103,6 +104,10 @@ async fn routed_embedding(
         Ok(exit) => exit,
         Err(error) => return internal_message(&error.to_string(), &call_id, None, redactor),
     };
+    let failure = match step_failure(state, &request.server).await {
+        Ok(failure) => Some(failure),
+        Err(error) => return internal_message(&error.to_string(), &call_id, None, redactor),
+    };
     let attempt = embedding_attempt(state, &request.server, &deployment, &hooked.data).await;
     let call = RouteCall {
         id: &call_id,
@@ -111,7 +116,8 @@ async fn routed_embedding(
         stepped: Some(hooked),
         exit,
     };
-    execute(state, parsed, &deployment, call, attempt).await
+    let parts = StepParts { attempt, failure };
+    execute(state, parsed, &deployment, call, parts).await
 }
 
 // the embedding answer under the model the client named; a stepped request's body is what post_call_success_hook hands back

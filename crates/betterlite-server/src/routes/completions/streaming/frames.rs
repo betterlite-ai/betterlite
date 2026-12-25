@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::io;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -9,7 +10,8 @@ use betterlite_openai::text_completion_stream::{DONE_FRAME, without_nulls};
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 
-use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, finish_stream};
+use crate::app::inference::chat_stream::end_of_stream::finish_stream;
+use crate::routes::completions::success_log::StreamExits;
 
 use super::pump::FrameSource;
 
@@ -17,7 +19,7 @@ use super::pump::FrameSource;
 pub(super) struct ChunkFrames {
     pub(super) body: BoxStream<'static, Result<Json, StreamError>>,
     // a stepped call's end of stream, logged once the body drains without an error
-    pub(super) end: Option<StreamEnd>,
+    pub(super) end: Option<Arc<StreamExits>>,
 }
 
 #[async_trait]
@@ -27,8 +29,8 @@ impl FrameSource<io::Error> for ChunkFrames {
     // A drained body still yields the [DONE] end marker the route's pump expects.
     async fn fill(&mut self, pending: &mut VecDeque<Bytes>) -> Result<bool, io::Error> {
         let Some(item) = self.body.next().await else {
-            if let Some(end) = &self.end {
-                finish_stream(end).await;
+            if let Some(exits) = &self.end {
+                finish_stream(&exits.end).await;
             }
             pending.push_back(Bytes::from_static(DONE_FRAME.as_bytes()));
             return Ok(true);

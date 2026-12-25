@@ -10,6 +10,7 @@ use tower::ServiceExt as _;
 
 use super::ANSWER;
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
+use crate::proxy_logging::failure_ports::tests::record_failures;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, hooked_app, posted};
 
 const TEXT_MODEL: &str = "openai/gpt-3.5-turbo-instruct";
@@ -95,19 +96,24 @@ async fn completions_log_client_that_leaves_mid_stream_logs_nothing() {
 }
 
 #[tokio::test]
-async fn completions_log_upstream_500_never_reaches_the_success_logger() {
+async fn completions_log_upstream_500_logs_one_failure_and_runs_the_failure_hook_once() {
     let answer = reply(
         "500 Internal Server Error",
         &[("content-type", "application/json")],
         r#"{"error":{"message":"boom","type":"server_error"}}"#,
     );
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, state, _test) = hooked_app(TEXT_MODEL, upstream.address, "").await;
+    let (app, state, test) = hooked_app(TEXT_MODEL, upstream.address, "").await;
     let seen = Arc::new(SeenSuccesses::default());
     record_successes(&state, &seen);
+    let failures = record_failures(&state);
     let request = posted("/v1/completions", r#"{"model":"routed","prompt":"hi"}"#);
     let exchange = exchanged(app, request, upstream).await;
     assert!(!exchange.status.is_success(), "{}", exchange.body);
     drain_tasks(&state).await;
     assert!(seen.logged().is_empty());
+    assert_eq!(failures.call_ids(), vec![Some("client-call".to_owned())]);
+    assert_eq!(test.hooks.calls().failures, 1_usize);
+    // the hook step hands the hook the request's own logging object
+    assert_eq!(test.hooks.failure_logging().len(), 1_usize);
 }

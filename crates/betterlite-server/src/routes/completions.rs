@@ -28,7 +28,7 @@ use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime
 use betterlite_tokenizer::count::Counter;
 use tokio::sync::OnceCell;
 
-use crate::app::inference::chat_stream::snapshot::ChunkLog;
+use crate::app::inference::failure_logging::FailureSlot;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::pre_call::rewrites::resolve_call_id;
@@ -40,13 +40,15 @@ use self::answer::completion_answer;
 use self::blocked::hook_answer;
 use self::bridge::{chat_bridge, text_answer, text_stream};
 use self::error::{failure_answer, internal_failure, render, request_failure};
+use self::failed::{call_failed, step_failure};
 use self::stepped::{StepRequest, stepped_completion};
-use self::success_log::{recorded, recorded_chat};
+use self::success_log::{StreamExits, recorded, recorded_chat, stream_exits};
 
 mod answer;
 mod blocked;
 mod bridge;
 mod error;
+mod failed;
 mod options;
 mod read_through;
 mod stepped;
@@ -81,6 +83,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         counter: None,
         anthropic: state.anthropic_runtime.runtime.clone(),
         step: pre_call_step(state),
+        failure: Arc::new(OnceCell::new()),
     })
 }
 
@@ -95,6 +98,8 @@ struct CompletionState {
     // the one runtime the application built; a configuration it cannot load fails at startup, so the route builds none
     anthropic: Result<Arc<AnthropicRuntime>, Arc<RuntimeError>>,
     step: Arc<dyn PreCall<UserAPIKeyAuth>>,
+    // the failure exit compiles its redaction patterns, so the route builds it once, on its first stepped request
+    failure: FailureSlot,
 }
 
 // one per request: LiteLLM's completion route answers a failure with the call id header alone, never with the provider's
@@ -103,8 +108,8 @@ struct CompletionCalls {
     execution: Arc<CompletionExecutor>,
     counter: Option<Arc<Counter>>,
     anthropic: Result<Arc<AnthropicRuntime>, Arc<RuntimeError>>,
-    // a logged stream's chat chunks, which its end of stream assembles
-    log: Option<ChunkLog>,
+    // a logged stream's chat chunks, which its end of stream assembles, and the steps a broken stream runs
+    exits: Option<Arc<StreamExits>>,
 }
 
 impl CompletionCalls {
@@ -134,7 +139,7 @@ impl TextCompletionCall for CompletionCalls {
         call: TextCompletionCallInput<'_>,
     ) -> Result<TextStreamAnswer, TextCompletionFailure> {
         let answer = text_stream(self, &call).await?;
-        Ok(recorded(answer, self.log.as_ref()))
+        Ok(recorded(answer, self.exits.as_ref()))
     }
 
     async fn chat(
@@ -149,13 +154,13 @@ impl TextCompletionCall for CompletionCalls {
         };
         let Some(model) = codestral else {
             let bridged = chat_bridge(self, &call, mode).await?;
-            return Ok(recorded_chat(bridged, self.log.as_ref()));
+            return Ok(recorded_chat(bridged, self.exits.as_ref()));
         };
         let prompts = &self.anthropic()?.prompt_factory;
         let settings = &self.state.config.sections.codestral_credentials;
         let client = self.execution.client.clone();
         let answered = fim(&call, model, client, prompts, settings).await?;
-        Ok(recorded_chat(answered, self.log.as_ref()))
+        Ok(recorded_chat(answered, self.exits.as_ref()))
     }
 }
 
@@ -218,15 +223,19 @@ async fn execute(
         Ok(exit) => exit,
         Err(error) => return internal_failure(&error.to_string(), call.id, include),
     };
+    let failure = match step_failure(state, &call).await {
+        Ok(failure) => failure,
+        Err(error) => return internal_failure(&error.to_string(), call.id, include),
+    };
     // only a logged stream keeps the chat chunks its end of stream assembles
-    let log = (streaming && call.exit.is_some()).then(ChunkLog::default);
+    let exits = stream_exits(&call, failure.as_ref(), streaming).map(Arc::new);
     let endpoint = state.execution.endpoint(deployment).await;
-    let operation = dispatch_operation(state, request, deployment, call.id, log.clone());
+    let operation = dispatch_operation(state, request, deployment, call.id, exits.clone());
     let outcome = dispatch_call(&state.dispatch, operation, call.id, call.stepped.as_mut()).await;
     let mut result = match outcome {
         Ok(CallResult::TextCompletion(completion)) => completion,
         Ok(CallResult::TextStream(stream)) => {
-            return streaming::render(stream, deployment, &call, log).await;
+            return streaming::render(stream, deployment, &call, exits).await;
         }
         Ok(_) => {
             let unbuilt = DispatchError::NotBuilt {
@@ -235,7 +244,7 @@ async fn execute(
             return render(&failure_answer(unbuilt), Some(call.id), include);
         }
         Err(CallFailure::Call(error)) => {
-            return render(&failure_answer(error), Some(call.id), include);
+            return Box::pin(call_failed(error, &call, failure.as_deref())).await;
         }
         Err(CallFailure::Hook(error)) => {
             return Box::pin(hook_answer(error, streaming, deployment, call)).await;
@@ -254,14 +263,14 @@ fn dispatch_operation(
     request: CompletionRequest,
     deployment: &ChatDeployment,
     call_id: &str,
-    log: Option<ChunkLog>,
+    exits: Option<Arc<StreamExits>>,
 ) -> Operation {
     let calls = Arc::new(CompletionCalls {
         state: Arc::clone(&state.state),
         execution: Arc::clone(&state.execution),
         counter: state.counter.clone(),
         anthropic: state.anthropic.clone(),
-        log,
+        exits,
     });
     let streaming = request.stream == Some(true);
     let call = TextCompletionRequest {
