@@ -45,6 +45,7 @@ use super::routing_helpers::{self, RoutingView};
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
 
+mod eligibility;
 mod pre_call;
 
 // Everything B016's selection, B364's pre-call checks and B399's response gate need from the server.
@@ -80,6 +81,7 @@ impl RoutingAdapter {
             enable_pre_call_checks: self.config.enable_pre_call_checks,
             drop_params: self.config.drop_params,
             prompt: PromptInputs::default(),
+            health_check_probe: false,
         }
     }
 

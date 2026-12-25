@@ -82,12 +82,13 @@ fn kept(result: &CandidateSet) -> Vec<String> {
         .collect()
 }
 
-async fn apply_pool(cooling: Vec<String>, health: HealthInputs) -> CandidateSet {
+async fn apply_pool(cooling: Vec<String>, health: HealthInputs, probe: bool) -> CandidateSet {
     let facts = RequestFacts::default();
     let request = route_request("gpt-4o", &facts);
     let services = CoolingServices { cooling, health };
     let (limits, params) = (NoLimits, Providers::Unknown);
-    let route = route_context(&request, &services, &limits, &params);
+    let mut route = route_context(&request, &services, &limits, &params);
+    route.policy.health_check_probe = probe;
     let set = CandidateSet {
         deployments: vec![deployment("gpt-4o", "a"), deployment("gpt-4o", "b")],
     };
@@ -216,19 +217,25 @@ async fn all_cooling_with_health_routing_off_empties_the_pool_even_with_a_policy
     let mut health = health_routing(true, &[]);
     health.enabled = false;
     let cooling = vec![String::from("a"), String::from("b")];
-    let result = apply_pool(cooling, health).await;
+    let result = apply_pool(cooling, health, false).await;
     assert!(result.deployments.is_empty());
 }
 
 #[tokio::test]
 async fn partial_cooling_with_health_routing_and_a_policy_keeps_the_other_deployment() {
     let cooling = vec![String::from("a")];
-    let result = apply_pool(cooling, health_routing(true, &[])).await;
+    let result = apply_pool(cooling, health_routing(true, &[]), false).await;
     assert_eq!(kept(&result), vec![String::from("b")]);
 }
 
 #[tokio::test]
 async fn every_candidate_unhealthy_keeps_the_pool() {
-    let result = apply_pool(Vec::new(), unhealthy(&["a", "b"])).await;
+    let result = apply_pool(Vec::new(), unhealthy(&["a", "b"]), false).await;
     assert_eq!(kept(&result), vec![String::from("a"), String::from("b")]);
+}
+
+#[tokio::test]
+async fn every_candidate_unhealthy_empties_the_pool_for_a_health_probe() {
+    let result = apply_pool(Vec::new(), unhealthy(&["a", "b"]), true).await;
+    assert!(result.deployments.is_empty());
 }

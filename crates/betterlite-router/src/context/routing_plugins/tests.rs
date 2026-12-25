@@ -112,6 +112,7 @@ async fn filtered(
             messages: None,
             request_kwargs: Some(request_kwargs),
         },
+        health_check_probe: false,
     };
     let pool = CandidateSet {
         deployments: vec![deployment("openai/a"), deployment("openai/b")],

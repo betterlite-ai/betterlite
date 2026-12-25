@@ -5,6 +5,7 @@ mod cache;
 mod callers;
 mod compaction_calls;
 mod compaction_messages;
+mod eligibility;
 mod encrypted_affinity;
 mod errors;
 mod flows;
@@ -131,6 +132,7 @@ async fn router_pick(router: &ProxyRouter, request: &RequestMap, skipped: &[Stri
             enable_pre_call_checks: true,
             drop_params: false,
             prompt: PromptInputs::default(),
+            health_check_probe: false,
         },
         clients: None,
         catalog: None,

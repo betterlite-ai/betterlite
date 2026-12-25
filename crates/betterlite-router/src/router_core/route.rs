@@ -45,6 +45,8 @@ pub struct RoutePolicy<'request> {
     pub enable_pre_call_checks: bool,
     pub drop_params: bool,
     pub prompt: PromptInputs<'request>,
+    // async_get_healthy_deployments' health_check_probe: an eligibility probe keeps no unhealthy deployment as a last resort
+    pub health_check_probe: bool,
 }
 
 // The client store a route acquires the selected deployment's client from; absent means the attempt carries none.
