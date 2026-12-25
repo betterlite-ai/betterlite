@@ -188,7 +188,9 @@ where
             message.chars().take(DENIAL_REASON_CHARS).collect(),
         ),
         Rejection::PreCall { message } => {
-            notify(socket, message, "guardrail_error").await;
+            if let Err(error) = notify(socket, message, "guardrail_error").await {
+                tracing::debug!(%error, "Could not send realtime pre-call error event to client; closing anyway");
+            }
             (ERROR_CLOSE_CODE, PRE_CALL_REASON.to_owned())
         }
     };
@@ -246,28 +248,29 @@ pub async fn close_after_internal_failure<Socket>(socket: &mut Socket, redacted:
 where
     Socket: ClientWebSocket + ?Sized,
 {
-    notify(socket, redacted, "server_error").await;
+    if let Err(error) = notify(socket, redacted, "server_error").await {
+        tracing::debug!(%error, "Could not send realtime error event to client; closing anyway");
+    }
     let reason = websocket_close_reason(redacted, INTERNAL_REASON);
     if let Err(error) = socket.close(ERROR_CLOSE_CODE, Some(&reason)).await {
         tracing::debug!(%error, "Could not close realtime client websocket; it is already gone");
     }
 }
 
-// a dead client must not skip the close that follows, so a notice that fails is only a debug line
-async fn notify<Socket>(socket: &mut Socket, message: &str, error_type: &str)
+// a dead client must not skip the close that follows, so each caller logs a failed notice at debug and closes anyway
+async fn notify<Socket>(
+    socket: &mut Socket,
+    message: &str,
+    error_type: &str,
+) -> Result<(), RealtimeContractError>
 where
     Socket: ClientWebSocket + ?Sized,
 {
-    let sent = match realtime_error_event(message, error_type) {
-        Ok(event) => socket
-            .send_text(&event)
-            .await
-            .map_err(RealtimeContractError::Socket),
-        Err(error) => Err(error),
-    };
-    if let Err(error) = sent {
-        tracing::debug!(%error, "Could not send realtime error event to client; closing anyway");
-    }
+    let event = realtime_error_event(message, error_type)?;
+    socket
+        .send_text(&event)
+        .await
+        .map_err(RealtimeContractError::Socket)
 }
 
 // the two keys the session's logging object recorded, read truthy as LiteLLM's finally reads them
