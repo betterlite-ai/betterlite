@@ -17,7 +17,6 @@ use betterlite_openai::text_completion_execution::{
 };
 use betterlite_openai::text_completion_stream::shaped_chunk;
 use betterlite_provider::anthropic_dispatch::{AnthropicResult, gateway::reply::AnthropicReply};
-use betterlite_provider::hosted_platform_dispatch::gateway::HostedPlatform;
 use betterlite_provider::operation::{ChatCompletion, OperationResult};
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
@@ -95,14 +94,6 @@ pub(super) async fn chat_bridge(
     // startup already refused a configuration whose regional runtime could not load
     let loaded = calls.state.regional_runtime.runtime.as_ref();
     let regional = loaded.map_err(|error| TextCompletionFailure::internal(&error.to_string()))?;
-    if let Ok(Provider::HostedPlatform(HostedPlatform::FireworksAi | HostedPlatform::TogetherAi)) =
-        Provider::from_deployment(&call.deployment, &calls.state.azure_runtime.composition)
-    {
-        let model = &call.deployment.litellm_model;
-        let slug = model.split('/').next().unwrap_or("hosted_platform");
-        let failure = TextCompletionFailure::new(501, Some("UnavailableAdapter"), slug.to_owned());
-        return Err(failure);
-    }
     let mut chat = chat_input(call.request)?;
     let control = ControlOptions::default();
     let content = &calls.state.config.sections.openai_chat_content;
@@ -248,7 +239,13 @@ async fn text_send(
     streamed: bool,
 ) -> Result<CompletionCallAnswer, TextCompletionFailure> {
     let execution = &calls.execution;
-    let transport = execution.text_transport(&call.deployment, call.request, streamed);
+    let agent_hosts = &calls
+        .state
+        .config
+        .sections
+        .compatible_provider_settings
+        .agent_hosts;
+    let transport = execution.text_transport(&call.deployment, call.request, streamed, agent_hosts);
     let built = transport.await.map_err(bridge_failure)?;
     let mut logger = TracingCompletionLog;
     let sent = execution.send(CompletionSend {
