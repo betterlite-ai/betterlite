@@ -156,7 +156,7 @@ impl GuardrailFactories {
         self
     }
 
-    pub fn build(
+    pub async fn build(
         &self,
         kind: &str,
         params: &LitellmParams,
@@ -192,13 +192,9 @@ impl GuardrailFactories {
                 .map(|_args| Vec::new())
                 .map_err(RegistryError::Enterprise),
             integrations::TOOL_POLICY => self.tool_policy_callbacks(params, name, strict_modes),
-            other => Ok(vec![hook_callback(
-                other,
-                params,
-                name,
-                strict_modes,
-                self.hooks.as_ref(),
-            )?]),
+            other => Ok(vec![
+                hook_callback(other, params, name, strict_modes, self.hooks.as_ref()).await?,
+            ]),
         }
     }
 
@@ -224,19 +220,23 @@ impl GuardrailFactories {
     }
 }
 
-fn hook_callback(
+async fn hook_callback(
     kind: &str,
     params: &LitellmParams,
     name: &str,
     strict_modes: bool,
     hooks: Option<&HookPorts>,
 ) -> Result<GuardrailCallback, RegistryError> {
-    match hooks.map(|ports| build_hook_spec(kind, params, name, ports)) {
-        None | Some(None) => Err(RegistryError::Unsupported {
+    let built = match hooks {
+        Some(ports) => build_hook_spec(kind, params, name, ports).await,
+        None => None,
+    };
+    match built {
+        None => Err(RegistryError::Unsupported {
             kind: kind.to_owned(),
         }),
-        Some(Some(Err(error))) => Err(RegistryError::Hook(error)),
-        Some(Some(Ok(spec))) => spec_callback(spec, kind, strict_modes),
+        Some(Err(error)) => Err(RegistryError::Hook(error)),
+        Some(Ok(spec)) => spec_callback(spec, kind, strict_modes),
     }
 }
 

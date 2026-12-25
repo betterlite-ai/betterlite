@@ -19,10 +19,13 @@ use betterlite_guardrails::repello_lifecycle::config::{RepelloAIParams, RepelloA
 use betterlite_guardrails::repello_lifecycle::hooks::{HookContext, HookTarget, scan_hook};
 use betterlite_guardrails::repello_lifecycle::{CallbackRegistry, Data, initialize_guardrail};
 use betterlite_http::proxy::base_builder;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::runtime::Builder;
+use tokio::runtime::{Builder, Runtime};
+use tokio::sync::Mutex as AsyncMutex;
 
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
@@ -104,9 +107,15 @@ impl Helper for Op {
 
 fn run_call(call: &Call) -> HelperResult {
     let params = build_params(call);
+    let runtime = Builder::new_current_thread().enable_all().build()?;
+    // the case configures no manager, so get_secret_str reads the case's environment
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(call.env.clone())),
+    };
     let output = match call.mode {
-        Mode::Init => init_output(call, &params),
-        Mode::PreCall => hook_output(call, &params)?,
+        Mode::Init => init_output(call, &params, &runtime, &secrets),
+        Mode::PreCall => hook_output(call, &params, &runtime, &secrets)?,
     };
     serde_json::to_value(output).map_err(|error| failure("ValueError", error.to_string()))
 }
@@ -125,9 +134,15 @@ fn build_params(call: &Call) -> RepelloAIParams {
     }
 }
 
-fn init_output(call: &Call, params: &RepelloAIParams) -> Output {
+fn init_output(
+    call: &Call,
+    params: &RepelloAIParams,
+    runtime: &Runtime,
+    secrets: &LiveSecrets,
+) -> Output {
     let mut registry = NoRegistry;
-    match initialize_guardrail(params, &call.env, base_builder(), &mut registry) {
+    let initialized = initialize_guardrail(params, secrets, base_builder(), &mut registry);
+    match runtime.block_on(initialized) {
         Ok(guardrail) => base_output(call, &guardrail.settings),
         Err(_error) => Output::default(),
     }
@@ -163,20 +178,24 @@ impl CallbackRegistry for NoRegistry {
     fn add_litellm_callback(&mut self, _guardrail: Arc<RepelloAILifecycle>) {}
 }
 
-fn hook_output(call: &Call, params: &RepelloAIParams) -> Result<Output, Box<HelperError>> {
-    let settings = RepelloAISettings::resolve(params, &call.env)
+fn hook_output(
+    call: &Call,
+    params: &RepelloAIParams,
+    runtime: &Runtime,
+    secrets: &LiveSecrets,
+) -> Result<Output, Box<HelperError>> {
+    let settings = runtime
+        .block_on(RepelloAISettings::resolve(params, secrets))
         .map_err(|error| failure("ValueError", error.to_string()))?;
     let mock = MockProvider::start(script(call)?)
         .map_err(|error| failure("MockError", error.to_string()))?;
     let mut pointed = params.clone();
     pointed.api_base = Some(mock.base_url.clone());
     let mut registry = NoRegistry;
-    let guardrail = initialize_guardrail(&pointed, &call.env, base_builder(), &mut registry)
+    let initialized = initialize_guardrail(&pointed, secrets, base_builder(), &mut registry);
+    let guardrail = runtime
+        .block_on(initialized)
         .map_err(|error| failure("ValueError", error.to_string()))?;
-    let runtime = Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| failure("RuntimeError", error.to_string()))?;
     let (result, data) = runtime.block_on(run_pre_call(&guardrail, call.data.clone()))?;
     let meta = metadata(&data);
     Ok(Output {

@@ -10,6 +10,7 @@ use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::jwt_claims::handler::JwtHandler;
 use betterlite_server::state::shared::{SharedCli, SharedRedis};
 use betterlite_server_management::audit::service::AuditService;
+use betterlite_server_ops::server_registries::mcp::McpRegistry;
 
 use super::first::First;
 use super::loading::Loaded;
@@ -48,6 +49,7 @@ pub(super) struct Booted {
     pub(super) database: Option<DatabaseHandle>,
     pub(super) stop: StopParts,
     pub(super) agents: Arc<AgentRegistry>,
+    pub(super) mcp: Arc<McpRegistry>,
     pub(super) config_sync: ConfigSync,
     pub(super) model_sync: ModelSync,
     pub(super) cli: SharedCli,
@@ -128,6 +130,7 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         tool_policies: booted.loaded.guardrails.tool_policies,
         prompts: booted.loaded.prompts.registry,
         agents: booted.agents,
+        mcp_registry: booted.mcp,
         vector_stores: Arc::clone(&booted.config_sync.object_sync.vector_stores),
         plugins: shared.plugins,
         credentials: shared.credentials,
