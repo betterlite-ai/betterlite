@@ -1,0 +1,9 @@
+# the environment fills host and port as strings, and type redis brings redis_type node
+name: cache-settings-read-get-env-host-port
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {REDIS_HOST: 127.0.0.1, REDIS_PORT: "1"}
+request: {method: GET, path: /cache/settings, headers: {Authorization: Bearer oracle-master}, body: null}
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

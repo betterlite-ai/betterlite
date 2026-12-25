@@ -104,10 +104,11 @@ pub(super) fn runtime(ports: ClassPorts) -> (Arc<GuardrailRuntime<TestRows>>, Ar
         registered: Arc::default(),
         client: ports.client.client.clone(),
     });
+    let secrets = ports.secrets.clone();
     let classes = Arc::new(ClassStore::new(ports));
     let handler = InMemoryGuardrailHandler::new(
         factories.with_classes(Arc::<ClassStore>::clone(&classes)),
-        Box::new(BTreeMap::<String, String>::new()),
+        secrets,
         HandlerSettings::default(),
     );
     let runtime = GuardrailRuntime::new(handler, GuardrailRegistry::new(TestRows::default()));

@@ -1,0 +1,15 @@
+# nothing listens on port 1, so the delete fails
+name: cache-delete-redis-failure
+config: |
+  litellm_settings:
+    cache: true
+    cache_params:
+      type: redis
+      host: 127.0.0.1
+      port: 1
+  general_settings:
+    master_key: oracle-master
+env: {}
+request: {method: POST, path: /cache/delete, headers: {Authorization: Bearer oracle-master, content-type: application/json}, body: {keys: [k1]}}
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail, why: "the text after Cache Delete Failed( is the Redis client error"}]}

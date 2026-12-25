@@ -134,7 +134,7 @@ async fn sign( inputs: &Inputs<'_>, settings: &AwsSettings, region_inputs: Regio
             api_base, api_key, model, stream, fake_stream: Some(payload.fake_stream), globals: &globals, now };
         return mantle::sign_request(request, resolve).await.map_err(mantle_failure);
     }
-    let url = urls::destination(call, runtime, region_inputs, &options)?;
+    let url = urls::destination(call, runtime, region_inputs, &options, inputs.platform)?;
     if matches!(call.tag, Tag::OpenAi | Tag::RuntimeChatCompletions) {
         let surface = if call.tag == Tag::OpenAi { Surface::Invoke } else { Surface::Runtime };
         let request = SignRequest { headers, optional_params: &options, request_data, api_base: &url,
@@ -143,7 +143,7 @@ async fn sign( inputs: &Inputs<'_>, settings: &AwsSettings, region_inputs: Regio
         return auth::sign_request(surface, request, &signer).await.map_err(auth_failure);
     }
     let platform = call.tag == Tag::ClaudePlatform;
-    if platform && resolve_api_key(api_key, &runtime.platform.environment).is_some() {
+    if platform && resolve_api_key(api_key, inputs.platform).is_some() {
         let mut unsigned = payload.data;
         if payload.fake_stream { unsigned.shift_remove("stream"); }
         return Ok(AwsSignedRequest { method: "POST".to_owned(), url, headers: payload.headers.into_iter().collect(), body: serde_json::to_vec(&unsigned).map_err(rejected)? });
