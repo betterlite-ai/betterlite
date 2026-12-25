@@ -3,13 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
-use std::{fs, path::PathBuf};
 
-use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::ChatRequest;
@@ -25,8 +22,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 use url::Url;
 
-use super::custom::{self, CustomChatMethod, custom_chat_llm_router, decode_custom_output};
-use super::error::LegacyError;
+use super::custom::{self, CustomChatMethod, custom_chat_llm_router};
 use super::{Legacy, LegacyRequest, aleph, proxy};
 use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
@@ -34,7 +30,9 @@ use crate::operation::{
 };
 use crate::prepared::{PreparedRequest, Upstream, deployment::Deployment};
 use crate::provider::Adapter as _;
-use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
+
+mod stream_options;
+
 fn catalog() -> CatalogCapabilities {
     CatalogCapabilities {
         chat_models: BTreeSet::new(),
@@ -56,6 +54,7 @@ fn deployment(model: &str, api_base: &str, api_key: Option<&str>) -> Deployment 
         additional_drop_params: Vec::new(),
         global_drop_params: false,
         provider_affinity_header: None,
+        legacy: None,
         anthropic: None,
         regional: None,
         self_hosted: None,
@@ -213,42 +212,6 @@ fn the_proxy_sends_the_configured_organization_header() {
     let call = proxy::prepare(&request, &deployment, &catalog()).unwrap();
     let organization = HeaderName::from_static("openai-organization");
     assert_eq!(header_text(&call.headers, organization), "org-1");
-}
-fn experimental_handler(mut entry: Deployment) -> Deployment {
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    let lookup = BTreeMap::new();
-    let config = ConfigLoader { lookup }.load("model_list: []\n").unwrap();
-    let mut runtime =
-        RegionalRuntime::new(&config, &client, Arc::new(ModelCatalog::default())).unwrap();
-    runtime.hosted.experimental_handler = true;
-    entry.regional = Some(Arc::new(runtime));
-    entry
-}
-const STREAMED: &str = r#"{"messages":[{"role":"user","content":"hi"}],"stream":true}"#;
-const DECLINED: &str = r#"{"messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":false}}"#;
-const PLAIN: &str =
-    r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
-const ASKED: &str = r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#;
-const KEPT: &str = r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":false}}"#;
-#[rstest]
-#[case::custom_base("https://proxy.example", STREAMED, false, PLAIN)]
-#[case::openai_base("https://api.openai.com/v1", STREAMED, false, ASKED)]
-#[case::callers_options("https://api.openai.com/v1", DECLINED, false, KEPT)]
-#[case::experimental_handler("https://api.openai.com/v1", STREAMED, true, PLAIN)]
-fn the_proxy_stream_options_follow_the_base(
-    #[case] api_base: &str,
-    #[case] given: &str,
-    #[case] experimental: bool,
-    #[case] expected: &str,
-) {
-    let mut entry = deployment("gpt-4o", api_base, Some("test-key"));
-    if experimental {
-        entry = experimental_handler(entry);
-    }
-    let call = proxy::prepare(&chat_operation(given.as_bytes(), true), &entry, &catalog()).unwrap();
-    assert_eq!(object(&call.body), object(expected.as_bytes()));
-    assert_eq!(call.headers.contains_key(ACCEPT), !experimental);
 }
 #[test]
 fn a_proxy_call_without_a_key_is_refused() {
@@ -704,40 +667,6 @@ fn a_non_url_custom_base_is_refused() {
 }
 
 #[test]
-fn decode_custom_output_reads_the_first_text_output() {
-    let body = br#"{"data":[{"prompt":"The capital of France is P","output":["The capital of France is PARIS.","second"]}],"message":"ok"}"#;
-    assert_eq!(
-        decode_custom_output(body).unwrap(),
-        "The capital of France is PARIS."
-    );
-    let empty = br#"{"data":[{"output":[]}]}"#;
-    assert!(matches!(
-        decode_custom_output(empty),
-        Err(LegacyError::CustomOutput)
-    ));
-    let number = br#"{"data":[{"output":[7]}]}"#;
-    assert!(matches!(
-        decode_custom_output(number),
-        Err(LegacyError::CustomOutput)
-    ));
-    let no_data = br#"{"output":["x"]}"#;
-    assert!(matches!(
-        decode_custom_output(no_data),
-        Err(LegacyError::CustomOutput)
-    ));
-    let array_root = b"[]";
-    assert!(matches!(
-        decode_custom_output(array_root),
-        Err(LegacyError::CustomOutput)
-    ));
-    let invalid = b"\xff";
-    assert!(matches!(
-        decode_custom_output(invalid),
-        Err(LegacyError::Reply { .. })
-    ));
-}
-
-#[test]
 fn the_custom_reply_becomes_the_synthetic_chat_completion() {
     let request = chat_operation(
         br#"{"model":"client-alias","messages":[{"role":"user","content":"hi"}]}"#,
@@ -935,32 +864,6 @@ fn the_legacy_adapter_wraps_each_call_as_a_legacy_prepared_request() {
         refused,
         OperationError::UnsupportedOperation { .. }
     ));
-}
-
-// The fuzzer's seed files: every named shape decodes to its text or the error LiteLLM raises
-#[rstest]
-fn replays_custom_output(#[files("fuzz/corpus/custom_output/*")] path: PathBuf) {
-    let bytes = fs::read(&path).unwrap();
-    let name = path.file_stem().unwrap().to_str().unwrap();
-    match name {
-        "first-output" => assert_eq!(
-            decode_custom_output(&bytes).unwrap(),
-            "The capital of France is PARIS."
-        ),
-        "multiple-data" => assert_eq!(decode_custom_output(&bytes).unwrap(), "a"),
-        "empty-output" | "number-output" | "missing-data" | "data-not-array"
-        | "output-not-array" | "empty-data" | "null-output" | "array-root" | "message-only" => {
-            assert!(matches!(
-                decode_custom_output(&bytes),
-                Err(LegacyError::CustomOutput)
-            ));
-        }
-        "invalid-json" => assert!(matches!(
-            decode_custom_output(&bytes),
-            Err(LegacyError::Reply { .. })
-        )),
-        other => panic!("unknown custom_output seed {other}"),
-    }
 }
 
 #[test]

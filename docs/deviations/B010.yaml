@@ -1,16 +1,6 @@
 task: B010
 deviations:
   - what: >-
-      aiohttp_openai reads only its deployment's api_base and api_key, and its default base is https://api.openai.com
-      without a /v1 segment. LiteLLM's dispatch wrapper fills an absent base from litellm.api_base, the module
-      globals, OPENAI_BASE_URL/OPENAI_API_BASE and defaults to https://api.openai.com/v1, and fills an absent key
-      from litellm.api_key, litellm.openai_key and OPENAI_API_KEY.
-    why: >-
-      This task defines the variant by the aiohttp transformation it ports: get_complete_url defaults the bare host
-      and validate_environment answers Bearer {api_key}, with no environment fallback. The provider oracle cases pin
-      the deployment's own values.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2413-L2426
-  - what: >-
       A streaming request to aiohttp_openai is answered with an incremental SSE relay. LiteLLM's async aiohttp
       handler calls the provider with stream=False and returns the buffered ModelResponse, so a proxy stream request
       receives no SSE frames.

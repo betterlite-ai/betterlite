@@ -3,6 +3,7 @@ use std::error::Error;
 use betterlite_azure::images::selection::image_config as azure_image_config;
 use betterlite_bedrock::image_models::family::{Family, select_family};
 use betterlite_bedrock::image_models::{nova, stability1, stability3, titan};
+use betterlite_config::sections::compatible_image_credentials::Host;
 use betterlite_context::media_config_selection::image_generation::ImageGenerationConfigTag;
 use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::error::MapperError;
@@ -23,6 +24,10 @@ use betterlite_openai::modelscope_image::params as modelscope;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use self::media::MediaMapper;
+
+mod media;
+
 // The config classes whose map_openai_params the route's wired tags run, each over its existing port
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RouteMapper {
@@ -37,6 +42,7 @@ pub(super) enum RouteMapper {
     Runway,
     // BedrockImageGeneration.get_config_class: Titan, Nova Canvas, Stability 3 or Stability by the model name
     Bedrock,
+    Media(MediaMapper),
 }
 
 impl RouteMapper {
@@ -52,31 +58,43 @@ impl RouteMapper {
                     .family()
                     .map_or(Self::Mai, Self::OpenAi),
             ),
-            // get_azure_ai_image_generation_config: the same selector with a FLUX class before the GPT image default
             ImageGenerationConfigTag::AzureAi(model) => {
-                Some(match FoundryImageConfig::select(model) {
-                    FoundryImageConfig::DallE2 => Self::OpenAi(ImageFamily::DallE2),
-                    FoundryImageConfig::DallE3 => Self::OpenAi(ImageFamily::DallE3),
-                    FoundryImageConfig::GptImage => Self::OpenAi(ImageFamily::GptImage),
-                    FoundryImageConfig::Flux => Self::FoundryFlux,
-                    FoundryImageConfig::Mai => Self::Mai,
-                })
+                Some(Self::foundry(FoundryImageConfig::select(model)))
             }
             ImageGenerationConfigTag::ModelScope(_model) => Some(Self::ModelScope),
             ImageGenerationConfigTag::DashscopeFamily(_brand) => Some(Self::Dashscope),
             ImageGenerationConfigTag::Stability(_model) => Some(Self::Stability),
             ImageGenerationConfigTag::RunwayMl(_model) => Some(Self::Runway),
-            ImageGenerationConfigTag::Xinference(_)
-            | ImageGenerationConfigTag::Recraft(_)
-            | ImageGenerationConfigTag::Aiml(_)
-            | ImageGenerationConfigTag::CometApi(_)
-            | ImageGenerationConfigTag::Gemini(_)
+            ImageGenerationConfigTag::Recraft(_model) => Some(Self::Media(MediaMapper::Recraft)),
+            ImageGenerationConfigTag::BlackForestLabs(_model) => {
+                Some(Self::Media(MediaMapper::BlackForestLabs))
+            }
+            ImageGenerationConfigTag::Xinference(_model) => {
+                Some(Self::Media(MediaMapper::Xinference))
+            }
+            ImageGenerationConfigTag::Aiml(_model) => {
+                Some(Self::Media(MediaMapper::Compatible(Host::Aiml)))
+            }
+            ImageGenerationConfigTag::CometApi(_model) => {
+                Some(Self::Media(MediaMapper::Compatible(Host::CometApi)))
+            }
+            ImageGenerationConfigTag::Gemini(_)
             | ImageGenerationConfigTag::LiteLlmProxy
             | ImageGenerationConfigTag::FalAi(_)
-            | ImageGenerationConfigTag::BlackForestLabs(_)
             | ImageGenerationConfigTag::VertexAi(_)
             | ImageGenerationConfigTag::OpenRouter(_)
             | ImageGenerationConfigTag::EdenAi => None,
+        }
+    }
+
+    // get_azure_ai_image_generation_config: the Azure selector with a FLUX class before the GPT image default
+    const fn foundry(config: FoundryImageConfig) -> Self {
+        match config {
+            FoundryImageConfig::DallE2 => Self::OpenAi(ImageFamily::DallE2),
+            FoundryImageConfig::DallE3 => Self::OpenAi(ImageFamily::DallE3),
+            FoundryImageConfig::GptImage => Self::OpenAi(ImageFamily::GptImage),
+            FoundryImageConfig::Flux => Self::FoundryFlux,
+            FoundryImageConfig::Mai => Self::Mai,
         }
     }
 }
@@ -91,6 +109,7 @@ impl OptionalParamsMapper for RouteMapper {
             Self::FoundryFlux => flux_supported_params(model),
             Self::Mai => &mai::SUPPORTED_OPENAI_PARAMS,
             Self::Runway => &RUNWAY_PARAMS,
+            Self::Media(media) => media.supported_openai_params(model),
             Self::Bedrock => match select_family(Some(model)) {
                 Family::Titan => titan::SUPPORTED_OPENAI_PARAMS,
                 Family::Nova => nova::SUPPORTED_OPENAI_PARAMS,
@@ -133,6 +152,9 @@ impl OptionalParamsMapper for RouteMapper {
             Self::Runway => merged(non_default_params, optional, |given, mapped| {
                 runway::map_openai_params(given, mapped, model, drop_params)
             }),
+            Self::Media(media) => {
+                media.map_openai_params(non_default_params, optional, model, drop_params)
+            }
             Self::Bedrock => bedrock_params(non_default_params, optional, model),
         }
     }

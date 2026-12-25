@@ -11,10 +11,14 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::types::Config;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::types::{Config, RouterSettings};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
 use indexmap::IndexMap;
+use jiff::tz::TimeZoneDatabase;
 use serde_json::Number;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -36,6 +40,7 @@ use crate::guardrails::callback_caps::traits::{
     GuardrailCallback, HeaderHooks, HookOverrides, PostCallHooks, ProxyCallback, RequestHooks,
     StreamingHooks,
 };
+use crate::proxy_router::router::ProxyRouter;
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
 
@@ -444,6 +449,114 @@ async fn self_hosted_ollama_cost_map_model_sends_nothing() {
     timeout(Duration::from_millis(100), server.join_next())
         .await
         .expect_err("the static Ollama model sends no self-hosted request");
+}
+
+fn acme_router() -> ProxyRouter {
+    let litellm_params = IndexMap::from([(
+        String::from("model"),
+        Json::Text(String::from("openai/acme-finetune")),
+    )]);
+    let model_info = IndexMap::from([
+        (String::from("id"), Json::Text(String::from("acme-id"))),
+        (
+            String::from("max_input_tokens"),
+            Json::Number(Number::from(4096_i64)),
+        ),
+        (
+            String::from("max_output_tokens"),
+            Json::Number(Number::from(1024_i64)),
+        ),
+    ]);
+    let entry = ModelEntry {
+        model_name: String::from("acme"),
+        litellm_params,
+        model_info,
+        extra: JsonObject::new(),
+    };
+    ProxyRouter::build(RouterParts {
+        entries: vec![entry],
+        generated_ids: Vec::new(),
+        settings: RouterSettings::default(),
+        model_group_alias: IndexMap::new(),
+        routing_groups: None,
+        search_tools: Vec::new(),
+        cache_responses: false,
+        environment: BTreeMap::new(),
+        construction: RouterConstruction::default(),
+        timezones: TimeZoneDatabase::from_env(),
+    })
+    .expect("the router builds")
+}
+
+#[tokio::test]
+async fn registered_backend_key_answers_its_model_info_limits() {
+    let state = state_for(&empty_config());
+    assert!(state.shared.router.install(acme_router()));
+    let answer = model_info::lookup(&state, "openai/acme-finetune", None)
+        .await
+        .expect("the registration wrote the backend key");
+    assert_eq!(answer.model, "openai/acme-finetune");
+    assert_eq!(answer.custom_llm_provider, "openai");
+    let Json::Object(fields) = &answer.model_info else {
+        panic!("model_info is an object");
+    };
+    assert_eq!(
+        fields.get("key"),
+        Some(&Json::Text(String::from("openai/acme-finetune")))
+    );
+    assert_eq!(
+        fields.get("max_input_tokens"),
+        Some(&Json::Number(Number::from(4096_i64)))
+    );
+    assert_eq!(
+        fields.get("max_output_tokens"),
+        Some(&Json::Number(Number::from(1024_i64)))
+    );
+}
+
+#[tokio::test]
+async fn registered_backend_key_answers_404_without_a_router() {
+    let state = state_for(&empty_config());
+    let error = model_info::lookup(&state, "openai/acme-finetune", None)
+        .await
+        .expect_err("the bundled map has no registrations");
+    assert_not_in_cost_map(error, "openai/acme-finetune").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn registered_router_caches_the_lemonade_record() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the listener binds");
+    let address = listener.local_addr().expect("the listener address");
+    let state = self_hosted_state(address);
+    assert!(state.shared.router.install(acme_router()));
+    let mut server = JoinSet::new();
+    server.spawn(serve_self_hosted_reply(listener, LEMONADE_RUNTIME_REPLY));
+    let first = model_info::lookup(&state, "lemonade/test-runtime", None)
+        .await
+        .expect_err("the runtime model is not a cost map key");
+    assert_not_in_cost_map(first, "lemonade/test-runtime").await;
+    let (captured, returned) = timeout(Duration::from_secs(5), server.join_next())
+        .await
+        .expect("the lookup request arrives within the timeout")
+        .expect("the server task finishes")
+        .expect("the server answers");
+    assert!(
+        captured.starts_with("GET /api/v1/models/test-runtime HTTP/1.1\r\n"),
+        "{captured}"
+    );
+    let second = timeout(
+        Duration::from_secs(5),
+        model_info::lookup(&state, "lemonade/test-runtime", None),
+    )
+    .await
+    .expect("the cached record answers at once")
+    .expect_err("the runtime model is not a cost map key");
+    assert_not_in_cost_map(second, "lemonade/test-runtime").await;
+    timeout(Duration::from_millis(100), returned.accept())
+        .await
+        .expect_err("the second lookup reads the router's cache");
 }
 
 fn transform_body(model: &str) -> transform::TransformRequestBody {

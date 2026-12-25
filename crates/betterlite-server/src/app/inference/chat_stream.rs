@@ -1,5 +1,4 @@
 mod assembly;
-pub(crate) mod cleanup;
 pub(crate) mod end_of_stream;
 pub(crate) mod logging;
 mod parking;
@@ -31,9 +30,8 @@ use futures_util::stream::BoxStream;
 use serde::Serialize;
 use tokio_util::task::TaskTracker;
 
-use self::cleanup::disconnect_cleanup;
 use self::end_of_stream::StreamEnd;
-use self::logging::{ChatRequestLogging, LoggedRequest};
+use self::logging::{ChatRequestLogging, LoggedRequest, disconnect_cleanup};
 use self::parking::chat_parking;
 use self::snapshot::ChunkLog;
 use super::response_cache::attempt::CacheAttempt;
@@ -170,7 +168,7 @@ pub(crate) async fn chat_stream(
         now: input.now,
     });
     let request_logging: Arc<dyn RequestLogging> = Arc::<ChatRequestLogging>::clone(&logging);
-    let cleanup = disconnect_cleanup(&server, request_logging, input.call_id.to_owned());
+    let cleanup = disconnect_cleanup(&server, request_logging, input.call_id);
     let (source, parts) = stream_source(input, logging, tracker);
     let generator = stream_generator(&server, Arc::new(cleanup), parking).await;
     Ok(generator.generate(GeneratorInput {
