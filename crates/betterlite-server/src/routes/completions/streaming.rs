@@ -41,7 +41,7 @@ use crate::server::chat_setup::provider_call::{
 
 use self::chunks::{ChatChunks, Origin, first_answer, frames_answer};
 use self::pump::{FrameSource, Pump, next_frame};
-use self::usage_options::strip_stream_usage;
+use self::usage_options::text_stream_usage;
 
 use super::CompletionCalls;
 use super::bridge::{MISMATCHED, converted};
@@ -93,12 +93,8 @@ pub(crate) async fn provider_stream(
         .prepare_with_secrets(&operation, &mut inputs, &executor.catalog)
         .await
         .map_err(chat_error)?;
-    // atext_completion asks for stream usage only under always_include_stream_usage, and only then keeps the options
-    let keeps_usage = runtimes
-        .self_hosted
-        .is_some_and(|runtime| runtime.always_include_stream_usage == Some(true));
-    if matches!(usage, StreamUsage::Text) && request.stream_options.is_none() && !keeps_usage {
-        strip_stream_usage(&mut prepared)?;
+    if matches!(usage, StreamUsage::Text) {
+        text_stream_usage(&mut prepared, request, runtimes)?;
     }
     #[rustfmt::skip] // one line for the deployment's client keeps this dispatch within clippy's line limit
     let client = executor.client.deployments.get(&deployment.model_id).unwrap_or(&executor.client);
