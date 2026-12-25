@@ -35,7 +35,7 @@ use crate::app::inference::pre_call::pre_call_step;
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::proxy_router::router::ProxyRouter;
 use crate::routes::key_auth::with_key_auth;
-use crate::routes::{router, tests::state_for};
+use crate::routes::tests::{router, state_for};
 use crate::state::ServerState;
 
 const MASTER: &str = "Bearer sk-master";

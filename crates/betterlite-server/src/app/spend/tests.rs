@@ -13,7 +13,7 @@ use tower::ServiceExt as _;
 
 use super::{mount, mount_public};
 use crate::cache_activity_routes::CACHE_ACTIVITY_PATH;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::{empty_config, state_for};
 
 fn master_key_config() -> Config {

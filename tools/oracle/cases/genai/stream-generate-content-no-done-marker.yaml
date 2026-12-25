@@ -1,0 +1,30 @@
+kind: http_scenario
+name: genai-stream-generate-content-no-done-marker
+config: |-
+  model_list:
+    - model_name: studio-flash
+      litellm_params:
+        model: gemini/gemini-2.0-flash
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: v1beta-stream-ends-without-done
+    request:
+      method: POST
+      path: /v1beta/models/studio-flash:streamGenerateContent
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-genai-stream-done}
+      body:
+        contents: [{role: user, parts: [{text: Count to two.}]}]
+    upstream:
+      - status: 200
+        headers: {content-type: text/event-stream}
+        events:
+          - '{"candidates":[{"content":{"parts":[{"text":"one"}],"role":"model"},"index":0}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":1,"totalTokenCount":5},"modelVersion":"gemini-2.0-flash"}'
+          - '{"candidates":[{"content":{"parts":[{"text":" two"}],"role":"model"},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2,"totalTokenCount":6},"modelVersion":"gemini-2.0-flash"}'
+    compare:
+      body: whole
+      headers: [x-litellm-call-id]
+      upstream_headers: [x-goog-api-key, content-type]
