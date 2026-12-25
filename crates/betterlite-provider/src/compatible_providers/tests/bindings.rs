@@ -50,36 +50,41 @@ pub(super) fn deployment(source: &str, environment: &[(&str, &str)], params: &st
     resolved
 }
 
-pub(super) fn prepared(
-    slug: &str,
-    deployment: &Deployment,
-    body: &str,
-) -> Result<PreparedChat, OperationError> {
+// the host's adapter and its chat operation, built outside the Result helper below
+fn chat_call(slug: &str, deployment: &Deployment, body: &str) -> (Compatible, OperationRequest) {
     let request = serde_json::from_str(body).unwrap();
     let operation = OperationRequest::Chat(Box::new(ChatOperation {
         model: deployment.model.clone(),
         request,
         control: ControlOptions::default(),
     }));
-    let prepared = Compatible::from_slug(slug).unwrap().prepare(
+    (Compatible::from_slug(slug).unwrap(), operation)
+}
+
+pub(super) fn prepared(
+    slug: &str,
+    deployment: &Deployment,
+    body: &str,
+) -> Result<PreparedRequest, OperationError> {
+    let (adapter, operation) = chat_call(slug, deployment, body);
+    adapter.prepare(
         &operation,
         deployment,
         &CatalogCapabilities {
             chat_models: BTreeSet::new(),
             text_models: BTreeSet::new(),
         },
-    )?;
-    let PreparedRequest::Compatible(binding) = prepared else {
+    )
+}
+
+pub(super) fn prepare(slug: &str, deployment: &Deployment, body: &str) -> PreparedChat {
+    let PreparedRequest::Compatible(binding) = prepared(slug, deployment, body).unwrap() else {
         panic!("compatible request")
     };
     let PreparedRequest::Chat(chat) = *binding.inner else {
         panic!("chat request")
     };
-    Ok(*chat)
-}
-
-pub(super) fn prepare(slug: &str, deployment: &Deployment, body: &str) -> PreparedChat {
-    prepared(slug, deployment, body).unwrap()
+    *chat
 }
 
 #[rstest]

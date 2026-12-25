@@ -34,17 +34,13 @@ async fn transcribed(tag: Tag, entry: &Deployment, authorization: &'static str) 
         .expect("the transcription");
 }
 
-fn hosted_ovhcloud() -> Option<Vec<String>> {
-    Some(vec![String::from("OVHCLOUD_API_KEY")])
-}
-
 #[tokio::test]
 async fn live_audio_ovhcloud_sends_the_manager_key_and_a_rotated_one_reaches_the_next_call() {
     let reader = manager(&[("OVHCLOUD_API_KEY", "vault-one")]);
     let runtime = live_runtime(
         &config(NO_SETTINGS),
         &reader,
-        hosted_ovhcloud(),
+        Some(vec![String::from("OVHCLOUD_API_KEY")]),
         BTreeMap::new(),
     );
     let entry = audio_entry(KEYLESS, &runtime);
@@ -66,7 +62,7 @@ async fn live_audio_a_deployment_key_leaves_the_ovhcloud_variable_unasked() {
     let runtime = live_runtime(
         &config(NO_SETTINGS),
         &reader,
-        hosted_ovhcloud(),
+        Some(vec![String::from("OVHCLOUD_API_KEY")]),
         BTreeMap::new(),
     );
 
@@ -87,7 +83,7 @@ async fn live_audio_scaleway_reads_the_live_map_on_every_call() {
     let runtime = live_runtime(
         &config(NO_SETTINGS),
         &reader,
-        hosted_ovhcloud(),
+        Some(vec![String::from("OVHCLOUD_API_KEY")]),
         environment,
     );
     let entry = audio_entry(KEYLESS, &runtime);
