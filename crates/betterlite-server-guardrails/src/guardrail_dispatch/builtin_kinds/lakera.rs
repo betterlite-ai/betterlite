@@ -5,6 +5,7 @@ use crate::guardrails::callback_caps::traits::HookOverrides;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
+use betterlite_config::sections::lakera_callback::ModerationCheck;
 use betterlite_config::sections::legacy_guardrails;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
@@ -65,6 +66,12 @@ impl LegacyLakeraVendor {
 impl VendorHook for LegacyLakeraVendor {
     fn class_name(&self) -> &'static str {
         "lakeraAI_Moderation"
+    }
+    fn moderation_check(&self) -> Option<&'static str> {
+        Some(match self.hooks.moderation.moderation_check {
+            ModerationCheck::PreCall => "pre_call",
+            ModerationCheck::InParallel => "in_parallel",
+        })
     }
     fn overrides(&self) -> HookOverrides {
         let mut hooks = HookOverrides::default();

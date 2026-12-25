@@ -14,10 +14,10 @@ use betterlite_guardrails::guardrail_base::error::GuardrailBaseError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_server_guardrails::guardrail_dispatch::callback::LiveCallback;
 use rstest::rstest;
 
 use super::error::BuildError;
-use super::lakera::LakeraCallback;
 use super::{aporia, lakera};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
@@ -44,10 +44,7 @@ fn environment(variables: &[(&str, &str)]) -> BTreeMap<String, String> {
 }
 
 // the lakera_prompt_injection callback built from callback_settings lines under its entry
-fn lakera_from(
-    entries: &str,
-    variables: &[(&str, &str)],
-) -> Result<Arc<LakeraCallback>, BuildError> {
+fn lakera_from(entries: &str, variables: &[(&str, &str)]) -> Result<Arc<LiveCallback>, BuildError> {
     let config = loaded(&format!(
         "callback_settings:\n  lakera_prompt_injection:\n{entries}litellm_settings:\n  callbacks: [lakera_prompt_injection]\n"
     ));
