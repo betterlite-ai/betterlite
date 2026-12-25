@@ -23,7 +23,7 @@ use crate::tracing_routes::access::SystemClock;
 use crate::tracing_routes::router::router as trace_router;
 
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
-    // the lifespan starts and closes the receiver, so the routes only read the one it handed to Shared
+    // the routes only read the receiver Shared holds and never start or close it
     let traces = trace_router(TraceRoutesState {
         receiver: state.shared.trace_receiver.clone(),
         master_key: state.config.general_settings.master_key.clone(),

@@ -49,7 +49,6 @@ use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
-use betterlite_server_ops::tracing_routes::receiver::TraceRuntime;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -118,7 +117,6 @@ pub struct Started {
     pub spend_producer: Arc<OnceLock<SpendProducerHandle>>,
     pub spend_runtime: Arc<OnceLock<Arc<SpendRuntime>>>,
     pub tool_calls: Arc<ToolCallStore>,
-    pub trace_receiver: Option<Arc<dyn TraceRuntime>>,
     pub stop: StopParts,
 }
 
