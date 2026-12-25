@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod bridge_error_class;
 mod builders;
 mod chat_create_prefix_and_reasoning;
 mod create_affinity_and_interception_order;

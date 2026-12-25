@@ -88,6 +88,19 @@ pub fn required_param_missing(route_type: &str, data: &JsonMap) -> Result<(), Ca
     })
 }
 
+// route_request's steps before any branch, on a copy so a read-through retry starts from the caller's data
+pub fn shared_steps(
+    route_type: &str,
+    source: &JsonMap,
+    mock_allowed: bool,
+) -> Result<JsonMap, CallStepError> {
+    required_param_missing(route_type, source)?;
+    mock_params_disallowed(source, mock_allowed)?;
+    let mut data = source.clone();
+    data.remove("enable_tag_filtering");
+    Ok(data)
+}
+
 pub fn mock_params_disallowed(data: &JsonMap, allowed: bool) -> Result<(), CallStepError> {
     if allowed {
         return Ok(());

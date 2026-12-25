@@ -40,10 +40,11 @@ fn payload(
     view: &CallView<'_>,
     request: &mut RequestMap,
 ) -> Result<&'static str, ClassifierPortError> {
+    // serde_json's Value sorts object keys in this workspace, so the typed parts pass through text to keep their field order
     let Some(native) = view.native else {
         request.insert(
             "messages".to_owned(),
-            serde_json::from_value(serde_json::to_value(view.messages)?)?,
+            serde_json::from_str(&serde_json::to_string(view.messages)?)?,
         );
         request.insert("response_format".to_owned(), view.response_format.clone());
         if let Some(effort) = view.reasoning_effort {
@@ -51,7 +52,7 @@ fn payload(
         }
         return Ok("max_tokens");
     };
-    let fields: RequestMap = serde_json::from_value(serde_json::to_value(native)?)?;
+    let fields: RequestMap = serde_json::from_str(&serde_json::to_string(native)?)?;
     request.extend(fields);
     Ok("max_output_tokens")
 }

@@ -1,0 +1,37 @@
+name: grants
+# Key and team grants: denials are the 403 key_model_access_denied with no provider call, permitted and empty lists reach shared; the internal user's management list is filtered, the inference list and the viewer's list are not.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: config-only, litellm_params: {search_provider: tinyfish, api_key: sk-tinyfish-grants-config}, search_tool_info: {description: Config tool for grants}}
+env: {TINYFISH_API_BASE: "{{upstream}}"}
+database:
+  seed:
+    users: [{user_id: search-internal}, {user_id: search-viewer}]
+    teams: [{team_id: search-team-open}, {team_id: search-team-config-only}, {team_id: search-team-shared}]
+    keys:
+      - {token: sk-search-key-denied, user_id: search-internal, team_id: search-team-open, role: internal_user}
+      - {token: sk-search-team-denied, user_id: search-internal, team_id: search-team-config-only, role: internal_user}
+      - {token: sk-search-allowed, user_id: search-internal, team_id: search-team-shared, role: internal_user}
+      - {token: sk-search-unrestricted, user_id: search-internal, team_id: search-team-open, role: internal_user}
+      - {token: sk-search-viewer, user_id: search-viewer, role: proxy_admin_viewer}
+    search_tools: grants
+steps:
+  - request: {method: POST, path: /v1/search/shared, headers: {authorization: Bearer sk-search-key-denied, content-type: application/json}, body: {query: key denied}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: betterlite writes its own denial prose}]}
+  - request: {method: POST, path: /v1/search/shared, headers: {authorization: Bearer sk-search-team-denied, content-type: application/json}, body: {query: team denied}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: betterlite writes its own denial prose}]}
+  - request: {method: POST, path: /v1/search/shared, headers: {authorization: Bearer sk-search-allowed, content-type: application/json}, body: {query: key and team allowed}}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [x-api-key], ignore: []}
+  - request: {method: POST, path: /v1/search/shared, headers: {authorization: Bearer sk-search-unrestricted, content-type: application/json}, body: {query: empty lists}}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [x-api-key], ignore: []}
+  - request: {method: GET, path: /search_tools/list, headers: {authorization: Bearer sk-search-allowed}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /v1/search/tools, headers: {authorization: Bearer sk-search-allowed}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /search_tools/list, headers: {authorization: Bearer sk-search-viewer}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+upstream:
+  - {status: 200, headers: {content-type: application/json}, body: {query: key and team allowed, results: [{title: Granted shared tool, url: "https://grants.example.test/allowed", snippet: Allowed.}]}}
+  - {status: 200, headers: {content-type: application/json}, body: {query: empty lists, results: [{title: Unrestricted shared tool, url: "https://grants.example.test/unrestricted", snippet: Unrestricted.}]}}
