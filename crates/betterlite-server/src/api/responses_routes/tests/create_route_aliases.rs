@@ -245,6 +245,7 @@ fn continuation_for(address: SocketAddr) -> Continuation {
             chat,
             tool_calls,
             bridged: Arc::default(),
+            sdk: Arc::default(),
         },
         call_id: String::from("recursive-a"),
     }

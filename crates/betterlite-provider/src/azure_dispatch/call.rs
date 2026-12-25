@@ -24,7 +24,6 @@ pub struct Composition {
     pub globals: Globals,
     pub chat_defaults: AzureChatSettings,
     pub o_series_defaults: OpenAiSettings,
-    pub openai_system_messages_first: bool,
     // the server's reader of the six names at each call; a composition built from a plain map has none
     pub live_secrets: Option<LiveSecrets>,
 }
@@ -52,7 +51,6 @@ impl Composition {
             globals: Globals::default(),
             chat_defaults: AzureChatSettings::default(),
             o_series_defaults: OpenAiSettings::default(),
-            openai_system_messages_first: false,
             live_secrets: None,
         }
     }
@@ -118,6 +116,8 @@ pub struct ChatCall {
     // main.py's stream kwarg: a value when the caller passed one, None when it passed none at all
     pub stream: Option<bool>,
     pub supplied: Option<SuppliedClient>,
+    // litellm.openai_system_messages_first as this call read it
+    pub openai_system_messages_first: bool,
 }
 #[derive(Clone)]
 pub struct TextCall {

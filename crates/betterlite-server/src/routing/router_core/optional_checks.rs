@@ -132,8 +132,9 @@ impl OptionalChecks {
             .then_some(&self.prompt_affinity)
     }
 
+    // the one check the route's model_rate_limits stage and the ModelRateLimitLogger both count on
     #[must_use]
-    pub fn model_rate_limits(&self) -> Option<&ModelRateLimits> {
+    pub fn model_rate_limit_check(&self) -> Option<&ModelRateLimits> {
         self.model_rate_limits
             .as_ref()
             .filter(|_| self.holds(OptionalPreCallCheck::EnforceModelRateLimits))

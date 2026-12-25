@@ -19,8 +19,8 @@ use thiserror::Error;
 
 pub const DATAFORSEO_API_BASE: &str =
     "https://api.dataforseo.com/v3/serp/google/organic/live/advanced";
-const LOGIN_VARIABLE: &str = "DATAFORSEO_LOGIN";
-const PASSWORD_VARIABLE: &str = "DATAFORSEO_PASSWORD";
+pub(crate) const LOGIN_VARIABLE: &str = "DATAFORSEO_LOGIN";
+pub(crate) const PASSWORD_VARIABLE: &str = "DATAFORSEO_PASSWORD";
 const API_BASE_VARIABLE: &str = "DATAFORSEO_API_BASE";
 const LOCATION_CODE_VARIABLE: &str = "DEFAULT_DATAFORSEO_LOCATION_CODE";
 const DEFAULT_LOCATION_CODE: i64 = 2250;
@@ -28,7 +28,7 @@ const AUTHORIZATION_HEADER: &str = "Authorization";
 const CONTENT_TYPE_HEADER: &str = "Content-Type";
 const JSON_CONTENT_TYPE: &str = "application/json";
 
-const CREDENTIAL: ServerCredential = ServerCredential {
+pub(crate) const CREDENTIAL: ServerCredential = ServerCredential {
     key_vars: &[LOGIN_VARIABLE],
     base_var: Some(API_BASE_VARIABLE),
     default_base: Some(DATAFORSEO_API_BASE),
