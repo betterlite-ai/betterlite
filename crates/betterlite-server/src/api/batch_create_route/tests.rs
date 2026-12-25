@@ -173,7 +173,7 @@ async fn send(
     let request = builder
         .body(Body::from(body.to_owned()))
         .expect("the request builds");
-    let response = routes::router(server, Router::new(), Router::new())
+    let response = routes::tests::router(server, Router::new(), Router::new())
         .oneshot(request)
         .await
         .expect("the route answers");
