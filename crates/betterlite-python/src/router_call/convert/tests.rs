@@ -23,6 +23,7 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError, RouterStream};
 use betterlite_sdk::router_passthrough::logging::HopError;
+use rstest::rstest;
 use serde_json::Number;
 
 use super::{

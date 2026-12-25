@@ -39,7 +39,7 @@ fn settings_default_limits_and_fallbacks() {
         3_u32
     );
     let seconds = config.config.sections.cooldown_decisions.cooldown_time;
-    assert!((seconds - 5.0_f64).abs() < f64::EPSILON);
+    assert_eq!(seconds.to_bits(), 5.0_f64.to_bits());
     assert_eq!(config.config.sections.fallback_plans.max_fallbacks, 5_i64);
     assert!(config.config.sections.fallback_plans.fallbacks.is_empty());
     assert!(
@@ -179,7 +179,7 @@ fn assert_loaded_config(config: &RouterConfig) {
         6_u32
     );
     let seconds = config.config.sections.cooldown_decisions.cooldown_time;
-    assert!((seconds - 9.5_f64).abs() < f64::EPSILON);
+    assert_eq!(seconds.to_bits(), 9.5_f64.to_bits());
     assert_eq!(
         config.config.sections.request_scheduler.default_priority,
         Some(7_u8)

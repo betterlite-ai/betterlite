@@ -27,6 +27,11 @@ STREAM_PARTS = ("a", "b", "c")
 CONTENT = "hello"
 CREATED = 1700000000
 COMPLETION_ID = "chatcmpl-1"
+INVALID_SETTINGS = [
+    ('{"custom_routing_strategy": 1}', "custom_routing_strategy"),
+    ('{"retry_policy": {"RateLimitErrorRetry": 2}}', "retry_policy.RateLimitErrorRetry"),
+    ('{"retry_policy": {"DefaultRetries": false}}', "retry_policy.DefaultRetries"),
+]
 
 
 class Message(TypedDict):
@@ -277,14 +282,7 @@ def expect_messages_stream(
             raise AssertionError("messages call did not return a messages stream")
 
 
-@pytest.mark.parametrize(
-    ("settings", "field"),
-    [
-        ('{"custom_routing_strategy": 1}', "custom_routing_strategy"),
-        ('{"retry_policy": {"RateLimitErrorRetry": 2}}', "retry_policy.RateLimitErrorRetry"),
-        ('{"retry_policy": {"DefaultRetries": false}}', "retry_policy.DefaultRetries"),
-    ],
-)
+@pytest.mark.parametrize(("settings", "field"), INVALID_SETTINGS)
 def test_blocking_invalid_settings(settings: str, field: str) -> None:
     with pytest.raises(_native.NativeError) as raised:
         _native.NativeRouter(settings)

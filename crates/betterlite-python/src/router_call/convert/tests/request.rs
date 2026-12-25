@@ -146,18 +146,21 @@ fn request_list_and_object_fields_round_trip() {
         field::<ObjectValue>(&fields, "nested").unwrap(),
         Some(object(r#"{"a": false}"#))
     );
-    for value in ["1", r#""x""#, "true", "{}"] {
-        let input = object(&format!(r#"{{"items": {value}}}"#));
-        assert_request_field(field::<ListValue>(&input, "items"), "items", "a list");
-    }
-    for value in ["1", r#""x""#, "true", "[]"] {
-        let input = object(&format!(r#"{{"nested": {value}}}"#));
-        assert_request_field(
-            field::<ObjectValue>(&input, "nested"),
-            "nested",
-            "a JSON object",
-        );
-    }
+}
+
+#[rstest]
+#[case::numbers(r#"{"items":1,"nested":1}"#)]
+#[case::strings(r#"{"items":"x","nested":"x"}"#)]
+#[case::booleans(r#"{"items":true,"nested":true}"#)]
+#[case::swapped_containers(r#"{"items":{},"nested":[]}"#)]
+fn request_rejects_mistyped_collections(#[case] text: &str) {
+    let input = object(text);
+    assert_request_field(field::<ListValue>(&input, "items"), "items", "a list");
+    assert_request_field(
+        field::<ObjectValue>(&input, "nested"),
+        "nested",
+        "a JSON object",
+    );
 }
 
 #[test]
