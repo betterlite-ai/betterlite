@@ -104,6 +104,7 @@ pub(crate) fn run(case: &Case) -> Result<Observation, Box<HelperError>> {
         chat_defaults: defaults(case.chat_defaults.as_ref())?,
         o_series_defaults: defaults(case.o_series_defaults.as_ref())?,
         openai_system_messages_first: false,
+        live_secrets: None,
     };
     let body = serde_json::to_vec(&case.reply).map_err(|cause| failure("ValueError", cause))?;
     let answer = Reply {

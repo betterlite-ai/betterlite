@@ -27,7 +27,7 @@ async fn echo_token(Extension(token): Extension<UserAPIKeyAuth>) -> String {
 }
 
 fn application(state: Arc<ServerState>) -> Router {
-    routes::router(
+    routes::tests::router(
         state,
         Router::new().route("/v1/chat/completions", post(echo_token)),
         Router::new(),

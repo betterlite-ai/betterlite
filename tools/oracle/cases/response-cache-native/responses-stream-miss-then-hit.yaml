@@ -1,0 +1,43 @@
+kind: http_scenario
+name: response-cache-native-responses-stream-miss-then-hit
+# The streamed answer is written once when response.completed arrives, and the repeat replays it as synthetic events; event ids and timings differ per run, so only the headers and the provider calls are compared.
+config: |-
+  litellm_settings:
+    cache: true
+    cache_params:
+      type: local
+  model_list:
+    - model_name: cache-responses-stream
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}/v1", api_key: oracle-key}
+env: {}
+steps:
+  - name: streamed-call-reaches-the-provider
+    request:
+      method: POST
+      path: /v1/responses
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: cache-responses-stream, input: Say hello., stream: true}
+    upstream:
+      - status: 200
+        headers: {content-type: text/event-stream}
+        events:
+          - '{"type":"response.created","sequence_number":0,"response":{"id":"resp_oracle_stream","object":"response","created_at":1700000000,"status":"in_progress","model":"gpt-4o-mini","output":[],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto"}}'
+          - '{"type":"response.output_text.delta","sequence_number":1,"item_id":"msg_oracle_stream","output_index":0,"content_index":0,"delta":"Cached hello."}'
+          - '{"type":"response.completed","sequence_number":2,"response":{"id":"resp_oracle_stream","object":"response","created_at":1700000000,"status":"completed","model":"gpt-4o-mini","output":[{"type":"message","id":"msg_oracle_stream","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Cached hello.","annotations":[]}]}],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}}}'
+    compare:
+      headers: [content-type, x-litellm-cache-key]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - name: streamed-repeat-replays-the-cached-response
+    request:
+      method: POST
+      path: /v1/responses
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: cache-responses-stream, input: Say hello., stream: true}
+    upstream: []
+    compare:
+      headers: [content-type, x-litellm-cache-key]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

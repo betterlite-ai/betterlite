@@ -1,0 +1,151 @@
+# CustomCodeModal tests the draft code through /guardrails/test_custom_code with the parsed test input, the
+# input_type it infers from the selected modes (pre_call gives request) and request_data {model: test-model,
+# metadata: {}}. A valid allow snippet answers success with the allow result, and a snippet that does not
+# compile answers HTTP 200 with success false and error_type compilation. Saving creates a custom_code
+# guardrail whose mode is an array; editing PATCHes custom_code always and only the changed mode and
+# default_on. The edited code is tested again, and with pre_call still among the modes the test stays on the
+# request side.
+name: ui-guardrail-forms-custom-code-test-save-edit
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-guardrail-forms-custom-code-test-save-edit}
+upstream: []
+database:
+  seed:
+    dashboard: {}
+    dashboard_governance: {}
+    users: [{user_id: admin-user, user_email: admin@example.com}]
+    keys: [{token: sk-admin, user_id: admin-user, role: proxy_admin}]
+steps:
+  - request:
+      method: POST
+      path: /guardrails/test_custom_code
+      headers: &admin {authorization: Bearer sk-admin, content-type: application/json}
+      body:
+        custom_code: &allow |
+          def apply_guardrail(inputs, request_data, input_type):
+              return allow()
+        test_input: {texts: [hello world]}
+        input_type: request
+        request_data: &request_data {model: test-model, metadata: {}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /result/action
+          reference: allow
+          rust: allow
+          why: the modal shows the result's action when success is true
+          link: &modal https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/guardrails/_components/custom_code/CustomCodeModal.tsx#L380-L485
+  - request:
+      method: POST
+      path: /guardrails/test_custom_code
+      headers: *admin
+      body:
+        custom_code: |
+          def apply_guardrail(inputs, request_data, input_type)
+              return allow()
+        test_input: {texts: [hello world]}
+        input_type: request
+        request_data: *request_data
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error, why: the sandbox writes its own compile error text after LiteLLM's prefix}
+      expected_difference:
+        - pointer: /error_type
+          reference: compilation
+          rust: compilation
+          why: a compile failure is an HTTP 200 the modal shows with its error type
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_endpoints.py#L2038-L2221
+  - request:
+      method: POST
+      path: /guardrails
+      headers: *admin
+      body:
+        guardrail:
+          guardrail_name: custom-form
+          litellm_params: {guardrail: custom_code, mode: [pre_call], default_on: false, custom_code: *allow}
+          guardrail_info: {}
+    captures: [{name: custom, source: {body: {pointer: /guardrail_id}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /guardrail_id, why: &id each database generates the guardrail id}]
+  - request:
+      method: GET
+      path: &info "/guardrails/{{capture:custom:query}}/info"
+      headers: *admin
+      body: null
+    compare: &detail
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /guardrail_id, why: *id}
+        - {pointer: /created_at, why: &clock each database stamps the row with its own clock}
+        - {pointer: /updated_at, why: *clock}
+  - request:
+      method: PATCH
+      path: "/guardrails/{{capture:custom:query}}"
+      headers: *admin
+      body:
+        litellm_params:
+          custom_code: &block |
+            def apply_guardrail(inputs, request_data, input_type):
+                for text in inputs["texts"]:
+                    if "secret" in text:
+                        return block("secret found")
+                return allow()
+          mode: [pre_call, post_call]
+          default_on: true
+    compare: *detail
+  - request:
+      method: GET
+      path: *info
+      headers: *admin
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /guardrail_id, why: *id}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /updated_at, why: *clock}
+      expected_difference:
+        - pointer: /litellm_params/mode/1
+          reference: post_call
+          rust: post_call
+          why: a changed mode array is sent whole and replaces the stored one
+          link: *modal
+        - pointer: /guardrail_name
+          reference: custom-form
+          rust: custom-form
+          why: an unchanged name is left out of the PATCH and stays as stored
+          link: *modal
+  - request:
+      method: POST
+      path: /guardrails/test_custom_code
+      headers: *admin
+      body:
+        custom_code: *block
+        test_input: {texts: [the secret plan]}
+        input_type: request
+        request_data: *request_data
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /result/action
+          reference: block
+          rust: block
+          why: pre_call among the modes still makes the modal test the request side
+          link: *modal

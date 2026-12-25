@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -129,6 +129,7 @@ pub(super) fn parts(entries: Vec<ModelEntry>) -> RouterParts {
         routing_groups: None,
         search_tools: Vec::new(),
         cache_responses: false,
+        environment: BTreeMap::new(),
         construction: RouterConstruction::default(),
         timezones: TimeZoneDatabase::from_env(),
     }

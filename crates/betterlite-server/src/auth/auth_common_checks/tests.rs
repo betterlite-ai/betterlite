@@ -100,6 +100,7 @@ fn rule(auth: Option<UserAPIKeyAuth>, team: Option<LiteLLMTeamTable>) -> Arc<Com
         team_org: None,
         resources: None,
         registry: Arc::new(AgentRegistry::default()),
+        reservation_counters: None,
     })
 }
 
@@ -157,7 +158,7 @@ async fn mark_called(Extension(reached): Extension<Arc<AtomicBool>>) -> &'static
 }
 
 fn application(config: &Config, rule: Arc<CommonChecksRule>) -> Router {
-    routes::router(
+    routes::tests::router(
         state_for(config),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),
