@@ -90,12 +90,14 @@ pub(super) fn chat_options(
     logging::convert(&ordered).map_err(dispatch_error)
 }
 
-fn supported_names(
+// the member config's get_supported_openai_params, which ChatParams answers for the same tags
+pub(crate) fn supported_names(
     member: SelfHosted,
     model: &str,
     catalog: &CatalogCapabilities,
 ) -> Vec<&'static str> {
-    if matches!(member, SelfHosted::HostedVllm) {
+    // VLLMConfig extends HostedVLLMChatConfig and overrides nothing, so vllm checks and maps its params as hosted_vllm does
+    if matches!(member, SelfHosted::HostedVllm | SelfHosted::Vllm) {
         return hosted_vllm::chat::supported_params(model, catalog);
     }
     // the native members each declare their own list, as their provider configs do
@@ -142,7 +144,7 @@ fn mapped(
         settings: OpenAiSettings::default(),
     };
     let mut optional = OpenAiObject::new();
-    if matches!(member, SelfHosted::HostedVllm) {
+    if matches!(member, SelfHosted::HostedVllm | SelfHosted::Vllm) {
         hosted_vllm::chat::ChatConfig {
             base,
             thresholds: ThinkingBudgetThresholds::default(),

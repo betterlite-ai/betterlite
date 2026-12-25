@@ -26,7 +26,7 @@ use tower::ServiceExt as _;
 use tracing::subscriber::set_default;
 
 use super::routes;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::{empty_config, state_for};
 use crate::server::chat_setup::chat_executor;
 use crate::server::inputs::StartupOutputs;

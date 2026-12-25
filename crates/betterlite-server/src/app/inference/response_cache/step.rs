@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::cache_key::value::KeyObject;
 use betterlite_cache::dual_cache::DualCacheSettings;
 use betterlite_cache::handler::call_types::call_type_name;
 use betterlite_cache::handler::state::{CachingHandler, HandlerDependencies, OriginalFunction};
@@ -17,7 +18,7 @@ use chrono::Utc;
 use super::ResponseCacheError;
 use super::attempt::CacheAttempt;
 use super::facade::slot_facade;
-use super::kwargs::call_kwargs;
+use super::kwargs::{call_kwargs, generic_kwargs};
 use crate::proxy_router::handle::RouterHandle;
 use crate::shared_ports::cache::ResponseCacheSlot;
 use crate::state::ServerState;
@@ -57,10 +58,18 @@ fn epoch_now() -> f64 {
         .as_secs_f64()
 }
 
-// the router names the prompt input for an embedding call and messages for the chat calls
-const fn prompt_field(call_type: CachingSupportedCallType) -> &'static str {
+// how the router hands a call type its kwargs: the chat attempt names its prompt field, the generic attempt forwards the request
+enum KwargsShape {
+    Chat(&'static str),
+    Generic,
+}
+
+// the router names the prompt input for an embedding call and messages for the chat calls; Responses and Messages take the generic attempt
+const fn kwargs_shape(call_type: CachingSupportedCallType) -> KwargsShape {
     match call_type {
-        CachingSupportedCallType::Aembedding | CachingSupportedCallType::Embedding => "input",
+        CachingSupportedCallType::Aembedding | CachingSupportedCallType::Embedding => {
+            KwargsShape::Chat("input")
+        }
         CachingSupportedCallType::Completion
         | CachingSupportedCallType::Acompletion
         | CachingSupportedCallType::Atranscription
@@ -68,11 +77,23 @@ const fn prompt_field(call_type: CachingSupportedCallType) -> &'static str {
         | CachingSupportedCallType::AtextCompletion
         | CachingSupportedCallType::TextCompletion
         | CachingSupportedCallType::Arerank
-        | CachingSupportedCallType::Rerank
-        | CachingSupportedCallType::Responses
+        | CachingSupportedCallType::Rerank => KwargsShape::Chat("messages"),
+        CachingSupportedCallType::Responses
         | CachingSupportedCallType::Aresponses
         | CachingSupportedCallType::AnthropicMessages
-        | CachingSupportedCallType::AanthropicMessages => "messages",
+        | CachingSupportedCallType::AanthropicMessages => KwargsShape::Generic,
+    }
+}
+
+fn attempt_kwargs(
+    input: &AttemptInput<'_>,
+    cache_responses: bool,
+) -> Result<KeyObject, serde_json::Error> {
+    match kwargs_shape(input.call_type) {
+        KwargsShape::Chat(prompt) => {
+            call_kwargs(input.deployment, input.data, prompt, cache_responses)
+        }
+        KwargsShape::Generic => generic_kwargs(input.deployment, input.data, None, cache_responses),
     }
 }
 
@@ -114,8 +135,7 @@ impl ResponseCacheStep {
             .router
             .get()
             .is_some_and(|router| router.cache_responses.load(Ordering::SeqCst));
-        let prompt = prompt_field(input.call_type);
-        let kwargs = call_kwargs(input.deployment, input.data, prompt, cache_responses)?;
+        let kwargs = attempt_kwargs(&input, cache_responses)?;
         let dependencies = HandlerDependencies {
             original_function: OriginalFunction {
                 name: call_type_name(input.call_type).to_owned(),
