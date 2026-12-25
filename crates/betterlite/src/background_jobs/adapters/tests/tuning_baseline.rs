@@ -188,6 +188,7 @@ fn catalog_spec(id: &str, model_name: &str, keywords: &str, db_model: bool) -> D
 pub(super) fn router_handle(specs: Vec<DeploymentSpec>) -> Arc<RouterHandle> {
     let router = ProxyRouter::build(RouterParts {
         entries: Vec::new(),
+        generated_ids: Vec::new(),
         settings: RouterSettings::default(),
         model_group_alias: IndexMap::new(),
         routing_groups: None,
