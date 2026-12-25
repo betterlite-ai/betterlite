@@ -85,7 +85,7 @@ async fn factory_assembles_a_state_that_spends() {
         LocalTtlCache::with_clock(None, None, None, 1024, clock()).unwrap(),
     ));
     let store = RecordingStore::default();
-    let state = routing_budget_state(windows(), Arc::clone(&memory), store.clone(), clock());
+    let state = routing_budget_state(windows(), Arc::clone(&memory), Some(store.clone()), clock());
     let event = SuccessEvent {
         call_type: CallType::parse(None),
         response_cost: Decimal::from_str("0.5").unwrap(),

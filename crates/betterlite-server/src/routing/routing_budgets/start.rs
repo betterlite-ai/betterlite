@@ -1,10 +1,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use arc_swap::ArcSwap;
 use betterlite_context::local_ttl_cache::LocalTtlCache;
-use betterlite_router::budget_increment::dual::DualWindowCache;
-use betterlite_router::budget_increment::increment::BudgetIncrement;
 use betterlite_router::budget_windows::service::BudgetWindows;
 use betterlite_router::budget_windows::window::init_provider_budget_in_cache;
 use betterlite_router::routing_value_store::Clock;
@@ -84,22 +81,6 @@ async fn runtime(
     .inspect_err(|error| tracing::warn!(%error, "budget cache unavailable"))
     .ok()?;
     let memory = Arc::new(Mutex::new(local_cache));
-    if let Some(redis) = shared::connect(state).await {
-        return Some(routing_budget_state(windows, memory, redis, clock));
-    }
-    let cache = Arc::new(DualWindowCache {
-        memory,
-        redis: None,
-    });
-    Some(Arc::new(Runtime {
-        increments: BudgetIncrement {
-            cache,
-            clock,
-            queue: Arc::default(),
-            flush_lock: Arc::default(),
-        },
-        windows: ArcSwap::from_pointee(windows),
-        sync: Mutex::default(),
-        flushes: TaskTracker::new(),
-    }))
+    let redis = shared::connect(state).await;
+    Some(routing_budget_state(windows, memory, redis, clock))
 }

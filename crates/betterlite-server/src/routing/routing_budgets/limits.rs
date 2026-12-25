@@ -6,6 +6,7 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use rust_decimal::Decimal;
 
 use crate::routing::budget_windows::{PeriodParser, deployment_limit};
+use crate::state::ServerState;
 
 // _deployment_has_budget_limits over a deployment added at runtime, parsed as model_list's litellm_params are
 pub(super) fn spec_limits(spec: &DeploymentSpec, parser: PeriodParser<'_>) -> DeploymentLimits {
@@ -44,4 +45,20 @@ fn money(value: Option<&Json>) -> Option<Decimal> {
         tracing::warn!("a deployment's max_budget is not a number; it has no budget");
     }
     parsed
+}
+
+// _init_deployment_budgets over the router's published model list: every deployment with an id, a limit and a duration
+pub(super) fn catalog_limits(
+    state: &ServerState,
+    parser: PeriodParser<'_>,
+) -> Vec<DeploymentLimits> {
+    let Some(router) = state.shared.router.get() else {
+        return Vec::new();
+    };
+    router
+        .catalog_snapshot()
+        .models
+        .iter()
+        .map(|spec| spec_limits(spec, parser))
+        .collect()
 }

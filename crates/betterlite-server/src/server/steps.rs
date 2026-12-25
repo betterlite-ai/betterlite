@@ -10,7 +10,6 @@ use betterlite_logging::logging_service_events::middleware::ServiceEventState;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::error::RegistryError;
 use betterlite_openai::chat::execution::ChatExecutor;
-use chrono::DateTime;
 use jiff::tz::TimeZoneDatabase;
 use tokio_util::task::TaskTracker;
 
@@ -24,7 +23,6 @@ use crate::proxy_logging::adapters::prompt_cache::prompt_cache_hook;
 use crate::proxy_logging::adapters::skills::skills_hook;
 use crate::proxy_logging::session_hooks::{SessionHookInputs, session_hooks};
 use crate::proxy_logging::startup::register_callback_loggers;
-use crate::routing::budget_windows::PeriodParser;
 use crate::routing::routing_baselines::AutoRouterBaselineCache;
 use crate::routing::routing_budgets;
 use crate::routing::routing_value_store::wall_clock;
@@ -54,20 +52,11 @@ pub(super) async fn build_state(
 // the routing budget limiter and the token limit counters run on the tracker the shutdown closes and waits
 #[cfg_attr(test, mutants::skip)]
 pub(crate) async fn start_limits(state: &Arc<ServerState>, tasks: &TaskTracker) {
-    let now = i64::try_from((state.executor.clock)())
-        .ok()
-        .and_then(DateTime::from_timestamp_secs)
-        .unwrap_or(DateTime::UNIX_EPOCH);
     let database = state.cost_service.service.as_ref().map_or_else(
         |_error| TimeZoneDatabase::none(),
         |service| service.database.clone(),
     );
-    let parser = PeriodParser {
-        now,
-        timezone: None,
-        database: &database,
-    };
-    routing_budgets::install(state, tasks, parser, wall_clock()).await;
+    routing_budgets::install(state, tasks, database, wall_clock()).await;
     if let Some(runtime) = &state.token_limits {
         runtime.start(tasks, Arc::downgrade(state));
     }

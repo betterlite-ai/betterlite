@@ -20,7 +20,7 @@ use crate::state::ServerState;
 #[derive(Default)]
 pub struct Slot {
     // each selection, logger and provider read loads this per call, so a limiter started later is seen at once
-    pub(crate) current: ArcSwapOption<Installed>,
+    pub current: ArcSwapOption<Installed>,
     pub(crate) later: Mutex<Later>,
 }
 

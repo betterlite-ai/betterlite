@@ -1,3 +1,5 @@
+#[cfg(any(test, feature = "testing"))]
+pub mod fixtures;
 mod later;
 mod limits;
 pub mod logger;
@@ -24,6 +26,7 @@ use betterlite_router::routing_budget_state::service::RoutingBudgetState;
 use betterlite_router::routing_budgets::{Filter, Observation, ProviderLookup};
 use betterlite_router::routing_value_store::Clock;
 use indexmap::IndexMap;
+use jiff::tz::TimeZoneDatabase;
 use std::collections::BTreeSet;
 use std::sync::{Arc, PoisonError};
 use tokio_util::task::TaskTracker;
@@ -33,6 +36,7 @@ use crate::spend::activity::deployments::{
     DeploymentProviders as _, LiveDeployments, ProviderResolution,
 };
 use crate::state::ServerState;
+use limits::catalog_limits;
 use slot::Context;
 use start::{finish, launch};
 use view::{MemorySpend, RedisSpend};
@@ -106,7 +110,7 @@ pub fn provider_reads(state: &ServerState) -> Option<Arc<dyn ProviderBudgetReads
 pub(crate) async fn install(
     state: &Arc<ServerState>,
     tasks: &TaskTracker,
-    parser: PeriodParser<'_>,
+    database: TimeZoneDatabase,
     clock: Clock,
 ) {
     let slot = &state.routing_budgets;
@@ -114,20 +118,36 @@ pub(crate) async fn install(
     if later.context.is_some() {
         return;
     }
-    later.context = Some(Arc::new(Context {
+    let context = Arc::new(Context {
         owner: Arc::downgrade(state),
         tasks: tasks.clone(),
         clock: Arc::clone(&clock),
         wall: state.executor.clock,
-        database: parser.database.clone(),
-    }));
+        database,
+    });
+    later.context = Some(Arc::clone(&context));
+    let Some(windows) = startup_windows(state, context.parser()) else {
+        return;
+    };
     later.queued = Some(IndexMap::new());
     drop(later);
-    let built = match configured(state, parser) {
-        Some(windows) => launch(state, tasks, windows, clock).await,
-        None => None,
-    };
+    let built = launch(state, tasks, windows, clock).await;
     let _stored = finish(slot, built);
+}
+
+// the startup model sync adds the database deployments before the server state exists, so their budgets join the config's as add_deployment would add them
+fn startup_windows(state: &ServerState, parser: PeriodParser<'_>) -> Option<BudgetWindows> {
+    let catalog = catalog_limits(state, parser);
+    let Some(mut windows) = configured(state, parser) else {
+        let budgeted = catalog
+            .iter()
+            .any(|limits| limits.max_budget.is_some() && limits.period.is_some());
+        return budgeted.then(|| BudgetWindows::new(None, None, &catalog));
+    };
+    for limits in &catalog {
+        windows.register_deployment_budget(limits);
+    }
+    Some(windows)
 }
 
 fn providers(state: &ServerState) -> Providers {

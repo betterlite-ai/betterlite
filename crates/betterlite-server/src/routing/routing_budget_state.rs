@@ -14,21 +14,18 @@ use tokio_util::task::TaskTracker;
 
 mod tests;
 
-// B020 installs the state this assembles, starts its periodic sync and calls its shutdown flush
+// B020 installs the state this assembles, starts its periodic sync and calls its shutdown flush; with no Redis the windows stay in memory
 #[must_use]
 pub fn routing_budget_state<R>(
     windows: BudgetWindows,
     memory: Arc<Mutex<LocalTtlCache>>,
-    redis: R,
+    redis: Option<R>,
     clock: Clock,
 ) -> Arc<RoutingBudgetState<R>>
 where
     R: WindowRedis + SpendRedis + 'static,
 {
-    let cache = Arc::new(DualWindowCache {
-        memory,
-        redis: Some(redis),
-    });
+    let cache = Arc::new(DualWindowCache { memory, redis });
     Arc::new(RoutingBudgetState {
         increments: BudgetIncrement {
             cache,

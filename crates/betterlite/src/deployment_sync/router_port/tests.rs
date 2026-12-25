@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod budgets;
 mod settings;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -634,6 +635,7 @@ fn construction_policy_checks_windows_and_environment_before_admission() {
     let resolution = installed.lookup.resolution();
     let policy = LiveRuntime {
         router: &installed,
+        budgets: &handle.budgets,
         environment: Some("production"),
         timezones: &port.timezones,
         resolution: &resolution,

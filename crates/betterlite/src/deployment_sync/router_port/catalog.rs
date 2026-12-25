@@ -27,6 +27,7 @@ use betterlite_router_ports::proxy_router::construction::NoFetchError;
 use betterlite_router_ports::proxy_router::model_info::RouterModelMetadata;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server::routing::routing_budgets::slot::Slot;
 use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
 use uuid::Uuid;
@@ -64,6 +65,7 @@ impl ModelInfoLookup for LiveLookup<'_> {
 
 pub(super) struct LiveRuntime<'call, 'resolution> {
     pub(super) router: &'call ProxyRouter,
+    pub(super) budgets: &'call Slot,
     pub(super) environment: Option<&'call str>,
     pub(super) timezones: &'call TimeZoneDatabase,
     pub(super) resolution: &'call ResolutionContext<'resolution>,
@@ -89,11 +91,14 @@ impl CatalogEffects for LiveRuntime<'_, '_> {
         admit_provider(spec, self.resolution)
     }
 
-    fn registered(&self, _spec: &DeploymentSpec) {}
+    fn registered(&self, spec: &DeploymentSpec) {
+        self.budgets.registered(spec);
+    }
 
     fn released(&self, spec: &DeploymentSpec) {
         if let Some(id) = spec.id() {
             self.router.discovery.delete(id);
+            self.budgets.released(id);
         }
     }
 
@@ -139,6 +144,7 @@ impl CatalogEditOutcome {
 
 struct LiveContext<'router> {
     router: &'router ProxyRouter,
+    budgets: &'router Slot,
     environment: &'router BTreeMap<String, String>,
     secrets: &'router SecretLookup,
     timezones: &'router TimeZoneDatabase,
@@ -158,7 +164,7 @@ impl LiveContext<'_> {
             lookup: &lookup, fetcher: &NO_FETCH,
             generalizations: &resolution.catalog.generalizations, bedrock_base_model: get_bedrock_base_model,
         };
-        let runtime = LiveRuntime { router: self.router, environment, timezones: self.timezones, resolution: &resolution };
+        let runtime = LiveRuntime { router: self.router, budgets: self.budgets, environment, timezones: self.timezones, resolution: &resolution };
         let mut updater = CatalogUpdater {
             catalog, effects: &runtime, env_vars: self.environment,
             construction: Construction {
@@ -196,7 +202,7 @@ pub(super) fn upsert_live(port: &HandleRouter, deployment: JsonObject) -> bool {
     let mut registry = router.registry.lock().unwrap_or_else(PoisonError::into_inner);
     let catalog = CatalogHandle::default();
     catalog.store(router.catalog_snapshot());
-    let context = LiveContext { router: &router, environment: &environment, secrets: &port.secrets, timezones: &port.timezones };
+    let context = LiveContext { router: &router, budgets: &port.handle.budgets, environment: &environment, secrets: &port.secrets, timezones: &port.timezones };
     let edit = context.apply(&mut registry, &catalog, CatalogEdit::Upsert(Box::new(spec)));
     drop(registry);
     let Some(outcome) = edit.into_upsert() else {
@@ -229,7 +235,7 @@ pub(super) fn delete_live(port: &HandleRouter, id: &str) {
     let mut registry = router.registry.lock().unwrap_or_else(PoisonError::into_inner);
     let catalog = CatalogHandle::default();
     catalog.store(router.catalog_snapshot());
-    let context = LiveContext { router: &router, environment: &environment, secrets: &port.secrets, timezones: &port.timezones };
+    let context = LiveContext { router: &router, budgets: &port.handle.budgets, environment: &environment, secrets: &port.secrets, timezones: &port.timezones };
     let edit = context.apply(&mut registry, &catalog, CatalogEdit::Delete(id));
     drop(registry);
     let removed = edit.into_deleted();
