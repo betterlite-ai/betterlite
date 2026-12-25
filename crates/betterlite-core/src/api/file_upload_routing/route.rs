@@ -9,7 +9,7 @@ use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExce
 use betterlite_http::client_kind::ClientKind;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::files::records::{CreatePurpose, FileObject, FilesPurpose};
+use betterlite_openai::files::records::FileObject;
 use secrecy::SecretString;
 
 use super::error::{Refusal, RouteError, UploadPolicyError};
@@ -26,6 +26,7 @@ use crate::api::file_storage_service::projection::StoredFile;
 use crate::api::file_storage_service::service::{
     StorageUpload, StorageUploadDeps, upload_file_to_storage_backend,
 };
+use crate::api::file_upload_route::Purpose;
 use crate::api::model_credentials::CredentialSource;
 
 pub const FILE_UPLOAD_CONTEXT: &str = "file upload";
@@ -109,8 +110,10 @@ where
         return Err(RouteError::Policy(UploadPolicyError::from(refusal)));
     }
     let upload = &request.upload;
+    let purpose = Purpose::from_upload(upload.purpose, upload.extra_body.as_ref())
+        .map_err(UploadPolicyError::Proxy)?;
     let selection = ExecutedSelection {
-        purpose: upload.purpose.wire_name(),
+        purpose: purpose.name,
         model: request.model,
         target_model_names: request.target_model_names,
         principal: request.principal,
@@ -128,7 +131,7 @@ where
         content: &upload.file.data,
         filename: upload.file.filename.as_deref(),
         content_type: upload.file.content_type.as_deref(),
-        purpose: files_purpose(upload.purpose),
+        purpose: purpose.kind,
         target_storage,
         target_model_names: &targets,
     };
@@ -238,16 +241,6 @@ fn managed_hook_missing() -> ProxyException {
         openai_code: None,
         provider_specific_fields: BTreeMap::new(),
     })
-}
-
-// the CreateFileRequest purposes as OpenAIFilesPurpose, the storage record's field
-const fn files_purpose(purpose: CreatePurpose) -> FilesPurpose {
-    match purpose {
-        CreatePurpose::Assistants => FilesPurpose::Assistants,
-        CreatePurpose::Batch => FilesPurpose::Batch,
-        CreatePurpose::FineTune => FilesPurpose::FineTune,
-        CreatePurpose::Messages => FilesPurpose::Messages,
-    }
 }
 
 // dict.update of a credential map into the request, for the GenericLiteLLMParams fields acreate_file reads
