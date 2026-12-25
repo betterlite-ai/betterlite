@@ -58,11 +58,16 @@ enum DebugRoute {
 }
 
 pub fn routes(state: State) -> Router {
-    let authenticated = Router::new()
+    Router::new()
         .route("/sso/get/ui_settings", get(status::ui_settings))
         .route("/sso/readiness", get(status::readiness))
-        .route_layer(middleware::from_fn(status::require_auth));
-    authenticated
+        .route_layer(middleware::from_fn(status::require_auth))
+        .with_state(state)
+}
+
+// LiteLLM's debug pair runs the browser redirect flow with no key, so only ENABLE_SSO_DEBUG gates it
+pub fn debug_routes(state: State) -> Router {
+    Router::new()
         .route(
             "/sso/debug/login",
             get(debug).layer(Extension(DebugRoute::Login)),
