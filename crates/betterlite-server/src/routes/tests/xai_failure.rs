@@ -12,6 +12,7 @@ use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use chrono::Utc;
 use tokio_util::task::TaskTracker;
 
 use crate::api::anthropic_messages_routes::tests::support::{CALL_ID, logging_state};
@@ -66,6 +67,7 @@ pub(crate) fn hooked(
         hooks,
         data: JsonMap::new(),
         logging: Arc::clone(logging),
+        answered_at: Utc::now().fixed_offset(),
     }
 }
 

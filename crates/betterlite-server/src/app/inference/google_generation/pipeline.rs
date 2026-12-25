@@ -172,7 +172,7 @@ impl GoogleGeneration {
             },
         );
         let routed = steps
-            .call(held.data.clone(), auth_is_proxy_admin(key))
+            .call(held.data.clone(), auth_is_proxy_admin(key), None)
             .map_err(|error| LlmApiFailure::from(RouteCallError { route_type, error }));
         let call_type = HookCallType::Known(kind.call_type);
         let during = during_call_hook(&shared.proxy_logging, &mut held.data, key, call_type)

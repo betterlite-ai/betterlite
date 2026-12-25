@@ -29,6 +29,7 @@ async fn chat_failure_posts_on_the_pre_call_state() {
         include_call_id: false,
         errors: Arc::clone(&errors),
         step: Arc::new(OnceCell::new()),
+        cache: Arc::new(OnceCell::new()),
     };
     let logging = step_state();
     let (parts, ()) = Request::new(()).into_parts();
@@ -43,6 +44,7 @@ async fn chat_failure_posts_on_the_pre_call_state() {
             server: Arc::clone(&server),
             parts,
             client_model: None,
+            cache: None,
         }),
     };
     let call = CallContext {
