@@ -101,7 +101,8 @@ impl ContainerOwners for FakeOwners {
     ) -> Result<JsonObject, OwnerError> {
         let seen = (reply.clone(), provider.to_owned());
         self.recorded.lock().unwrap().push(seen);
-        if let Some(error) = self.record_failure.lock().unwrap().take() {
+        let failure = self.record_failure.lock().unwrap().take();
+        if let Some(error) = failure {
             return Err(error);
         }
         let mut recorded = reply.clone();
