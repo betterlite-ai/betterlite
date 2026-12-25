@@ -110,6 +110,8 @@ pub struct StartupOutputs {
     pub shutdown: Arc<ShutdownState>,
     pub tool_calls: Arc<ToolCallStore>,
     pub audit: Arc<AuditServiceSlot>,
+    // ui_sso.py reads proxy_state's spend_logs_row_count on each request, so this reads the lifespan's live count
+    pub spend_logs_row_count: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
 pub struct ServerInputs {

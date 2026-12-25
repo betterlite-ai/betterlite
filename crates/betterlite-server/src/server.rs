@@ -2,6 +2,7 @@ pub mod chat_setup;
 
 use crate::app;
 use crate::app::inference::router_calls::router_calls;
+use crate::app::management::memory_sso;
 use crate::middleware::request_stack;
 use crate::proxy_logging::translations::error::TranslationsError;
 use crate::proxy_logging::translations::registry::{
@@ -179,6 +180,7 @@ pub(crate) async fn application(
     let llm_router = router_calls(&state)?;
     let endpoints = chat_routes_with_call_id(calls, include_call_id)?;
     let embeddings = embedding_routes(executor, vertex, read_through, state.embedding_runtimes());
+    memory_sso::generation::load(&state).await?;
     let routed = routes::router(Arc::clone(&state), endpoints, embeddings, &llm_router)
         .layer(Extension(counter))
         .layer(Extension(tasks.clone()))
