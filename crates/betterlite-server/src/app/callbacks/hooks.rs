@@ -63,17 +63,17 @@ fn path_hooks(
     args: &CallbackArgs,
     build: &mut HookBuilder<'_>,
 ) -> Result<Vec<NamedHook>, HookError> {
-    let mut built: Vec<(HookName, Option<Arc<dyn ProxyCallback>>)> = Vec::new();
+    let mut prepared: Vec<(HookName, Option<Arc<dyn ProxyCallback>>)> = Vec::new();
     let mut hooks = Vec::new();
     for name in names {
         let Ok(hook) = HookName::try_from(name.as_str()) else {
             continue;
         };
-        let callback = if let Some((_, ready)) = built.iter().find(|(seen, _)| *seen == hook) {
+        let callback = if let Some((_, ready)) = prepared.iter().find(|(seen, _)| *seen == hook) {
             ready.as_ref().map(Arc::clone)
         } else {
             let fresh = build(hook, args.get(name))?;
-            built.push((hook, fresh.as_ref().map(Arc::clone)));
+            prepared.push((hook, fresh.as_ref().map(Arc::clone)));
             fresh
         };
         if let Some(registered) = callback {
@@ -116,7 +116,7 @@ pub fn hook_for(
         | HookName::LakeraPromptInjection
         | HookName::AporiaPromptInjection
         | HookName::Presidio => Err(HookError::from(RegistryError::UnavailableAdapter {
-            name: name.into_str().to_owned(),
+            name: <&str>::from(name).to_owned(),
         })),
     }
 }

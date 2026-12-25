@@ -72,9 +72,7 @@ struct Metadata {
 async fn lists_live_registry_without_credentials() {
     let registry = Arc::new(RwLock::new(CallbackRegistry::new(20)));
     let app = router(Arc::clone(&registry)).layer(Extension(master_caller()));
-    let mut callbacks = registry.write().unwrap();
-    register_fixtures(&mut callbacks);
-    drop(callbacks);
+    register_fixtures(&mut registry.write().unwrap());
     let response = app
         .oneshot(Request::get("/callbacks/list").body(Body::empty()).unwrap())
         .await

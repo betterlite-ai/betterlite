@@ -58,7 +58,7 @@ fn stub_hooks(source: &str) -> (Vec<NamedHook>, Vec<(HookName, String)>) {
     let mut builds = Vec::new();
     let hooks = configured(&state.config, &mut |name, args| {
         builds.push((name, serde_json::to_string(&args).unwrap()));
-        Ok(Some(stub_callback(name.into_str())))
+        Ok(Some(stub_callback(<&str>::from(name))))
     })
     .unwrap();
     (hooks, builds)
@@ -188,7 +188,7 @@ async fn legacy_hooks_follow_the_configured_ones(
     let names: Vec<&str> = hooks.iter().map(|(name, _)| name.as_str()).collect();
     let built: Vec<(&str, &str)> = builds
         .iter()
-        .map(|(hook, args)| (hook.into_str(), args.as_str()))
+        .map(|(hook, args)| (<&str>::from(hook), args.as_str()))
         .collect();
     let expected_names: Vec<&str> = expected.iter().map(|(name, _)| *name).collect();
     assert_eq!(names, expected_names);
@@ -230,7 +230,7 @@ async fn a_name_without_a_proxy_hook_is_left_out_and_built_once() {
         if name == HookName::AnthropicCacheControlHook {
             Ok(None)
         } else {
-            Ok(Some(stub_callback(name.into_str())))
+            Ok(Some(stub_callback(<&str>::from(name))))
         }
     })
     .unwrap();
