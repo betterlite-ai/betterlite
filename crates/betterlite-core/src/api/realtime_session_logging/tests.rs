@@ -224,6 +224,7 @@ fn harness() -> Harness {
         baseline: None,
         flush: None,
         special_listeners: Vec::new(),
+        deployment_listeners: Vec::new(),
         counters: Vec::<Arc<dyn CallbackFailureCounter + Send + Sync>>::new(),
         excluded_fields: Vec::new(),
         known_callback: Arc::new(|_name: &str| false),
