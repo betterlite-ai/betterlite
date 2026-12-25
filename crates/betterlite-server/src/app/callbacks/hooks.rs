@@ -133,7 +133,7 @@ pub async fn hook_for(name: HookName, args: HookArgs<'_>, state: &Arc<ServerStat
         }
         // callback_settings.lakera_prompt_injection, or the callback_args of the legacy item that lists it
         HookName::LakeraPromptInjection => {
-            let hook: Arc<dyn ProxyCallback> = lakera::build(state, args)?;
+            let hook: Arc<dyn ProxyCallback> = lakera::build(state, args).await?;
             Ok(Some(hook))
         }
         // AporiaGuardrail() is built without params, so the arm never reads its HookArgs

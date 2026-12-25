@@ -11,7 +11,7 @@ use thiserror::Error;
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::resolve::resolve_secret;
 
-use super::{RawSettings, config_or_environment_flag, non_empty, resolve_string_opt};
+use super::{ConfiguredCredentials, config_or_environment_flag, non_empty, resolve_string_opt};
 
 const ELASTICACHE_TOKEN_TTL_SECONDS: u64 = 900;
 const ELASTICACHE_SERVICE_NAME: &str = "elasticache";
@@ -133,7 +133,10 @@ where
     })
 }
 
-pub(super) fn build_aws<L>(settings: &RawSettings, lookup: &L) -> Result<AwsSettings, ConfigError>
+pub(super) fn build_aws<L>(
+    settings: &ConfiguredCredentials,
+    lookup: &L,
+) -> Result<AwsSettings, ConfigError>
 where
     L: EnvironmentLookup,
 {
@@ -174,7 +177,7 @@ where
     })
 }
 
-fn ensure_tls<L>(settings: &RawSettings, lookup: &L) -> Result<(), ConfigError>
+fn ensure_tls<L>(settings: &ConfiguredCredentials, lookup: &L) -> Result<(), ConfigError>
 where
     L: EnvironmentLookup,
 {

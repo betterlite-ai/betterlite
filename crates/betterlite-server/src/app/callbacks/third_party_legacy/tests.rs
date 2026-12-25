@@ -42,7 +42,10 @@ fn environment(variables: &[(&str, &str)]) -> BTreeMap<String, String> {
 }
 
 // the lakera_prompt_injection callback built from callback_settings lines under its entry
-fn lakera_from(entries: &str, variables: &[(&str, &str)]) -> Result<Arc<LiveCallback>, BuildError> {
+async fn lakera_from(
+    entries: &str,
+    variables: &[(&str, &str)],
+) -> Result<Arc<LiveCallback>, BuildError> {
     let config = loaded(&format!(
         "callback_settings:\n  lakera_prompt_injection:\n{entries}litellm_settings:\n  callbacks: [lakera_prompt_injection]\n"
     ));
@@ -55,6 +58,7 @@ fn lakera_from(entries: &str, variables: &[(&str, &str)]) -> Result<Arc<LiveCall
             .args
             .get("lakera_prompt_injection"),
     )
+    .await
 }
 
 fn key() -> UserAPIKeyAuth {
@@ -80,7 +84,7 @@ async fn lakera_reports_the_legacy_class_and_its_moderation_check(
     #[case] entries: &str,
     #[case] check: &str,
 ) {
-    let callback = lakera_from(entries, &[]).unwrap();
+    let callback = lakera_from(entries, &[]).await.unwrap();
     assert_eq!(callback.class_name(), "lakeraAI_Moderation");
     let mut hooks = HookOverrides::default();
     hooks.request.pre_call = true;
@@ -110,7 +114,7 @@ async fn lakera_pre_call_rejects_a_flagged_prompt(
         "    moderation_check: pre_call\n    api_base: http://{}\n{key_entry}",
         serving.address
     );
-    let callback = lakera_from(&entries, variables).unwrap();
+    let callback = lakera_from(&entries, variables).await.unwrap();
     let outcome = callback.pre_call(&key(), &mut chat(), acompletion()).await;
     let request = serving.finish().unwrap();
     assert!(
@@ -136,7 +140,9 @@ async fn lakera_pre_call_rejects_a_flagged_prompt(
 // in_parallel leaves the check to the during-call hook, so pre_call sends nothing to the unreachable base
 #[tokio::test]
 async fn lakera_in_parallel_skips_the_pre_call_check() {
-    let callback = lakera_from("    api_base: http://127.0.0.1:9\n", &[]).unwrap();
+    let callback = lakera_from("    api_base: http://127.0.0.1:9\n", &[])
+        .await
+        .unwrap();
     let outcome = callback
         .pre_call(&key(), &mut chat(), acompletion())
         .await
@@ -146,7 +152,8 @@ async fn lakera_in_parallel_skips_the_pre_call_check() {
 
 #[tokio::test]
 async fn lakera_args_of_the_wrong_type_stop_startup_naming_the_key() {
-    let Err(BuildError::LakeraArgs(error)) = lakera_from("    moderation_check: always\n", &[])
+    let Err(BuildError::LakeraArgs(error)) =
+        lakera_from("    moderation_check: always\n", &[]).await
     else {
         panic!("an unknown moderation_check stops startup");
     };
@@ -156,7 +163,7 @@ async fn lakera_args_of_the_wrong_type_stop_startup_naming_the_key() {
 #[tokio::test]
 async fn lakera_with_an_unsupported_event_hook_stops_startup() {
     let Err(BuildError::Settings(GuardrailBaseError::UnsupportedEventHook { hook, .. })) =
-        lakera_from("    event_hook: post_call\n", &[])
+        lakera_from("    event_hook: post_call\n", &[]).await
     else {
         panic!("lakeraAI_Moderation supports pre_call and during_call only");
     };

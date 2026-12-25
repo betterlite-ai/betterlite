@@ -27,6 +27,7 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
 use super::databricks::DatabricksProvider;
+use super::derived::{Derived, DerivedProvider};
 use super::volcengine::VolcengineProvider;
 
 pub(super) struct RouteConfigs<'env> {
@@ -43,6 +44,7 @@ pub(super) enum RouteProvider<'env> {
     Core(ResponsesProviderConfig<'env>),
     Databricks(Box<DatabricksProvider<'env>>),
     Volcengine(VolcengineProvider<'env>),
+    Derived(DerivedProvider<'env>),
 }
 
 impl<'env> CreateConfigFactory for RouteConfigs<'env> {
@@ -71,6 +73,22 @@ impl<'env> CreateConfigFactory for RouteConfigs<'env> {
                 normalize: self.core.normalize,
             }));
         }
+        if let Some(derived) =
+            Derived::from_provider(request.provider, self.environment, self.regional)
+        {
+            let openai = ConfigRequest {
+                model: request.model,
+                provider: "openai",
+                api_base: request.api_base,
+                model_info: request.model_info,
+            };
+            return Some(RouteProvider::Derived(DerivedProvider {
+                derived,
+                openai: self.core.create_config(&openai)?,
+                environment: self.environment,
+                globals: self.regional,
+            }));
+        }
         self.core.create_config(request).map(RouteProvider::Core)
     }
 }
@@ -90,7 +108,9 @@ impl ConfigLookup for RouteConfigs<'_> {
                     encrypted_agent_messages: false,
                 });
         }
-        if provider == "volcengine" {
+        if provider == "volcengine"
+            || Derived::from_provider(provider, self.environment, self.regional).is_some()
+        {
             return Some(NativeConfig {
                 encrypted_agent_messages: false,
             });
@@ -106,6 +126,7 @@ macro_rules! forward {
             Self::Core($config) => $call,
             Self::Databricks($config) => $call,
             Self::Volcengine($config) => $call,
+            Self::Derived($config) => $call,
         }
     };
 }
@@ -132,8 +153,6 @@ impl ResponsesParamProvider for RouteProvider<'_> {
 }
 
 impl CreateCapabilities for RouteProvider<'_> {
-    // every wrapped config answers true, so the constant replacement is equivalent
-    #[cfg_attr(test, mutants::skip)]
     fn supports_native_file_search(&self) -> bool {
         forward!(self, config => config.supports_native_file_search())
     }
@@ -201,7 +220,7 @@ impl CreateConfig for RouteProvider<'_> {
     fn stream_item_ids(&self) -> Option<StreamItemIds> {
         match self {
             Self::Core(config) => config.stream_item_ids(),
-            Self::Databricks(_) | Self::Volcengine(_) => None,
+            Self::Databricks(_) | Self::Volcengine(_) | Self::Derived(_) => None,
         }
     }
 
