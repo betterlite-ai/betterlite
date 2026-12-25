@@ -133,7 +133,8 @@ impl<'request> LiveListing<'request> {
             return Ok(admin_models(&sources, flags)?);
         }
         let request = AvailableModelsRequest {
-            user_model: None,
+            // the proxy CLI's --model, listed after the proxy's models when neither the key nor its team names any
+            user_model: self.state.shared.cli.user_model.as_deref(),
             team_id,
             flags,
         };
