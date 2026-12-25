@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::regional_host_keys::Environment;
+use betterlite_config::types::Config;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::controls::control_options::ControlOptions;
@@ -41,13 +42,13 @@ use super::super::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use super::super::{Call, Regional, RegionalResult};
 use super::{catalog, client, config, deployment};
 
-fn built_runtime() -> Arc<RegionalRuntime> {
+fn built_runtime(config: &Config) -> Arc<RegionalRuntime> {
     Arc::new(
         RegionalRuntime::new(
-            &config(),
+            config,
             &client(),
             Arc::default(),
-            Arc::new(config().sections.user_url_policy.clone()),
+            Arc::new(config.sections.user_url_policy.clone()),
         )
         .expect("the runtime"),
     )
@@ -62,15 +63,7 @@ fn token_runtime() -> Arc<RegionalRuntime> {
     }
     .load("model_list: []\n")
     .expect("the config");
-    Arc::new(
-        RegionalRuntime::new(
-            &loaded,
-            &client(),
-            Arc::default(),
-            Arc::new(loaded.sections.user_url_policy.clone()),
-        )
-        .expect("the runtime"),
-    )
+    built_runtime(&loaded)
 }
 
 fn regional_entry(model: &str, api_base: &str, runtime: Arc<RegionalRuntime>) -> Deployment {
@@ -114,7 +107,7 @@ fn sent_body(chat: &PreparedChat) -> String {
 // GigaChat's OpenAI names run through map_openai_params, and the call keeps the deployment's own base.
 #[test]
 fn a_gigachat_call_maps_its_options_and_keeps_the_deployment_base() {
-    let entry = regional_entry("GigaChat-2", "https://host", built_runtime());
+    let entry = regional_entry("GigaChat-2", "https://host", built_runtime(&config()));
     let prepared = Provider::Regional(Regional::Gigachat)
         .prepare(&chat_request(CHAT, false), &entry, &catalog())
         .expect("the prepared GigaChat call");
@@ -129,7 +122,7 @@ fn a_gigachat_call_maps_its_options_and_keeps_the_deployment_base() {
 
 #[test]
 fn gigachat_prepared_debug_redacts_supplied_authorization() {
-    let entry = regional_entry("GigaChat-2", "https://host", built_runtime());
+    let entry = regional_entry("GigaChat-2", "https://host", built_runtime(&config()));
     let prepared = Provider::Regional(Regional::Gigachat)
         .prepare(
             &chat_request(
@@ -160,7 +153,7 @@ fn gigachat_prepared_debug_redacts_supplied_authorization() {
 
 #[test]
 fn nlp_cloud_prepared_debug_redacts_the_deployment_token() {
-    let entry = regional_entry("chatdolphin", "https://host/", built_runtime());
+    let entry = regional_entry("chatdolphin", "https://host/", built_runtime(&config()));
     let prepared = Provider::Regional(Regional::NlpCloud)
         .prepare(&chat_request(CHAT, false), &entry, &catalog())
         .expect("the prepared NLP Cloud call");
@@ -177,7 +170,7 @@ fn nlp_cloud_prepared_debug_redacts_the_deployment_token() {
 // A buffered MiniMax body carries the router's stream flag and gains no usage options.
 #[test]
 fn a_buffered_minimax_call_carries_the_stream_flag_and_no_options() {
-    let entry = regional_entry("MiniMax-M2", "https://host", built_runtime());
+    let entry = regional_entry("MiniMax-M2", "https://host", built_runtime(&config()));
     let prepared = Provider::Regional(Regional::Minimax)
         .prepare(&chat_request(CHAT, false), &entry, &catalog())
         .expect("the prepared MiniMax call");
@@ -194,7 +187,7 @@ fn a_buffered_minimax_call_carries_the_stream_flag_and_no_options() {
 // A streaming MiniMax body adds the usage options its config asks for.
 #[test]
 fn a_streaming_minimax_call_adds_usage_to_its_stream_options() {
-    let entry = regional_entry("MiniMax-M2", "https://host", built_runtime());
+    let entry = regional_entry("MiniMax-M2", "https://host", built_runtime(&config()));
     let prepared = Provider::Regional(Regional::Minimax)
         .prepare(&chat_request(STREAM_CHAT, true), &entry, &catalog())
         .expect("the prepared MiniMax stream");
@@ -730,7 +723,7 @@ fn header_map_keeps_readable_values_and_drops_binary_ones() {
 #[tokio::test]
 async fn a_compatible_call_posts_the_raw_response_only_on_an_error() {
     let (failed_listener, failed_base) = loopback().await;
-    let failed_entry = regional_entry("qwen-plus", &failed_base, built_runtime());
+    let failed_entry = regional_entry("qwen-plus", &failed_base, built_runtime(&config()));
     let provider = Provider::Regional(Regional::Dashscope);
     let failed_prepared = provider
         .prepare(&chat_request(CHAT, false), &failed_entry, &catalog())
@@ -756,7 +749,7 @@ async fn a_compatible_call_posts_the_raw_response_only_on_an_error() {
     let posts = captured.count("RAW RESPONSE");
 
     let (answered_listener, answered_base) = loopback().await;
-    let answered_entry = regional_entry("qwen-plus", &answered_base, built_runtime());
+    let answered_entry = regional_entry("qwen-plus", &answered_base, built_runtime(&config()));
     let answered_prepared = provider
         .prepare(&chat_request(CHAT, false), &answered_entry, &catalog())
         .expect("the prepared DashScope call");
@@ -785,7 +778,7 @@ const GIGACHAT_REPLY: &str = r#"{"id":"reply-1","created":123,"choices":[{"index
 // The buffered reply is named for the model the client asked for, not for the deployment's provider model.
 #[test]
 fn a_buffered_gigachat_reply_is_named_for_the_model_the_client_asked_for() {
-    let entry = regional_entry("GigaChat-2", "https://host", built_runtime());
+    let entry = regional_entry("GigaChat-2", "https://host", built_runtime(&config()));
     let provider = Provider::Regional(Regional::Gigachat);
     let prepared = provider
         .prepare(&chat_request(CHAT, false), &entry, &catalog())
@@ -808,7 +801,7 @@ fn a_buffered_gigachat_reply_is_named_for_the_model_the_client_asked_for() {
 // The text route's marker keeps an unnamed stream out of a buffered call and never reaches the provider's options.
 #[test]
 fn the_text_route_marker_keeps_a_buffered_stream_absent() {
-    let entry = regional_entry("GigaChat-2", "https://host", built_runtime());
+    let entry = regional_entry("GigaChat-2", "https://host", built_runtime(&config()));
     let OperationRequest::Chat(mut operation) = chat_request(CHAT, false) else {
         panic!("a chat operation");
     };
@@ -837,7 +830,7 @@ fn the_text_route_marker_keeps_a_buffered_stream_absent() {
 // A chat client that sends the bridge's marker by hand never turns its stream buffered.
 #[test]
 fn a_chat_client_marker_never_turns_a_gigachat_stream_buffered() {
-    let entry = regional_entry("GigaChat-2", "https://host", built_runtime());
+    let entry = regional_entry("GigaChat-2", "https://host", built_runtime(&config()));
     let OperationRequest::Stream(mut streamed) = chat_request(STREAM_CHAT, true) else {
         panic!("a stream operation");
     };
@@ -856,7 +849,7 @@ fn a_chat_client_marker_never_turns_a_gigachat_stream_buffered() {
 
 #[test]
 fn minimax_chat_keeps_the_key_over_extra_headers() {
-    let entry = regional_entry("MiniMax-M2", "https://host", built_runtime());
+    let entry = regional_entry("MiniMax-M2", "https://host", built_runtime(&config()));
     let request = chat_request(
         br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two","Authorization":"Bearer caller","content-type":"text/plain"}}"#,
         false,
@@ -885,7 +878,7 @@ const COMPATIBLE_HEADERS_CHAT: &[u8] = br#"{"model":"g","messages":[{"role":"use
 
 #[test]
 fn dashscope_chat_sends_the_supplied_headers_and_keeps_the_caller_authorization() {
-    let entry = regional_entry("qwen-plus", "https://host", built_runtime());
+    let entry = regional_entry("qwen-plus", "https://host", built_runtime(&config()));
     let prepared = Provider::Regional(Regional::Dashscope)
         .prepare(
             &chat_request(COMPATIBLE_HEADERS_CHAT, false),
@@ -918,7 +911,11 @@ fn dashscope_chat_sends_the_supplied_headers_and_keeps_the_caller_authorization(
 
 #[test]
 fn dashscope_url_userinfo_authorization_is_applied_after_caller_headers() {
-    let mut entry = regional_entry("qwen-plus", "https://user:password@host", built_runtime());
+    let mut entry = regional_entry(
+        "qwen-plus",
+        "https://user:password@host",
+        built_runtime(&config()),
+    );
     entry.authorization = Some(SecretString::from("Basic dXNlcjpwYXNzd29yZA=="));
     let prepared = Provider::Regional(Regional::Dashscope)
         .prepare(
@@ -937,7 +934,7 @@ fn dashscope_url_userinfo_authorization_is_applied_after_caller_headers() {
 
 #[test]
 fn dashscope_chat_keeps_the_route_key_over_the_caller_in_the_base_handler() {
-    let mut entry = regional_entry("qwen-plus", "https://host", built_runtime());
+    let mut entry = regional_entry("qwen-plus", "https://host", built_runtime(&config()));
     Arc::get_mut(entry.regional.as_mut().unwrap())
         .unwrap()
         .hosted

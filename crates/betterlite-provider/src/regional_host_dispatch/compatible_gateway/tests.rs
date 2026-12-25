@@ -49,18 +49,6 @@ fn catalog() -> CatalogCapabilities {
     }
 }
 
-fn runtime() -> Arc<RegionalRuntime> {
-    Arc::new(
-        RegionalRuntime::new(
-            &config(),
-            &client(),
-            Arc::default(),
-            Arc::new(config().sections.user_url_policy.clone()),
-        )
-        .expect("the runtime"),
-    )
-}
-
 fn entry(model: &str, api_base: &str) -> Deployment {
     Deployment {
         model: String::from(model),
@@ -76,7 +64,7 @@ fn entry(model: &str, api_base: &str) -> Deployment {
         global_drop_params: false,
         provider_affinity_header: None,
         anthropic: None,
-        regional: Some(runtime()),
+        regional: Some(runtime("{}")),
         self_hosted: None,
         subscription: None,
         model_id: Some(String::from("dep-compatible")),
@@ -191,7 +179,7 @@ fn compatible_slugs(
 }
 
 // The runtime the deployment carries, over a cost map the test picks.
-fn reasoning_runtime(costs: &str) -> Arc<RegionalRuntime> {
+fn runtime(costs: &str) -> Arc<RegionalRuntime> {
     let catalog =
         ModelCatalog::parse(costs.as_bytes(), UnknownFields::Reject).expect("the model cost map");
     Arc::new(
@@ -264,7 +252,7 @@ fn a_provider_parameter_reaches_the_body_top_level() {
 fn a_reasoning_tencent_model_maps_the_effort_into_thinking() {
     let entry = with_runtime(
         entry("deepseek-v3", "https://host"),
-        reasoning_runtime(REASONING_COSTS),
+        runtime(REASONING_COSTS),
     );
     let prepared = Provider::Regional(Regional::Tencent)
         .prepare(&request(REASONING), &entry, &catalog())
@@ -278,10 +266,7 @@ fn a_reasoning_tencent_model_maps_the_effort_into_thinking() {
 
 fn tencent_thinking_body(model: &str) -> Object {
     let input = br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"thinking":{"type":"enabled","budget_tokens":128},"reasoning_effort":"none"}"#;
-    let deployment = with_runtime(
-        entry(model, "https://host"),
-        reasoning_runtime(REASONING_COSTS),
-    );
+    let deployment = with_runtime(entry(model, "https://host"), runtime(REASONING_COSTS));
     let prepared = Provider::Regional(Regional::Tencent)
         .prepare(&request(input), &deployment, &catalog())
         .unwrap();
