@@ -6,6 +6,7 @@ pub mod default_keys;
 pub mod eval_deployments;
 pub mod evals;
 pub mod failure_logging;
+pub mod fine_tuning;
 pub mod gateway_compaction;
 pub mod google;
 pub mod google_agents;

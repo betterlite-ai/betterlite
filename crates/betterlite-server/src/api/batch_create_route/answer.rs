@@ -3,8 +3,8 @@ use betterlite_core::api::batch_provider_read::hidden::HiddenParams;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::batches::records::BatchObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use serde::de::DeserializeOwned;
 
 const HIDDEN: &str = "_hidden_params";
 
@@ -22,10 +22,10 @@ pub(in crate::api) fn hidden_params(
     hidden
 }
 
-// a router answer is the deployment call's batch with the _hidden_params LiteLLMBatch carries beside it
-pub(in crate::api) fn split_answer(
+// a router answer is the deployment call's record with the _hidden_params the LiteLLM object carries beside it, as LiteLLMBatch does
+pub(crate) fn split_answer<Record: DeserializeOwned>(
     answer: &Json,
-) -> Result<(BatchObject, JsonMap), ResponseRewriteError> {
+) -> Result<(Record, JsonMap), ResponseRewriteError> {
     let mut fields: JsonObject = transcode(answer)?;
     let hidden = match fields.shift_remove(HIDDEN) {
         Some(params) => transcode(&params)?,
