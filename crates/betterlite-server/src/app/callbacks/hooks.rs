@@ -15,6 +15,7 @@ use crate::app::callbacks::third_party_legacy::{aporia, lakera};
 use crate::app::callbacks::{azure_content_safety, prompt_injection, third_party_legacy};
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::state::ServerState;
+use batch_redis::BatchRedisHook;
 use names::HookName;
 
 // the args map named after the hook in its path, None when that path has none
@@ -127,6 +128,7 @@ pub fn hook_for(
             let hook: Arc<dyn ProxyCallback> = aporia::build(state)?;
             Ok(Some(hook))
         }
+        HookName::BatchRedisRequests => Ok(Some(BatchRedisHook::build(state))),
         HookName::VectorStorePreCallHook | HookName::Presidio => {
             Err(HookError::from(RegistryError::UnavailableAdapter {
                 name: <&str>::from(name).to_owned(),

@@ -653,6 +653,23 @@ fn hook_name_loads_in_callbacks_only(#[case] name: &str) {
         if paths == ["litellm_settings.success_callback", "litellm_settings.failure_callback"]));
 }
 
+#[test]
+fn hook_batch_redis_requests_loads_in_callbacks_and_fails_in_success_callback() {
+    let settings = load(
+        "litellm_settings:\n  callbacks: [batch_redis_requests]\n  cache: true\n",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(settings.callbacks, ["batch_redis_requests"]);
+    let error = load(
+        "litellm_settings:\n  success_callback: [batch_redis_requests]\n",
+        &[],
+    )
+    .unwrap_err();
+    assert!(matches!(error, ConfigError::Unsupported { paths }
+        if paths == ["litellm_settings.success_callback"]));
+}
+
 #[rstest]
 #[case::lakera(
     "lakera_prompt_injection",
