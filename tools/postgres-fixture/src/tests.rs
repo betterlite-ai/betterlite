@@ -947,3 +947,18 @@ fn jwt_mappings_are_unique_per_claim_scope() {
     seed.jwt_mappings.push(other_subject);
     seed.validate().unwrap();
 }
+
+#[tokio::test]
+async fn config_overrides_store_a_json_null_value_on_the_pinned_schema() {
+    let parsed: DatabaseFixture = serde_json::from_str(
+        r#"{"seed": {"config_overrides": {"hashicorp_vault": null, "cyberark": {"cyberark_account": "demo"}}}}"#,
+    )
+    .unwrap();
+    let fixture = configured_fixture(&postgres_url(), &parsed.seed).await;
+    let rows = "SELECT string_agg(concat_ws('|', \"config_type\", jsonb_typeof(\"config_value\"), \"config_value\"->>'cyberark_account'), ',' ORDER BY \"config_type\") FROM \"LiteLLM_ConfigOverrides\"";
+    assert_eq!(
+        fixture_scalar::<String>(&fixture, rows).await,
+        "cyberark|object|demo,hashicorp_vault|null"
+    );
+    fixture.close_async().await.unwrap();
+}

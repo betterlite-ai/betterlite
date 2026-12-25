@@ -93,6 +93,11 @@ pub enum FixtureError {
         #[source]
         source: serde_json::Error,
     },
+    #[error("fixture config override value is not serializable: {source}")]
+    ConfigOverrideNotSerializable {
+        #[source]
+        source: serde_json::Error,
+    },
     #[error("user {user_id} has conflicting roles")]
     ConflictingUserRole { user_id: String },
     #[error("pinned schema failed: {0}")]

@@ -5,7 +5,7 @@ use tokio_postgres::{Client, types::ToSql};
 
 use crate::dashboard::payload::JsonPayload;
 use crate::{
-    credentials, daily_usage, dashboard, dashboard_governance, discovery_skills,
+    config_overrides, credentials, daily_usage, dashboard, dashboard_governance, discovery_skills,
     error::FixtureError,
     finops, pinned_schema, scim, search_tools,
     seed::{CallerRole, FixtureSeed, JwtMappingRow, TeamRow},
@@ -151,8 +151,11 @@ async fn seed_pinned_columns(client: &Client, seed: &FixtureSeed) -> Result<(), 
 }
 
 pub(crate) async fn schema_statements(seed: &FixtureSeed) -> Result<Vec<String>, FixtureError> {
-    // the baseline schema has no jwt key mapping table, so a seed with mappings rides the pinned migrations
-    if seed.dashboard.is_some() || !seed.jwt_mappings.is_empty() {
+    // the baseline schema has no jwt key mapping or config override table, so a seed with either rides the pinned migrations
+    if seed.dashboard.is_some()
+        || !seed.jwt_mappings.is_empty()
+        || !seed.config_overrides.is_empty()
+    {
         return Ok(pinned_schema::statements().await?);
     }
     if seed.daily_usage.is_some() || seed.finops.is_some() {
@@ -183,6 +186,7 @@ async fn seed_extensions(client: &Client, seed: &FixtureSeed) -> Result<(), Fixt
     if let Some(governance) = &seed.dashboard_governance {
         dashboard_governance::seed(client, governance, seed).await?;
     }
+    config_overrides::seed(client, &seed.config_overrides).await?;
     Ok(())
 }
 
