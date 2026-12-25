@@ -186,15 +186,17 @@ fn bedrock_params(
     model: &str,
 ) -> Result<Params, MapperError> {
     match select_family(Some(model)) {
-        Family::Titan => merged(non_default_params, optional_params, |given, mapped| {
-            titan::map_openai_params(given, mapped)
-        }),
-        Family::Nova => merged(non_default_params, optional_params, |given, mapped| {
-            nova::map_openai_params(given, mapped)
-        }),
-        Family::Stability1 => merged(non_default_params, optional_params, |given, mapped| {
-            stability1::map_openai_params(given, mapped)
-        }),
+        Family::Titan => merged(
+            non_default_params,
+            optional_params,
+            titan::map_openai_params,
+        ),
+        Family::Nova => merged(non_default_params, optional_params, nova::map_openai_params),
+        Family::Stability1 => merged(
+            non_default_params,
+            optional_params,
+            stability1::map_openai_params,
+        ),
         Family::Stability3 => Ok(optional_params.clone()),
     }
 }

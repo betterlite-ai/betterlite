@@ -122,8 +122,12 @@ fn branch_answer(result: OperationResult, model: &str) -> Result<BranchAnswer, B
 
 // a provider answer keeps its status and the BedrockError message; everything else is the 500 LiteLLM wraps it in
 fn failed(error: &BedrockImageError, model: &str) -> Box<RawException> {
-    if let BedrockImageError::Generate(ImageCallError::Provider { status, error }) = error {
-        return raised(*status, &error.error.message, model);
+    if let BedrockImageError::Generate(ImageCallError::Provider {
+        status,
+        error: provider,
+    }) = error
+    {
+        return raised(*status, &provider.error.message, model);
     }
     raised(error.status().unwrap_or(500), &error.to_string(), model)
 }

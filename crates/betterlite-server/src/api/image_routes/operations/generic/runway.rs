@@ -94,7 +94,7 @@ impl BaseImageGenerationConfig for RunwayGeneration {
             .submission
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        submission.replace(reply.raw_response.clone());
+        *submission = Some(reply.raw_response.clone());
         Ok(reply.model_response.clone())
     }
 }
@@ -155,19 +155,19 @@ async fn resolved_config(
         .api_key
         .filter(|key| !key.expose_secret().is_empty());
     if own_key.is_none() {
-        let secret = secrets.secret_str(API_SECRET_NAME).await;
-        settings.api_secret = looked_up(secret, request.model, request.provider)?;
+        let secret_answer = secrets.secret_str(API_SECRET_NAME).await;
+        settings.api_secret = looked_up(secret_answer, request.model, request.provider)?;
         if settings.api_secret.is_none() {
-            let key = secrets.secret_str(API_KEY_NAME).await;
-            settings.api_key = looked_up(key, request.model, request.provider)?;
+            let key_answer = secrets.secret_str(API_KEY_NAME).await;
+            settings.api_key = looked_up(key_answer, request.model, request.provider)?;
         }
     }
     let authenticated = settings
         .authenticate(TaskKind::Image, &HeaderMap::new(), own_key)
         .map_err(|error| polled(&RunwayImageError::from(error), request))?;
     if text_param(request.litellm_params, "api_base").is_none_or(str::is_empty) {
-        let read = secrets.secret_str(API_BASE_NAME).await;
-        if let Some(base) = looked_up(read, request.model, request.provider)? {
+        let base_answer = secrets.secret_str(API_BASE_NAME).await;
+        if let Some(base) = looked_up(base_answer, request.model, request.provider)? {
             base.expose_secret().clone_into(&mut settings.api_base);
         }
     }
