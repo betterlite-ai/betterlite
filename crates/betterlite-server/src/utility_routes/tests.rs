@@ -475,6 +475,7 @@ fn acme_router() -> ProxyRouter {
     };
     ProxyRouter::build(RouterParts {
         entries: vec![entry],
+        generated_ids: Vec::new(),
         settings: RouterSettings::default(),
         model_group_alias: IndexMap::new(),
         routing_groups: None,
