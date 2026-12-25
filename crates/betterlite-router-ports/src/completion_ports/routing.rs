@@ -33,7 +33,7 @@ use betterlite_sdk::router_completion::types::{Deployment, Picked, RouterError, 
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 
-use self::route_inputs::{RouteInputs, RouteShape};
+use self::route_inputs::{RouteInputs, RouteShape, prepared_route, route_context};
 use super::affinity_parts::AffinityParts;
 use super::chains::{parse_chain, resolve};
 use super::error_classes::selection_error;
@@ -81,7 +81,7 @@ impl RoutingAdapter {
         inputs: &RouteInputs<'_>,
     ) -> Result<(StrategyDispatch, Resolved), RouterError> {
         let request = inputs.request();
-        let context = self.context(&request, inputs);
+        let context = route_context(self, &request, inputs);
         let snapshot = inputs.snapshot.as_ref();
         let aliases: BTreeMap<String, String> = router.model_group_aliases().into_iter().collect();
         let model_alias = BTreeMap::new();
@@ -116,7 +116,7 @@ impl RoutingAdapter {
         resolved: Resolved,
     ) -> Result<AttemptResult, RouterError> {
         let request = inputs.request();
-        let context = self.context(&request, inputs);
+        let context = route_context(self, &request, inputs);
         let mut random = StdRng::try_from_rng(&mut SysRng).map_err(|error| {
             RouterError::from(format!(
                 "the router could not seed its random source: {error}"
@@ -144,7 +144,7 @@ impl RoutingAdapter {
             affinity,
             kind: RouteKind::Selection,
         };
-        let (inputs, dispatch, resolved) = self.prepared(&router, selection, shape).await?;
+        let (inputs, dispatch, resolved) = prepared_route(self, &router, selection, shape).await?;
         let attempt = self.route_with(&inputs, dispatch, resolved).await?;
         Ok(sdk_deployment(&attempt.deployment))
     }

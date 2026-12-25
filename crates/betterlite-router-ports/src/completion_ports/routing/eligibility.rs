@@ -10,7 +10,7 @@ use betterlite_router::router_core::route::RouteKind;
 use betterlite_sdk::router_completion::types::{RouterError, Selection};
 
 use super::RoutingAdapter;
-use super::route_inputs::RouteShape;
+use super::route_inputs::{RouteShape, prepared_route, route_context};
 use crate::completion_ports::error_classes::selection_error;
 
 // ComplexityRouter._model_group_can_serve asks the same lookup the route asks, flagged as a health probe
@@ -54,9 +54,9 @@ async fn healthy_deployments(
         affinity: None,
         kind,
     };
-    let (route, _, resolved) = adapter.prepared(&router, &selection, shape).await?;
+    let (route, _, resolved) = prepared_route(adapter, &router, &selection, shape).await?;
     let request = route.request();
-    let context = adapter.context(&request, &route);
+    let context = route_context(adapter, &request, &route);
     let deployments = healthy::pool(&context, resolved)
         .await
         .map_err(|error| selection_error(error, Some(model_group)))?;

@@ -51,49 +51,47 @@ impl RouteInputs<'_> {
     }
 }
 
-impl RoutingAdapter {
-    // the setup a pick and a health probe share: the catalog snapshot, the request facts and the pool prepare resolves
-    pub(super) async fn prepared<'route>(
-        &self,
-        router: &ProxyRouter,
-        selection: &Selection<'route>,
-        shape: RouteShape<'route>,
-    ) -> Result<(RouteInputs<'route>, StrategyDispatch, Resolved), RouterError> {
-        let snapshot = router.catalog_snapshot();
-        let facts = self.route_facts(&snapshot, selection).await;
-        let inputs = RouteInputs {
-            model: selection.0,
-            snapshot,
-            facts,
-            skipped: routing_helpers::skipped_ids(selection.3),
-            scoped: routing_helpers::scoped_weights(router, selection),
-            shape,
-        };
-        let (dispatch, resolved) = self.prepare_route(router, &inputs)?;
-        Ok((inputs, dispatch, resolved))
-    }
+// the setup a pick and a health probe share: the catalog snapshot, the request facts and the pool prepare resolves
+pub(super) async fn prepared_route<'route>(
+    adapter: &RoutingAdapter,
+    router: &ProxyRouter,
+    selection: &Selection<'route>,
+    shape: RouteShape<'route>,
+) -> Result<(RouteInputs<'route>, StrategyDispatch, Resolved), RouterError> {
+    let snapshot = router.catalog_snapshot();
+    let facts = adapter.route_facts(&snapshot, selection).await;
+    let inputs = RouteInputs {
+        model: selection.0,
+        snapshot,
+        facts,
+        skipped: routing_helpers::skipped_ids(selection.3),
+        scoped: routing_helpers::scoped_weights(router, selection),
+        shape,
+    };
+    let (dispatch, resolved) = adapter.prepare_route(router, &inputs)?;
+    Ok((inputs, dispatch, resolved))
+}
 
-    // a health probe's kind makes the health filter drop the all-unhealthy pool a route keeps as a last resort
-    pub(super) fn context<'route>(
-        &'route self,
-        request: &'route RouteRequest<'route>,
-        inputs: &'route RouteInputs<'_>,
-    ) -> RouteContext<'route> {
-        let limits: &(dyn TokenLimits + Sync) = self.config.limits.as_ref();
-        let params: &(dyn ParamSupport + Sync) = self.config.params.as_ref();
-        RouteContext {
-            request,
-            services: self.config.services.as_ref(),
-            limits,
-            params,
-            policy: RoutePolicy {
-                enable_pre_call_checks: self.config.enable_pre_call_checks,
-                drop_params: self.config.drop_params,
-                prompt: PromptInputs::default(),
-                kind: inputs.shape.kind,
-            },
-            clients: None,
-            catalog: Some(inputs.snapshot.as_ref()),
-        }
+// a health probe's kind makes the health filter drop the all-unhealthy pool a route keeps as a last resort
+pub(super) fn route_context<'route>(
+    adapter: &'route RoutingAdapter,
+    request: &'route RouteRequest<'route>,
+    inputs: &'route RouteInputs<'_>,
+) -> RouteContext<'route> {
+    let limits: &(dyn TokenLimits + Sync) = adapter.config.limits.as_ref();
+    let params: &(dyn ParamSupport + Sync) = adapter.config.params.as_ref();
+    RouteContext {
+        request,
+        services: adapter.config.services.as_ref(),
+        limits,
+        params,
+        policy: RoutePolicy {
+            enable_pre_call_checks: adapter.config.enable_pre_call_checks,
+            drop_params: adapter.config.drop_params,
+            prompt: PromptInputs::default(),
+            kind: inputs.shape.kind,
+        },
+        clients: None,
+        catalog: Some(inputs.snapshot.as_ref()),
     }
 }
