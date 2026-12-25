@@ -96,11 +96,11 @@ where
         &self,
         request: ChatCompletionPromptRequest<'_>,
     ) -> Result<ChatCompletionPrompt, HumanloopError<T::Error>> {
-        let api_key = self.api_key(request.dynamic_callback_params).await?;
+        let key = self.api_key(request.dynamic_callback_params).await?;
         let Some(prompt_id) = request.prompt_id else {
             return Err(HumanloopError::MissingPromptId);
         };
-        let Some(api_key) = api_key else {
+        let Some(api_key) = key else {
             return Ok(ChatCompletionPrompt {
                 model: request.model.to_owned(),
                 messages: request.messages,

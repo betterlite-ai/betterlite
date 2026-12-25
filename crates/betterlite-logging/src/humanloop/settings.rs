@@ -4,7 +4,7 @@ pub const API_KEY_VARIABLE: &str = "HUMANLOOP_API_KEY";
 pub const CACHE_TTL_VARIABLE: &str = "HUMANLOOP_PROMPT_CACHE_TTL_SECONDS";
 pub const DEFAULT_CACHE_TTL_SECONDS: u64 = 60;
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct HumanloopSettings {
     pub cache_ttl_seconds: u64,
 }
