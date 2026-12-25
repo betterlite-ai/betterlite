@@ -10,15 +10,14 @@ use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 
 use crate::guardrails::callback_caps::caps::CallbackCapabilities;
-use crate::routes::model_info_shared::{build_router, prepare_management};
+use crate::proxy_router::handle::RouterHandle;
 use crate::state::ServerState;
 use crate::state::shared::routed_stores;
 use crate::utility_routes::listing::ListingFilters;
 
-// Everything the two model routes read, resolved once when the router is built.
+// Everything the two model routes read; the router comes from the proxy's handle on each request.
 pub(crate) struct RouteState {
-    pub(crate) router: Option<Arc<ProxyRouter>>,
-    pub(crate) model_list_empty: bool,
+    pub(crate) routers: Arc<RouterHandle>,
     // the deprecation report reads the map this store holds when the request arrives
     pub(crate) model_cost: Arc<CatalogStore>,
     pub(crate) public_model_groups: Option<Vec<String>>,
@@ -26,7 +25,6 @@ pub(crate) struct RouteState {
     pub(crate) overrides: Arc<RuntimeOverrides>,
     pub(crate) infer_model_from_keys: bool,
     pub(crate) filters: ListingFilters,
-    pub(crate) internal_to_public: BTreeMap<String, String>,
     pub(crate) stores: Option<RoutedStores>,
     pub(crate) credentials: CredentialSnapshot,
     pub(crate) user_model: Option<String>,
@@ -35,24 +33,17 @@ pub(crate) struct RouteState {
 impl RouteState {
     pub(crate) fn from_state(state: &Arc<ServerState>) -> Self {
         let settings = &state.config.sections.model_management;
-        let router = build_router(&state.config, prepare_management, &state.shared);
-        let internal_to_public = router
-            .as_deref()
-            .map(internal_to_public_names)
-            .unwrap_or_default();
         let filters = ListingFilters::new(
             Arc::new(CallbackCapabilities::default()),
             &state.config.sections.deployment_catalog.model_group_alias,
         );
         Self {
-            router,
-            model_list_empty: state.config.model_list.is_empty(),
+            routers: Arc::clone(&state.shared.router),
             model_cost: Arc::clone(&state.shared.model_cost),
             public_model_groups: settings.public_model_groups.clone(),
             overrides: Arc::clone(&state.shared.config_sync.runtime_overrides),
             infer_model_from_keys: settings.infer_model_from_keys,
             filters,
-            internal_to_public,
             stores: routed_stores(state),
             credentials: CredentialSnapshot::new(Vec::new()),
             user_model: state.shared.cli.user_model.clone(),
@@ -61,7 +52,7 @@ impl RouteState {
 }
 
 // TeamModelNameTranslator.build_internal_to_public_map: a team-scoped routing key to its public name.
-fn internal_to_public_names(router: &ProxyRouter) -> BTreeMap<String, String> {
+pub(crate) fn internal_to_public_names(router: &ProxyRouter) -> BTreeMap<String, String> {
     let snapshot = router.catalog_snapshot();
     let mut names = BTreeMap::new();
     for spec in &snapshot.models {

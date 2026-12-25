@@ -10,6 +10,7 @@ pub(super) mod rubrik;
 mod tests;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
@@ -23,6 +24,7 @@ use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::scan_vendor_error::ScanVendorError;
 use betterlite_guardrails::hook_registry::kind::HookKind;
+use betterlite_logging::callback_logger::CallbackLogger;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -80,6 +82,11 @@ pub(super) trait ApplyVendor: Send + Sync + 'static {
         data: &'call mut Object,
         input_type: GuardrailInputType,
     ) -> HookFuture<'call, GuardrailApiInputs>;
+
+    // only Rubrik is also a CustomLogger, the RubrikLogger its initializer registers
+    fn callback_logger(&self) -> Option<Arc<dyn CallbackLogger>> {
+        None
+    }
 }
 pub(super) struct VendorApply<G>(pub(super) G);
 
@@ -104,6 +111,10 @@ impl<G: ApplyVendor> VendorHook for VendorApply<G> {
         _log: Option<&'call mut GuardrailLogTarget>,
     ) -> HookFuture<'call, GuardrailApiInputs> {
         self.0.apply(inputs, data, input_type)
+    }
+
+    fn callback_logger(&self) -> Option<Arc<dyn CallbackLogger>> {
+        self.0.callback_logger()
     }
 }
 // a match here would need the other 45 HookKind variants named, since wildcard arms are denied

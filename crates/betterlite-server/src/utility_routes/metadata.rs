@@ -3,25 +3,26 @@ use std::sync::Arc;
 
 use betterlite_config::types::{Config, LiteLlmParams};
 use betterlite_models::catalog::ModelCatalog;
-use betterlite_models::entry::ModelFields;
-use betterlite_models::fireworks_catalog_metadata::{
-    Catalog as FireworksCatalog, MODEL_COST_KEY_PREFIX,
-};
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::CatalogSnapshot;
+use betterlite_router_ports::proxy_router::model_info::live_snapshot::LiveCostSnapshot;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use secrecy::ExposeSecret;
 use serde_json::value::RawValue;
 
 use super::decode;
 
-// The tables get_llm_provider and get_model_info read, built once per request from the config and the live cost map
+// The tables get_llm_provider and get_model_info read, built once per request from the config, the installed router and the live cost map
 pub(super) struct MetadataState {
     pub(super) catalog: Arc<ModelCatalog>,
+    // litellm.model_cost: the installed router's registered map, or the live store's map with no router
     pub(super) cost_map: Arc<ModelCostMap>,
+    // the router's read caches, loaded before its map so a record cached there was built over this map or a newer one
+    pub(super) live: Option<Arc<LiveCostSnapshot>>,
     pub(super) environment: BTreeMap<String, String>,
     pub(super) known_model_names: BTreeSet<String>,
     pub(super) custom_providers: BTreeSet<String>,
@@ -33,10 +34,20 @@ pub(super) struct MetadataState {
 impl MetadataState {
     // the request's one load of the store, so a swapped map reaches the next request without parsing the asset
     #[must_use]
-    pub(super) fn build(config: &Config, snapshot: &CatalogSnapshot) -> Self {
+    pub(super) fn build(
+        config: &Config,
+        snapshot: &CatalogSnapshot,
+        router: Option<&ProxyRouter>,
+    ) -> Self {
+        let live = router.map(ProxyRouter::live_snapshot);
+        let cost_map = router.map_or_else(
+            || Arc::clone(&snapshot.cost_map),
+            ProxyRouter::cost_map_snapshot,
+        );
         Self {
             catalog: Arc::clone(&snapshot.catalog),
-            cost_map: Arc::clone(&snapshot.cost_map),
+            cost_map,
+            live,
             environment: environment_variables(config),
             known_model_names: config
                 .model_list
@@ -61,27 +72,6 @@ impl MetadataState {
             policies: self.policies.clone(),
             globals: self.globals.clone(),
         }
-    }
-
-    // B175's provider overlays read a catalog only for fireworks_ai, and only its prefixed keys and this model
-    #[must_use]
-    pub(super) fn fireworks_catalog(
-        &self,
-        provider: Option<&str>,
-        model: &str,
-    ) -> FireworksCatalog {
-        if provider != Some("fireworks_ai") {
-            return FireworksCatalog::new();
-        }
-        self.cost_map
-            .entries
-            .iter()
-            .filter(|(key, _)| key.starts_with(MODEL_COST_KEY_PREFIX) || key.as_str() == model)
-            .filter_map(|(key, raw)| {
-                let fields = serde_json::from_str::<ModelFields>(raw.get()).ok()?;
-                Some((key.clone(), fields))
-            })
-            .collect()
     }
 
     #[must_use]

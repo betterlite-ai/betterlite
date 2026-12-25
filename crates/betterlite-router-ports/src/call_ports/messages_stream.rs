@@ -92,6 +92,8 @@ fn fallback_run(launch: Launch) -> Result<FallbackRun, StreamFailure> {
         context_window_fallbacks: launch.context_window_fallbacks,
         content_policy_fallbacks: launch.content_policy_fallbacks,
         include_fallback_errors: launch.include_fallback_errors,
+        // the generic request carries no caller until B10434, so the walk checks it as a keyless call
+        caller: None,
     })
 }
 #[async_trait]

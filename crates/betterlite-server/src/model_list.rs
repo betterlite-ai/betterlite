@@ -4,7 +4,7 @@ use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::model_query::read_query;
 use crate::proxy_logging::state::callbacks::callbacks;
-use crate::routing::cooldown_state::listing_health::RouterHealthCache;
+use crate::routing::cooldown_state::listing_health::{HealthStates, RouterHealthCache};
 use crate::saml_entrypoints::error::internal_error;
 use crate::state::ServerState;
 use crate::utility_routes::listing::ListingFilters;
@@ -214,11 +214,12 @@ async fn list_models(
 
 // get_hidden_unhealthy_model_names over the installed router, the llm_router LiteLLM passes
 async fn hidden_names(state: &ServerState, healthy_only: bool) -> BTreeSet<String> {
-    let reader = state
-        .shared
-        .router
-        .get()
-        .and_then(|router| RouterHealthCache::new(state, router));
+    let installed = state.shared.router.get();
+    let health = HealthStates::new(state);
+    let reader = health
+        .as_ref()
+        .zip(installed.as_deref())
+        .map(|(states, router)| RouterHealthCache { states, router });
     let settings = state.config.sections.model_visibility;
     let Ok(names) =
         hidden_unhealthy_model_names(Some(healthy_only), settings, reader.as_ref()).await;
