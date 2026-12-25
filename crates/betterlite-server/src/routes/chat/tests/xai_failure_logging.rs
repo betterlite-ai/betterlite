@@ -8,7 +8,6 @@ use betterlite_redact::secret::Redactor;
 use tokio::sync::OnceCell;
 
 use crate::app::inference::success_logging::SuccessExit;
-use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::chat::{
     CallContext, ChatRouteState, ErrorLayer, PreparedChat, Stepped, execute_chat,
 };
@@ -21,11 +20,10 @@ async fn chat_failure_posts_on_the_pre_call_state() {
     let upstream = rejecting();
     let config = xai_config(&format!("http://{}/v1", upstream.address));
     let server = state_for(&config);
-    let calls = ChatCalls::new(&config, Arc::clone(&server.executor), &server).unwrap();
     let errors = Arc::new(ErrorLayer::new(Redactor::clone(&server.redactor)).unwrap());
     let route = ChatRouteState {
         executor: Arc::clone(&server.executor),
-        calls: Arc::new(calls),
+        calls: server.chat_calls().unwrap(),
         include_call_id: false,
         errors: Arc::clone(&errors),
         step: Arc::new(OnceCell::new()),
@@ -54,7 +52,7 @@ async fn chat_failure_posts_on_the_pre_call_state() {
         errors: &errors,
     };
     let deployment = server.executor.deployments[0].clone();
-    let response = execute_chat(&route, prepared, &deployment, &call).await;
+    let response = Box::pin(execute_chat(&route, prepared, &deployment, &call)).await;
     assert_eq!(response.status().as_u16(), 400_u16);
     let sent = upstream.finish().unwrap();
     assert!(sent.line.contains("/v1/chat/completions"), "{}", sent.line);
