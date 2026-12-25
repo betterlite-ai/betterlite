@@ -27,7 +27,7 @@ use super::super::inspect_vendors::tests::fixtures::serve_purview;
 use super::super::inspect_vendors::tests::test_ports::{gate_settings, one_mode};
 use super::super::inspect_vendors::tests::vendor_support::purview_live;
 use super::super::ports::ClassPorts;
-use super::super::tests::test_ports::ports;
+use super::super::tests::test_ports::{keyed_store, ports};
 use super::super::tests::{install, runtime};
 use super::ClassLoggers;
 use crate::guardrails::pre_call_hook::tests::support::logging;
@@ -173,7 +173,7 @@ async fn held_logger_purview_logging_only_audits_through_its_own_hook() {
     let settings = ports();
     let gate = gate_settings("guard-purview", one_mode("logging_only"), true);
     let callback = Arc::new(LiveCallback {
-        live: Arc::new(purview_live(&fixture.base)),
+        live: Arc::new(purview_live(&fixture.base, keyed_store())),
         base: Arc::new(GuardrailBase::new(gate, false).unwrap()),
         token: settings.token.clone(),
         scoping: CallbackScoping::default(),

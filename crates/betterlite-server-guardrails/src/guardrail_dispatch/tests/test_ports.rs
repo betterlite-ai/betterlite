@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use betterlite_auth::auth_limit_inputs::account::account_limits;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
@@ -14,10 +14,15 @@ use betterlite_config::sections::{legacy_guardrails, presidio_runtime, xecguard_
 use betterlite_config::tls::{TlsPolicy, Verification};
 use betterlite_config::types::ProxyTrust;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
+use betterlite_core::api::responses_tool_namespaces::records::{
+    CacheWrite, FunctionRecord, ToolCallRecord,
+};
 use betterlite_core::api::responses_tool_results::caller_store::{
     ToolCallCaller, ToolCallIdentity, ToolCallStore,
 };
+use betterlite_core::api::responses_tool_results::tool_output::store_tool_calls;
 use betterlite_core::routes::catalog::RouteCatalog;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_guardrails::custom_code::runtime::{
     CallArguments, CallOutput, LoadFailure, LoadedModule, ModuleHost, RuntimeFailure,
 };
@@ -25,9 +30,11 @@ use betterlite_guardrails::custom_code_execution::execution::error::SandboxError
 use betterlite_guardrails::custom_code_execution::sandbox::CompiledProgram;
 use betterlite_guardrails::custom_code_execution::sandbox::globals::SandboxGlobals;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
+use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::decisions::Json;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_vertex::credential_sources::sdk::CredentialClock;
@@ -108,8 +115,8 @@ pub(in crate::guardrail_dispatch) fn test_secrets(pairs: &[(&str, &str)]) -> Liv
 }
 
 // each key's api_key is its own tenant, and a caller without one reads the open view
-pub(in crate::guardrail_dispatch) struct KeyedToolCalls {
-    pub(in crate::guardrail_dispatch) store: ToolCallStore,
+pub(crate) struct KeyedToolCalls {
+    pub(crate) store: ToolCallStore,
 }
 
 impl CallerToolCalls for KeyedToolCalls {
@@ -163,10 +170,42 @@ pub(in crate::guardrail_dispatch) fn clock() -> Arc<dyn InvocationClock> {
     Arc::new(TestClock)
 }
 
-fn tool_calls() -> Arc<dyn CallerToolCalls> {
+pub(crate) fn keyed_store() -> Arc<KeyedToolCalls> {
     Arc::new(KeyedToolCalls {
         store: ToolCallStore::new(Arc::new(|| 0.0_f64)).unwrap(),
     })
+}
+
+// a key whose api_key is its tool-call tenant under KeyedToolCalls
+pub(crate) fn tenant_key(secret: &str) -> UserAPIKeyAuth {
+    let fields = BTreeMap::from([("api_key".to_owned(), JsonData::String(secret.to_owned()))]);
+    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
+}
+
+pub(crate) fn store_lookup_call(view: &DualLocalCache) {
+    let write = CacheWrite {
+        key: "call_1".to_owned(),
+        value: ToolCallRecord {
+            id: "call_1".to_owned(),
+            kind: "function".to_owned(),
+            function: FunctionRecord {
+                name: "lookup".to_owned(),
+                arguments: Json::Text(r#"{"city":"Paris"}"#.to_owned()),
+                status: None,
+                provider_specific_fields: None,
+            },
+            provider_specific_fields: None,
+        },
+    };
+    store_tool_calls(view, vec![write]);
+}
+
+// a Responses request that sends only the output of the stored call_1
+pub(crate) fn tool_output_request() -> Object {
+    serde_json::from_str(
+        r#"{"model":"m","input":[{"type":"function_call_output","call_id":"call_1","output":"the tool output"}]}"#,
+    )
+    .unwrap()
 }
 
 // every load records the source it was handed, and every call records its arguments and answers the scripted reply
@@ -266,7 +305,7 @@ pub(in crate::guardrail_dispatch) fn inputs() -> ClassPortInputs {
         clock: clock(),
         sink: Arc::new(NoSpans),
         embedder: Arc::new(EmbedderSlot::new()),
-        tool_calls: tool_calls(),
+        tool_calls: keyed_store(),
         usage_cache: usage_cache(),
         environment: Arc::new(BTreeMap::<String, String>::new()),
         global_keys: GlobalApiKeys::default(),

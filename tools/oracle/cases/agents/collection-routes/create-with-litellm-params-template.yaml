@@ -1,0 +1,30 @@
+# The body's litellm_params_template fills only the keys the body lacks: its api_key reaches Gemini, the body's base_agent wins over the template's.
+name: agents-collection-routes-create-with-litellm-params-template
+config: |
+  general_settings:
+    master_key: oracle-master
+  # route_request answers ProxyModelNotFoundError on an agent route when no model_list builds a router
+  model_list:
+    - model_name: studio-flash
+      litellm_params:
+        model: gemini/gemini-2.0-flash
+        api_key: oracle-key
+env:
+  GEMINI_API_BASE: "{{upstream}}"
+  GEMINI_API_KEY: env-gemini-key
+request:
+  method: POST
+  path: /v1beta/agents
+  headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-agents-create-template}
+  body:
+    name: oracle-agent
+    base_agent: waverunner
+    litellm_params_template:
+      api_key: template-gemini-key
+      base_agent: template-agent
+      instructions: Instructions from the template.
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: oracle-agent, base_agent: waverunner, system_instruction: Instructions from the template.}
+compare: {headers: [content-type, x-litellm-call-id], headers_present: [], upstream_headers: [x-goog-api-key, content-type], ignore: []}

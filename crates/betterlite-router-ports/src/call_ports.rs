@@ -1,5 +1,5 @@
 pub mod batch_retrieve;
-mod chains;
+pub(crate) mod chains;
 pub mod controls;
 pub mod deployments;
 pub mod endpoints;

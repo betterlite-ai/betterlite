@@ -1,8 +1,6 @@
 use betterlite_auth::request_quota_view::RequestQuotaViewExt as _;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
-use betterlite_config::sections::local_ttl_cache;
-use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
 use betterlite_core::routes::CallType;
 use betterlite_guardrails::guardrail_base::{GuardrailBase, failure::GuardrailFailure};
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
@@ -25,11 +23,12 @@ use betterlite_guardrails::straiker::delivery::envelope;
 use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_redact::secret::Redactor;
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
+use super::super::live::LiveGuardrail;
+use super::super::ports::{CallerToolCalls, ClassPorts};
 use super::super::stream::VendorStream;
 use super::super::vendor_hook::{HookFuture, VendorHook};
-use super::super::{live::LiveGuardrail, ports::ClassPorts};
 use super::fields::text_value;
 use super::hooks::{
     POST, PRE, STREAM, hook_identity, hook_post_success, hook_pre_call, hook_streaming_iterator,
@@ -38,7 +37,8 @@ use super::stream_buffer::{drain, forward};
 struct PurviewHook {
     guard: Arc<MicrosoftPurviewDLPGuardrail>,
     base: GuardrailBase,
-    cache: Arc<DualLocalCache>,
+    // B10604's one tool-call store; each hook reads the view of the key it was called with
+    tool_calls: Arc<dyn CallerToolCalls>,
     redactor: Arc<Redactor>,
     sink: Arc<dyn GuardrailSpanSink + Send + Sync>,
 }
@@ -48,7 +48,7 @@ impl VendorHook for PurviewHook {
         let identity = identity_of(Some(key));
         let mut context = HookContext {
             identity,
-            cache: Arc::clone(&this.cache),
+            cache: this.tool_calls.for_key(Some(key)),
             redactor: Arc::clone(&this.redactor),
             record_base: &this.base,
             invocation: None,
@@ -65,7 +65,7 @@ impl VendorHook for PurviewHook {
         let identity = identity_of(key);
         let mut context = HookContext {
             identity,
-            cache: Arc::clone(&this.cache),
+            cache: this.tool_calls.for_key(key),
             redactor: Arc::clone(&this.redactor),
             record_base: &this.base,
             invocation: None,
@@ -84,9 +84,10 @@ impl VendorHook for PurviewHook {
             user_id: input.key.get("user_id").and_then(text_value),
             end_user_id: input.key.get("end_user_id").and_then(text_value),
         };
+        // the stream carries no authenticated key, and LiteLLM's streaming hook never reads the cache
         let mut context = HookContext {
             identity,
-            cache: Arc::clone(&this.cache),
+            cache: this.tool_calls.for_key(None),
             redactor: Arc::clone(&this.redactor),
             record_base: &this.base,
             invocation: None,
@@ -123,7 +124,8 @@ impl VendorHook for PurviewHook {
             let engine = purview_async_logging_hook::AuditEngine {
                 guardrail: Arc::clone(&self.guard),
                 record_base: self.base.clone(),
-                cache: Arc::clone(&self.cache),
+                // the logging path has no authenticated key, so the audit reads the identity-less view
+                cache: self.tool_calls.for_key(None),
                 sink: Arc::clone(&self.sink),
             };
             let hook = purview_async_logging_hook::async_logging_hook;
@@ -164,29 +166,11 @@ pub(super) fn assemble(
     ports: &ClassPorts,
     base: &GuardrailBase,
 ) -> LiveGuardrail {
-    let redactor = Arc::clone(&ports.stream_parts.redactor);
-    let clock = Arc::clone(&ports.clock);
-    let now: Arc<dyn Fn() -> f64 + Send + Sync> = Arc::new(move || {
-        clock
-            .now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
-    });
-    let cache = Arc::new(DualLocalCache::new(
-        None,
-        None,
-        &local_ttl_cache::Settings::default(),
-        now,
-        Diagnostics {
-            redactor: Arc::clone(&redactor),
-            emit: Arc::new(|_event| {}),
-        },
-    ));
     LiveGuardrail::Vendor(Box::new(PurviewHook {
         guard: Arc::new(guard),
         base: base.clone(),
-        cache,
-        redactor,
+        tool_calls: Arc::clone(&ports.tool_calls),
+        redactor: Arc::clone(&ports.stream_parts.redactor),
         sink: Arc::clone(&ports.sink),
     }))
 }

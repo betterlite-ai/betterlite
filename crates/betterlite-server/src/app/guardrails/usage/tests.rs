@@ -32,7 +32,7 @@ use super::errors::UsageError;
 use super::logs::{IndexRow, Spend, input, project, snippet};
 use super::pages::{Filter, Page};
 use crate::auth::route_match::admit;
-use crate::routes::{router, tests::state_for};
+use crate::routes::tests::{router, state_for};
 use crate::server::{chat_setup::chat_executor, shared_state::shared};
 use crate::state::ServerState;
 

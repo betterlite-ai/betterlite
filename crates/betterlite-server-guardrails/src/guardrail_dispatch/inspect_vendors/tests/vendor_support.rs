@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
@@ -14,6 +15,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::guardrail_dispatch::live::LiveGuardrail;
+use crate::guardrail_dispatch::ports::CallerToolCalls;
 use crate::guardrail_dispatch::stream::{StreamCall, VendorStream};
 use crate::guardrail_dispatch::tests::NoAssembly;
 use crate::guardrail_dispatch::tests::test_ports::ports;
@@ -165,10 +167,16 @@ pub(super) fn fixed_clock() -> SystemTime {
         .unwrap()
 }
 
-pub(in crate::guardrail_dispatch) fn purview_live(base: &str) -> LiveGuardrail {
+// Purview over the given tool-call store, so a test can seed one key's view first
+pub(in crate::guardrail_dispatch) fn purview_live(
+    base: &str,
+    tool_calls: Arc<dyn CallerToolCalls>,
+) -> LiveGuardrail {
+    let mut settings = ports();
+    settings.tool_calls = tool_calls;
     assemble(
         purview_guardrail(base),
-        &ports(),
+        &settings,
         &base_for("guard-purview", one_mode("pre_call")),
     )
 }
