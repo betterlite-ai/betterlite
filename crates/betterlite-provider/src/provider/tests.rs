@@ -15,6 +15,7 @@ use http::HeaderMap;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
+use super::media_providers::MediaProviders;
 use super::speech_providers::SpeechProviders;
 use super::subscription::Subscription;
 use crate::anthropic_dispatch::Anthropic;
@@ -171,6 +172,19 @@ fn legacy_slugs_select_a_legacy_provider(#[case] slug: &str, #[case] legacy: Leg
         Provider::from_slug(slug, &composition).unwrap().name(),
         "legacy"
     );
+}
+
+// No family asked before the media one answers these slugs, so they reach MediaProviders.
+#[rstest]
+#[case::fal_ai("fal_ai", MediaProviders::FalAi)]
+#[case::black_forest_labs("black_forest_labs", MediaProviders::BlackForestLabs)]
+#[case::recraft("recraft", MediaProviders::Recraft)]
+#[case::topaz("topaz", MediaProviders::Topaz)]
+#[case::runwayml("runwayml", MediaProviders::Runwayml)]
+fn media_slugs_reach_the_media_family(#[case] slug: &str, #[case] member: MediaProviders) {
+    let provider = Provider::from_slug(slug, &azure_composition()).unwrap();
+    assert_eq!(provider.name(), "media_providers");
+    assert_eq!(provider, Provider::MediaProviders(member));
 }
 
 #[test]

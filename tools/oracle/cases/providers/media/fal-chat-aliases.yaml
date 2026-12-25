@@ -8,10 +8,11 @@ config: |
       litellm_params: {"model": "fal_ai/fal-ai/moondream3-preview/query", "api_base": "{{upstream}}", "api_key": "oracle-fal-key"}
     - model_name: fal-env
       litellm_params: {"model": "fal_ai/fal-ai/moondream3-preview/query"}
-# FalAIChatConfig reads FAL_AI_API_KEY and FAL_AI_API_BASE only for a deployment that names neither
+# FalAIChatConfig reads FAL_AI_API_KEY and FAL_AI_API_BASE only for a deployment that names neither, and never the OpenAI key
 env:
   FAL_AI_API_KEY: oracle-fal-env-key
   FAL_AI_API_BASE: "{{upstream}}"
+  OPENAI_API_KEY: oracle-openai-key
 steps:
   # the prompt and the one image go out flat, reasoning_effort becomes reasoning, and the caller's extra header rides under the Fal key
   - name: fal-v1-chat-completions

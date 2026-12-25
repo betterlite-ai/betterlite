@@ -45,16 +45,7 @@ pub fn transform_response(
                 Err(other) => Err(FalConfigError::Edit(other)),
             };
         }
-        FalImageConfig::Imagen4 => {
-            let mut projected = ImagenImageResponse::default();
-            imagen::project_response(status, headers, body, &mut projected)?;
-            let urls = projected.data.into_iter().map(|image| ImageData {
-                b64_json: image.b64_json,
-                revised_prompt: None,
-                url: image.url,
-            });
-            filled.data = Some(urls.collect());
-        }
+        FalImageConfig::Imagen4 => filled.data = Some(imagen_images(reply)?),
         FalImageConfig::RecraftV3 => {
             recraft::append_url_images(&mut filled, status, headers, body)?;
         }
@@ -67,4 +58,21 @@ pub fn transform_response(
         }
     }
     Ok(FalImageAnswer::Plain(filled))
+}
+
+// FalAIImagen4Config keeps each image's url and base64 text and drops the rest
+fn imagen_images(reply: &ImageHttpResponse) -> Result<Vec<ImageData>, FalConfigError> {
+    let mut projected = ImagenImageResponse::default();
+    imagen::project_response(
+        reply.status_code,
+        &reply.headers,
+        &reply.body,
+        &mut projected,
+    )?;
+    let images = projected.data.into_iter().map(|image| ImageData {
+        b64_json: image.b64_json,
+        revised_prompt: None,
+        url: image.url,
+    });
+    Ok(images.collect())
 }
