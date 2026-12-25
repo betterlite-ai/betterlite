@@ -288,6 +288,14 @@ async fn shared_classes_keep_outputs() {
 }
 
 #[tokio::test]
+async fn shared_mcp_registry_is_the_startup_registry() {
+    let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
+    let registry = Arc::clone(&outputs.mcp_registry);
+    let shared = from_outputs(outputs).await;
+    assert!(Arc::ptr_eq(&registry, &shared.mcp_registry));
+}
+
+#[tokio::test]
 async fn shared_tool_calls_keep_the_startup_store() {
     let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     let store = Arc::clone(&outputs.tool_calls);

@@ -7,6 +7,7 @@ use betterlite_auth::auth_cache::AuthCache;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
+use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::auth_cache::Settings as AuthCacheSettings;
 use betterlite_config::sections::health_readiness::Settings as HealthReadinessSettings;
@@ -32,6 +33,8 @@ use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
 use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
+use betterlite_server_ops::server_registries::mcp::error::McpRegistryError;
+use betterlite_server_ops::server_registries::mcp::{McpRegistry, McpRegistryInputs};
 use chrono::Utc;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
@@ -76,6 +79,10 @@ pub enum InMemoryError {
     ModelSync(#[from] ModelSyncOfflineError),
     #[error("the in-memory tool call store could not be built")]
     ToolCalls(#[from] RedactionError),
+    #[error("the in-memory config could not be loaded")]
+    Config(#[source] Box<ConfigError>),
+    #[error("the in-memory MCP registry could not be built")]
+    McpRegistry(#[source] Box<McpRegistryError>),
 }
 
 // what in_memory takes from the cache, logging and reload values start makes
@@ -102,66 +109,58 @@ struct ClientServices {
     policies: Arc<PolicyRuntime>,
     proxy_logging: Arc<ProxyLogging>,
     tool_calls: Arc<ToolCallStore>,
+    mcp_registry: Arc<McpRegistry>,
 }
 
 impl StartupOutputs {
     // what start makes, built without a database, Redis or config, over the store of the executor it serves
     pub fn in_memory(model_cost: &Arc<CatalogStore>) -> Result<Self, InMemoryError> {
-        let auth_cache =
-            production_cache(&AuthCacheSettings::default()).ok_or(InMemoryError::AuthCache)?;
-        let services = client_services(&auth_cache, model_cost)?;
-        let values = memory_values(auth_cache, services)?;
-        Ok(memory_outputs(values))
+        memory_values(model_cost).map(|values| Self {
+            db: None,
+            routed_db: None,
+            redis: values.redis,
+            model_sync: values.services.model_sync,
+            config_sync: SharedConfigSync::offline(),
+            cli: SharedCli::default(),
+            auth_cache: values.auth_cache,
+            response_cache: values.cache.slot,
+            cache_reinit: values.cache.reinit,
+            cache_settings: values.cache.settings,
+            cache_writes: values.cache_writes,
+            secrets: Arc::clone(&values.services.live_secrets.lookup),
+            plugins: Arc::default(),
+            jwt_signer: values.services.jwt_signer,
+            guardrails: values.services.guards,
+            policies: values.services.policies,
+            proxy_logging: values.services.proxy_logging,
+            callbacks: Arc::new(RwLock::new(CallbackRegistry::new(MAX_CALLBACKS))),
+            router: values.router,
+            credentials: Arc::default(),
+            periodic_reloads: values.periodic_reloads,
+            model_reconcile_lock: ModelReconcileLock::default(),
+            gateway_requests: Arc::default(),
+            vantage_loggers: Arc::default(),
+            spend_producer: Arc::default(),
+            failure_alerts: Arc::default(),
+            spend_counter_cache: values.spend_counter_cache,
+            proxy_config: Arc::new(ProxyConfigState::new(PathBuf::new(), false)),
+            prompts: Arc::default(),
+            agents: Arc::default(),
+            mcp_registry: values.services.mcp_registry,
+            vector_stores: Arc::default(),
+            python_hooks: Arc::new(PythonHooks::new(None)),
+            prometheus_registry: values.prometheus_registry,
+            in_flight: values.in_flight,
+            shutdown: values.shutdown,
+            live_secrets: values.services.live_secrets,
+            tool_calls: values.services.tool_calls,
+        })
     }
 }
 
-// one line per StartupOutputs field, over the values memory_values built
-fn memory_outputs(values: MemoryValues) -> StartupOutputs {
-    StartupOutputs {
-        db: None,
-        routed_db: None,
-        redis: values.redis,
-        model_sync: values.services.model_sync,
-        config_sync: SharedConfigSync::offline(),
-        cli: SharedCli::default(),
-        auth_cache: values.auth_cache,
-        response_cache: values.cache.slot,
-        cache_reinit: values.cache.reinit,
-        cache_settings: values.cache.settings,
-        cache_writes: values.cache_writes,
-        secrets: Arc::clone(&values.services.live_secrets.lookup),
-        plugins: Arc::default(),
-        jwt_signer: values.services.jwt_signer,
-        guardrails: values.services.guards,
-        policies: values.services.policies,
-        proxy_logging: values.services.proxy_logging,
-        callbacks: Arc::new(RwLock::new(CallbackRegistry::new(MAX_CALLBACKS))),
-        router: values.router,
-        credentials: Arc::default(),
-        periodic_reloads: values.periodic_reloads,
-        model_reconcile_lock: ModelReconcileLock::default(),
-        gateway_requests: Arc::default(),
-        vantage_loggers: Arc::default(),
-        spend_producer: Arc::default(),
-        failure_alerts: Arc::default(),
-        spend_counter_cache: values.spend_counter_cache,
-        proxy_config: Arc::new(ProxyConfigState::new(PathBuf::new(), false)),
-        prompts: Arc::default(),
-        agents: Arc::default(),
-        vector_stores: Arc::default(),
-        python_hooks: Arc::new(PythonHooks::new(None)),
-        prometheus_registry: values.prometheus_registry,
-        in_flight: values.in_flight,
-        shutdown: values.shutdown,
-        live_secrets: values.services.live_secrets,
-        tool_calls: values.services.tool_calls,
-    }
-}
-
-fn memory_values(
-    auth_cache: MemoryAuthCache,
-    services: ClientServices,
-) -> Result<MemoryValues, InMemoryError> {
+fn memory_values(model_cost: &Arc<CatalogStore>) -> Result<MemoryValues, InMemoryError> {
+    let auth_cache =
+        production_cache(&AuthCacheSettings::default()).ok_or(InMemoryError::AuthCache)?;
     let spend_counter_cache = counter_cache(wall_clock())?;
     let router = Arc::new(RouterHandle::new(None));
     let factory = Arc::new(LiveClientFactory::new(None));
@@ -177,7 +176,7 @@ fn memory_values(
             usage: None,
             buffer: None,
         },
-        services,
+        services: client_services(&auth_cache, model_cost)?,
         auth_cache,
         spend_counter_cache,
         router,
@@ -206,6 +205,7 @@ fn client_services(
         memory_guardrails(client.clone(), &proxy_logging, &secrets, &jwt_signer)?;
     Ok(ClientServices {
         model_sync: SharedModelSync::offline(&client, model_cost)?,
+        mcp_registry: memory_mcp(&client)?,
         policies: Arc::new(PolicyRuntime::new(Arc::clone(&guards.runtime), None)),
         live_secrets: LiveSecrets {
             lookup: secrets,
@@ -269,9 +269,8 @@ fn memory_logging(
     client: ProxiedClient,
     model_cost: &Arc<CatalogStore>,
 ) -> Result<ProxyLogging, InMemoryError> {
-    let environment: BTreeMap<String, String> = BTreeMap::new();
     let parts = ProxyLoggingParts::new(
-        Arc::new(environment),
+        Arc::new(BTreeMap::<String, String>::new()),
         client,
         wall_clock(),
         TaskTracker::new(),
@@ -279,4 +278,23 @@ fn memory_logging(
     );
     // premium_user is false in open-source LiteLLM
     Ok(ProxyLogging::new(Arc::clone(auth_cache), false, parts)?)
+}
+
+// the one MCP registry start makes, here over an empty config with no database
+fn memory_mcp(client: &ProxiedClient) -> Result<Arc<McpRegistry>, InMemoryError> {
+    let lookup = BTreeMap::<String, String>::new();
+    let config = ConfigLoader {
+        lookup: lookup.clone(),
+    }
+    .load("{}")
+    .map_err(|source| InMemoryError::Config(Box::new(source)))?;
+    let registry = McpRegistry::new(McpRegistryInputs {
+        config: &config,
+        db: None,
+        http: Arc::new(client.clone()),
+        environment: &lookup,
+        tasks: TaskTracker::new(),
+    })
+    .map_err(|source| InMemoryError::McpRegistry(Box::new(source)))?;
+    Ok(Arc::new(registry))
 }
