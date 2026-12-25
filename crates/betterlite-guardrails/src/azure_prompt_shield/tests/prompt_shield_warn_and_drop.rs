@@ -49,13 +49,12 @@ where
 #[rstest]
 #[case::missing_messages(BTreeMap::new())]
 #[case::null_messages(BTreeMap::from([("messages".to_owned(), GuardrailValue::Null)]))]
-#[tokio::test]
-async fn a_request_without_messages_warns_and_passes_through(
+fn a_request_without_messages_warns_and_passes_through(
     #[case] data: BTreeMap<String, GuardrailValue>,
 ) {
     let runtime = Runtime::new().unwrap();
     let server = runtime.block_on(mock(vec![CLEAN]));
-    let guardrail = guardrail(&server.base).await;
+    let guardrail = runtime.block_on(guardrail(&server.base));
     let mut usage = BillingUsage::default();
     let (returned, logs) = capture(|| {
         runtime.block_on(guardrail.async_pre_call_hook(&data, "completion", &mut usage))
@@ -73,11 +72,10 @@ async fn a_request_without_messages_warns_and_passes_through(
 #[case::empty_user_message(r#"{"messages":[{"role":"user","content":""}]}"#)]
 #[case::blank_user_message(r#"{"messages":[{"role":"user","content":"   "}]}"#)]
 #[case::no_user_message(r#"{"messages":[{"role":"system","content":"be nice"}]}"#)]
-#[tokio::test]
-async fn a_request_without_a_user_prompt_warns_and_returns_none(#[case] body: &str) {
+fn a_request_without_a_user_prompt_warns_and_returns_none(#[case] body: &str) {
     let runtime = Runtime::new().unwrap();
     let server = runtime.block_on(mock(vec![CLEAN]));
-    let guardrail = guardrail(&server.base).await;
+    let guardrail = runtime.block_on(guardrail(&server.base));
     let data = request(body);
     let mut usage = BillingUsage::default();
     let (returned, logs) = capture(|| {
@@ -91,11 +89,11 @@ async fn a_request_without_a_user_prompt_warns_and_returns_none(#[case] body: &s
     assert!(seen_requests(&server).is_empty());
 }
 
-#[tokio::test]
-async fn a_responses_request_scans_the_input_without_the_messages_warning() {
+#[test]
+fn a_responses_request_scans_the_input_without_the_messages_warning() {
     let runtime = Runtime::new().unwrap();
     let server = runtime.block_on(mock(vec![CLEAN]));
-    let guardrail = guardrail(&server.base).await;
+    let guardrail = runtime.block_on(guardrail(&server.base));
     let data = BTreeMap::from([("input".to_owned(), text("hello there"))]);
     let mut usage = BillingUsage::default();
     let (returned, logs) =

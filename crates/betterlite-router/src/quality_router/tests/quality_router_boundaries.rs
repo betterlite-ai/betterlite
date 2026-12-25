@@ -76,9 +76,12 @@ fn a_complexity_tier_outside_the_mapping_is_refused() {
     ));
 }
 
-#[test]
-fn a_tier_with_no_model_and_no_default_model_is_refused() {
-    let router = router_with(&[], None, None, &[]);
+// LiteLLM tests default_model for truth, so an empty name refuses like a missing one
+#[rstest]
+#[case::unset(None)]
+#[case::empty(Some(""))]
+fn a_tier_with_no_model_and_no_default_model_is_refused(#[case] default_model: Option<&str>) {
+    let router = router_with(&[], None, default_model, &[]);
     let request = messages(r#"[{"role":"user","content":"hello there"}]"#);
     assert!(matches!(
         error_for(&router, &request),
@@ -86,9 +89,13 @@ fn a_tier_with_no_model_and_no_default_model_is_refused() {
     ));
 }
 
-#[test]
-fn a_request_without_a_user_message_and_without_a_default_model_is_refused() {
-    let router = router_with(&[], None, None, &[]);
+#[rstest]
+#[case::unset(None)]
+#[case::empty(Some(""))]
+fn a_request_without_a_user_message_and_without_a_default_model_is_refused(
+    #[case] default_model: Option<&str>,
+) {
+    let router = router_with(&[], None, default_model, &[]);
     let request = messages(r#"[{"role":"system","content":"sys"}]"#);
     assert!(matches!(
         error_for(&router, &request),
