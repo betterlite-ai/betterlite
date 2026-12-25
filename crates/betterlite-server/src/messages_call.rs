@@ -100,7 +100,12 @@ impl MessagesCallSteps {
         required_param_missing(self.route_type, &data)?;
         mock_params_disallowed(&data, self.mock.allowed)?;
         data.remove("enable_tag_filtering");
-        let input = route_input(&data, is_proxy_admin, self.user_model.as_deref());
+        let input = route_input(
+            self.route_type,
+            &data,
+            is_proxy_admin,
+            self.user_model.as_deref(),
+        );
         let plan = plan_messages_route(&input, self.routing.as_deref());
         if input.has_override.0 && !input.has_api_key_or_base.0 && !input.has_user_config.0 {
             merge_overrides(&mut data);

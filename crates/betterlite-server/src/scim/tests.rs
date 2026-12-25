@@ -13,7 +13,7 @@ use tower::ServiceExt as _;
 #[tokio::test]
 async fn unserved_scim_path_answers_not_found(#[case] path: &str) {
     let config = routes::tests::empty_config();
-    let application = routes::router(
+    let application = routes::tests::router(
         routes::tests::state_for(&config),
         Router::new(),
         Router::new(),

@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, PoisonError};
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_router::lar1_routing::thresholds::{ThresholdArgs, Thresholds};
 use betterlite_router::router_predicates::JsonMap;
+use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use betterlite_router::router_runtime_settings::target::RouterSettingsTarget;
 use betterlite_router::routing_groups::group::{RoutingGroup, parse_routing_groups};
@@ -59,6 +61,13 @@ impl RouterSettingsTarget for LiveSettingsTarget<'_> {
 
     fn init_routing_groups(&mut self, input: Option<&JsonValue>) -> Result<(), RouterSettingsError> {
         apply_routing_groups(self.router, input)
+    }
+
+    // setattr already moved the router's attributes, so the cooldown, retry and fallback readers take the new values on their next call
+    fn publish(&mut self, values: &BTreeMap<String, JsonValue>) -> Result<(), RouterSettingsError> {
+        let applied = AppliedSettings::from_values(values)?;
+        *self.router.applied.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(applied);
+        Ok(())
     }
 }
 
