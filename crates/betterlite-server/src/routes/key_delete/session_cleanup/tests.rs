@@ -1,15 +1,13 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::ptr::addr_eq;
 use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_db::database_replica::stores::RoutedStores;
-use betterlite_postgres_fixture::connection::PostgresFixture;
-use betterlite_postgres_fixture::pinned_schema;
-use clap::Parser;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::ExposeSecret as _;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -19,18 +17,12 @@ use crate::routes::key_delete::deps::build;
 use crate::routes::tests::{state_for, state_over};
 use crate::state::audit_sink::Slot as AuditSinkSlot;
 use crate::state::auth_key_lookup::Slot;
-use crate::state::auth_key_lookup::tests::shared_config;
+use crate::state::auth_key_lookup::tests::{database, shared_config};
 
 const ENABLED: &str = "LITELLM_EXPIRED_UI_SESSION_KEY_CLEANUP_ENABLED";
 const SEED_KEYS_SQL: &str = r#"INSERT INTO "LiteLLM_VerificationToken" ("token", "team_id", "expires", "models") VALUES ('hash-expired', 'litellm-dashboard', (NOW() AT TIME ZONE 'UTC') - INTERVAL '1 day', ARRAY[]::TEXT[]), ('hash-live', 'litellm-dashboard', (NOW() AT TIME ZONE 'UTC') + INTERVAL '1 day', ARRAY[]::TEXT[]), ('hash-other-team', 'team-a', (NOW() AT TIME ZONE 'UTC') - INTERVAL '1 day', ARRAY[]::TEXT[])"#;
 const TOKENS_SQL: &str = r#"SELECT "token" FROM "LiteLLM_VerificationToken" ORDER BY "token""#;
 const AUDIT_ROWS_SQL: &str = r#"SELECT "action", "object_id" FROM "LiteLLM_AuditLog""#;
-
-#[derive(Parser)]
-struct Environment {
-    #[arg(long, env = "POSTGRES_TEST_URL")]
-    url: Option<String>,
-}
 
 fn enabled_config(yaml: &str) -> Config {
     ConfigLoader {
@@ -42,14 +34,7 @@ fn enabled_config(yaml: &str) -> Config {
 
 #[tokio::test]
 async fn session_cleanup_deletes_an_expired_dashboard_key() {
-    let url = Environment::parse_from(["session-cleanup-tests"])
-        .url
-        .map(SecretString::from);
-    let statements = pinned_schema::statements().await.unwrap();
-    let fixture = PostgresFixture::provision_with_statements(url.as_ref(), statements)
-        .resolve()
-        .await
-        .unwrap();
+    let fixture = database().await;
     let config = enabled_config(&format!(
         "general_settings:\n  master_key: secret-master-key\n  database_url: {}\nlitellm_settings:\n  store_audit_logs: true\n",
         fixture.options.url.expose_secret()
@@ -116,7 +101,7 @@ async fn session_cleanup_locks_with_the_shared_spend_lock() {
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
     let deps = build(&state);
     let tick = cleanup_tick(&state, &deps).expect("the delete ports build");
-    assert!(std::ptr::addr_eq(
+    assert!(addr_eq(
         tick.lock.manager,
         Arc::as_ptr(&state.shared.model_sync.spend_lock)
     ));

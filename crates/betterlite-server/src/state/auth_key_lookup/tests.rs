@@ -50,7 +50,7 @@ struct Environment {
     url: Option<String>,
 }
 
-async fn database() -> PostgresFixture {
+pub(crate) async fn database() -> PostgresFixture {
     let url = Environment::parse_from(["auth-key-lookup-tests"])
         .url
         .map(SecretString::from);

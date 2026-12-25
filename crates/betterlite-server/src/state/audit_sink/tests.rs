@@ -207,14 +207,11 @@ async fn pipeline_delivers_to_the_service() {
 
 #[tokio::test]
 async fn pipeline_uses_the_started_service() {
-    let started = started_service(true);
-    let outputs = outputs_with(&started.service);
-    let slot = Arc::clone(&outputs.audit);
-    let state = state_from(&empty_config(), outputs).await;
+    // the started service turns audit logging off while the empty config leaves it on, so the parts read the service
+    let started = started_service(false);
+    let state = state_from(&empty_config(), outputs_with(&started.service)).await;
     let parts = &state.audit_sink.parts;
-    assert!(Arc::ptr_eq(&parts.service, &slot));
-    let held = parts.service.get().unwrap();
-    assert!(Arc::ptr_eq(held, &started.service));
+    assert!(!parts.settings.is_audit_logging_enabled(None));
     started.service.shutdown().await;
 }
 
@@ -232,7 +229,6 @@ async fn pipeline_skips_when_disabled() {
 #[tokio::test]
 async fn pipeline_without_a_service_writes_the_row() {
     let parts = Parts::build(&policy(true), None, &Arc::default(), TaskTracker::new());
-    assert!(parts.service.get().is_none());
     let rows = Arc::new(RecordingRepository {
         inserted: Mutex::new(Vec::new()),
     });
