@@ -13,12 +13,14 @@ use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::admission_control::in_flight::InFlightRequests;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::proxy_logging::state::{ProxyLogging, ProxyLoggingParts};
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::routing::routing_value_store::wall_clock;
 use betterlite_server::server::chat_setup::chat_executor;
+use betterlite_server::server::chat_setup::legacy_providers::LegacyProviders;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::credentials::registry::CredentialRegistry;
@@ -33,6 +35,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use super::first::First;
 use super::{Runner, prometheus_registry};
+use crate::lifespan::LifespanInputs;
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::config_load::{environment::resolve_environment, secrets::bootstrap_secrets};
 use crate::lifespan::error::{LifespanError, StepError};
@@ -43,6 +46,8 @@ pub(super) struct Shared {
     pub(super) reloads: Arc<PeriodicReloads>,
     pub(super) secrets: Arc<SecretLookup>,
     pub(super) environment: Arc<AsyncMutex<Env>>,
+    // the one get_secret reader over the manager bootstrap_secrets installed and the map the overlay writes
+    pub(super) live_secrets: LiveSecrets,
     pub(super) redis_factory: Arc<LiveClientFactory>,
     pub(super) auth_cache: Arc<GatewayAuthCache>,
     pub(super) proxy_logging: Arc<ProxyLogging>,
@@ -52,6 +57,7 @@ pub(super) struct Shared {
     pub(super) credentials: Arc<CredentialRegistry>,
     pub(super) jwt_signer: Arc<JwtSignerSlot>,
     pub(super) python_hooks: Arc<PythonHooks>,
+    pub(super) legacy_providers: Arc<LegacyProviders>,
     pub(super) prometheus_registry: Arc<CollectorRegistry>,
     pub(super) in_flight: Arc<InFlightRequests>,
     pub(super) shutdown: Arc<ShutdownState>,
@@ -64,9 +70,13 @@ pub(super) struct Shared {
 pub(super) struct Resolved {
     pub(super) secrets: Arc<SecretLookup>,
     pub(super) environment: Arc<AsyncMutex<Env>>,
+    // the one get_secret reader over the two Arcs above; the Redis credential choice and the startup Shared read through it
+    pub(super) live_secrets: LiveSecrets,
     // get_config resolves the file's os.environ/ references before environment_variables applies
     pub(super) references: Env,
     pub(super) chat: ChatExecutor,
+    // the custom_provider_map handlers, imported once over the overlaid environment
+    pub(super) legacy_providers: Arc<LegacyProviders>,
     pub(super) redis_factory: Arc<LiveClientFactory>,
     pub(super) aws: AwsCredentialChain,
 }
@@ -76,10 +86,9 @@ pub(super) async fn resolve(
     runner: &mut Runner<'_>,
     config_path: Option<&str>,
 ) -> Result<Resolved, LifespanError> {
-    let stored = Arc::clone(&runner.secrets);
     let inputs = &mut *runner.inputs;
     let secrets = bootstrap_secrets(
-        stored,
+        Arc::clone(&runner.secrets),
         &inputs.config,
         config_path.map(Path::new),
         &inputs.environment,
@@ -92,20 +101,28 @@ pub(super) async fn resolve(
     let random = StdRng::try_from_rng(&mut SysRng).map_err(|_error| ServeError::Random)?;
     let chat = chat_executor(&inputs.config, &inputs.environment, random)
         .map_err(ServeError::ChatSetup)?;
+    let legacy_providers = load_legacy_providers(inputs, &chat).await?;
     let aws = AwsCredentialChain::from_environment(
         inputs.environment.clone(),
         &chat.client,
         Arc::clone(&secrets),
     )
     .map_err(|error| StepError::new("aws_credentials", error))?;
+    let live_secrets = LiveSecrets {
+        lookup: Arc::clone(&secrets),
+        environment: Arc::clone(&environment),
+    };
+    let client = chat.client.clone();
     let redis_auth =
-        production_cloud_redis_auth(&inputs.config, &inputs.environment, chat.client.clone())
+        production_cloud_redis_auth(&inputs.config, &inputs.environment, &live_secrets, client)
             .await?;
     Ok(Resolved {
         secrets,
         environment,
+        live_secrets,
         references,
         chat,
+        legacy_providers,
         redis_factory: Arc::new(LiveClientFactory::new(redis_auth)),
         aws,
     })
@@ -152,6 +169,7 @@ pub(super) fn shared(
         reloads: Arc::new(reloads),
         secrets: Arc::clone(&resolved.secrets),
         environment: Arc::clone(&resolved.environment),
+        live_secrets: resolved.live_secrets.clone(),
         redis_factory: Arc::clone(&resolved.redis_factory),
         auth_cache,
         proxy_logging: Arc::new(proxy_logging),
@@ -161,6 +179,7 @@ pub(super) fn shared(
         credentials: Arc::new(CredentialRegistry::default()),
         jwt_signer: Arc::new(JwtSignerSlot::new()),
         python_hooks: Arc::clone(&runner.inputs.python_hooks),
+        legacy_providers: Arc::clone(&resolved.legacy_providers),
         prometheus_registry,
         shutdown: Arc::new(ShutdownState::new(counter, drain)),
         in_flight,
@@ -176,4 +195,21 @@ fn tool_call_store() -> Result<Arc<ToolCallStore>, LifespanError> {
     ToolCallStore::new(wall_clock())
         .map(Arc::new)
         .map_err(|source| LifespanError::ToolCalls { source })
+}
+
+// load_config imports every custom_handler while it walks litellm_settings, so a failed import stops startup
+async fn load_legacy_providers(
+    inputs: &LifespanInputs,
+    chat: &ChatExecutor,
+) -> Result<Arc<LegacyProviders>, StepError> {
+    let hooks = &inputs.python_hooks;
+    LegacyProviders::load(
+        &inputs.config,
+        &chat.deployments,
+        &inputs.environment,
+        hooks,
+    )
+    .await
+    .map(Arc::new)
+    .map_err(|error| StepError::new("custom_provider_map", error))
 }

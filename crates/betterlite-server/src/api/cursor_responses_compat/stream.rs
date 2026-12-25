@@ -75,11 +75,12 @@ impl CursorGenerator {
     }
 }
 
-impl AsyncDataGenerator<()> for CursorGenerator {
+// the capture holds the caller and its logging, so the key the Responses route hands over goes unread
+impl<Key> AsyncDataGenerator<Key> for CursorGenerator {
     type Response = StreamSource;
     type Stream = BoxStream<'static, Result<Bytes, io::Error>>;
 
-    fn generate(&self, input: GeneratorInput<StreamSource, ()>) -> Self::Stream {
+    fn generate(&self, input: GeneratorInput<StreamSource, Key>) -> Self::Stream {
         let Some(call) = self.capture.call.get() else {
             return once(ready(Err(io::Error::other(
                 "missing Responses request context",

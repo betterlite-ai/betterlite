@@ -14,6 +14,10 @@ use std::time::Duration;
 
 use betterlite_config::sections::routing_state_store as config;
 use betterlite_redis::cache_primitives::protocol::AsyncRedisCommands as _;
+use betterlite_redis::redis_connection_settings::model::scalars::{
+    BoolOrText, FloatOrText, IntOrText,
+};
+use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
 use secrecy::SecretString;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -60,6 +64,46 @@ impl TryFrom<&config::Settings> for RedisSettings {
             pool_timeout_seconds: section.pool_timeout_seconds,
             environment: section.redis_environment.clone(),
         })
+    }
+}
+
+impl RedisSettings {
+    // the client kwargs router_settings hands RedisCache; the startup replays their resolve through the manager
+    #[must_use]
+    pub fn overrides(&self) -> RedisOverrides {
+        let connection = &self.connection;
+        RedisOverrides {
+            host: self.host.clone(),
+            port: self.port.map(IntOrText::Value),
+            db: connection.db.map(IntOrText::Value),
+            username: connection.username.clone(),
+            password: self.password.clone().map(Some),
+            url: self.url.clone().map(Some),
+            ssl: connection.ssl.map(BoolOrText::Value),
+            socket_timeout: Some(FloatOrText::Value(self.socket_timeout)),
+            socket_connect_timeout: connection.socket_connect_timeout.map(FloatOrText::Value),
+            socket_keepalive: connection.socket_keepalive.map(BoolOrText::Value),
+            max_connections: connection.max_connections.map(IntOrText::Value),
+            health_check_interval: connection.health_check_interval.map(IntOrText::Value),
+            credential_provider: false,
+            startup_nodes: None,
+            sentinel_nodes: None,
+            sentinel_password: None,
+            service_name: None,
+            ssl_password: None,
+            gcp_service_account: None,
+            gcp_ssl_ca_certs: None,
+            azure_redis_ad_token: None,
+            azure_client_id: None,
+            azure_tenant_id: None,
+            azure_client_secret: None,
+            aws_iam_auth: None,
+            aws_iam_user_name: None,
+            aws_iam_cache_name: None,
+            aws_iam_region: None,
+            aws_iam_serverless: None,
+            passthrough: BTreeMap::new(),
+        }
     }
 }
 

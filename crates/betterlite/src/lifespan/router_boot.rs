@@ -24,6 +24,7 @@ use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::cache::{CacheAttachTargets, CacheRuntime, CacheRuntimeEnv};
 use betterlite_server_inference::routing_plugins::PluginResolveError;
@@ -44,6 +45,7 @@ pub struct CacheBootInputs<'inputs> {
     pub secrets: &'inputs SecretLookup,
     pub references: &'inputs BTreeMap<String, String>,
     pub environment: &'inputs BTreeMap<String, String>,
+    pub live_secrets: &'inputs LiveSecrets,
     pub usage_redis: Option<Arc<RedisCache>>,
     pub attach: CacheAttachTargets,
     pub wiring: Arc<RedisCacheWiring>,
@@ -100,15 +102,15 @@ pub enum RouterBootError {
 pub fn boot_cache(inputs: CacheBootInputs<'_>) -> Result<CacheBoot, RouterBootError> {
     let settings = raw::litellm_settings(inputs.config)?;
     let enabled = cache::flag(settings, cache::CACHE_KEY);
-    let auth_cache = cache::flag(settings, cache::AUTH_CACHE_KEY);
     let runtime = CacheRuntime::new(
         inputs.usage_redis,
         inputs.attach,
         CacheRuntimeEnv {
             environment: inputs.environment.clone(),
+            secrets: inputs.live_secrets.clone(),
             wiring: inputs.wiring,
             router: inputs.router,
-            enable_redis_auth_cache: auth_cache,
+            enable_redis_auth_cache: cache::flag(settings, cache::AUTH_CACHE_KEY),
             clock: inputs.clock,
         },
     );

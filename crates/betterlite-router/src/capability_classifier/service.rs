@@ -32,7 +32,7 @@ pub struct CapabilityRequest<'request> {
 
 // _capability_classifier_outcome over one router's resolved settings
 pub struct CapabilityService {
-    settings: Settings,
+    pub(crate) settings: Settings,
     completion: Arc<dyn CapabilityCompletion>,
     circuit: Option<ClassifierCircuit>,
 }

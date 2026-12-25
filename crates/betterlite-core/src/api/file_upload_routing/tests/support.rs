@@ -33,6 +33,7 @@ use crate::api::file_upload_routing::passthrough::DeploymentModels;
 use crate::api::file_upload_routing::route::RouterFileCreate;
 use crate::api::model_credentials::CredentialSource;
 use crate::api::resource_sdk_settings::ResourceSdkSettings;
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 
 pub(super) type Upload = UploadInput<(), ()>;
 
@@ -264,6 +265,7 @@ pub(super) fn file_write<'deps>(
         resolution,
         clock: started,
         call_ids: call_id,
+        secrets: environment_only(&[]),
     }
 }
 

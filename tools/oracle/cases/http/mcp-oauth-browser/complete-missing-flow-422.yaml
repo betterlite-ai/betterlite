@@ -1,0 +1,19 @@
+# B7971 through B8702's mount: /authorize/complete reads a form, so a form without flow is FastAPI's 422 with loc body, flow
+name: mcp-oauth-browser-complete-missing-flow-422
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-browser-master
+env: {}
+request:
+  method: POST
+  path: /authorize/complete
+  headers: {host: proxy.example.test}
+  body_kind: bytes
+  body: {fixture: mcp-oauth-browser/complete-no-flow.form, content_type: application/x-www-form-urlencoded}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
