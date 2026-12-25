@@ -12,8 +12,6 @@ use betterlite_core::api::messages_native_call::records::{BehaviorSettings, Call
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 use betterlite_core::vertex_embedding_dispatch::VertexEmbeddingDispatchError;
 use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
-use betterlite_models::catalog::CatalogError;
-use betterlite_models::model_metadata_resolution::names::ModelCostMapError;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::Redactor;
 use betterlite_tokenizer::count::error::CountError;
@@ -46,12 +44,6 @@ pub(crate) use selector::{GatewayMessagesConfig, GatewaySelector};
 
 #[derive(Debug, Error)]
 pub(crate) enum GatewaySetupError {
-    #[error("the bundled catalog could not be read")]
-    Asset(#[source] CatalogError),
-    #[error("the bundled catalog is not JSON")]
-    CatalogJson(#[source] serde_json::Error),
-    #[error("the model cost map is invalid")]
-    CostMap(#[source] ModelCostMapError),
     #[error("the candidate patterns are invalid")]
     Patterns(#[source] CatalogLookupError),
     #[error("the token counter could not be built")]
@@ -126,6 +118,7 @@ impl GatewayMessagesDispatch {
                     config,
                     &state.shared.environment,
                     Arc::clone(&state.shared.config_sync.runtime_overrides),
+                    Arc::clone(&state.shared.model_cost),
                 ),
                 redactor: Arc::clone(&state.redactor),
                 success,

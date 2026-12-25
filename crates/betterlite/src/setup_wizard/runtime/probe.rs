@@ -9,11 +9,12 @@ use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
 use betterlite_core::environment_validation::probe::check_valid_key;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, ResolvedModel, resolve};
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::{
     MockSettings,
     deployment::{ChatDeployment, OpenAiDefaults},
@@ -22,6 +23,7 @@ use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, beta_config};
 use betterlite_provider::azure_dispatch::call::Composition;
+use betterlite_provider::live_catalog::LiveCatalog;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_sdk::completion_call::bridge_facts::ModelBridgeFacts;
 use betterlite_sdk::completion_call::ports::{NoFoundryRules, NoMcpLoop};
@@ -76,9 +78,11 @@ impl NativeCheck {
     }
     async fn check_key(&self, model: &str, key: &SecretString) -> Option<bool> {
         let (config, environment, provider) = self.configured(model, key)?;
-        let catalog = BundledCatalog::default().get();
-        let (deployment, resolved) = deployment(&config, &environment, &catalog, model)?;
-        let calls = calls(&config, environment, &catalog, provider)?;
+        // the wizard runs before any server, so a store over the bundled snapshot stands in for the live map
+        let store = Arc::new(CatalogStore::bundled());
+        let (deployment, resolved) =
+            deployment(&config, &environment, &store.load().catalog, model)?;
+        let calls = calls(&config, environment, &store, provider)?;
         let client = calls.client.clone();
         let ports = Ports { resolved };
         let bridge = ModelBridgeFacts {
@@ -101,7 +105,7 @@ impl NativeCheck {
 fn calls(
     config: &Config,
     environment: BTreeMap<String, String>,
-    catalog: &Arc<ModelCatalog>,
+    store: &Arc<CatalogStore>,
     provider: ProviderId,
 ) -> Option<Calls> {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &environment).ok()?;
@@ -111,7 +115,7 @@ fn calls(
             AnthropicRuntime::new(
                 config,
                 &client,
-                Arc::clone(catalog),
+                LiveCatalog::from(Arc::clone(store)),
                 Arc::new(beta_config(config, &client)),
                 Arc::new(config.sections.user_url_policy.clone()),
             )
@@ -120,7 +124,7 @@ fn calls(
     } else {
         None
     };
-    let completion_catalog = CompletionCatalog::new(catalog);
+    let completion_catalog = CompletionCatalog::new(&store.load().catalog);
     let calls = Calls {
         client,
         composition: Arc::new(Composition::from_environment(environment)),

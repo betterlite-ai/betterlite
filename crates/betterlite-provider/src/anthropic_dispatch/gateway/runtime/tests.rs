@@ -3,12 +3,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use betterlite_anthropic::anthropic_capability_catalog::forced_tool::forced_tool_use_unsupported;
 use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use secrecy::ExposeSecret;
 
@@ -16,6 +16,8 @@ use super::{
     AnthropicBases, AnthropicRuntime, beta_config, environment, legacy_defaults, option_defaults,
     request_flags, settings,
 };
+use crate::live_catalog::LiveCatalog;
+use crate::live_catalog::tests::{SWAPPED_MODEL, snapshot_from};
 
 fn config(lookup: &[(&str, &str)], yaml: &str) -> Config {
     let environment: BTreeMap<String, String> = lookup
@@ -132,21 +134,44 @@ fn the_request_flags_read_the_config_booleans() {
     assert!(!fallbacks.disable_add_prefix_to_prompt);
 }
 
-#[test]
-fn the_runtime_debug_view_names_only_the_type() {
+fn runtime(catalogs: LiveCatalog) -> AnthropicRuntime {
     let config = config(&[], "litellm_settings: {}\n");
     let policy =
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("the proxy policy");
     let client = ProxiedClient::outbound(&Arc::new(policy)).expect("the client");
-    let runtime = AnthropicRuntime::new(
+    AnthropicRuntime::new(
         &config,
         &client,
-        Arc::new(ModelCatalog::default()),
+        catalogs,
         Arc::new(beta_config(&config, &client)),
         Arc::new(config.sections.user_url_policy.clone()),
     )
-    .expect("the runtime");
+    .expect("the runtime")
+}
+
+#[test]
+fn the_runtime_debug_view_names_only_the_type() {
+    let runtime = runtime(LiveCatalog::bundled_map(Arc::default()));
     assert_eq!(format!("{runtime:?}"), "AnthropicRuntime { .. }");
+}
+
+#[test]
+fn anthropic_runtime_follows_a_swapped_cost_map() {
+    let runtime = runtime(LiveCatalog::default());
+    let before = runtime.catalogs.load();
+    assert!(!forced_tool_use_unsupported(
+        SWAPPED_MODEL,
+        &before.sources(&runtime.patterns)
+    ));
+    let map = format!(
+        r#"{{"{SWAPPED_MODEL}": {{"litellm_provider": "anthropic", "mode": "chat", "supports_forced_tool_use": false}}}}"#
+    );
+    runtime.catalogs.store.store(snapshot_from(&map));
+    let after = runtime.catalogs.load();
+    assert!(forced_tool_use_unsupported(
+        SWAPPED_MODEL,
+        &after.sources(&runtime.patterns)
+    ));
 }
 
 // _complete_anthropic reads litellm.anthropic_key, then litellm.api_key, then ANTHROPIC_API_KEY

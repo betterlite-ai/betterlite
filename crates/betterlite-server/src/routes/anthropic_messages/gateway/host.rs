@@ -4,13 +4,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
-use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_config::sections::native_messages_hosts_settings::Settings as HostSettings;
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_config::sections::vertex_embedding_dispatch::Settings as VertexEmbeddingSettings;
 use betterlite_config::types::Config;
 use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
-use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_core::vertex_embedding_dispatch::{Pinned, pin};
@@ -21,18 +19,9 @@ use betterlite_logging::logging_state::types::{
     CallbackPolicy, DynamicCallbacks, RequestLoggingFlags,
 };
 use betterlite_logging::logging_state::{LoggingInit, LoggingState};
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::fireworks_catalog_metadata::Catalog;
-use betterlite_models::json_provider_registry::JSONProviderRegistry;
-use betterlite_models::model_capability_predicates::CapabilityEnvironment;
-use betterlite_models::model_catalog_keys::ModelCostKeys;
-use betterlite_models::model_metadata_resolution::MetadataEnvironment;
-use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
-use betterlite_models::model_metadata_resolution::names::{ModelCostMap, NameNormalizers};
-use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
-use betterlite_models::resolution::ResolutionContext;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::host::AnthropicMessagesHost;
 use betterlite_redact::secret::Redactor;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
@@ -90,42 +79,6 @@ pub(super) fn build(
         subscription: Arc::clone(&state.subscription_runtime),
     })
 }
-pub(super) fn resolution(host: &AnthropicMessagesHost) -> ResolutionContext<'_> {
-    ResolutionContext {
-        catalog: &host.catalog,
-        known_model_names: &host.known_model_names,
-        custom_providers: &host.custom_providers,
-        environment: &host.environment,
-        registry: JSONProviderRegistry::load(),
-        policies: ProviderPolicies::default(),
-        globals: host.credentials.clone(),
-    }
-}
-pub(super) fn capabilities<'stack>(
-    host: &'stack AnthropicMessagesHost,
-    keys: &'stack mut ModelCostKeys,
-    resolution: &'stack ResolutionContext<'stack>,
-) -> CapabilityEnvironment<'stack, NoDynamicMetadata, NoHfConfig> {
-    CapabilityEnvironment {
-        metadata: MetadataEnvironment {
-            model_cost: &host.map.entries,
-            vertex: &host.map.vertex,
-            generalizations: &host.catalog.generalizations,
-            resolution,
-            normalizers: NameNormalizers {
-                bedrock_base_model: get_bedrock_base_model,
-                bedrock_routing_prefix: strip_bedrock_routing_prefix,
-                mantle_region_split: split_region_prefix,
-            },
-        },
-        keys,
-        dynamic: &NoDynamicMetadata,
-        hf: &host.hf,
-        provider_catalog: &host.provider_catalog,
-        provider_generation: 0_u64,
-    }
-}
-
 pub(super) fn logging_state(
     redactor: &Redactor,
     start_time: DateTime<FixedOffset>,
@@ -164,16 +117,12 @@ pub(super) fn logging_state(
 fn anthropic_host(state: &ServerState) -> Result<AnthropicMessagesHost, GatewaySetupError> {
     let config = &state.config;
     let environment = &state.shared.environment;
-    let bytes = (BundledCatalog::default().asset)().map_err(GatewaySetupError::Asset)?;
-    let map = ModelCostMap::parse(&bytes).map_err(GatewaySetupError::CostMap)?;
-    let source = serde_json::from_slice(&bytes).map_err(GatewaySetupError::CatalogJson)?;
     let patterns = CandidatePatterns::new().map_err(GatewaySetupError::Patterns)?;
     Ok(AnthropicMessagesHost {
         client: state.executor.client.clone(),
         redactor: Redactor::clone(&state.redactor),
-        catalog: Arc::clone(&state.shared.model_cost.load().catalog),
-        map,
-        source,
+        // the Anthropic runtime's live store and derived RawCatalog, so one reload reaches the runtime and the host
+        catalogs: state.anthropic_runtime.catalogs.clone(),
         patterns,
         provider_catalog: Catalog::new(),
         environment: environment.clone(),

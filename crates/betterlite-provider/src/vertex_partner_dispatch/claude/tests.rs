@@ -14,12 +14,19 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::ChatMessage;
 use betterlite_openai::openai_base_config::Object;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 
 use super::super::{HandlerCall, VertexPartnerResult};
+use crate::live_catalog::LiveCatalog;
+use crate::live_catalog::tests::snapshot_from;
+
+// two reloads of one entry, told apart by the max_tokens default the Claude body takes from the catalog
+const FIRST_MAP: &str = r#"{"claude-sonnet-4-6": {"litellm_provider": "vertex_ai-anthropic_models", "mode": "chat", "max_output_tokens": 1234}}"#;
+const SWAPPED_MAP: &str = r#"{"claude-sonnet-4-6": {"litellm_provider": "vertex_ai-anthropic_models", "mode": "chat", "max_output_tokens": 4321}}"#;
 
 #[tokio::test]
 async fn claude_config_preserves_prepared_body_and_headers() {
@@ -118,6 +125,7 @@ fn partner_call(params: &str) -> HandlerCall {
         access_token: SecretString::from(String::from("partner-token")),
         headers: BTreeMap::new(),
         timeout: None,
+        catalog: LiveCatalog::from(Arc::new(CatalogStore::bundled())).load(),
     }
 }
 
@@ -129,6 +137,35 @@ async fn the_claude_body_preparation_drops_the_stream_flag() {
         .await
         .expect("the claude body prepares");
     assert!(!prepared.body.contains_key("stream"));
+}
+
+// each call carries the snapshot it loaded, so a reload reaches the next Claude body
+#[tokio::test]
+async fn vertex_claude_body_follows_a_swapped_cost_map() {
+    let live = LiveCatalog::from(Arc::new(CatalogStore::from(snapshot_from(FIRST_MAP))));
+    let first = HandlerCall {
+        catalog: live.load(),
+        ..partner_call("{}")
+    };
+    live.store.store(snapshot_from(SWAPPED_MAP));
+    let second = HandlerCall {
+        catalog: live.load(),
+        ..partner_call("{}")
+    };
+    let before = super::request::prepare(&client(), &first)
+        .await
+        .expect("the first body prepares");
+    let after = super::request::prepare(&client(), &second)
+        .await
+        .expect("the swapped body prepares");
+    assert_eq!(
+        serde_json::to_string(&before.body["max_tokens"]).unwrap(),
+        "1234"
+    );
+    assert_eq!(
+        serde_json::to_string(&after.body["max_tokens"]).unwrap(),
+        "4321"
+    );
 }
 
 #[test]

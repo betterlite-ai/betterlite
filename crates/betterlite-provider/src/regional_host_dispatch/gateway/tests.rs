@@ -2,6 +2,7 @@
 
 mod regional_calls;
 
+use crate::live_catalog::tests::{snapshot_from, store_over};
 use indexmap::IndexMap;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -138,7 +139,7 @@ fn built_members_prepare_a_chat_call(#[case] member: Regional) {
         RegionalRuntime::new(
             &config(),
             &client(),
-            Arc::new(ModelCatalog::default()),
+            Arc::default(),
             Arc::new(config().sections.user_url_policy.clone()),
         )
         .expect("the runtime"),
@@ -159,7 +160,7 @@ fn gigachat_without_an_id_answers_unavailable() {
         RegionalRuntime::new(
             &config(),
             &client(),
-            Arc::new(ModelCatalog::default()),
+            Arc::default(),
             Arc::new(config().sections.user_url_policy.clone()),
         )
         .expect("the runtime"),
@@ -181,7 +182,7 @@ fn one_uploader_per_deployment() {
     let runtime = RegionalRuntime::new(
         &config(),
         &client(),
-        Arc::new(ModelCatalog::default()),
+        Arc::default(),
         Arc::new(config().sections.user_url_policy.clone()),
     )
     .expect("the runtime");
@@ -203,7 +204,7 @@ fn debug_text_names_only_the_runtime() {
     let runtime = RegionalRuntime::new(
         &config(),
         &client(),
-        Arc::new(ModelCatalog::default()),
+        Arc::default(),
         Arc::new(config().sections.user_url_policy.clone()),
     )
     .expect("the runtime");
@@ -224,7 +225,7 @@ fn the_cost_map_answers_supports_reasoning() {
     let runtime = RegionalRuntime::new(
         &config(),
         &client(),
-        Arc::new(catalog),
+        store_over(Arc::new(catalog)),
         Arc::new(config().sections.user_url_policy.clone()),
     )
     .expect("the runtime");
@@ -240,6 +241,29 @@ fn the_cost_map_answers_supports_reasoning() {
     let unmapped = runtime.reasoning_flags("missing", "tencent");
     assert!(!unmapped.supports_reasoning);
     assert!(!unmapped.supports_adaptive_thinking);
+}
+
+// a reload swaps the map under a built runtime, and the next lookup reads the new record
+#[test]
+fn regional_runtime_follows_a_swapped_cost_map() {
+    let runtime = RegionalRuntime::new(
+        &config(),
+        &client(),
+        Arc::default(),
+        Arc::new(config().sections.user_url_policy.clone()),
+    )
+    .expect("the runtime");
+    assert!(
+        !runtime
+            .reasoning_flags("MiniMax-M2", "minimax")
+            .supports_reasoning
+    );
+    runtime.model_cost.store(snapshot_from(MODEL_COSTS));
+    assert!(
+        runtime
+            .reasoning_flags("MiniMax-M2", "minimax")
+            .supports_reasoning
+    );
 }
 
 fn original_reply() -> ChatResponse {

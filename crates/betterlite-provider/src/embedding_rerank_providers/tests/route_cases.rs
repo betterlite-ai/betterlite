@@ -6,7 +6,6 @@ use std::sync::Arc;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_http::error::HttpError;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::call_params::DropParams;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
@@ -73,7 +72,7 @@ fn runtime_with(entries: &[(&str, &str)]) -> Arc<RegionalRuntime> {
         RegionalRuntime::new(
             &config,
             &client(),
-            Arc::new(ModelCatalog::default()),
+            Arc::default(),
             Arc::new(config.sections.user_url_policy.clone()),
         )
         .unwrap(),

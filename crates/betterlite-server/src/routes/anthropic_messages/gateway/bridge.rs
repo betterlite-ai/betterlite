@@ -5,7 +5,7 @@ use self::reply_log::log_inner_reply;
 use super::chat::{ChatCallContext, GatewayChatCompletion};
 use super::chunk_source::GatewayChunkSource;
 use super::context::GatewayPolyfill;
-use super::host::{self, GatewayHost};
+use super::host::GatewayHost;
 use super::policies::{
     GatewayBridge, GatewayBridgeCapabilities, GatewayMetadata, GatewayParameters,
 };
@@ -36,6 +36,7 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
+use betterlite_provider::live_catalog::LoadedCatalog;
 
 mod failure;
 mod reply_log;
@@ -60,8 +61,9 @@ pub(super) async fn chat_entry(
     let metadata = call.metadata.as_ref().map(AnthropicMetadata::to_json);
     let mut message_call = message_call(&call, metadata.as_ref(), logging.as_deref());
     let parameters = GatewayParameters { host };
+    let loaded = host.anthropic.catalogs.load();
     let model_metadata = GatewayMetadata {
-        cost: &host.anthropic.map,
+        cost: &loaded.snapshot.cost_map,
     };
     let bridge = GatewayBridge {
         capabilities: GatewayBridgeCapabilities {
@@ -77,18 +79,19 @@ pub(super) async fn chat_entry(
         proxy_router,
         completion: &chat,
     };
-    dispatch_chat(host, &mut message_call, &deps, &context).await
+    dispatch_chat(host, &loaded, &mut message_call, &deps, &context).await
 }
 
 async fn dispatch_chat(
     host: &GatewayHost,
+    loaded: &LoadedCatalog,
     message_call: &mut MessagesChatCall<'_>,
     deps: &MessagesChatDeps<'_, GatewayChatCompletion, GatewayPolyfill>,
     context: &FailureContext<'_>,
 ) -> Result<MessagesEntryResult, MessagesCallError> {
     let mut keys = ModelCostKeys::default();
-    let resolution = host::resolution(&host.anthropic);
-    let mut environment = host::capabilities(&host.anthropic, &mut keys, &resolution);
+    let resolution = host.anthropic.resolution(loaded);
+    let mut environment = host.anthropic.capabilities(loaded, &mut keys, &resolution);
     let outcome = messages_handler(
         message_call,
         deps,

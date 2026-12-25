@@ -8,7 +8,6 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::Headers;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
@@ -57,7 +56,7 @@ fn regional_runtime(experimental: bool) -> Arc<RegionalRuntime> {
     let mut built = RegionalRuntime::new(
         &config,
         &client,
-        Arc::new(ModelCatalog::default()),
+        Arc::default(),
         Arc::new(config.sections.user_url_policy.clone()),
     )
     .expect("runtime");

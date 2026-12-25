@@ -6,7 +6,6 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::ChatRequest;
@@ -64,7 +63,7 @@ fn experimental_deployment() -> Deployment {
     let mut runtime = RegionalRuntime::new(
         &config,
         &client,
-        Arc::new(ModelCatalog::default()),
+        Arc::default(),
         Arc::new(config.sections.user_url_policy.clone()),
     )
     .expect("runtime");

@@ -214,8 +214,12 @@ fn function_calling(deployment: &Deployment) -> bool {
         model: &deployment.model,
         provider: Some("sambanova"),
     };
-    find_info(&runtime.hosted.catalog, &BEDROCK_NAMES, &query)
-        .ok()
-        .flatten()
-        .is_some_and(|info| info.capabilities.supports_function_calling == Some(true))
+    find_info(
+        &runtime.hosted.model_cost.load().catalog,
+        &BEDROCK_NAMES,
+        &query,
+    )
+    .ok()
+    .flatten()
+    .is_some_and(|info| info.capabilities.supports_function_calling == Some(true))
 }

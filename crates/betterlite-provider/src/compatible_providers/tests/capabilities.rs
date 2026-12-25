@@ -1,5 +1,6 @@
 #![cfg(test)]
 use super::capabilities;
+use crate::live_catalog::tests::store_over;
 use crate::prepared::deployment::Deployment;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_config::loader::ConfigLoader;
@@ -31,7 +32,7 @@ async fn host_capabilities_follow_the_catalog(#[case] supported: bool) {
     let runtime = RegionalRuntime::new(
         &config,
         &client,
-        Arc::new(catalog),
+        store_over(Arc::new(catalog)),
         Arc::new(config.sections.user_url_policy.clone()),
     )
     .unwrap();

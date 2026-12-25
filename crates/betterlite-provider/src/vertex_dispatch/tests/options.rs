@@ -12,6 +12,7 @@ use betterlite_prompts::message_content::Message;
 use betterlite_vertex::gemini_request::body::{BodyInput, transform};
 use betterlite_vertex::model_policy::capabilities::VertexCapabilityProvider;
 
+use crate::live_catalog::tests::store_over;
 use crate::vertex_dispatch::convert;
 use crate::vertex_dispatch::options::mapped_options;
 use crate::vertex_dispatch::runtime::CatalogLookup;
@@ -174,7 +175,7 @@ fn mapped_top_k(body: &Object) -> Option<i64> {
 
 async fn upstream_body(messages: &[Message], options: &Object, litellm_params: &Object) -> Object {
     let lookup = CatalogLookup {
-        catalog: Arc::new(catalog()),
+        model_cost: store_over(Arc::new(catalog())),
     };
     let input = BodyInput {
         provider: VertexCapabilityProvider::VertexAi,

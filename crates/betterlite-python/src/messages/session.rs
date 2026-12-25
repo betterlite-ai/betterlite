@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
-use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_anthropic::credentials::{ANTHROPIC_VERSION, AnthropicSettings};
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::sections::anthropic_capability_catalog::Settings as Budgets;
@@ -21,18 +21,18 @@ use betterlite_core::api::messages_reasoning_route::seams::{
 };
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_core::responses_bridge::ModelInfoError;
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
-use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::source::CatalogStore;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::{
     FailureContext, MessagesFailure,
 };
 use betterlite_provider::api::messages_native_prepare::anthropic_send::host::{
     ANTHROPIC, AnthropicMessagesHost,
 };
+use betterlite_provider::live_catalog::LiveCatalog;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use secrecy::SecretString;
 
@@ -56,18 +56,14 @@ impl MessagesCore {
         let environment = wire.environment.unwrap_or_else(process_environment);
         let client = outbound_client(&environment)?;
         let credentials = CredentialSettings::resolve_environment(&environment)?;
-        let bytes = (BundledCatalog::default().asset)()?;
-        let map = ModelCostMap::parse(&bytes)?;
-        let source = serde_json::from_slice(&bytes).map_err(SessionError::CatalogJson)?;
         let patterns = CandidatePatterns::new()?;
         let api_key = wire.api_key;
         Ok(Self {
             host: AnthropicMessagesHost {
                 client,
                 redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
-                catalog: BundledCatalog::default().get(),
-                map,
-                source,
+                // a session sees no reload, so its store holds the bundled snapshot for good
+                catalogs: LiveCatalog::from(Arc::new(CatalogStore::bundled())),
                 patterns,
                 provider_catalog: Catalog::new(),
                 environment,
@@ -119,11 +115,8 @@ impl MessagesCore {
         &self,
         input: &MessagesDispatchInput,
     ) -> Result<MessagesNativeCallResult, MessagesDispatchError> {
-        let catalogs = CatalogSources {
-            patterns: &self.host.patterns,
-            runtime: &self.host.source,
-            packaged: &self.host.source,
-        };
+        let loaded = self.host.catalogs.load();
+        let catalogs = loaded.sources(&self.host.patterns);
         let seams = MessagesNativeCallSeams {
             selector: self,
             provider: &self.host,

@@ -21,6 +21,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_prompts::arguments::json::Object as PromptObject;
 use betterlite_tokenizer::count::runtime::runtime_counter;
@@ -73,6 +74,11 @@ fn load(yaml: &str) -> Config {
 fn object(value: &str) -> JsonMap {
     serde_json::from_str(value).unwrap()
 }
+
+// a reload's entry the bundled map lacks
+const RELOADED_MODEL: &str = "betterlite-reloaded-model";
+const RELOADED_MAP: &str =
+    r#"{"betterlite-reloaded-model": {"litellm_provider": "anthropic", "mode": "chat"}}"#;
 
 fn no_interceptors() -> Arc<[Arc<dyn MessagesInterceptor>]> {
     Arc::from(Vec::new())
@@ -894,6 +900,45 @@ async fn the_gateway_reads_the_shared_environment_and_its_clock() {
         &state.shared.live_secrets.lookup
     ));
     assert_eq!((host.clock)(), pinned);
+}
+
+// the host and the Anthropic runtime read the server's one store, so a reloaded entry reaches the next call
+#[tokio::test]
+async fn messages_host_follows_a_swapped_cost_map() {
+    let state = state_for(&load(""));
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let host = dispatch
+        .parts
+        .host
+        .as_ref()
+        .expect("the host builds from an empty config");
+    assert!(Arc::ptr_eq(
+        &host.anthropic.catalogs.store,
+        &state.shared.model_cost
+    ));
+    let reload = CatalogSnapshot::bundled(
+        &mut BundledCatalog {
+            asset: || Ok(RELOADED_MAP.as_bytes().to_vec()),
+            cached: None,
+        },
+        CatalogProvenance::default(),
+    );
+    state.shared.model_cost.store(Arc::new(reload));
+    assert!(
+        host.anthropic
+            .catalogs
+            .load()
+            .raw
+            .contains_key(RELOADED_MODEL)
+    );
+    assert!(
+        state
+            .anthropic_runtime
+            .catalogs
+            .load()
+            .raw
+            .contains_key(RELOADED_MODEL)
+    );
 }
 
 struct ExpandingMcp;

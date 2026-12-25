@@ -10,6 +10,7 @@ use betterlite_core::api::messages_native_execute::seams::{
     CacheControlHook, CacheControlOutcome, CacheControlRequest,
 };
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object as PromptObject};
 use betterlite_prompts::cache_defaults::CachePolicy;
 use betterlite_prompts::cache_defaults::messages::{MessagesInjection, maybe_inject_cache_control};
@@ -20,13 +21,14 @@ use indexmap::IndexMap;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::routing::prompt_affinity::facts::{self, CatalogCacheFacts, CatalogFactsError};
+use crate::routing::prompt_affinity::facts::CatalogCacheFacts;
 
 const ENABLE_KEY: &str = "enable_anthropic_prompt_caching";
 const TTL_KEY: &str = "anthropic_prompt_caching_ttl";
 
 pub(crate) struct GatewayCache {
-    facts: Result<CatalogCacheFacts, CatalogFactsError>,
+    // the live cost map; each call reads the prompt caching flags from the snapshot it loads
+    model_cost: Arc<CatalogStore>,
     // the config file and environment values; a stored litellm_settings row replaces each one on the next call
     section: Settings,
     overrides: Arc<RuntimeOverrides>,
@@ -38,9 +40,10 @@ impl GatewayCache {
         config: &Config,
         environment: &BTreeMap<String, String>,
         overrides: Arc<RuntimeOverrides>,
+        model_cost: Arc<CatalogStore>,
     ) -> Self {
         Self {
-            facts: facts::bundled_facts(),
+            model_cost,
             section: config.sections.prompt_cache_accounting,
             overrides,
             environment: environment.clone(),
@@ -70,10 +73,9 @@ impl CacheControlHook for GatewayCache {
         &self,
         request: CacheControlRequest<'_>,
     ) -> Result<CacheControlOutcome, MessagesExecuteError> {
-        let facts = self
-            .facts
-            .as_ref()
-            .map_err(|error| raised(error.to_string()))?;
+        let facts = CatalogCacheFacts {
+            map: Arc::clone(&self.model_cost.load().cost_map),
+        };
         let messages: Vec<Message> = as_json(request.messages)?;
         let system: Option<CacheSystemPrompt> = as_json(request.system)?;
         let tools: Option<Vec<PromptJson>> = as_json(request.tools)?;
@@ -91,7 +93,7 @@ impl CacheControlHook for GatewayCache {
                 environment: &self.environment,
                 policy: self.policy(),
             },
-            facts,
+            &facts,
         )
         .map_err(|error| raised(error.to_string()))?;
         let injected_messages = as_json(&placed.messages)?;

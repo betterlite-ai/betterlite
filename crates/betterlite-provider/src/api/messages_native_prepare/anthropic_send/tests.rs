@@ -9,7 +9,6 @@ use betterlite_anthropic::credentials::{ANTHROPIC_VERSION, AnthropicSettings};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::anthropic_capability_catalog::Settings as Budgets;
 use betterlite_config::types::ProxyTrust;
-use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
 use betterlite_core::api::messages_dispatch::error::MessagesDispatchError;
 use betterlite_core::api::messages_native_call::error::{
@@ -28,11 +27,9 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::serve;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
-use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -45,6 +42,7 @@ use super::failure::{FailureContext, MessagesFailure};
 use super::host::AnthropicMessagesHost;
 use super::request::{RequestError, deadline, forwarded_headers};
 use super::send::AnthropicTarget;
+use crate::live_catalog::LiveCatalog;
 
 const MESSAGES: &str = r#"[{"role":"user","content":"hi"}]"#;
 const ANSWER: &str = r#"{"type":"message"}"#;
@@ -86,9 +84,7 @@ pub(super) fn host() -> AnthropicMessagesHost {
     AnthropicMessagesHost {
         client: ProxiedClient::outbound(&Arc::new(policy)).expect("the client builds"),
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the redactor builds"),
-        catalog: Arc::new(ModelCatalog::default()),
-        map: ModelCostMap::parse(b"{}").expect("the cost map parses"),
-        source: RawCatalog::new(),
+        catalogs: LiveCatalog::default(),
         patterns: CandidatePatterns::new().expect("the patterns build"),
         provider_catalog: Catalog::new(),
         environment,

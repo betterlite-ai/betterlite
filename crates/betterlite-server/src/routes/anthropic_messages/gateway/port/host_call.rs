@@ -5,7 +5,6 @@ use super::super::host::GatewayHost;
 use super::super::live_keys::host_sources;
 use super::super::optional_params::drop_host_params;
 use super::{GatewayMessagesConfig, PortResult, prompt_request, stream};
-use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_anthropic::api::messages_errors::wire::ResponseRecord;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
@@ -165,13 +164,10 @@ async fn transformed(
     call: &MessagesHostCall<'_>,
 ) -> PortResult<Json> {
     let mut keys = ModelCostKeys::default();
-    let resolution = super::super::host::resolution(&host.anthropic);
-    let catalogs = CatalogSources {
-        patterns: &host.anthropic.patterns,
-        runtime: &host.anthropic.source,
-        packaged: &host.anthropic.source,
-    };
-    let mut environment = super::super::host::capabilities(&host.anthropic, &mut keys, &resolution);
+    let loaded = host.anthropic.catalogs.load();
+    let resolution = host.anthropic.resolution(&loaded);
+    let catalogs = loaded.sources(&host.anthropic.patterns);
+    let mut environment = host.anthropic.capabilities(&loaded, &mut keys, &resolution);
     let mut capabilities = AnthropicCapabilities {
         environment: &mut environment,
         catalogs: &catalogs,

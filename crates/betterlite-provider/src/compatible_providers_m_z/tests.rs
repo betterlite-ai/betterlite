@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use crate::compatible_providers::Compatible;
+use crate::live_catalog::tests::store_over;
 use crate::operation::{ChatOperation, EmbeddingOperation, OperationError, OperationRequest};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedRequest};
@@ -38,7 +39,7 @@ fn deployment_with_catalog(
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     let urls = Arc::new(config.sections.user_url_policy.clone());
-    let runtime = RegionalRuntime::new(&config, &client, catalog, urls).unwrap();
+    let runtime = RegionalRuntime::new(&config, &client, store_over(catalog), urls).unwrap();
     let mut resolved = Deployment::from_params(serde_json::from_str(params).unwrap()).unwrap();
     resolved.regional = Some(Arc::new(runtime));
     resolved
@@ -169,8 +170,7 @@ async fn runtime_carries_loaded_settings() {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     let urls = Arc::new(config.sections.user_url_policy.clone());
-    let runtime =
-        RegionalRuntime::new(&config, &client, Arc::new(ModelCatalog::default()), urls).unwrap();
+    let runtime = RegionalRuntime::new(&config, &client, Arc::default(), urls).unwrap();
     assert_eq!(
         runtime
             .compatible_m_z

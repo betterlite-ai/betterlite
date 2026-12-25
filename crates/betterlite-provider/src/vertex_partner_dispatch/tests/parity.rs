@@ -1,6 +1,7 @@
 #![cfg(test)]
 
-use betterlite_models::catalog::ModelCatalog;
+use std::sync::Arc;
+
 use betterlite_streaming::stream_chunk_shaping::records::GenericChunk;
 use rstest::rstest;
 
@@ -8,6 +9,7 @@ use super::EXCHANGE_TIMEOUT;
 use super::capture::captured_body;
 use super::success::{encode_reply, invoke};
 use super::{client, input, object, production_handlers, seed_credentials};
+use crate::live_catalog::LiveCatalog;
 use crate::vertex_partner_dispatch::VertexPartnerInput;
 use crate::vertex_partner_dispatch::compatible::llama_reply;
 use crate::vertex_partner_dispatch::completion;
@@ -102,10 +104,15 @@ async fn claude_honors_drop_params(#[case] drop: bool) {
     } else {
         let handlers = production_handlers();
         seed_credentials(&handlers);
-        let error = completion(request, &ModelCatalog::default(), &handlers, &client())
-            .await
-            .err()
-            .unwrap();
+        let error = completion(
+            request,
+            &LiveCatalog::bundled_map(Arc::default()).load(),
+            &handlers,
+            &client(),
+        )
+        .await
+        .err()
+        .unwrap();
         let VertexPartnerCompletionError::Execute(source) = error else {
             panic!("the provider's handler rejects the speed key");
         };

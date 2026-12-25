@@ -24,8 +24,8 @@ use betterlite_core::vertex_embedding_dispatch::pin;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::{Extra, Json};
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
 use betterlite_tokenizer::count::error::CountError;
@@ -250,7 +250,7 @@ fn calls(wire: &Arc<Wire>, pinned: &str) -> VertexEmbeddingCalls<Wire> {
         TaskTracker::new(),
     ));
     VertexEmbeddingCalls {
-        catalog: BundledCatalog::default().get(),
+        model_cost: Arc::new(CatalogStore::bundled()),
         cache,
         refresh,
         counter: Arc::new(CharacterCount),
@@ -385,6 +385,32 @@ async fn each_arm_posts_its_own_request(
     assert_eq!(result.response.model, upstream);
     assert_eq!(result.response.object, "list");
     assert!(!result.response.data.is_empty());
+}
+
+// each call loads the store, so a swapped snapshot sends the same model to the other API
+#[tokio::test]
+async fn vertex_embedding_follows_a_swapped_cost_map() {
+    let wire = Wire::answering(200, EMBED_CONTENT_ANSWER);
+    wire.replies
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push_back((200, TEXT_ANSWER.as_bytes().to_vec()));
+    let caller = calls(&wire, PINNED);
+    let model = "vertex_ai/gemini-embedding-2";
+    embed(&caller, model, TEXT_REQUEST)
+        .await
+        .expect("an embedContent embedding");
+    caller.model_cost.store(Arc::default());
+    embed(&caller, model, TEXT_REQUEST)
+        .await
+        .expect("a prediction embedding");
+    let sent = wire.sent.lock().unwrap_or_else(PoisonError::into_inner);
+    assert!(
+        sent[0]
+            .url
+            .ends_with("/models/gemini-embedding-2:embedContent")
+    );
+    assert!(sent[1].url.ends_with("/models/gemini-embedding-2:predict"));
 }
 
 #[tokio::test]

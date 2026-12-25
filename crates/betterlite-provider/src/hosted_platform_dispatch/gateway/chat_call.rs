@@ -149,7 +149,8 @@ fn through_handler(
         state: &mut state,
         env: &env,
     };
-    let mut capabilities = &*runtime.hosted.catalog;
+    let snapshot = runtime.hosted.model_cost.load();
+    let mut capabilities = &*snapshot.catalog;
     let Some(reply) = block_on(chat::dispatch(
         tag(platform),
         context,

@@ -126,12 +126,14 @@ pub(super) async fn null_override(surface: Surface) {
         .optional
         .insert(OVERRIDE_PARAMS_KEY.to_owned(), ParamValue::Null);
     let (runtime_shared, runtime, index) = deployment.bedrock().unwrap();
+    let loaded = runtime_shared.catalogs.load();
     let request = Inputs {
         runtime,
         index,
         chat: &inner.chat,
         call: &inner.completion,
         deployment: &deployment,
+        loaded: &loaded,
     };
     let signed = wire::request(runtime_shared, &request).await.unwrap();
     let body: ParamMap = serde_json::from_slice(&signed.request.body).unwrap();

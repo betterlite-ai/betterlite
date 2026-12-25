@@ -91,7 +91,7 @@ pub(super) async fn parameters<'env>( input: &'env Inputs<'_>, shared: &'env Ant
     #[rustfmt::skip]
     let mapped = match input.call.mapping_tag {
         Tag::Converse|Tag::Nova=>{
-            let request=ConverseParamsRequest{model,drop:drop_flags,non_default_params:&selected,catalogs,budgets:&shared.budgets,lookup:shared,packaged:&shared.catalog};
+            let request=ConverseParamsRequest{model,drop:drop_flags,non_default_params:&selected,catalogs,budgets:&shared.budgets,lookup:input.loaded,packaged:&input.loaded.snapshot.catalog};
             map_openai_params(&request,&mut existing,env,&mut IndexMap::new()).await.map_err(|error|classified(error.status_code(),error))?;
             existing
         }
@@ -107,12 +107,12 @@ pub(super) async fn parameters<'env>( input: &'env Inputs<'_>, shared: &'env Ant
             convert(options)?
         }
         Tag::AnthropicClaude | Tag::Mantle => {
-            let request=claude::MapParamsRequest{model,drop:drop_flags,budgets:&shared.budgets,default_max_tokens:shared.max_tokens,catalogs,packaged:&shared.catalog,lookup:shared};
+            let request=claude::MapParamsRequest{model,drop:drop_flags,budgets:&shared.budgets,default_max_tokens:shared.max_tokens,catalogs,packaged:&input.loaded.snapshot.catalog,lookup:input.loaded};
             let mut options=convert(existing)?;
             claude::map_openai_params(&request,&convert(selected)?,&mut options,env).await.map_err(|error|classified(error.status_code(),error))?;
             convert(options)?
         }
-        Tag::Moonshot=>moonshot_options(input,shared,selected,existing)?,
+        Tag::Moonshot=>moonshot_options(input,selected,existing)?,
         Tag::OpenAi=>map_compatible(parent.replace_max_completion_tokens,selected,existing),
         tag @ (Tag::Titan|Tag::Anthropic|Tag::Llama|Tag::Ai21|Tag::Cohere|Tag::Mistral|Tag::TwelveLabs|Tag::Qwen3|Tag::Qwen2|Tag::Invoke|Tag::InvokeAgent|Tag::DeepSeekR1|Tag::AgentCore)=>map_family(tag,model,selected,existing,drop_flags)?,
     };
@@ -260,13 +260,12 @@ pub(super) fn qwen(input: &Inputs<'_>) -> Result<IndexMap<String, Json>, Operati
 
 fn moonshot_options(
     input: &Inputs<'_>,
-    shared: &AnthropicRuntime,
     selected: ParamMap,
     existing: ParamMap,
 ) -> Result<ParamMap, OperationError> {
     let catalog = moonshot::Catalog {
         openai: &input.runtime.catalog,
-        models: &shared.catalog,
+        models: &input.loaded.snapshot.catalog,
     };
     let mut options = convert(existing)?;
     moonshot::Config::default().map_params(

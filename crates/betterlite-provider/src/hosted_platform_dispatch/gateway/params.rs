@@ -1,4 +1,5 @@
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::fireworks_catalog_metadata::Catalog as FireworksCatalog;
 use betterlite_models::params::ParameterError;
 use betterlite_openai::chat::ChatRequest;
@@ -46,6 +47,8 @@ enum MapError {
 pub(super) struct Context<'context> {
     pub(super) catalog: &'context CatalogCapabilities,
     pub(super) hosted: &'context HostedSettings,
+    // the catalog of the cost map snapshot this call loaded, which the capability answers read
+    pub(super) capabilities: &'context ModelCatalog,
     pub(super) deployment: &'context Deployment,
 }
 
@@ -97,7 +100,7 @@ fn supported(
 ) -> Result<Vec<&'static str>, OperationError> {
     match platform {
         HostedPlatform::FireworksAi => {
-            let mut capabilities = &*context.hosted.catalog;
+            let mut capabilities = context.capabilities;
             let fireworks = FireworksCatalog::new();
             Ok(block_on(fireworks_supported(
                 &mut capabilities,
@@ -108,16 +111,16 @@ fn supported(
         HostedPlatform::TogetherAi => Ok(TogetherAiChatConfig {
             base: openai.clone(),
         }
-        .supported_params(model, context.catalog, &*context.hosted.catalog)),
+        .supported_params(model, context.catalog, context.capabilities)),
         HostedPlatform::Groq => get_supported_openai_params(&SupportedParams {
             model,
             config: openai,
             catalog: context.catalog,
-            capabilities: &*context.hosted.catalog,
+            capabilities: context.capabilities,
         })
         .map_err(|error| map_error(&MapError::Groq(error))),
         HostedPlatform::Cloudflare => Ok(openai.supported_params(model, context.catalog)),
-        HostedPlatform::Perplexity => Ok(perplexity_supported(&*context.hosted.catalog, model)),
+        HostedPlatform::Perplexity => Ok(perplexity_supported(context.capabilities, model)),
         HostedPlatform::NvidiaNim => Ok(NvidiaNimConfig::supported_params(model)),
     }
 }
@@ -142,7 +145,7 @@ fn mapped(
                 optional_params: &optional,
                 config: &openai,
                 catalog: context.catalog,
-                capabilities: &*context.hosted.catalog,
+                capabilities: context.capabilities,
                 drop_params: call_drop,
             })
             .map_err(|error| map_error(&MapError::Groq(error)))?
@@ -216,7 +219,7 @@ fn map_fireworks(
     context: &Context<'_>,
     optional: &mut OpenAiObject,
 ) -> Result<(), OperationError> {
-    let mut capabilities = &*context.hosted.catalog;
+    let mut capabilities = context.capabilities;
     let fireworks = FireworksCatalog::new();
     let pairs = standard
         .iter()
@@ -252,7 +255,7 @@ impl Context<'_> {
                         request: call_drop,
                     },
                 },
-                &*self.hosted.catalog,
+                self.capabilities,
             )
             .map_err(|error| map_error(&MapError::Together(error)))
     }

@@ -15,6 +15,7 @@ use betterlite_provider::{
         Globals,
         runtime::{BedrockRuntime, Sources, user_urls},
     },
+    live_catalog::LiveCatalog,
     prepared::deployment::Deployment,
 };
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -55,7 +56,7 @@ pub(super) fn settings() -> Result<Deployment, Box<HelperError>> {
     let mut shared = AnthropicRuntime::new(
         &config,
         &client,
-        Arc::new(ModelCatalog::default()),
+        LiveCatalog::bundled_map(Arc::new(ModelCatalog::default())),
         beta,
         Arc::new(config.sections.user_url_policy.clone()),
     )

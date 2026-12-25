@@ -9,7 +9,6 @@ use betterlite_config::sections::anthropic_capability_catalog::Settings as Budge
 use betterlite_config::sections::anthropic_completion::OptionValues;
 use betterlite_config::sections::anthropic_option_primitives::OptionValues as PrimitiveOptionValues;
 use betterlite_config::types::Config;
-use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
 use betterlite_context::anthropic_catalog_lookup::error::CatalogLookupError;
 use betterlite_context::local_ttl_cache::CacheError;
@@ -18,10 +17,8 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::validate::{SystemResolver, UserUrlPolicySource};
-use betterlite_models::catalog::{BundledCatalog, CatalogError, ModelCatalog};
 use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
-use betterlite_models::model_metadata_resolution::names::{ModelCostMap, ModelCostMapError};
 use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::{decisions::Json, model_catalog_keys::ModelCostKeys};
@@ -42,6 +39,7 @@ use crate::anthropic_dispatch::base::{Environment, Globals};
 use crate::anthropic_dispatch::gateway::logging::TracingStreamLogger;
 use crate::bedrock_dispatch::runtime::{BedrockRuntime, media_fetcher};
 use crate::bedrock_dispatch::transform::{Inputs, Payload, assemble};
+use crate::live_catalog::LiveCatalog;
 use crate::operation::OperationError;
 
 pub struct AnthropicBases {
@@ -81,10 +79,9 @@ pub struct AnthropicRuntime {
     pub bases: AnthropicBases,
     pub settings: AnthropicSettings,
     pub beta: Arc<BetaConfigLoader>,
-    pub catalog: Arc<ModelCatalog>,
-    pub map: ModelCostMap,
+    // the live cost map and the RawCatalog the Messages host derives from it too, loaded once per call
+    pub catalogs: LiveCatalog,
     pub patterns: CandidatePatterns,
-    pub source: RawCatalog,
     pub provider_catalog: Catalog,
     pub environment: BTreeMap<String, String>,
     pub known_model_names: BTreeSet<String>,
@@ -116,34 +113,34 @@ impl fmt::Debug for AnthropicRuntime {
 impl AnthropicRuntime {
     #[rustfmt::skip]
     pub(crate) async fn bedrock_payload(&self, inputs: &Inputs<'_>, mantle: Option<MantleEndpoint>) -> Result<Payload, OperationError> {
-        let mut resolution = context::resolution(self);
+        let loaded = inputs.loaded;
+        let mut resolution = context::resolution(self, loaded);
         resolution.policies.mantle = mantle;
         let mut keys = ModelCostKeys::default();
-        let catalogs = context::catalogs(self);
-        let mut capabilities = context::capability_environment(self, &resolution, &mut keys);
+        let catalogs = loaded.sources(&self.patterns);
+        let mut capabilities = context::capability_environment(self, loaded, &resolution, &mut keys);
         assemble(inputs, self, &mut capabilities, &catalogs).await
     }
 
     pub fn new(
         config: &Config,
         client: &ProxiedClient,
-        catalog: Arc<ModelCatalog>,
+        catalogs: LiveCatalog,
         beta: Arc<BetaConfigLoader>,
         urls: Arc<dyn UserUrlPolicySource>,
     ) -> Result<Self, RuntimeError> {
-        let (map, source, patterns) = bundled_catalogs()?;
+        let patterns = CandidatePatterns::new()?;
+        let built = catalogs.store.load();
         let options = &config.sections.anthropic_option_primitives;
         let defaults = option_defaults(&options.litellm_settings);
         Ok(Self {
-            counter: runtime_counter(config, &Arc::new(client.clone()), &catalog)?,
+            counter: runtime_counter(config, &Arc::new(client.clone()), &built.catalog)?,
             bedrock: None,
             bases: AnthropicBases::new(config),
             settings: settings(config),
             beta,
-            catalog,
-            map,
+            catalogs,
             patterns,
-            source,
             provider_catalog: Catalog::new(),
             environment: environment(config),
             known_model_names: BTreeSet::new(),
@@ -221,13 +218,6 @@ fn settings(config: &Config) -> AnthropicSettings {
     }
 }
 
-fn bundled_catalogs() -> Result<(ModelCostMap, RawCatalog, CandidatePatterns), RuntimeError> {
-    let bytes = (BundledCatalog::default().asset)()?;
-    let source = serde_json::from_slice(&bytes)?;
-    let patterns = CandidatePatterns::new()?;
-    Ok((ModelCostMap::parse(&bytes)?, source, patterns))
-}
-
 fn engine() -> Result<Engine, RuntimeError> {
     let encoding = Encoding::Cl100kBase;
     let vocabulary = bundled(encoding).ok_or(RuntimeError::MissingVocabulary)?;
@@ -265,12 +255,6 @@ mod tests;
 pub enum RuntimeError {
     #[error(transparent)]
     Count(#[from] CountError),
-    #[error(transparent)]
-    CostMap(#[from] ModelCostMapError),
-    #[error(transparent)]
-    Catalog(#[from] CatalogError),
-    #[error(transparent)]
-    CatalogJson(#[from] serde_json::Error),
     #[error(transparent)]
     Patterns(#[from] CatalogLookupError),
     #[error(transparent)]

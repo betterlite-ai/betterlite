@@ -7,7 +7,6 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::params::ParameterError;
 use indexmap::IndexMap;
@@ -51,7 +50,7 @@ fn runtime(experimental: bool) -> Arc<RegionalRuntime> {
     let mut runtime = RegionalRuntime::new(
         &config,
         &client,
-        Arc::new(ModelCatalog::default()),
+        Arc::default(),
         Arc::new(config.sections.user_url_policy.clone()),
     )
     .expect("runtime");

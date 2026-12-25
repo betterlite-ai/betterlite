@@ -2,12 +2,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_core::vertex_completion_dispatch::Resolution;
 use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_openai::chat::deployment::vertex::{
-    VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexEntry, VertexRejection,
+    VertexChatAnswer, VertexChatCall, VertexChatFailure, VertexEntry, VertexRejection,
 };
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::media::inline::RemoteMediaFetcher;
@@ -39,20 +39,20 @@ use super::runtime::VertexChatRuntime;
 // B1327's GeminiCall, given the composition's catalog, credentials, cache and counters
 pub(crate) async fn dispatch<Fetch>(
     runtime: &VertexChatRuntime<Fetch>,
-    request: &VertexChatRequest,
+    chat: &VertexChatCall<'_>,
     resolution: &Resolution,
-    client: &ProxiedClient,
-    settings: &VertexDispatchSettings,
 ) -> Result<VertexChatAnswer, VertexChatFailure>
 where
     Fetch: RemoteMediaFetcher + Sync,
 {
+    let request = chat.request;
+    let snapshot = runtime.catalog.store.load();
     let messages: Vec<Message> =
         serde_json::from_value(serde_json::to_value(&request.request.messages)?)?;
     let non_default: Object =
         serde_json::from_value(serde_json::to_value(&resolution.optional_params)?)?;
     let (model, capability_provider) = studio_capability(&request.model, request.entry);
-    let optional_params = mapped_options(&non_default, model, settings, runtime.catalog.as_ref())?;
+    let optional_params = mapped_options(&non_default, model, chat.settings, &snapshot.catalog)?;
     let mut litellm_params: Object =
         serde_json::from_value(serde_json::to_value(&resolution.litellm_params)?)?;
     litellm_params.insert(String::from("model"), Json::Text(model.to_owned()));
@@ -75,36 +75,36 @@ where
         now: Timestamp::now(),
         call_mode: call_mode(&non_default),
     };
-    run_call(runtime, client, request, &call).await
+    run_call(runtime, chat, &call, &snapshot.catalog).await
 }
 
 // the deployment's own client answers the call, as LiteLLM hands its handler the client the deployment built
 async fn run_call<Fetch>(
     runtime: &VertexChatRuntime<Fetch>,
-    client: &ProxiedClient,
-    request: &VertexChatRequest,
+    chat: &VertexChatCall<'_>,
     call: &GeminiCall<'_>,
+    catalog: &ModelCatalog,
 ) -> Result<VertexChatAnswer, VertexChatFailure>
 where
     Fetch: RemoteMediaFetcher + Sync,
 {
-    let entries = request.request.supplied_header_entries()?;
+    let entries = chat.request.request.supplied_header_entries()?;
     let supplied = entries
         .into_iter()
         .map(|(name, value)| (name, SecretString::from(value)))
         .collect();
     let clients = Clients {
-        supplied: Some(supplied_client(client, request.timeout, supplied)),
+        supplied: Some(supplied_client(chat.client, chat.request.timeout, supplied)),
         pooled: Arc::clone(&runtime.clients.pooled),
     };
     let deps = CallDeps {
-        catalog: &runtime.catalog,
+        catalog,
         llm: &runtime.llm,
         clients: &clients,
         capabilities: &runtime.capabilities,
-        cache: client,
+        cache: chat.client,
         fetcher: &runtime.fetcher,
-        gcs: client,
+        gcs: chat.client,
         counter: &runtime.counter,
         hooks: &runtime.hooks,
         schema_template: None,

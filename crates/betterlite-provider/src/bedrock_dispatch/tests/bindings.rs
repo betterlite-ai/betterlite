@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use super::super::{BedrockChat, BedrockChatPrepared, BedrockChatResult, Globals, compose};
-use super::execution::{deployment, prepare, signed_call};
+use super::execution::{add_cost_entry, deployment, prepare, signed_call};
 use super::replies::bytes_answer;
 use super::requests::with_params;
 use super::{call, catalog};
@@ -48,13 +48,18 @@ fn key_priority(#[case] provider: BedrockChat) {
 async fn catalog_route() {
     let mut inputs = deployment();
     inputs.model = "catalog-model".to_owned();
-    let shared = Arc::get_mut(inputs.anthropic.as_mut().unwrap()).unwrap();
-    let entry = serde_json::from_str(r#"{"litellm_provider":"bedrock_converse"}"#).unwrap();
-    shared
-        .map
-        .entries
-        .insert("bedrock/catalog-model".to_owned(), entry);
-    let model = shared.bedrock_model_info("catalog-model").await.unwrap();
+    add_cost_entry(
+        &inputs,
+        "bedrock/catalog-model",
+        r#"{"litellm_provider":"bedrock_converse"}"#,
+    );
+    let shared = inputs.anthropic.as_deref().unwrap();
+    let model = shared
+        .catalogs
+        .load()
+        .bedrock_model_info("catalog-model")
+        .await
+        .unwrap();
     assert!(model.fields.contains_key("litellm_provider"));
     let PreparedRequest::BedrockChat(BedrockChatPrepared(inner)) = prepare(&inputs, false) else {
         panic!("no Bedrock result")

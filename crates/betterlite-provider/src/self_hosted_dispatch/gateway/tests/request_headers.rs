@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use betterlite_config::loader::ConfigLoader;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
 use rstest::rstest;
@@ -163,7 +162,7 @@ fn lm_studio_experimental_handler_uses_base_handler_authorization_precedence(
         RegionalRuntime::new(
             &config,
             &client(),
-            Arc::new(ModelCatalog::default()),
+            Arc::default(),
             Arc::new(config.sections.user_url_policy.clone()),
         )
         .expect("the regional runtime"),

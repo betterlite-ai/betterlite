@@ -11,6 +11,7 @@ use super::super::{
 use super::catalog;
 use super::requests::with_params;
 use crate::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, beta_config};
+use crate::live_catalog::LiveCatalog;
 use crate::operation::{ChatOperation, OperationError, OperationRequest, OperationResult};
 use crate::prepared::PreparedRequest;
 use crate::prepared::deployment::Deployment;
@@ -26,8 +27,9 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http_fixture::reply::reply as answer;
 use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::serve;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_prompts::bedrock_images::remote::{RemoteImage, TRANSPORT_LIMITS};
@@ -90,7 +92,7 @@ fn configured_deployment(source: &str, environment: BTreeMap<String, String>) ->
     let mut shared = AnthropicRuntime::new(
         &config,
         &client,
-        Arc::new(ModelCatalog::default()),
+        LiveCatalog::bundled_map(Arc::default()),
         Arc::new(beta_config(&config, &client)),
         Arc::new(config.sections.user_url_policy.clone()),
     )
@@ -253,6 +255,19 @@ model_list:
     );
 }
 
+// a reload that adds one entry to the bundled map the deployment's runtime reads
+pub(super) fn add_cost_entry(deployment: &Deployment, name: &str, entry: &str) {
+    let catalogs = &deployment.anthropic.as_deref().unwrap().catalogs;
+    let current = catalogs.load().snapshot;
+    let mut entries = current.cost_map.entries.clone();
+    entries.insert(name.to_owned(), serde_json::from_str(entry).unwrap());
+    let vertex = current.cost_map.vertex.clone();
+    catalogs.store.store(Arc::new(CatalogSnapshot {
+        cost_map: Arc::new(ModelCostMap { entries, vertex }),
+        ..CatalogSnapshot::clone(&current)
+    }));
+}
+
 pub(super) fn prepare(inputs: &Deployment, stream: bool) -> PreparedRequest {
     let source = br#"{"model":"client","messages":[{"role":"user","content":"hello"}],"additional_drop_params":["top_k"],"top_k":3,"max_tokens":5}"#;
     let mut request = ChatRequest::parse(source).unwrap();
@@ -291,12 +306,14 @@ pub(super) async fn signed_call(
         panic!("expected a Bedrock chat call")
     };
     let (shared, runtime, index) = inputs.bedrock().unwrap();
+    let loaded = shared.catalogs.load();
     let request = Inputs {
         runtime,
         index,
         chat: &inner.chat,
         call: &inner.completion,
         deployment: inputs,
+        loaded: &loaded,
     };
     let signed = wire::request(shared, &request).await.unwrap().request;
     let body = serde_json::from_slice(&signed.body).unwrap();

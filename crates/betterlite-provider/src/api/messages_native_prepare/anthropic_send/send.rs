@@ -2,7 +2,6 @@ use std::str::from_utf8;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_core::api::anthropic_beta_filter::native_injection::NativeRequest;
 use betterlite_core::api::messages_native_call::seams::NativeMessagesCall;
@@ -163,13 +162,10 @@ where
     C: Send + Sync,
 {
     let mut keys = ModelCostKeys::default();
-    let resolution = host.resolution();
-    let catalogs = CatalogSources {
-        patterns: &host.patterns,
-        runtime: &host.source,
-        packaged: &host.source,
-    };
-    let mut environment = host.capabilities(&mut keys, &resolution);
+    let loaded = host.catalogs.load();
+    let resolution = host.resolution(&loaded);
+    let catalogs = loaded.sources(&host.patterns);
+    let mut environment = host.capabilities(&loaded, &mut keys, &resolution);
     let mut capabilities = AnthropicCapabilities {
         environment: &mut environment,
         catalogs: &catalogs,

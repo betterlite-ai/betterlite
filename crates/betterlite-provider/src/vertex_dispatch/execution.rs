@@ -124,7 +124,7 @@ where Client: PredictionClient, Fetch: Send + Sync {
     let given: Object = serde_json::from_value(serde_json::to_value(&resolution.optional_params)?)?;
     #[rustfmt::skip]
     let publisher = PUBLISHER_SETS.into_iter().any(|set| runtime.legacy.sets.sets.get(&set).is_some_and(|models| models.contains(&request.model)));
-    let options = if publisher { mapped_options(&given, &request.model, settings, runtime.catalog.as_ref())? } else { given };
+    let options = if publisher { mapped_options(&given, &request.model, settings, &runtime.catalog.store.load().catalog)? } else { given };
     let services = ProjectionServices { now: u64::try_from(Timestamp::now().as_second()).unwrap_or(0), encoding: &runtime.legacy.encoding, finish_reason: map_finish_reason };
     let defaults = GenerationDefaults::default();
     let deps = LegacyDeps { sets: &runtime.legacy.sets, defaults: &defaults, services: &services, identifier: Uuid::new_v4, credentials: resolution.credentials.as_ref(), project: resolution.project.as_deref(), location: resolution.location.as_deref() };

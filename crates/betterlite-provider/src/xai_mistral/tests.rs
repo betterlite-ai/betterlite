@@ -578,6 +578,7 @@ async fn transcription_honours_a_request_level_drop_flag(
 }
 
 use crate::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, beta_config};
+use crate::live_catalog::LiveCatalog;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_openai::xai_login::listener::PREFERRED_PORT;
@@ -599,7 +600,7 @@ fn search_setup(address: SocketAddr) -> (Arc<ProxiedClient>, Deployment) {
     let runtime = AnthropicRuntime::new(
         &config,
         &client,
-        catalog,
+        LiveCatalog::bundled_map(catalog),
         beta,
         Arc::new(config.sections.user_url_policy.clone()),
     )

@@ -19,7 +19,9 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::{Request, read_request};
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_openai::chat::ChatRequest;
-use betterlite_openai::chat::deployment::vertex::{VertexChatAnswer, VertexChatRequest};
+use betterlite_openai::chat::deployment::vertex::{
+    VertexChatAnswer, VertexChatCall, VertexChatRequest,
+};
 use betterlite_openai::openai_base_config::Object;
 
 use super::client;
@@ -152,15 +154,15 @@ async fn gemini_and_partner_send_the_extra_headers(
     let (gemini_base, gemini_server) = recorded(ANSWER);
     let gemini_call = supplied("gemini-2.5-flash", first, second, auth);
     let gemini_resolution = call_resolution(&gemini_call, Route::Gemini, gemini_base);
-    let gemini_answer = gemini::dispatch(
-        &runtime,
-        &gemini_call,
-        &gemini_resolution,
-        &transport,
-        &dispatch_settings(),
-    )
-    .await
-    .expect("the gemini call answers");
+    let settings = dispatch_settings();
+    let chat = VertexChatCall {
+        request: &gemini_call,
+        settings: &settings,
+        client: &transport,
+    };
+    let gemini_answer = gemini::dispatch(&runtime, &chat, &gemini_resolution)
+        .await
+        .expect("the gemini call answers");
     assert!(matches!(gemini_answer, VertexChatAnswer::Complete { .. }));
     let (gemini_head, gemini_body) = wire_parts(&gemini_server.finish().expect("the request"));
     assert_supplied(&gemini_head, gemini_auth);
@@ -264,15 +266,15 @@ async fn gemini_overridden_default_position_sends_lowercase_first_as_deviation()
     let source = r#"{"messages":[{"role":"user","content":"hi"}],"headers":{"content-type":"lower"},"extra_headers":{"Content-Type":"canonical"}}"#;
     call.request = ChatRequest::parse(source.as_bytes()).expect("the request parses");
     let gemini_resolution = call_resolution(&call, Route::Gemini, base);
-    let answer = gemini::dispatch(
-        &runtime,
-        &call,
-        &gemini_resolution,
-        &transport,
-        &dispatch_settings(),
-    )
-    .await
-    .expect("the gemini call answers");
+    let settings = dispatch_settings();
+    let chat = VertexChatCall {
+        request: &call,
+        settings: &settings,
+        client: &transport,
+    };
+    let answer = gemini::dispatch(&runtime, &chat, &gemini_resolution)
+        .await
+        .expect("the gemini call answers");
     assert!(matches!(answer, VertexChatAnswer::Complete { .. }));
     let head = wire_parts(&server.finish().expect("the request")).0;
     assert_eq!(header_values(&head, "content-type"), ["lower", "canonical"]);
@@ -400,7 +402,13 @@ async fn gemini_cacheable_chat_forwards_caller_headers_with_sorted_cache_traces_
     let mut given = resolution(Route::Gemini, false);
     given.api_base = Some(base);
     given.optional_params = convert::options(&call.request).expect("the options encode");
-    let answer = gemini::dispatch(&runtime, &call, &given, &transport, &dispatch_settings())
+    let settings = dispatch_settings();
+    let chat = VertexChatCall {
+        request: &call,
+        settings: &settings,
+        client: &transport,
+    };
+    let answer = gemini::dispatch(&runtime, &chat, &given)
         .await
         .expect("the cached call answers");
     assert!(matches!(answer, VertexChatAnswer::Complete { .. }));

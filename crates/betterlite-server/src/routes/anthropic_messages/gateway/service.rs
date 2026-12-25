@@ -7,7 +7,6 @@ use super::port::GatewayNativePort;
 use super::{GatewayMessagesConfig, GatewayParts, bridge, projection, render};
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
-use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_core::api::messages_dispatch::MessagesPublicDispatch;
 use betterlite_core::api::messages_dispatch::error::MessagesDispatchError;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
@@ -121,13 +120,10 @@ async fn native_entry(
         host: parts.host.clone(),
         logging: call.logging.clone(),
     };
-    let catalogs = CatalogSources {
-        patterns: &host.anthropic.patterns,
-        runtime: &host.anthropic.source,
-        packaged: &host.anthropic.source,
-    };
+    let loaded = host.anthropic.catalogs.load();
+    let catalogs = loaded.sources(&host.anthropic.patterns);
     let metadata = GatewayMetadata {
-        cost: &host.anthropic.map,
+        cost: &loaded.snapshot.cost_map,
     };
     let bridge = GatewayBridge {
         capabilities: GatewayBridgeCapabilities {

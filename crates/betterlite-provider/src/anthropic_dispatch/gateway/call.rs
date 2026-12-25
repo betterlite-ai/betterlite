@@ -12,12 +12,12 @@ use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_logging::logging_pre_post::context::LogContext;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_capability_predicates::CapabilityEnvironment;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
-use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_prompts::anthropic::assembly::PromptDeps;
 use betterlite_prompts::anthropic_invokes::file_blocks::RemoteFileBlocks;
@@ -104,15 +104,17 @@ async fn run(
     deployment: &Deployment,
     request: Request,
 ) -> Result<ChatOutcome<StreamFailure, Counter>, OperationError> {
-    let resolution = context::resolution(runtime);
+    let loaded = runtime.catalogs.load();
+    let resolution = context::resolution(runtime, &loaded);
     let mut keys = ModelCostKeys::default();
+    let mut capabilities =
+        context::capability_environment(runtime, &loaded, &resolution, &mut keys);
+    let catalogs = loaded.sources(&runtime.patterns);
     let Mapped {
-        capabilities,
-        catalogs,
         parameters,
         messages,
         stream,
-    } = mapped_request(runtime, &resolution, &mut keys, deployment, request).await?;
+    } = mapped_request(runtime, &mut capabilities, &catalogs, deployment, request).await?;
     let fetched = files::prefetch(&runtime.fetcher, &messages).await;
     let media = files::Files {
         fetcher: &runtime.fetcher,
@@ -125,6 +127,7 @@ async fn run(
         deployment,
         client,
         matrix: &matrix,
+        catalog: &loaded.snapshot.catalog,
         capabilities,
         catalogs,
         media: &media,
@@ -135,44 +138,38 @@ async fn run(
     send(&mut native, call, runtime, &deployment.model).await
 }
 
-// The borrowing handler structs are built from &runtime once per call, after the parameter mapping has released them.
-struct Mapped<'call> {
-    capabilities: CapabilityEnvironment<'call, NoDynamicMetadata, NoHfConfig>,
-    catalogs: CatalogSources<'call>,
+// The borrowing handler structs are built once per call from one loaded catalog, after the parameter mapping has released them.
+struct Mapped {
     parameters: MappedParameters,
     messages: Vec<Json>,
     stream: bool,
 }
 
-async fn mapped_request<'call>(
-    runtime: &'call AnthropicRuntime,
-    resolution: &'call ResolutionContext<'call>,
-    keys: &'call mut ModelCostKeys,
-    deployment: &'call Deployment,
+async fn mapped_request(
+    runtime: &AnthropicRuntime,
+    capabilities: &mut CapabilityEnvironment<'_, NoDynamicMetadata, NoHfConfig>,
+    catalogs: &CatalogSources<'_>,
+    deployment: &Deployment,
     request: Request,
-) -> Result<Mapped<'call>, OperationError> {
+) -> Result<Mapped, OperationError> {
     let Request {
         messages,
         params,
         stream,
         supplied_headers,
     } = request;
-    let catalogs = context::catalogs(runtime);
-    let mut capabilities = context::capability_environment(runtime, resolution, keys);
     let parameters = {
         let mut sources = Sources {
             runtime,
             deployment,
-            environment: &mut capabilities,
-            catalogs: &catalogs,
+            environment: capabilities,
+            catalogs,
             model: &deployment.model,
             supplied_headers: supplied_headers.as_ref(),
         };
         map(&mut sources, params, stream).await?
     };
     Ok(Mapped {
-        capabilities,
-        catalogs,
         parameters,
         messages,
         stream,
@@ -184,6 +181,7 @@ struct Deps<'call> {
     deployment: &'call Deployment,
     client: &'call ProxiedClient,
     matrix: &'call BetaMatrix,
+    catalog: &'call ModelCatalog,
     capabilities: CapabilityEnvironment<'call, NoDynamicMetadata, NoHfConfig>,
     catalogs: CatalogSources<'call>,
     media: &'call Files<'call>,
@@ -218,7 +216,7 @@ impl<'call> From<Deps<'call>> for Handler<'call> {
                     blocks: deps.blocks,
                     new_id: &deps.runtime.new_id,
                 },
-                catalog: &deps.runtime.catalog,
+                catalog: deps.catalog,
                 defaults: &deps.runtime.defaults,
                 max_tokens: deps.runtime.max_tokens,
                 billing: BillingHeader::Keep,

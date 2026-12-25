@@ -142,7 +142,7 @@ pub(super) async fn prepare<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime
     let messages:Vec<_>=convert(&input.chat.request.messages)?;
     let mut request=call_input(input, settings,&messages,&headers)?;
     let assembly = ConverseAssembly {
-        environment, lookup: shared, catalogs, packaged: &shared.catalog, model_cost: &call.price_map,
+        environment, lookup: input.loaded, catalogs, packaged: &input.loaded.snapshot.catalog, model_cost: &call.price_map,
         media: ConverseMedia { remote: &runtime.remote, new_id: &|| (sources.clock.next_id)().to_string() },
     };
     let plan=converse_call(&mut request,&deps,assembly).await.map_err(failure)?;

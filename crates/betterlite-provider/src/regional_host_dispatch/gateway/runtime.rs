@@ -11,9 +11,9 @@ use betterlite_http::gigachat_tokens::runtime::SystemRuntime;
 use betterlite_http::gigachat_tokens::tokens::GigachatTokens;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::validate::{SystemResolver, UserUrlPolicySource};
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::lookup::info::ModelQuery;
 use betterlite_models::lookup::resolve::find_info;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::gigachat_chat::config::GigachatBearer;
 use betterlite_openai::gigachat_files::GigachatFileUploader;
 use betterlite_openai::gigachat_utils::{IdSource, UuidIds};
@@ -44,8 +44,8 @@ pub struct RegionalRuntime {
     // the user url policy every cached uploader reads on each image download, so a stored change reaches the old ones too
     pub(super) urls: Arc<dyn UserUrlPolicySource>,
     pub(super) client: ProxiedClient,
-    // the one bundled model cost map, for the capability answers a provider config asks the catalog
-    pub(super) catalog: Arc<ModelCatalog>,
+    // the live model cost map, loaded per call for the capability answers a provider config asks the catalog
+    pub(super) model_cost: Arc<CatalogStore>,
     pub(crate) redactor: Redactor,
     pub(crate) tokens: Arc<dyn GigachatTokens>,
     pub(super) uploaders: Mutex<HashMap<String, Uploader>>,
@@ -68,7 +68,7 @@ impl RegionalRuntime {
     pub fn new(
         config: &Config,
         client: &ProxiedClient,
-        catalog: Arc<ModelCatalog>,
+        model_cost: Arc<CatalogStore>,
         urls: Arc<dyn UserUrlPolicySource>,
     ) -> Result<Self, RegionalRuntimeError> {
         let tokens: Arc<dyn GigachatTokens> = Arc::new(GigachatAuthenticator::new(
@@ -79,7 +79,7 @@ impl RegionalRuntime {
         let hosted = HostedSettings {
             keys: config.sections.hosted_platform_keys.clone(),
             experimental_handler: config.sections.openai_provider.experimental_handler,
-            catalog: Arc::clone(&catalog),
+            model_cost: Arc::clone(&model_cost),
             embedding_format: config.sections.openai_provider.embedding_format.clone(),
         };
         Ok(Self {
@@ -87,7 +87,7 @@ impl RegionalRuntime {
             gigachat_route: config.sections.gigachat_route.clone(),
             urls,
             client: client.clone(),
-            catalog,
+            model_cost,
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
             tokens,
             uploaders: Mutex::new(HashMap::new()),
@@ -107,7 +107,8 @@ impl RegionalRuntime {
             model,
             provider: Some(provider),
         };
-        let Ok(Some(info)) = find_info(&self.catalog, &BEDROCK_NAMES, &query) else {
+        let snapshot = self.model_cost.load();
+        let Ok(Some(info)) = find_info(&snapshot.catalog, &BEDROCK_NAMES, &query) else {
             return ReasoningFlags::default();
         };
         ReasoningFlags {

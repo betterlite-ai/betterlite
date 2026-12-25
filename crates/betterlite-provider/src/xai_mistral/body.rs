@@ -123,7 +123,11 @@ fn map_params(
         return convert(optional);
     }
     let ordered = standard.into_iter().collect::<Vec<_>>();
-    let selector = Efforts(deployment.anthropic.as_deref().map(|runtime| &runtime.map));
+    let loaded = deployment
+        .anthropic
+        .as_deref()
+        .map(|runtime| runtime.catalogs.load());
+    let selector = Efforts(loaded.as_ref().map(|catalog| &*catalog.snapshot.cost_map));
     let mut optional = Object::new();
     mistral_options::map_openai_params(
         &ordered,

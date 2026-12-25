@@ -1,4 +1,3 @@
-use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
 use betterlite_core::cost::completion::lookup::NoHfConfig;
@@ -12,22 +11,16 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::resolution::ResolutionContext;
 
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
-
-pub(super) const fn catalogs(runtime: &AnthropicRuntime) -> CatalogSources<'_> {
-    CatalogSources {
-        patterns: &runtime.patterns,
-        runtime: &runtime.source,
-        packaged: &runtime.source,
-    }
-}
+use crate::live_catalog::LoadedCatalog;
 
 pub(super) fn capability_environment<'call>(
     runtime: &'call AnthropicRuntime,
+    loaded: &'call LoadedCatalog,
     resolution: &'call ResolutionContext<'call>,
     keys: &'call mut ModelCostKeys,
 ) -> CapabilityEnvironment<'call, NoDynamicMetadata, NoHfConfig> {
     CapabilityEnvironment {
-        metadata: metadata(runtime, resolution),
+        metadata: metadata(loaded, resolution),
         keys,
         dynamic: &NoDynamicMetadata,
         hf: &runtime.hf,
@@ -36,9 +29,12 @@ pub(super) fn capability_environment<'call>(
     }
 }
 
-pub(super) fn resolution(runtime: &AnthropicRuntime) -> ResolutionContext<'_> {
+pub(super) fn resolution<'call>(
+    runtime: &'call AnthropicRuntime,
+    loaded: &'call LoadedCatalog,
+) -> ResolutionContext<'call> {
     ResolutionContext {
-        catalog: &runtime.catalog,
+        catalog: &loaded.snapshot.catalog,
         known_model_names: &runtime.known_model_names,
         custom_providers: &runtime.custom_providers,
         environment: &runtime.environment,
@@ -49,13 +45,13 @@ pub(super) fn resolution(runtime: &AnthropicRuntime) -> ResolutionContext<'_> {
 }
 
 fn metadata<'call>(
-    runtime: &'call AnthropicRuntime,
+    loaded: &'call LoadedCatalog,
     resolution: &'call ResolutionContext<'call>,
 ) -> MetadataEnvironment<'call> {
     MetadataEnvironment {
-        model_cost: &runtime.map.entries,
-        vertex: &runtime.map.vertex,
-        generalizations: &runtime.catalog.generalizations,
+        model_cost: &loaded.snapshot.cost_map.entries,
+        vertex: &loaded.snapshot.cost_map.vertex,
+        generalizations: &loaded.snapshot.catalog.generalizations,
         resolution,
         normalizers: NameNormalizers {
             bedrock_base_model: get_bedrock_base_model,

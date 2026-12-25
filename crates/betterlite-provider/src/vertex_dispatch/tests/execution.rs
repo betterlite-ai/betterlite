@@ -48,6 +48,7 @@ use serde_json::Number;
 use tokio_util::task::TaskTracker;
 
 use crate::adapters::vertex_agent_stream::transport::{StreamHead, StreamTransport};
+use crate::live_catalog::LiveCatalog;
 use crate::vertex_dispatch::execution::{
     DeadlineTransport, LegacyState, MAX_RESPONSE_BYTES, agent_with, legacy_with, read_body,
 };
@@ -302,11 +303,13 @@ pub(super) fn composed() -> VertexChatRuntime<RefuseDownloads> {
     let partner = ProductionHandlers {
         credentials: CredentialCache::new(Arc::new(SystemClock), Arc::new(CountingExecutor::new())),
     };
+    // the test catalog over the bundled cost map, which the partner Claude path read before the store
+    let catalogs = LiveCatalog::bundled_map(Arc::clone(&catalog));
     VertexChatRuntime {
-        catalog: Arc::clone(&catalog),
         capabilities: CatalogLookup {
-            catalog: Arc::clone(&catalog),
+            model_cost: Arc::clone(&catalogs.store),
         },
+        catalog: catalogs,
         llm,
         clients: Clients {
             supplied: None,

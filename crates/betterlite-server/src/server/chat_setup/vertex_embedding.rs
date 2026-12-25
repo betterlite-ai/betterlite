@@ -16,12 +16,13 @@ use betterlite_core::operation::embedding::EmbeddingCall;
 use betterlite_core::vertex_embedding_dispatch::{Pinned, VertexEmbeddingDispatchError};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::validate::UserUrlPolicySource;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::{Extra, Json};
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::deployment::vertex::VertexChatDispatch;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_provider::bedrock_dispatch::runtime::media_fetcher;
+use betterlite_provider::live_catalog::LiveCatalog;
 use betterlite_provider::vertex_dispatch::execution::{LegacyEncodingError, LegacyState};
 use betterlite_provider::vertex_dispatch::runtime::{CatalogLookup, VertexChatRuntime};
 use betterlite_provider::vertex_embedding_binding::calls::VertexEmbeddingCalls;
@@ -75,7 +76,7 @@ pub fn vertex_embedding_calls(
         .map(|(model_id, deployment)| (model_id, deployment.pins))
         .collect();
     Ok(Some(Arc::new(VertexEmbeddingCalls {
-        catalog: mesh.catalog,
+        model_cost: mesh.model_cost,
         cache: mesh.cache,
         refresh: mesh.refresh,
         counter: Arc::new(RuntimeTextCounter {
@@ -118,18 +119,18 @@ fn chat_composition(
         .map_err(|source| VertexEmbeddingSetupError::Fetch { source })?;
     #[rustfmt::skip]
     let runtime: Arc<dyn VertexChatDispatch> = Arc::new(VertexChatRuntime {
-        catalog: Arc::clone(&mesh.catalog), capabilities: CatalogLookup { catalog: Arc::clone(&mesh.catalog) },
+        catalog: LiveCatalog::from(Arc::clone(&mesh.model_cost)), capabilities: CatalogLookup { model_cost: Arc::clone(&mesh.model_cost) },
         llm: VertexLlm { cache: mesh.cache, refresh: mesh.refresh }, clients: Clients { supplied: None, pooled: mesh.transport },
         transport: chat.client.clone(), fetcher, counter: Arc::new(mesh.counter),
         hooks, partner: ProductionHandlers { credentials: CredentialCache::new(mesh.clock, mesh.executor) },
-        legacy: LegacyState::new(mesh.catalog.as_ref()).map_err(|source| VertexEmbeddingSetupError::Tokenizer { source })?,
+        legacy: LegacyState::new(&mesh.model_cost.load().catalog).map_err(|source| VertexEmbeddingSetupError::Tokenizer { source })?,
     });
     Ok(runtime)
 }
 
 // The credential, cache and counter state a Vertex chat or embedding dispatch built at startup shares.
 struct VertexMesh {
-    catalog: Arc<ModelCatalog>,
+    model_cost: Arc<CatalogStore>,
     transport: Arc<ProxiedClient>,
     clock: Arc<dyn CredentialClock>,
     executor: Arc<VertexCredentialExecutor>,
@@ -144,7 +145,7 @@ fn vertex_mesh(
     tasks: &TaskTracker,
     aws: &AwsCredentialChain,
 ) -> Result<VertexMesh, VertexEmbeddingSetupError> {
-    let catalog = Arc::clone(&chat.model_cost.load().catalog);
+    let model_cost = Arc::clone(&chat.model_cost);
     let transport = Arc::new(chat.client.clone());
     let (clock, executor) = credential_parts(config, &chat.client, aws);
     let cache = Arc::new(CredentialCache::new(
@@ -152,10 +153,10 @@ fn vertex_mesh(
         Arc::<VertexCredentialExecutor>::clone(&executor),
     ));
     let refresh = Arc::new(CredentialRefresh::new(Arc::clone(&cache), tasks.clone()));
-    let counter = runtime_counter(config, &transport, &catalog)
+    let counter = runtime_counter(config, &transport, &model_cost.load().catalog)
         .map_err(|source| VertexEmbeddingSetupError::Limits { source })?;
     #[rustfmt::skip]
-    let mesh = VertexMesh { catalog, transport, clock, executor, cache, refresh, counter };
+    let mesh = VertexMesh { model_cost, transport, clock, executor, cache, refresh, counter };
     Ok(mesh)
 }
 

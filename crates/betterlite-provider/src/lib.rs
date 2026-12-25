@@ -44,6 +44,7 @@ pub mod langflow_chat;
 pub mod langgraph_chat;
 pub mod langgraph_stream;
 pub mod legacy_dispatch;
+pub mod live_catalog;
 pub mod manus_files;
 pub mod manus_responses;
 pub mod model_garden_call;

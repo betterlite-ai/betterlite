@@ -1,9 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_config::sections::anthropic_capability_catalog::Settings as Budgets;
-use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
 use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
 use betterlite_core::api::messages_native_call::seams::NativeMessagesCall;
@@ -14,7 +13,6 @@ use betterlite_core::api::messages_reasoning_route::seams::{
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_capability_predicates::CapabilityEnvironment;
@@ -22,7 +20,7 @@ use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::MetadataEnvironment;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
-use betterlite_models::model_metadata_resolution::names::{ModelCostMap, NameNormalizers};
+use betterlite_models::model_metadata_resolution::names::NameNormalizers;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve as route_model};
@@ -33,6 +31,7 @@ use super::exchange::record_request;
 use super::failure::{FailureContext, MessagesFailure};
 use super::send::{MessagesTarget, prepared_request, reply};
 use super::stream::stream_answer;
+use crate::live_catalog::{LiveCatalog, LoadedCatalog};
 
 // The provider B1134 routes every Claude model to, and the provider the beta header rules name.
 pub const ANTHROPIC: &str = "anthropic";
@@ -41,9 +40,8 @@ pub const ANTHROPIC: &str = "anthropic";
 pub struct AnthropicMessagesHost {
     pub client: ProxiedClient,
     pub redactor: Redactor,
-    pub catalog: Arc<ModelCatalog>,
-    pub map: ModelCostMap,
-    pub source: RawCatalog,
+    // the live cost map; every call loads it once and reads that snapshot and its RawCatalog
+    pub catalogs: LiveCatalog,
     pub patterns: CandidatePatterns,
     pub provider_catalog: Catalog,
     pub environment: BTreeMap<String, String>,
@@ -57,16 +55,17 @@ pub struct AnthropicMessagesHost {
 impl AnthropicMessagesHost {
     // The capability stack B1134's request transform asks its questions through.
     #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn capabilities<'stack>(
+    pub fn capabilities<'stack>(
         &'stack self,
+        loaded: &'stack LoadedCatalog,
         keys: &'stack mut ModelCostKeys,
         resolution: &'stack ResolutionContext<'stack>,
     ) -> CapabilityEnvironment<'stack, NoDynamicMetadata, NoHfConfig> {
         CapabilityEnvironment {
             metadata: MetadataEnvironment {
-                model_cost: &self.map.entries,
-                vertex: &self.map.vertex,
-                generalizations: &self.catalog.generalizations,
+                model_cost: &loaded.snapshot.cost_map.entries,
+                vertex: &loaded.snapshot.cost_map.vertex,
+                generalizations: &loaded.snapshot.catalog.generalizations,
                 resolution,
                 normalizers: NameNormalizers {
                     bedrock_base_model: get_bedrock_base_model,
@@ -84,9 +83,12 @@ impl AnthropicMessagesHost {
 
     // The resolver's borrowed inputs, rebuilt for every call.
     #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn resolution(&self) -> ResolutionContext<'_> {
+    pub fn resolution<'call>(
+        &'call self,
+        loaded: &'call LoadedCatalog,
+    ) -> ResolutionContext<'call> {
         ResolutionContext {
-            catalog: &self.catalog,
+            catalog: &loaded.snapshot.catalog,
             known_model_names: &self.known_model_names,
             custom_providers: &self.custom_providers,
             environment: &self.environment,
@@ -140,7 +142,8 @@ impl ProviderResolution for AnthropicMessagesHost {
             api_base: lookup.api_base,
             api_key: api_key.as_ref(),
         };
-        let context = self.resolution();
+        let loaded = self.catalogs.load();
+        let context = self.resolution(&loaded);
         let resolved = route_model(&request, &context).ok()?;
         Some(ResolvedTarget {
             model: resolved.model,

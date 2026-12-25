@@ -9,6 +9,7 @@ use betterlite_core::api::messages_native_execute::seams::{
     CacheControlHook as _, CacheControlRequest,
 };
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -80,9 +81,29 @@ fn db_override_anthropic_prompt_caching_ttl(
     assert_eq!(marks.contains("\"ttl\":\"5m\""), ttl == Some("5m"));
 }
 
+// each call loads the store, so a reload without the model's prompt caching flag stops the marks
+#[test]
+fn gateway_cache_follows_a_swapped_cost_map() {
+    let store = Arc::new(CatalogStore::bundled());
+    let cache = GatewayCache::new(
+        &load(ENABLED),
+        &BTreeMap::new(),
+        Arc::default(),
+        Arc::clone(&store),
+    );
+    assert!(marks_of(&cache).contains("cache_control"));
+    store.store(Arc::default());
+    assert!(!marks_of(&cache).contains("cache_control"));
+}
+
 fn gateway_cache(config: &Config) -> (GatewayCache, Arc<RuntimeOverrides>) {
     let overrides = Arc::new(RuntimeOverrides::default());
-    let built = GatewayCache::new(config, &BTreeMap::new(), Arc::clone(&overrides));
+    let built = GatewayCache::new(
+        config,
+        &BTreeMap::new(),
+        Arc::clone(&overrides),
+        Arc::new(CatalogStore::bundled()),
+    );
     (built, overrides)
 }
 

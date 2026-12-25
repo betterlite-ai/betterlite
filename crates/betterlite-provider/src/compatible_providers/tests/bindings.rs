@@ -35,7 +35,7 @@ pub(super) fn deployment(source: &str, environment: &[(&str, &str)], params: &st
     let runtime = RegionalRuntime::new(
         &config,
         &client,
-        Arc::new(ModelCatalog::default()),
+        Arc::default(),
         Arc::new(config.sections.user_url_policy.clone()),
     )
     .unwrap();

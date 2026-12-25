@@ -8,7 +8,6 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::regional_host_keys::Environment;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::UpstreamResponse;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_prompts::arguments::json::{Json, Object};
@@ -47,7 +46,7 @@ fn built_runtime() -> Arc<RegionalRuntime> {
         RegionalRuntime::new(
             &config(),
             &client(),
-            Arc::new(ModelCatalog::default()),
+            Arc::default(),
             Arc::new(config().sections.user_url_policy.clone()),
         )
         .expect("the runtime"),
@@ -67,7 +66,7 @@ fn token_runtime() -> Arc<RegionalRuntime> {
         RegionalRuntime::new(
             &loaded,
             &client(),
-            Arc::new(ModelCatalog::default()),
+            Arc::default(),
             Arc::new(loaded.sections.user_url_policy.clone()),
         )
         .expect("the runtime"),

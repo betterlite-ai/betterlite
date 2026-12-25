@@ -6,7 +6,7 @@ use betterlite_core::vertex_completion_dispatch::{
 };
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::verbose_hooks::VerboseHooks;
-use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatCall, VertexChatDispatch, VertexChatFailure, VertexChatFuture,
     VertexChatRequest, VertexEntry, VertexRejection,
@@ -21,6 +21,7 @@ use betterlite_vertex::model_policy::capabilities::{
 };
 
 use crate::adapters::vertex_agent_stream::transport::StreamTransport;
+use crate::live_catalog::LiveCatalog;
 use crate::vertex_partner_dispatch::ProductionHandlers;
 
 use super::convert;
@@ -28,9 +29,9 @@ use super::error::warn_rejection;
 use super::execution::LegacyState;
 use super::{execution, gemini, partner, route};
 
-// The model catalog's own capability flags, read under the provider/model name LiteLLM asks for first
+// The live model catalog's own capability flags, read under the provider/model name LiteLLM asks for first
 pub struct CatalogLookup {
-    pub catalog: Arc<ModelCatalog>,
+    pub model_cost: Arc<CatalogStore>,
 }
 
 impl ModelCapabilityLookup for CatalogLookup {
@@ -41,10 +42,12 @@ impl ModelCapabilityLookup for CatalogLookup {
         provider: &str,
     ) -> Result<bool, CapabilityLookupError> {
         let qualified = format!("{provider}/{model}");
+        let snapshot = self.model_cost.load();
+        let catalog = &snapshot.catalog;
         let entry = [qualified.as_str(), model]
             .into_iter()
-            .find_map(|name| self.catalog.lookup.get(name))
-            .and_then(|canonical| self.catalog.entries.get(canonical.as_ref()))
+            .find_map(|name| catalog.lookup.get(name))
+            .and_then(|canonical| catalog.entries.get(canonical.as_ref()))
             .ok_or_else(|| CapabilityLookupError {
                 message: format!("the model catalog has no entry for {qualified}"),
             })?;
@@ -58,7 +61,8 @@ impl ModelCapabilityLookup for CatalogLookup {
 
 // Everything the vertex_ai chat composition reaches, built once at startup beside the credential state.
 pub struct VertexChatRuntime<Fetch> {
-    pub catalog: Arc<ModelCatalog>,
+    // the live cost map, which each call loads once; the partner Claude path reads its RawCatalog too
+    pub catalog: LiveCatalog,
     pub capabilities: CatalogLookup,
     pub llm: VertexLlm,
     pub clients: Clients,
@@ -90,9 +94,7 @@ where
     let request = call.request;
     let resolution = resolve(request, call.settings)?;
     match resolution.route {
-        Route::Gemini => {
-            gemini::dispatch(runtime, request, &resolution, call.client, call.settings).await
-        }
+        Route::Gemini => gemini::dispatch(runtime, &call, &resolution).await,
         Route::Partner | Route::Gemma | Route::ModelGarden => {
             partner::dispatch(runtime, request, resolution, call.client).await
         }
