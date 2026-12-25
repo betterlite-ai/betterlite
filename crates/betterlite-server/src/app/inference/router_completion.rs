@@ -27,7 +27,7 @@ use crate::proxy_router::handle::RouterHandle;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
 use crate::routing::router_core::startup::StartupServicesError;
-use crate::routing::routing_budgets::Installed as RoutingBudgets;
+use crate::routing::routing_budgets::Slot as BudgetSlot;
 use crate::routing::routing_timeouts::RoutingTimeoutError;
 use crate::server::chat_setup::entry::RowInputs;
 use crate::server::error::ChatCallsError;
@@ -71,8 +71,8 @@ pub(crate) struct RouterSeam<'seam> {
     pub(crate) calls: Arc<ChatCalls>,
     // Router.cache: the usage windows and prompt affinity count in it, so a user router never reads the proxy's
     pub(crate) cache: Arc<DualCache<LocalMemoryOps>>,
-    // the proxy's provider budget runtime; a per-request router keeps no spend between requests, so it has none
-    pub(crate) budgets: Option<Arc<RoutingBudgets>>,
+    // the proxy's budget limiter slot; a per-request router keeps no spend between requests, so it has none
+    pub(crate) budgets: Option<Arc<BudgetSlot>>,
 }
 
 // the proxy router's seam: the startup router, config.yaml, the routing Runtime and the process's one ChatCalls
@@ -83,7 +83,7 @@ pub(crate) fn proxy_seam(state: &ServerState) -> Result<RouterSeam<'_>, RouterPo
         runtime: state.token_limits.as_ref(),
         calls: chat_calls(state).map_err(|source| RouterPortError::Calls(Box::new(source)))?,
         cache: Arc::clone(&state.shared.cache),
-        budgets: state.routing_budgets.get().cloned().flatten(),
+        budgets: Some(Arc::clone(&state.routing_budgets)),
     })
 }
 

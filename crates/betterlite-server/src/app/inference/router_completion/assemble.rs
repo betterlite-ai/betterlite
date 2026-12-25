@@ -68,6 +68,8 @@ fn base_adapters(
         source: Arc::new(CheckedSource {
             handle: Arc::clone(&seam.router),
             services: Arc::clone(&inputs.router_services),
+            state: Arc::downgrade(state),
+            runtime: Handle::current(),
         }),
         config: Arc::new(inputs.routing_config(seam.config, runtime)?),
     });

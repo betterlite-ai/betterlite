@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-mod applied_checks;
+pub(crate) mod applied_checks;
 mod budget_selection;
 mod compaction;
 pub(crate) mod cooldown_selection;
@@ -67,7 +67,7 @@ fn json_request(text: &str) -> RequestMap {
     serde_json::from_str(text).unwrap()
 }
 
-fn chat_request() -> RequestMap {
+pub(crate) fn chat_request() -> RequestMap {
     json_request(r#"{"model":"chat","messages":[{"role":"user","content":"hi"}]}"#)
 }
 
