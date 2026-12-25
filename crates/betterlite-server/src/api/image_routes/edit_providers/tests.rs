@@ -17,6 +17,8 @@ use crate::routing::simple_shuffle::pick_deployment;
 
 const OPENAI_REPLY: &str =
     r#"{"created":7,"data":[{"b64_json":"aGVsbG8="}],"usage":{"total_tokens":3}}"#;
+// the SDK's model_dump of OPENAI_REPLY, which the route answers: every declared field the reply left out is null
+const OPENAI_ANSWER: &str = r#"{"created":7,"data":[{"b64_json":"aGVsbG8=","revised_prompt":null,"url":null}],"usage":{"total_tokens":3,"output_tokens_details":null},"background":null,"output_format":null,"quality":null,"size":null}"#;
 const BEDROCK_REPLY: &str = r#"{"images": ["c3RhYg=="]}"#;
 
 async fn edited(
@@ -57,7 +59,7 @@ async fn edit_route_openai_edit_sends_the_sdk_multipart_request() {
     options.insert(String::from("quality"), Json::Text(String::from("hd")));
     let answer = edited(&route, &options).await.expect("the edit");
     assert!(reads(&reader).is_empty());
-    assert_eq!(answer.body, body(OPENAI_REPLY));
+    assert_eq!(answer.body, body(OPENAI_ANSWER));
     let sent = serving.finish().expect("the request");
     assert_eq!(sent.line, "POST /v1/images/edits HTTP/1.1");
     let head = sent.head.to_lowercase();
@@ -84,7 +86,7 @@ async fn edit_route_azure_edit_posts_to_the_deployment_images_edits_url() {
     ));
     let (route, reader) = recorded(&config, &[]);
     let answer = edited(&route, &one_image()).await.expect("the edit");
-    assert_eq!(answer.body, body(OPENAI_REPLY));
+    assert_eq!(answer.body, body(OPENAI_ANSWER));
     let sent = serving.finish().expect("the request");
     assert_eq!(
         sent.line,
@@ -196,7 +198,7 @@ async fn edit_route_hosted_vllm_edit_posts_the_openai_form_under_v1() {
     let config = loaded("hosted_vllm/qwen-image-edit", Some(&base), Some("vllm-key"));
     let (route, reader) = recorded(&config, &[]);
     let answer = edited(&route, &one_image()).await.expect("the edit");
-    assert_eq!(answer.body, body(OPENAI_REPLY));
+    assert_eq!(answer.body, body(OPENAI_ANSWER));
     let sent = serving.finish().expect("the request");
     assert_eq!(sent.line, "POST /v1/images/edits HTTP/1.1");
     let head = sent.head.to_lowercase();
