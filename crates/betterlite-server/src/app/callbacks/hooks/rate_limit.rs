@@ -90,7 +90,7 @@ where
     Build: FnOnce() -> Handler,
 {
     let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
-    let built = Arc::clone(held.get_or_insert_with(|| Arc::new(build())));
+    let handler = Arc::clone(held.get_or_insert_with(|| Arc::new(build())));
     drop(held);
-    built
+    handler
 }

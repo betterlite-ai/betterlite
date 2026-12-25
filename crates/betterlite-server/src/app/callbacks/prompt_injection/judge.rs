@@ -11,40 +11,9 @@ use indexmap::IndexMap;
 
 use crate::app::guardrails::policy_tools::completion::answer_body;
 
-// llm_router.acompletion on the proxy's own router: no HTTP request back to the proxy, so the judge call runs no proxy hook
-pub(super) struct RouterJudge {
-    pub(super) completion: RouterCompletion,
-}
-
-impl RouterJudge {
-    async fn ask(
-        &self,
-        model: &str,
-        system_prompt: &str,
-        user_prompt: &str,
-    ) -> Result<Option<String>, RouterError> {
-        let request = RequestMap::from([
-            (String::from("model"), Json::Text(model.to_owned())),
-            (
-                String::from("messages"),
-                Json::List(vec![
-                    message("system", system_prompt),
-                    message("user", user_prompt),
-                ]),
-            ),
-        ]);
-        let answer = Box::pin(self.completion.acompletion(request)).await?;
-        // a stream is not a ModelResponse, so LiteLLM finds no attack in it
-        let Some(body) = answer_body(answer).await else {
-            return Ok(None);
-        };
-        Ok(first_choice_text(&body))
-    }
-}
-
-// one moderation call's judge: the router when llm_api_check built one; without it the detector never asks
+// one moderation call's judge: llm_router.acompletion on the proxy's own router when llm_api_check built one, so the judge call runs no proxy hook; without it the detector never asks
 pub(super) struct CallJudge<'call> {
-    pub(super) router: Option<&'call RouterJudge>,
+    pub(super) router: Option<&'call RouterCompletion>,
     // PromptInjectionError::Judge carries no router error, so the hook reads the router's own exception back from here
     pub(super) failure: Mutex<Option<RouterError>>,
 }
@@ -60,13 +29,28 @@ impl InjectionJudge for CallJudge<'_> {
         let Some(router) = self.router else {
             return Ok(None);
         };
-        router
-            .ask(model, system_prompt, user_prompt)
-            .await
-            .map_err(|error| {
+        let request = RequestMap::from([
+            (String::from("model"), Json::Text(model.to_owned())),
+            (
+                String::from("messages"),
+                Json::List(vec![
+                    message("system", system_prompt),
+                    message("user", user_prompt),
+                ]),
+            ),
+        ]);
+        let answer = match Box::pin(router.acompletion(request)).await {
+            Ok(answer) => answer,
+            Err(error) => {
                 *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
-                PromptInjectionError::Judge
-            })
+                return Err(PromptInjectionError::Judge);
+            }
+        };
+        // a stream is not a ModelResponse, so LiteLLM finds no attack in it
+        let Some(body) = answer_body(answer).await else {
+            return Ok(None);
+        };
+        Ok(first_choice_text(&body))
     }
 }
 

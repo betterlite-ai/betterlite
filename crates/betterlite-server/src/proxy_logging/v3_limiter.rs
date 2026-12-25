@@ -119,7 +119,7 @@ fn build_assembly(
 ) -> (Arc<RateLimiterAssembly>, batch::BatchShared) {
     let scripts = ScriptSet::new(&usage_cache);
     let batch_shared = batch::BatchShared::new(Arc::clone(&usage_cache), &scripts);
-    let stores = build_stores(Arc::clone(&usage_cache), &scripts);
+    let stores = build_stores(usage_cache, &scripts);
     let clock: Arc<dyn LimiterClock> = Arc::new(SystemLimiterClock);
     let limits = build_limits(
         settings,

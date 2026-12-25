@@ -15,9 +15,10 @@ use betterlite_guardrails::prompt_injection::pool::HeuristicsPool;
 use betterlite_models::billing_text::FormattedPromptData;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::http_detail;
 
-use self::judge::{CallJudge, RouterJudge};
+use self::judge::CallJudge;
 use crate::api::anthropic_messages_routes::errors::blocked::decision_json;
 use crate::app::inference::router_completion::{RouterPortError, router_completion};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -42,7 +43,7 @@ pub enum BuildError {
 pub struct InjectionCallback {
     detector: PromptInjectionDetection,
     // built only when llm_api_check is on, so a heuristics-only config starts without a model_list
-    judge: Option<RouterJudge>,
+    judge: Option<RouterCompletion>,
 }
 
 pub fn build(state: &Arc<ServerState>) -> Result<Arc<InjectionCallback>, BuildError> {
@@ -75,8 +76,7 @@ pub fn build(state: &Arc<ServerState>) -> Result<Arc<InjectionCallback>, BuildEr
     let judge = llm_api_check
         .then(|| router_completion(state))
         .transpose()
-        .map_err(BuildError::Router)?
-        .map(|completion| RouterJudge { completion });
+        .map_err(BuildError::Router)?;
     Ok(Arc::new(InjectionCallback { detector, judge }))
 }
 
@@ -117,16 +117,16 @@ impl ProxyCallback for InjectionCallback {
         call_type: HookCallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
         let fields = PromptFields::read(data);
-        let outcome = self
+        let checked = self
             .detector
             .pre_call(detector_call_type(call_type), &fields.request())
-            .await
-            .map_err(|error| detector_error(&error))?;
-        // the reject_as_response string, which process_pre_call_response answers as a chat reply
-        Ok(match outcome {
-            PreCallOutcome::Pass => PreCallReturn::Unchanged,
-            PreCallOutcome::RejectedAsMessage(message) => PreCallReturn::Text(message),
-        })
+            .await;
+        match checked {
+            Ok(PreCallOutcome::Pass) => Ok(PreCallReturn::Unchanged),
+            // the reject_as_response string, which process_pre_call_response answers as a chat reply
+            Ok(PreCallOutcome::RejectedAsMessage(message)) => Ok(PreCallReturn::Text(message)),
+            Err(error) => Err(detector_error(&error)),
+        }
     }
 
     async fn moderation(

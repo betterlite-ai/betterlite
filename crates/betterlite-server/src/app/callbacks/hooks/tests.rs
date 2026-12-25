@@ -461,7 +461,8 @@ async fn the_v3_failure_hook_drops_the_stash_of_its_call() {
         status: 500,
         detail: "the provider failed".to_owned(),
     };
-    let reply = hook.post_call_failure(&mut data, &error, &project_key(), None);
+    let key = project_key();
+    let reply = hook.post_call_failure(&mut data, &error, &key, None);
     assert_eq!(reply.await.unwrap(), FailureReply::Original);
     assert!(hook.stashes.is_empty());
 }
