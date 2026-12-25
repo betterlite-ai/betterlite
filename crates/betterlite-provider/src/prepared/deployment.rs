@@ -98,9 +98,7 @@ impl Deployment {
     }
 
     pub fn from_params(mut params: IndexMap<String, JsonValue>) -> Result<Self, DeploymentError> {
-        for reserved in RESERVED_PARAMS {
-            params.shift_remove(reserved);
-        }
+        params.retain(|name, _| !RESERVED_PARAMS.contains(&name.as_str()));
         let model = parse::text(params.shift_remove("model"), "model")?
             .ok_or(DeploymentError::MissingModel)?;
         let api_base = parse::text(params.shift_remove("api_base"), "api_base")?

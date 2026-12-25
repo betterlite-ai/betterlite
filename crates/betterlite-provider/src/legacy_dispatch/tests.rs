@@ -15,6 +15,8 @@ use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::response::ChatUsage;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use http::HeaderMap;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderName};
 use rstest::rstest;
@@ -219,8 +221,12 @@ fn experimental_handler(mut entry: Deployment) -> Deployment {
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     let lookup = BTreeMap::new();
     let config = ConfigLoader { lookup }.load("model_list: []\n").unwrap();
-    let mut runtime =
-        RegionalRuntime::new(&config, &client, Arc::new(ModelCatalog::default())).unwrap();
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::default(),
+    };
+    let catalog = Arc::new(ModelCatalog::default());
+    let mut runtime = RegionalRuntime::new(&config, &client, catalog, secrets).unwrap();
     runtime.hosted.experimental_handler = true;
     entry.regional = Some(Arc::new(runtime));
     entry
