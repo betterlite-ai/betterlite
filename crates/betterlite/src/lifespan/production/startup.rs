@@ -36,13 +36,13 @@ use crate::lifespan::ports::{
     AgentGrantMigration, DatabaseSetupInputs, Db, Env, ModelInfoRefreshRequest, StartupSteps,
     StepFuture, StepResult, StepUnit, TracingSession, UsageRedisInputs,
 };
-use crate::lifespan::sync_wiring::reload_sources::CatalogJitter;
 use crate::startup_checks::database_steps::{
     OpenDatabase, migrate_agent_grants, migrate_passwords,
 };
 use crate::startup_checks::jwt::init_jwt_auth;
 use crate::startup_checks::stores::agents::RegistryAgents;
 use crate::verbose_levels::LevelPlan;
+use betterlite_server_ops::periodic_reloads::sources::CatalogJitter;
 
 fn register_job_inputs(inputs: BackgroundJobInputs) -> StepFuture<'static, RegisteredJobs> {
     Box::pin(async move {
