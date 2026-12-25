@@ -19,14 +19,10 @@ async fn embedding_attempt_builds_litellm_arguments_in_order() {
     );
     let input = Json::List(vec![text("one"), text("two")]);
     let caller = request(&[("user", text("caller"))]);
+    let scope = AttemptScope::default();
     harness
         .calls
-        .async_call(
-            "embed",
-            AsyncCall::Embedding(input.clone()),
-            caller,
-            &AttemptScope::default(),
-        )
+        .async_call("embed", AsyncCall::Embedding(input.clone()), caller, &scope)
         .await
         .expect("the embedding answers");
     let selections = lock(&harness.routing.selections);

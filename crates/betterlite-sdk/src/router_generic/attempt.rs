@@ -58,15 +58,13 @@ pub(super) async fn generic_attempt(
     let selected = routing.select_editing(&selection).await;
     let deployment = match selected {
         Ok(picked) => picked.apply(&mut request, &mut messages),
+        Err(_) if passthrough => return passthrough_call(plain, &group, request).await,
         Err(error) => {
-            if !passthrough {
-                return Err(fail_selection(
-                    parts,
-                    &group,
-                    GenericError::from(error.class),
-                ));
-            }
-            return passthrough_call(plain, &group, request).await;
+            return Err(fail_selection(
+                parts,
+                &group,
+                GenericError::from(error.class),
+            ));
         }
     };
     let call = DeploymentCall {
