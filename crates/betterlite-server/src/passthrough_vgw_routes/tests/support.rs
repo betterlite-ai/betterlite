@@ -11,7 +11,6 @@ use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::proxy::ProxyPolicy;
-use betterlite_config::sections::gigachat_route::Settings as GigachatRouteSettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::ProxyTrust;
 use betterlite_core::api::request_principal_metadata::Metadata;
@@ -25,6 +24,7 @@ use betterlite_openai::watsonx_auth::WatsonxAuth;
 use betterlite_openai::watsonx_auth::environment::WatsonxEnvironment;
 use betterlite_router::model_catalog_lookup::error::LookupError;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use futures_util::StreamExt as _;
 use futures_util::stream::iter as stream_iter;
 use indexmap::IndexMap;
@@ -37,7 +37,7 @@ use super::super::{CatalogSource, VgwRouteDeps, router};
 use crate::api::proxy_endpoint_support::ModelNameCatalog;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::caller_through_key_stage;
-use crate::pass_through_credentials::{PassThroughSecrets, PassthroughEndpointRouter};
+use crate::pass_through_credentials::PassthroughEndpointRouter;
 use crate::pass_through_lifecycle::handler::ports::SseByteStream;
 use crate::passthrough_processor::{PassthroughCall, PassthroughProcessor};
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
@@ -410,7 +410,6 @@ pub(super) struct Fixture {
     environment: Vec<(&'static str, &'static str)>,
     models: Vec<&'static str>,
     with_router: bool,
-    gigachat_api_base: Option<&'static str>,
 }
 
 pub(super) struct Handles {
@@ -431,7 +430,6 @@ impl Fixture {
             ],
             models: Vec::new(),
             with_router: true,
-            gigachat_api_base: None,
         }
     }
 
@@ -446,7 +444,7 @@ impl Fixture {
     }
 
     pub(super) fn gigachat_api_base(mut self, base: &'static str) -> Self {
-        self.gigachat_api_base = Some(base);
+        self.environment.push(("GIGACHAT_API_BASE", base));
         self
     }
 
@@ -480,9 +478,6 @@ impl Fixture {
             router: passthrough_router_port,
             processor: Arc::clone(&processor),
             tokens: Arc::<FakeTokens>::clone(&tokens),
-            gigachat_route: GigachatRouteSettings {
-                api_base: self.gigachat_api_base.map(str::to_owned),
-            },
             watsonx,
         };
         (
@@ -521,9 +516,9 @@ impl Fixture {
             deployments: Vec::new(),
             resolve_provider: Arc::new(|_model, _provider| None),
             credentials: CredentialSnapshot::new(Vec::new()),
-            secrets: PassThroughSecrets {
-                environment: Arc::new(AsyncMutex::new(environment.clone())),
+            secrets: LiveSecrets {
                 lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(AsyncMutex::new(environment.clone())),
             },
             vertex_by_deployment_key: BTreeMap::new(),
             default_vertex_config: None,
