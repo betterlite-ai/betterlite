@@ -26,14 +26,13 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-use tokio::time::{sleep, timeout};
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
+use self::upstream::provider;
+
 const ANSWER: &str = r#"{"id":"c1","object":"chat.completion","created":7,"model":"upstream-model","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}"#;
-const LIMITS: &str = "x-ratelimit-remaining-requests: 9\r\nx-ratelimit-reset-requests: 1s\r\n";
 const NO_DELAY: Duration = Duration::ZERO;
 
 struct Exchange {
@@ -68,28 +67,6 @@ struct RouterFields {
     error: String,
 }
 
-async fn provider(listener: TcpListener, reply: (u16, &str), delay: Duration) -> String {
-    let Ok(Ok((mut stream, _))) = timeout(Duration::from_secs(1), listener.accept()).await else {
-        return String::new();
-    };
-    let mut received = Vec::new();
-    while !received.ends_with(b"\r\n\r\n") {
-        received.push(stream.read_u8().await.unwrap());
-    }
-    let mut body = vec![0_u8; 4096];
-    let read = stream.read(&mut body).await.unwrap();
-    sleep(delay).await;
-    let (status, answer) = reply;
-    let head = format!(
-        "HTTP/1.1 {status} X\r\n{LIMITS}content-length: {}\r\n\r\n",
-        answer.len()
-    );
-    let _written = stream.write_all(format!("{head}{answer}").as_bytes()).await;
-    body.truncate(read);
-    received.extend(body);
-    String::from_utf8(received).unwrap()
-}
-
 async fn exchange(
     path: &str,
     request: &str,
@@ -112,7 +89,7 @@ async fn exchange(
     }
     let call = booted(&source, &environment)
         .oneshot(builder.body(Body::from(request.to_owned())).unwrap());
-    let upstream = Box::pin(provider(listener, reply, delay));
+    let upstream = Box::pin(provider(listener, reply, delay, Duration::from_secs(1)));
     let (sent, answered) = tokio::join!(upstream, Box::pin(call));
     let response = answered.unwrap();
     let status = response.status().as_u16();
@@ -678,6 +655,7 @@ mod stream_state;
 mod subscription;
 mod success_log;
 mod unknown_model_cases;
+mod upstream;
 mod xai_failure_logging;
 
 #[tokio::test]

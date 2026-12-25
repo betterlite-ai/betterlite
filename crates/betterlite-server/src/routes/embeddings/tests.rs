@@ -804,6 +804,7 @@ fn embedding_router(
             azure,
             logging: None,
             legacy: None,
+            system_messages_first: false,
         },
     )
 }

@@ -290,6 +290,7 @@ impl ServerState {
             azure: &self.azure_runtime.composition,
             logging: None,
             legacy: Some(&self.shared.legacy_providers),
+            system_messages_first: false,
         }
     }
 }

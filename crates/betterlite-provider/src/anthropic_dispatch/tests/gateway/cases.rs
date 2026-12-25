@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::str::from_utf8;
 use std::time::Duration;
 
@@ -419,7 +420,8 @@ async fn the_upstream_timeout_is_the_operation_timeout() {
     let mut hanging = JoinSet::new();
     hanging.spawn(hold(listener));
     let client = support::client();
-    let deployment = support::deployment(&client, &base, MODEL, HANG);
+    let secrets = support::environment_secrets(BTreeMap::new());
+    let deployment = support::deployment(&client, &base, MODEL, HANG, secrets);
     let harness = Harness {
         base,
         client,

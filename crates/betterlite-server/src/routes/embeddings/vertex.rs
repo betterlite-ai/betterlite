@@ -61,6 +61,7 @@ impl EmbeddingCall for EmbeddingCalls {
                     azure: &self.azure,
                     logging: None,
                     legacy: self.legacy.as_ref(),
+                    system_messages_first: false,
                 },
             )
             .await

@@ -83,6 +83,7 @@ fn embedding_router(executor: &Arc<ChatExecutor>, state: &ServerState) -> Router
             azure: &Arc::new(Composition::default()),
             logging: None,
             legacy: None,
+            system_messages_first: false,
         },
     )
 }
