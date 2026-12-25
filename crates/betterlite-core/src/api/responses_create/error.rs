@@ -28,6 +28,8 @@ pub struct InterceptionError {
 #[error("{message}")]
 pub struct BridgeError {
     pub message: String,
+    // a LiteLLM exception the bridge raised, such as the session's BadRequestError; exception_type passes it unchanged
+    pub class: Option<ErrorClass>,
 }
 #[derive(Debug, Error)]
 pub enum CreateError {
@@ -97,24 +99,17 @@ impl CreateError {
     }
     #[must_use]
     pub fn error_class(&self, provider: &str, model: &str, redactor: &Redactor) -> ErrorClass {
+        if let Self::Bridge(BridgeError {
+            class: Some(class), ..
+        }) = self
+        {
+            return class.clone();
+        }
         if let Self::Compatibility(failure) = self {
             return compatibility_failure(*failure, model, Some(provider), redactor);
         }
         if let Self::Affinity(error) = self {
-            let context = ErrorContext {
-                message: format!("litellm.BadRequestError: {error}"),
-                model: Some(model.to_owned()),
-                provider: Some(provider.to_owned()),
-                max_retries: None,
-                num_retries: None,
-                body_type: None,
-                body_param: None,
-                body_code: None,
-            };
-            return ErrorClass::BadRequest(Box::new(ResponseDetails::with_status(
-                context,
-                Some(400),
-            )));
+            return affinity_class(error, provider, model);
         }
         let (error_str, status) = if let Self::Request(HttpCreateError::Provider(error)) = self {
             (error.message.clone(), Some(error.status_code))
@@ -137,4 +132,19 @@ impl CreateError {
         };
         dispatch(&DispatchInput::Raw(Box::new(exception)), redactor)
     }
+}
+
+// the affinity header check raises LiteLLM's BadRequestError with its 400
+fn affinity_class(error: &AffinityError, provider: &str, model: &str) -> ErrorClass {
+    let context = ErrorContext {
+        message: format!("litellm.BadRequestError: {error}"),
+        model: Some(model.to_owned()),
+        provider: Some(provider.to_owned()),
+        max_retries: None,
+        num_retries: None,
+        body_type: None,
+        body_param: None,
+        body_code: None,
+    };
+    ErrorClass::BadRequest(Box::new(ResponseDetails::with_status(context, Some(400))))
 }
