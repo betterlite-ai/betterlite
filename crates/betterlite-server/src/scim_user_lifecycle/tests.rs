@@ -32,7 +32,7 @@ use super::profile::role_settings;
 use super::{COLLECTION, routes};
 use crate::routes::tests::{empty_config, state_for};
 use crate::server::chat_setup::chat_executor;
-use crate::server::shared_state::shared_for;
+use crate::server::shared_state::tests::shared_for;
 use crate::state::audit_sink;
 use crate::state::{ServerState, auth_key_lookup};
 use betterlite_auth::auth_user_lookup::cache::UserCache as _;
