@@ -34,7 +34,7 @@ const ALEPH_ANSWER: &str = r#"{"completions":[{"completion":"hello","finish_reas
 const RATE_LIMITED: &str = r#"{"error":{"message":"slow down","type":"rate_limit_error"}}"#;
 const UNREACHABLE: &str = "127.0.0.1:1";
 // a config.yaml row without its own key, so startup flags it key false and the Aleph Alpha arm takes aleph_alpha_key
-const KEYLESS_PROXY_CONFIG: &str = "litellm_settings:\n  aleph_alpha_key: proxy-aleph-key\nmodel_list:\n  - model_name: proxy-model\n    model_info:\n      id: proxy-keyless\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://127.0.0.1:1/v1\n";
+const KEYLESS_PROXY_CONFIG: &str = "litellm_settings:\n  aleph_alpha_key: proxy-aleph-key\nmodel_list:\n  - model_name: proxy-model\n    model_info:\n      id: proxy-keyless\n    litellm_params:\n      model: aleph_alpha/luminous-base-control\n      custom_llm_provider: aleph_alpha\n      api_base: http://127.0.0.1:1/complete\n";
 
 // config.yaml sends OpenAI rows to the chat bridge, since the router's messages call has no Responses API leg
 fn proxy_config(address: &str) -> String {

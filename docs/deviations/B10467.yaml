@@ -22,4 +22,20 @@ deviations:
     why: >-
       One client request would otherwise turn response caching on for every later request to the proxy.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L972-L976
+  - what: >-
+      A user_config aleph_alpha row uses only its own api_key and api_base: without them it never takes
+      litellm.aleph_alpha_key, ALEPH_ALPHA_API_KEY, ALEPHALPHA_API_KEY, litellm.api_key, litellm.api_base or
+      ALEPH_ALPHA_API_BASE. LiteLLM's per-request Router calls the same in-process completion, whose aleph_alpha arm
+      falls back to all of them.
+    why: >-
+      The row's api_base is a host the client names, so a fallback key would go to the client. The proxy's flags that
+      say which config.yaml rows set their own key are keyed by model id, which a client can copy into its own row.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L3009-L3019
+  - what: >-
+      A user_config row whose provider only a custom_provider_map entry serves fails with LiteLLM's unknown provider
+      error; LiteLLM's per-request Router finds the handler config.yaml registered in litellm.custom_provider_map.
+    why: >-
+      A handler is the proxy owner's code and may read the proxy's own credentials, so a client row would call it
+      with its own api_base and arguments.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5002-L5008
 kept_bugs: []
