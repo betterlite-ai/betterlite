@@ -1,0 +1,30 @@
+kind: websocket
+name: upstream-internal-failure
+config: |
+  general_settings:
+    disable_model_info_refresh: true
+  model_list:
+    - model_name: chat-only
+      litellm_params:
+        model: anthropic/claude-oracle
+        api_base: __WEBSOCKET_PROVIDER__
+        api_key: sk-provider
+path: /v1/realtime?model=chat-only
+headers:
+  Authorization: Bearer sk-test
+requested_subprotocols: []
+expected_http_status: 101
+negotiated_subprotocol: null
+no_upstream_connection: true
+frames:
+- direction: provider_to_client
+  action: expect
+  text: '{"type": "error", "error": {"type": "server_error", "message": "Unsupported
+    model: claude-oracle"}}'
+execution_seconds: 10
+env:
+  LITELLM_MASTER_KEY: sk-test
+close:
+  initiator: provider
+  code: 1011
+  reason: 'Unsupported model: claude-oracle'

@@ -1,0 +1,29 @@
+# The rerank route has no model-list router yet, so the deployment's key and base also sit in the names the direct path reads.
+name: huggingface-rerank
+config: |
+  model_list:
+    - model_name: huggingface/BAAI/bge-reranker-base
+      litellm_params:
+        model: huggingface/BAAI/bge-reranker-base
+        api_base: "{{upstream}}"
+        api_key: oracle-huggingface-rerank-key
+  router_settings: {num_retries: 0}
+env:
+  HUGGINGFACE_API_KEY: oracle-huggingface-rerank-key
+  HF_API_BASE: "{{upstream}}"
+request:
+  method: POST
+  path: /v1/rerank
+  headers: {content-type: application/json, authorization: Bearer oracle-master}
+  body: {model: huggingface/BAAI/bge-reranker-base, query: hello, documents: [first, second], top_n: 2}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      - {index: 1, score: 0.75}
+      - {index: 0, score: 0.25}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: [{pointer: /id, why: both sides mint a fresh uuid4 for a Hugging Face reply}]

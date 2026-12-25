@@ -2,6 +2,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use betterlite_bedrock::agentcore_stream::UuidV4;
+use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_bedrock::realtime_transport::runtime::SdkRuntime;
 use betterlite_core::api::realtime_backend_transport::protocol::ClientHandle;
 use betterlite_core::api::realtime_guardrails::callback::RealtimeGuardrail;
@@ -16,7 +17,6 @@ use betterlite_provider::api::realtime_websocket_session::RealtimeSessionDeps;
 use tokio_util::sync::CancellationToken;
 
 use super::super::session::RealtimeSession;
-use super::super::wiring::ChainCredentials;
 
 // B10215's object, its queue and the object's failure dispatch, over the state one call recorded
 #[cfg_attr(test, mutants::skip)]
@@ -51,7 +51,7 @@ pub(crate) fn session_deps<'deps>(
     logging_session_id: &'deps str,
     logging: RealtimeLoggingPorts,
     cancellation: CancellationToken,
-) -> RealtimeSessionDeps<'deps, Infallible, SdkRuntime, ChainCredentials> {
+) -> RealtimeSessionDeps<'deps, Infallible, SdkRuntime, AwsCredentialChain> {
     let guardrails: &[&dyn RealtimeGuardrail<Error = Infallible>] = &[];
     RealtimeSessionDeps {
         dialer: Arc::clone(&session.dialer),
@@ -65,7 +65,7 @@ pub(crate) fn session_deps<'deps>(
         max_message_size_bytes: session.max_message_size_bytes,
         cancellation,
         bedrock_runtime: &session.bedrock_runtime,
-        bedrock_credentials: &session.bedrock_credentials,
+        bedrock_credentials: session.bedrock_credentials.as_ref(),
         ids: Box::new(UuidV4),
         logging,
     }

@@ -68,7 +68,12 @@ where
         Ok(charged) => charged,
         Err(error) => {
             if let Some(reservation) = input.reservation {
-                release_after_failed_write(ports.reservations, reservation).await;
+                release_then_invalidate(
+                    ports.reservations,
+                    reservation,
+                    "Failed to release budget reservation after database update failed",
+                )
+                .await;
             }
             return Err(SpendSettlementError::Write(error));
         }
@@ -185,18 +190,16 @@ async fn drop_reserved_counters(
     lock(&reservation.0).finalized = true;
 }
 
-// a failed write still frees the reservation, and a failed release drops its counters; the write error is what the caller sees
-async fn release_after_failed_write(
+// a failed write and the realtime finally both free the reservation, and a failed release drops its counters; the caller's text names its path
+pub async fn release_then_invalidate(
     reservations: &dyn ReservationSettlement,
     reservation: &ReservationHandle,
+    release_failure: &str,
 ) {
     let Err(error) = reservations.release(reservation).await else {
         return;
     };
-    tracing::error!(
-        %error,
-        "Failed to release budget reservation after database update failed"
-    );
+    tracing::error!(%error, "{release_failure}");
     if let Err(invalidation) = reservations.invalidate(reservation).await {
         tracing::error!(
             error = %invalidation,

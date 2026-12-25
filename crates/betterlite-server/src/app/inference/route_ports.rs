@@ -42,7 +42,8 @@ pub(crate) fn rerank_executor(
     state: &Arc<ServerState>,
 ) -> Result<(String, Arc<dyn GenericCallExecutor>), RouterCallsError> {
     let client = Arc::new(state.shared.client.clone());
-    let counter = runtime_counter(&state.config, &client, &state.shared.bundled_catalog)
+    let snapshot = state.shared.model_cost.load();
+    let counter = runtime_counter(&state.config, &client, &snapshot.catalog)
         .map_err(|source| RouterPortError::Counter(Box::new(source)))?;
     let metadata = AttemptMetadata {
         service: state.cost_service.service.as_ref().ok().map(Arc::clone),

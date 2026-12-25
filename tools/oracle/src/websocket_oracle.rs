@@ -92,6 +92,8 @@ pub struct WebSocketCase {
     #[serde(default)]
     pub expected_upstream_auth: Option<String>,
     #[serde(default)]
+    pub no_upstream_connection: bool,
+    #[serde(default)]
     pub expected_refusal_body: Option<String>,
     #[serde(default)]
     pub expected_error: Option<ExpectedError>,

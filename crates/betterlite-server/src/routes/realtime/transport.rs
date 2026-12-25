@@ -58,7 +58,7 @@ mod endpoint;
 const CALL_TYPE: &str = "arealtime_calls";
 
 // The provider transport behind the handler's dispatch port, with the server's pooled client and resolution state.
-pub(super) struct Transport {
+pub(in crate::routes) struct Transport {
     executor: Arc<ChatExecutor>,
     client: ProxiedClient,
     catalog: Arc<ModelCatalog>,
@@ -72,12 +72,12 @@ pub(super) struct Transport {
 impl Transport {
     // the oracle cases reach this server wiring; no in-scope unit test does
     #[cfg_attr(test, mutants::skip)]
-    pub(super) fn build(state: &Arc<ServerState>, request_timeout_seconds: f64) -> Self {
+    pub(in crate::routes) fn build(state: &Arc<ServerState>, request_timeout_seconds: f64) -> Self {
         let config = &state.config;
         Self {
             executor: Arc::clone(&state.executor),
             client: state.shared.client.clone(),
-            catalog: Arc::clone(&state.shared.bundled_catalog),
+            catalog: Arc::clone(&state.shared.model_cost.load().catalog),
             environment: state.shared.environment.clone(),
             known_model_names: config
                 .model_list
@@ -91,7 +91,7 @@ impl Transport {
     }
 
     #[cfg_attr(test, mutants::skip)]
-    fn resolution(&self) -> ResolutionContext<'_> {
+    pub(in crate::routes) fn resolution(&self) -> ResolutionContext<'_> {
         ResolutionContext {
             catalog: self.catalog.as_ref(),
             known_model_names: &self.known_model_names,

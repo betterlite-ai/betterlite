@@ -1,0 +1,32 @@
+kind: websocket
+name: realtime-query-projection-cache
+config: |
+  general_settings:
+    disable_model_info_refresh: true
+  model_list:
+    - model_name: realtime-a
+      litellm_params:
+        model: openai/realtime-a
+        api_base: __WEBSOCKET_PROVIDER__
+        api_key: sk-provider-a
+    - model_name: realtime-b
+      litellm_params:
+        model: openai/realtime-b
+        api_base: __WEBSOCKET_PROVIDER__
+        api_key: sk-provider-b
+path: /v1/realtime?model=realtime-a&model=realtime-b&ignored=y
+headers:
+  Authorization: Bearer sk-test
+requested_subprotocols: []
+expected_http_status: 101
+negotiated_subprotocol: null
+frames: []
+execution_seconds: 10
+env:
+  LITELLM_MASTER_KEY: sk-test
+expected_upstream_query: model=realtime-b
+expected_upstream_auth: Bearer sk-provider-b
+close:
+  initiator: provider
+  code: 1000
+  reason: finished

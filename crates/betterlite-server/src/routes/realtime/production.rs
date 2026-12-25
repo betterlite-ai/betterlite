@@ -111,27 +111,29 @@ impl Enrich {
     }
 }
 
-// B014's route_request: the router's weighted pick over the model group.
-pub(super) struct Routing {
-    pub(super) executor: Arc<ChatExecutor>,
+// B014's route_request: the router's weighted pick over the model group; the realtime websocket route picks through it too.
+pub(in crate::routes) struct Routing {
+    pub(in crate::routes) executor: Arc<ChatExecutor>,
+}
+
+impl Routing {
+    // the picked deployment itself, so the websocket route reads every litellm_params value it carries
+    #[cfg_attr(test, mutants::skip)]
+    pub(in crate::routes) fn pick(&self, model: &str) -> Result<&ChatDeployment, RealtimeFailure> {
+        pick_deployment(&self.executor, model).map_err(|_error| {
+            let endpoint = route_endpoint(ROUTE_TYPE).unwrap_or(ROUTE_TYPE);
+            let not_found = ProxyModelNotFoundError::new(endpoint, model, true);
+            let status = ProxyModelNotFoundError::STATUS.as_u16();
+            RealtimeFailure::http(status, http_exception_text(&not_found))
+        })
+    }
 }
 
 #[async_trait]
 impl RealtimeCallsRouting for Routing {
     #[cfg_attr(test, mutants::skip)]
     async fn route(&self, model: &str) -> Result<RoutedCalls, RealtimeFailure> {
-        match pick_deployment(&self.executor, model) {
-            Ok(deployment) => Ok(routed(deployment)),
-            Err(_error) => {
-                let endpoint = route_endpoint(ROUTE_TYPE).unwrap_or(ROUTE_TYPE);
-                let not_found = ProxyModelNotFoundError::new(endpoint, model, true);
-                let status = ProxyModelNotFoundError::STATUS.as_u16();
-                Err(RealtimeFailure::http(
-                    status,
-                    http_exception_text(&not_found),
-                ))
-            }
-        }
+        self.pick(model).map(routed)
     }
 }
 

@@ -66,7 +66,7 @@ impl ProviderCreate {
         Self {
             settings: sections.batch_provider_create.clone(),
             transport: batch_transport(server, limits),
-            tables: CatalogTables::new(Arc::clone(&server.shared.bundled_catalog)),
+            tables: CatalogTables::new(Arc::clone(&server.shared.model_cost.load().catalog)),
             secrets: server.shared.live_secrets.clone(),
             limits,
         }

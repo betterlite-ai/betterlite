@@ -52,7 +52,7 @@ use uuid::Uuid;
 use crate::completion::setup::runtime_config;
 
 use super::error::SessionError;
-use super::wiring::{self, ChainCredentials, LoggerTasks, SessionSections};
+use super::wiring::{self, LoggerTasks, SessionSections};
 use crate::cost::settings::SettingsWire;
 use crate::python_callbacks::registered::RegisteredCallbacks;
 
@@ -86,7 +86,7 @@ pub(crate) struct RealtimeSession {
     pub(crate) max_message_size_bytes: usize,
     pub(crate) refresh_enabled: bool,
     pub(crate) bedrock_runtime: SdkRuntime,
-    pub(crate) bedrock_credentials: ChainCredentials,
+    pub(crate) bedrock_credentials: Arc<AwsCredentialChain>,
     pub(crate) redactor: Arc<Redactor>,
     pub(crate) sink: SilentSink,
     pub(crate) tasks: TaskTracker,
@@ -149,7 +149,7 @@ impl RealtimeSession {
             max_message_size_bytes: sections.max_message_size_bytes,
             refresh_enabled: sections.refresh_enabled,
             bedrock_runtime: pieces.bedrock_runtime,
-            bedrock_credentials: ChainCredentials(pieces.chain),
+            bedrock_credentials: pieces.chain,
             redactor: logging.redactor,
             sink: SilentSink,
             tasks: TaskTracker::new(),

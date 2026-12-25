@@ -19,7 +19,7 @@ use crate::error_body::unauthenticated;
 use crate::error_handlers::request::{LocationPart, ValidationIssue};
 use crate::state::ServerState;
 
-mod build;
+pub(super) mod build;
 mod tests;
 
 const ADMIN_ONLY_DETAIL: &str =

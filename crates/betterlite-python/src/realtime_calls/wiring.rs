@@ -1,11 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
-use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
-use betterlite_bedrock::credentials::error::CredentialError;
 use betterlite_bedrock::mantle_inputs::records::MantleGlobals;
-use betterlite_bedrock::realtime_transport::prepare::RealtimeCredentials;
 use betterlite_bedrock::signing::target::RegionInputs;
 use betterlite_config::api::realtime_connect::{
     RealtimeConnectionSettings, load_settings as load_connection_settings,
@@ -16,7 +13,6 @@ use betterlite_config::api::realtime_http_calls::{
 use betterlite_config::api::realtime_session_state::LoggedEventTypes;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::ptu_pricing::load_ptu_cost_flag;
-use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_config::sections::logging_privacy::Settings as PrivacySettings;
 use betterlite_config::sections::studio_identity::Settings as StudioSettings;
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
@@ -25,7 +21,6 @@ use betterlite_config::types::Config;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::realtime_connection_plan::vertex::VertexTokenSource;
 use betterlite_error::normalize::Normalizer;
-use betterlite_http::aws_sources::SourceError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::exporter_options::failure_counter::CallbackFailureCounter;
 use betterlite_logging::logging_failure::blocking_executor::BlockingFailureExecutor;
@@ -273,22 +268,4 @@ pub(crate) fn callbacks(
         aws: Arc::<AwsCredentialChain>::clone(&transport.chain),
     });
     Python::attach(|py| build_registry(py, python, &catalog)).map_err(SessionError::Callbacks)
-}
-
-// B10213 resolves Bedrock credentials through this trait, and the chain's missing provider is a session without credentials
-pub(crate) struct ChainCredentials(pub(crate) Arc<AwsCredentialChain>);
-
-impl RealtimeCredentials for ChainCredentials {
-    #[cfg_attr(test, mutants::skip)]
-    async fn resolve(
-        &self,
-        settings: &AwsSettings,
-        region: &str,
-    ) -> Result<Option<Credentials>, CredentialError> {
-        match self.0.resolve_with_region(settings, Some(region)).await {
-            Ok(credentials) => Ok(Some(credentials)),
-            Err(CredentialError::Source(SourceError::MissingProvider)) => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
 }

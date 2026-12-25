@@ -8,6 +8,7 @@ use serde::Deserialize;
 use crate::loader::{ConfigError, ConfigLoader, EnvironmentLookup};
 use crate::sections::resource_sdk_settings::Settings as ResourceSettings;
 use crate::sections::xai_identity::Settings as XaiSettings;
+use crate::types::Config;
 
 pub const CREDENTIAL_TIMEOUT_VARIABLE: &str = "REALTIME_CREDENTIAL_RESOLUTION_TIMEOUT_SECONDS";
 pub const AZURE_PROTOCOL_VARIABLE: &str = "LITELLM_AZURE_REALTIME_PROTOCOL";
@@ -68,11 +69,23 @@ pub fn load_settings<L>(source: &str, lookup: L) -> Result<RealtimeConnectionSet
 where
     L: EnvironmentLookup + Sync,
 {
+    let loader = ConfigLoader { lookup };
+    let config = loader.load(source)?;
+    settings_from_config(&config, &loader.lookup)
+}
+
+// the proxy already holds its loaded config, so only the two variables come from the lookup here
+pub fn settings_from_config<L>(
+    config: &Config,
+    lookup: &L,
+) -> Result<RealtimeConnectionSettings, ConfigError>
+where
+    L: EnvironmentLookup + ?Sized,
+{
     let azure_realtime_protocol = lookup
         .lookup(AZURE_PROTOCOL_VARIABLE)
         .filter(|value| !value.is_empty());
-    let credential_timeout_seconds = credential_timeout(&lookup)?;
-    let config = ConfigLoader { lookup }.load(source)?;
+    let credential_timeout_seconds = credential_timeout(lookup)?;
     Ok(settings_from_sections(
         &config.sections.resource_sdk_settings,
         &config.sections.xai_identity,
