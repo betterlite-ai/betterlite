@@ -37,7 +37,7 @@ use betterlite_secret_managers::secret_lookup::SecretLookup as AwsSecrets;
 use betterlite_server::proxy_logging::session_hooks::fields::CallerToolCallStore;
 use betterlite_server::server::chat_setup::vertex_embedding::credential_parts;
 use betterlite_server_guardrails::guardrail_dispatch::ports::{
-    ClassPortInputs, CustomCodeHosts, VertexCredentials,
+    ClassPortInputs, CustomCodeHosts, McpPorts, VertexCredentials,
 };
 use betterlite_server_guardrails::guardrail_dispatch::semantic::EmbedderSlot;
 use betterlite_server_guardrails::guardrails::catalog_apply::ports::NoSpans;
@@ -159,6 +159,7 @@ fn ports() -> ClassPortInputs {
             module: Arc::new(NoPython),
             sandbox: Arc::new(NoPython),
         },
+        mcp: McpPorts::default(),
     }
 }
 

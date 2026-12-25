@@ -24,6 +24,7 @@ use crate::background_jobs::ModelInfoRefresh;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::error::{LifespanError, StepError};
+use crate::lifespan::guardrail_classes::mcp_ports::{McpFill, fill};
 use crate::lifespan::ports::ModelInfoRefreshRequest;
 use crate::lifespan::started::config_sync::ConfigSync;
 use crate::lifespan::started::model_sync::ModelSync;
@@ -108,6 +109,14 @@ impl Booting<'_, '_> {
         let environment = &self.runner.inputs.environment;
         let opened = self.opened.take();
         let (database, stop) = stop_parts(first, opened, ending, prometheus_directory, environment);
+        let mcp_reads = McpFill {
+            registry: &mcp,
+            database: database.as_ref(),
+            auth_cache: &shared.auth_cache,
+            config: &self.runner.inputs.config,
+            tasks: &first.tasks,
+        };
+        fill(&first.mcp_reads, mcp_reads);
         let booted = Booted {
             loaded,
             redis,

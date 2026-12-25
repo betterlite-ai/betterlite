@@ -51,6 +51,7 @@ pub(super) async fn load(
         worker_prompt: startup.worker_prompt,
         tool_calls: &shared.tool_calls,
         python_hooks: &inputs.python_hooks,
+        mcp: &first.mcp_reads,
     })?;
     let tool_policies = Arc::default();
     let boot = boot_guardrails(GuardrailBootInputs {

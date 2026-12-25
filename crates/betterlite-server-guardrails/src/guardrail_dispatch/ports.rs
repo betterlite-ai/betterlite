@@ -1,6 +1,9 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use betterlite_anthropic::stream_state::state::IdSource;
+use betterlite_auth::auth_end_users::object::EndUserObjectError;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_bedrock::invoke_events::ids::IdFunction;
@@ -11,10 +14,15 @@ use betterlite_config::sections::{legacy_guardrails, presidio_runtime, xecguard_
 use betterlite_config::tls::TlsPolicy;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::routes::catalog::RouteCatalog;
+use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
 use betterlite_guardrails::custom_code::runtime::ModuleHost;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::guardrail_records::record::GuardrailSpanSink;
 use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
+use betterlite_guardrails::mcp_end_user_permission::ports::{
+    AccessGroupServers, EndUserPermissions,
+};
+use betterlite_guardrails::mcp_security::ports::RegisteredServers;
 use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
@@ -60,6 +68,7 @@ pub struct ClassPortInputs {
     pub legacy_guardrails: legacy_guardrails::Settings,
     pub add_function_to_prompt: bool,
     pub custom_code: CustomCodeHosts,
+    pub mcp: McpPorts,
 }
 
 pub struct ClassPorts {
@@ -88,6 +97,7 @@ pub struct ClassPorts {
     pub legacy_guardrails: legacy_guardrails::Settings,
     pub add_function_to_prompt: bool,
     pub custom_code: CustomCodeHosts,
+    pub mcp: McpPorts,
     // the proxy router the judge and the content filter call; B8790 fills it at server start
     pub completion: CompletionSlot,
     // the proxy router and SDK client the decision model guardrail calls; B10603 fills it at server start
@@ -120,8 +130,53 @@ impl ClassPortInputs {
             legacy_guardrails: self.legacy_guardrails,
             add_function_to_prompt: self.add_function_to_prompt,
             custom_code: self.custom_code,
+            mcp: self.mcp,
             completion: CompletionSlot::new(),
             decisions: Arc::new(DecisionsSlot::new()),
+        }
+    }
+}
+
+// B3815's MCP classes read the cached end-user lookup, the access group expansion and the registered server ids
+pub struct McpPorts {
+    pub end_users: Arc<dyn EndUserPermissions>,
+    pub access_groups: Arc<dyn AccessGroupServers>,
+    pub servers: Arc<dyn RegisteredServers>,
+}
+
+// a state without an MCP registry or a database: no end-user row, no access group server and no registered server
+struct NoMcp;
+
+#[async_trait]
+impl EndUserPermissions for NoMcp {
+    async fn end_user(
+        &self,
+        _end_user_id: &str,
+    ) -> Result<Option<LiteLLMEndUserTable>, EndUserObjectError> {
+        Err(EndUserObjectError::NoDatabase)
+    }
+}
+
+#[async_trait]
+impl AccessGroupServers for NoMcp {
+    async fn servers(&self, _access_groups: &[String]) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+#[async_trait]
+impl RegisteredServers for NoMcp {
+    async fn server_ids(&self) -> BTreeSet<String> {
+        BTreeSet::new()
+    }
+}
+
+impl Default for McpPorts {
+    fn default() -> Self {
+        Self {
+            end_users: Arc::new(NoMcp),
+            access_groups: Arc::new(NoMcp),
+            servers: Arc::new(NoMcp),
         }
     }
 }

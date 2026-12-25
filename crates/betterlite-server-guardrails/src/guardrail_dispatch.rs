@@ -11,6 +11,7 @@ pub mod hook_errors;
 mod inspect_vendors;
 pub mod legacy_presidio;
 pub mod live;
+mod mcp_kinds;
 mod model_armor;
 mod pillar;
 mod pipeline;

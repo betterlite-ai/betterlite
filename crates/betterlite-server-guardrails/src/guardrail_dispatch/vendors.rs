@@ -5,8 +5,8 @@ use super::ports::ClassPorts;
 use super::semantic::LazyRouter;
 use super::vigil::VigilPost;
 use super::{
-    apply_vendors, code_kind, decisions, detect_vendors, inspect_vendors, model_armor, pillar,
-    prompt_security, prompt_vendors, router_kinds, scan_vendors,
+    apply_vendors, code_kind, decisions, detect_vendors, inspect_vendors, mcp_kinds, model_armor,
+    pillar, prompt_security, prompt_vendors, router_kinds, scan_vendors,
 };
 use betterlite_config::sections::vigil_runtime::{API_KEY_VARIABLE, Settings, URL_VARIABLE};
 use betterlite_guardrails::guardrail_base::GuardrailBase;
@@ -27,9 +27,9 @@ use betterlite_guardrails::vigil_runtime::{VigilGuard, VigilGuardParams};
 use betterlite_guardrails::xecguard_runtime::XecGuardGuard;
 use secrecy::{ExposeSecret as _, SecretString};
 
-// Fail at startup for a registered spec without a runtime, before accepting requests.
+// Every hook kind has an arm; the detect and prompt vendor lists share one builder shape.
 macro_rules! vendor_dispatch {
-    ($($variant:ident => $wire:ident),+ $(,)?; $($detect:ident => $module:ident),+ $(,)?; $($prompt:ident => $prompt_module:ident),+ $(,)?) => {
+    ($($detect:ident => $module:ident),+ $(,)?; $($prompt:ident => $prompt_module:ident),+ $(,)?) => {
         pub(super) fn vendor(
             &self, kind: &HookKind, base: &GuardrailBase
         ) -> Result<LiveGuardrail, ClassBuildError> {
@@ -54,6 +54,8 @@ macro_rules! vendor_dispatch {
                 HookKind::Qualifire(args) => apply_vendors::qualifire(self, args, base),
                 HookKind::Singulr(args) => apply_vendors::singulr(self, args, base),
                 HookKind::ZscalerAiGuard(args) => apply_vendors::zscaler_ai_guard(self, args, base),
+                HookKind::McpEndUserPermission(_) => Ok(mcp_kinds::end_user_permission(self)),
+                HookKind::McpSecurity(args) => Ok(mcp_kinds::security(self, args, base)),
                 HookKind::Pillar(args) => pillar::build(self, args, base),
                 HookKind::DecisionModel(args) => decisions::build(self, args),
                 HookKind::LitellmContentFilter(args) => router_kinds::content_filter::build(self, args),
@@ -62,16 +64,13 @@ macro_rules! vendor_dispatch {
                 HookKind::Alice(_) | HookKind::Onyx(_) | HookKind::OpenaiModeration(_)
                 | HookKind::NomaV2(_) | HookKind::Ovalix(_) | HookKind::McpJwtSigner(_)
                 | HookKind::Rubrik(_) | HookKind::AzurePromptShield(_)
-                | HookKind::AzureTextModerations(_) | HookKind::Agent365(_) => {
-                    scan_vendors::build(self, kind, base)
-                }
+                | HookKind::AzureTextModerations(_) | HookKind::Agent365(_) => scan_vendors::build(self, kind, base),
                 HookKind::CiscoAiDefense(args) => inspect_vendors::cisco::build(self, args, base),
                 HookKind::PanwPrismaAirs(args) => inspect_vendors::panw::build(self, args, base),
                 HookKind::MicrosoftPurview(args) => inspect_vendors::purview::build(self, args, base),
                 HookKind::Straiker(args) => inspect_vendors::straiker::build(self, args, base),
                 $(HookKind::$detect(args) => detect_vendors::$module::build(self, args, base),)+
                 $(HookKind::$prompt(args) => prompt_vendors::$prompt_module::build(self, args, base),)+
-                $(HookKind::$variant(_) => Err(ClassBuildError::NotBuilt { kind: wire::$wire }),)+
             }
         }
     };
@@ -79,8 +78,6 @@ macro_rules! vendor_dispatch {
 
 impl ClassPorts {
     vendor_dispatch! {
-        McpEndUserPermission => MCP_END_USER_PERMISSION,
-        McpSecurity => MCP_SECURITY;
         IbmGuardrails => ibm,
         Lasso => lasso,
         Noma => noma,

@@ -43,7 +43,8 @@ use betterlite_server_guardrails::{
         classes::{ClassStore, GuardrailClasses},
         decisions::DecisionsSlot,
         ports::{
-            CallerToolCalls, ClassPorts, CustomCodeHosts, VertexCredentials, load_stream_parts,
+            CallerToolCalls, ClassPorts, CustomCodeHosts, McpPorts, VertexCredentials,
+            load_stream_parts,
         },
         router_kinds::completion::CompletionSlot,
     },
@@ -193,6 +194,7 @@ fn ports() -> ClassPorts {
             module: Arc::new(Offline),
             sandbox: Arc::new(Offline),
         },
+        mcp: McpPorts::default(),
         completion: CompletionSlot::new(),
         decisions: Arc::new(DecisionsSlot::new()),
     }
