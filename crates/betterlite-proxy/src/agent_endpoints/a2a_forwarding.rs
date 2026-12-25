@@ -5,13 +5,13 @@ pub mod headers;
 
 mod tests;
 
-use betterlite_core::agents::AgentResponse;
 use betterlite_core::agents::json::AgentJson;
 use betterlite_http::user_url::error::UserUrlError;
 use betterlite_http::user_url::split::urlparse;
 use betterlite_http::user_url::validate::{Resolve, UrlValidator};
 use serde::Serialize;
 
+use self::backend_auth::AgentParams;
 use self::error::ForwardingError;
 
 const JSONRPC_VERSION: &str = "2.0";
@@ -44,15 +44,13 @@ pub fn jsonrpc_error(request_id: &AgentJson, code: i64, message: &str) -> JsonRp
     }
 }
 
-// chain_id is what get_chain_id_from_headers read off the inbound request; the caller answers a failure with 400
+// chain_id is what get_chain_id_from_headers read off the request, the agent comes as its id and params; a failure answers 400
 pub fn enforce_inbound_trace_id(
-    agent: &AgentResponse,
+    agent_id: &str,
+    litellm_params: Option<&AgentParams>,
     chain_id: Option<&str>,
 ) -> Result<(), ForwardingError> {
-    let flag = agent
-        .litellm_params
-        .as_ref()
-        .and_then(|params| params.get(REQUIRE_TRACE_ID));
+    let flag = litellm_params.and_then(|params| params.get(REQUIRE_TRACE_ID));
     let required = match flag {
         None | Some(AgentJson::Null) => false,
         Some(AgentJson::Bool(value)) => *value,
@@ -65,7 +63,7 @@ pub fn enforce_inbound_trace_id(
     };
     if required && chain_id.is_none_or(str::is_empty) {
         return Err(ForwardingError::TraceIdRequired {
-            agent_id: agent.agent_id.clone(),
+            agent_id: agent_id.to_owned(),
         });
     }
     Ok(())
