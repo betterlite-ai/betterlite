@@ -11,6 +11,9 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
 use betterlite_provider::api::fine_tuning_dispatch::send::WireDispatch;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::TuningCore;
 use crate::tuning_calls::convert::{CreateCall, NativeCall, ReadCall};
@@ -24,6 +27,10 @@ fn build_core() -> TuningCore {
         ProxyPolicy::resolve(&ProxyTrust::default(), &environment).expect("the proxy resolves");
     let client = ProxiedClient::outbound(&Arc::new(policy)).expect("the outbound client builds");
     TuningCore {
+        secrets: LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(environment.clone())),
+        },
         environment,
         dispatch: WireDispatch { client },
     }

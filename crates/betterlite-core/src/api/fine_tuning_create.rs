@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_with::{As, DefaultOnNull};
 use thiserror::Error;
 
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
 use crate::api::resource_sdk_settings::timeout::{FineTuningTimeout, TimeoutError};
 
 pub mod connection;
@@ -80,6 +81,8 @@ where
     #[error("LiteLLM doesn't support {provider} for 'create_batch'. Only 'openai' is supported.")]
     Unsupported { provider: String },
     #[error(transparent)]
+    Secret(#[from] LiveChainError),
+    #[error(transparent)]
     Dispatch(DispatchError),
 }
 
@@ -98,7 +101,7 @@ where
                 method: UNSUPPORTED_REQUEST_METHOD,
                 url: UNSUPPORTED_REQUEST_URL,
             }),
-            Self::Timeout(_) | Self::Data(_) | Self::Dispatch(_) => None,
+            Self::Timeout(_) | Self::Data(_) | Self::Secret(_) | Self::Dispatch(_) => None,
         }
     }
 }

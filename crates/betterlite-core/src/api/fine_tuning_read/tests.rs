@@ -7,12 +7,14 @@ use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::resource_sdk_settings::Settings as ConfiguredSettings;
 use betterlite_openai::fine_tuning::job::{FineTuneJob, JobStatus};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
 use secrecy::zeroize::Zeroize as _;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::json;
 use thiserror::Error;
 
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 use crate::api::resource_sdk_settings::timeout::{
     FineTuningTimeout, StructuredTimeout, TimeoutError,
 };
@@ -23,6 +25,8 @@ use super::{
     ApiKeyText, FineTuningReadDispatch, FineTuningReadError, FineTuningReadInput,
     FineTuningReadOutcome, ReadOperation, ReadProvider, ReadTarget, ReadValues,
 };
+
+mod live_secrets;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("the provider answered {status}")]
@@ -159,9 +163,20 @@ async fn run(
     settings: &ConfiguredSettings,
     input: &FineTuningReadInput,
 ) -> Result<FineTuningReadOutcome, FineTuningReadError<FakeError>> {
+    run_with(fake, settings, environment_only(&[]), input).await
+}
+
+// the read over a live environment, where the azure names are read at the call
+async fn run_with(
+    fake: &Fake,
+    settings: &ConfiguredSettings,
+    secrets: LiveSecrets,
+    input: &FineTuningReadInput,
+) -> Result<FineTuningReadOutcome, FineTuningReadError<FakeError>> {
     FineTuningRead {
         dispatch: fake.clone(),
         settings: settings.clone(),
+        secrets,
     }
     .run(input)
     .await
@@ -618,19 +633,24 @@ fn azure_settings() -> ConfiguredSettings {
     settings.openai_base_url = None;
     settings.openai_api_key = None;
     settings.openai_organization = None;
-    settings.azure_api_base = Some("http://azure-env/v1".to_owned());
-    settings.azure_api_version = Some("2024-06-01".to_owned());
-    settings.azure_openai_api_key = Some(SecretString::from("sk-azure-env".to_owned()));
     settings
 }
+
+// the azure names LiteLLM reads through get_secret_str once the request and settings leave them unset
+const AZURE_ENVIRONMENT: [(&str, &str); 3] = [
+    ("AZURE_API_BASE", "http://azure-env/v1"),
+    ("AZURE_API_VERSION", "2024-06-01"),
+    ("AZURE_OPENAI_API_KEY", "sk-azure-env"),
+];
 
 // azure reads the request first, and its organization has no setting fallback
 #[tokio::test]
 async fn azure_settings_chain_and_request_organization() {
     let fake = Fake::answering(&page());
-    run(
+    run_with(
         &fake,
         &azure_settings(),
+        environment_only(&AZURE_ENVIRONMENT),
         &input(r#"{"list": {"provider": "azure", "organization": "org-request"}}"#),
     )
     .await
@@ -650,9 +670,10 @@ async fn azure_falls_back_to_environment() {
     environment.api_version = None;
     environment.api_key = None;
     let fake = Fake::answering(&page());
-    run(
+    run_with(
         &fake,
         &environment,
+        environment_only(&AZURE_ENVIRONMENT),
         &input(r#"{"list": {"provider": "azure", "organization": "org-request"}}"#),
     )
     .await

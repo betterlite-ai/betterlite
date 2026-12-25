@@ -132,41 +132,35 @@ impl From<TuningFailure> for Raised {
     fn from(outcome: TuningFailure) -> Self {
         let message = outcome.message();
         match outcome {
-            TuningFailure::Create(error) => match error {
-                FineTuningCreateError::Unsupported { provider } => {
-                    Self::Failure(Box::new(unsupported_failure(&provider, message)))
-                }
-                FineTuningCreateError::Timeout(_) | FineTuningCreateError::Data(_) => {
-                    Self::Python(Box::new(PyValueError::new_err(message)))
-                }
-                FineTuningCreateError::Dispatch(source) => {
-                    wire_failure(WireError::Dispatch(source))
-                }
-            },
-            TuningFailure::Read(error) => match error {
-                FineTuningReadError::Timeout(_) => {
-                    Self::Python(Box::new(PyValueError::new_err(message)))
-                }
+            TuningFailure::Create(FineTuningCreateError::Unsupported { provider })
+            | TuningFailure::Read(
                 FineTuningReadError::UnsupportedList { provider }
-                | FineTuningReadError::UnsupportedRetrieve { provider } => {
-                    Self::Failure(Box::new(unsupported_failure(&provider, message)))
-                }
-                FineTuningReadError::Decode(_) | FineTuningReadError::Page { .. } => {
-                    Self::Failure(Box::new(failure("APIResponseValidationError", message)))
-                }
-                FineTuningReadError::Dispatch(source) => wire_failure(WireError::Dispatch(source)),
-            },
-            TuningFailure::Cancel(error) => match error {
-                FineTuningCancelError::Timeout(_) => {
-                    Self::Python(Box::new(PyValueError::new_err(message)))
-                }
-                FineTuningCancelError::Unsupported { provider } => {
-                    Self::Failure(Box::new(unsupported_failure(&provider, message)))
-                }
-                FineTuningCancelError::Dispatch(source) => {
-                    wire_failure(WireError::Dispatch(source))
-                }
-            },
+                | FineTuningReadError::UnsupportedRetrieve { provider },
+            )
+            | TuningFailure::Cancel(FineTuningCancelError::Unsupported { provider }) => {
+                Self::Failure(Box::new(unsupported_failure(&provider, message)))
+            }
+            TuningFailure::Create(
+                FineTuningCreateError::Timeout(_) | FineTuningCreateError::Data(_),
+            )
+            | TuningFailure::Read(FineTuningReadError::Timeout(_))
+            | TuningFailure::Cancel(FineTuningCancelError::Timeout(_)) => {
+                Self::Python(Box::new(PyValueError::new_err(message)))
+            }
+            TuningFailure::Read(
+                FineTuningReadError::Decode(_) | FineTuningReadError::Page { .. },
+            ) => Self::Failure(Box::new(failure("APIResponseValidationError", message))),
+            // a secret read that failed raises the generic class, as a config or encode failure does
+            TuningFailure::Create(FineTuningCreateError::Secret(_))
+            | TuningFailure::Read(FineTuningReadError::Secret(_))
+            | TuningFailure::Cancel(FineTuningCancelError::Secret(_)) => {
+                Self::Failure(Box::new(failure("Exception", message)))
+            }
+            TuningFailure::Create(FineTuningCreateError::Dispatch(source))
+            | TuningFailure::Read(FineTuningReadError::Dispatch(source))
+            | TuningFailure::Cancel(FineTuningCancelError::Dispatch(source)) => {
+                wire_failure(WireError::Dispatch(source))
+            }
         }
     }
 }

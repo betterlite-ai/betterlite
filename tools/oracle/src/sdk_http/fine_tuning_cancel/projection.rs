@@ -13,6 +13,7 @@ pub(super) fn failure(error: &FineTuningCancelError<CancelFailure>) -> Failure {
         | FineTuningCancelError::Dispatch(
             CancelFailure::MissingBase | CancelFailure::InvalidHeader,
         ) => null_failure("ValueError", 0, error.to_string()),
+        FineTuningCancelError::Secret(_) => null_failure("Exception", 0, error.to_string()),
         FineTuningCancelError::Dispatch(CancelFailure::MissingKey) => {
             null_failure("OpenAIError", 0, error.to_string())
         }

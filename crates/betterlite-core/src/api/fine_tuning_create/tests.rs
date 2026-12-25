@@ -9,6 +9,7 @@ use betterlite_models::decisions::{Extra, Json};
 use betterlite_openai::fine_tuning::job::{
     FineTuneCreate, FineTuneJob, Hyperparameters, JobStatus, decode_fine_tune_job,
 };
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
 use thiserror::Error;
@@ -25,9 +26,12 @@ use super::{
     UNSUPPORTED_RESPONSE_BODY, UnsupportedProviderError, VertexCreateCall,
 };
 use crate::api::resource_sdk_settings::ResourceSdkSettings;
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 use crate::api::resource_sdk_settings::timeout::{
     FineTuningTimeout, StructuredTimeout, TimeoutError, TimeoutValue,
 };
+
+mod live_secrets;
 
 const JOB: &str = r#"{"id":"ft_a","object":"fine_tuning.job","created_at":1704067200,"model":"gpt-4o-mini","organization_id":"org-1","result_files":[],"status":"queued","training_file":"file_train","hyperparameters":{"batch_size":null,"learning_rate_multiplier":0.5,"n_epochs":3}}"#;
 
@@ -80,12 +84,26 @@ type Ran = (
 );
 
 async fn ran(settings: ResourceSdkSettings, call: &CreateFineTuningJobCall) -> Ran {
+    ran_with(settings, environment_only(&[]), call).await
+}
+
+// the run over a live environment, where the Azure and Vertex names are read at the call
+async fn ran_with(
+    settings: ResourceSdkSettings,
+    secrets: LiveSecrets,
+    call: &CreateFineTuningJobCall,
+) -> Ran {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let dispatch = Scripted {
         calls: Arc::clone(&calls),
         failure: None,
     };
-    let outcome = FineTuningCreate { dispatch, settings }.create(call).await;
+    let service = FineTuningCreate {
+        dispatch,
+        settings,
+        secrets,
+    };
+    let outcome = service.create(call).await;
     let recorded = calls.lock().unwrap_or_else(PoisonError::into_inner).clone();
     (
         outcome,
@@ -478,14 +496,18 @@ fn selection(selected: Selected) -> ResourceSdkSettings {
             settings.api_version = Some("2023-05-01".to_owned());
             settings.api_key = Some(SecretString::from("azure-settings".to_owned()));
             settings.azure_key = Some(SecretString::from("azure-key".to_owned()));
-            settings.azure_api_base = Some("https://azure-env-base.test".to_owned());
-            settings.azure_api_version = Some("2024-02-01".to_owned());
-            settings.azure_openai_api_key = Some(SecretString::from("azure-openai".to_owned()));
-            settings.azure_api_key = Some(SecretString::from("azure-api".to_owned()));
         }
     }
     settings
 }
+
+// the Azure names LiteLLM reads through get_secret_str once every other tier is unset
+const AZURE_ENVIRONMENT: [(&str, &str); 4] = [
+    ("AZURE_API_BASE", "https://azure-env-base.test"),
+    ("AZURE_API_VERSION", "2024-02-01"),
+    ("AZURE_OPENAI_API_KEY", "azure-openai"),
+    ("AZURE_API_KEY", "azure-api"),
+];
 
 async fn openai_request_wins() {
     let mut call = base_call("openai");
@@ -558,7 +580,8 @@ async fn openai_key_fallthrough() {
 async fn azure_selection() {
     let mut settings = selection(Selected::Azure);
     settings.organization = Some("org-settings".to_owned());
-    let (outcome, calls) = ran(settings.clone(), &base_call("azure")).await;
+    let environment = environment_only(&AZURE_ENVIRONMENT);
+    let (outcome, calls) = ran_with(settings.clone(), environment, &base_call("azure")).await;
     outcome.expect("the provider answered");
     let target = azure_target(calls);
     assert_eq!(
@@ -584,7 +607,8 @@ async fn azure_fallthrough() {
     settings.api_base = None;
     settings.api_version = None;
     settings.api_key = Some(SecretString::from(String::new()));
-    let (outcome, calls) = ran(settings.clone(), &base_call("azure")).await;
+    let secrets = environment_only(&AZURE_ENVIRONMENT);
+    let (outcome, calls) = ran_with(settings.clone(), secrets.clone(), &base_call("azure")).await;
     outcome.expect("the provider answered");
     let target = azure_target(calls);
     assert_eq!(
@@ -594,14 +618,19 @@ async fn azure_fallthrough() {
     assert_eq!(target.api_version.as_deref(), Some("2024-02-01"));
     assert_eq!(target.api_key.as_ref().map(secret), Some("azure-key"));
     settings.azure_key = Some(SecretString::from(String::new()));
-    let (env_key_outcome, env_key_calls) = ran(settings.clone(), &base_call("azure")).await;
+    let (env_key_outcome, env_key_calls) =
+        ran_with(settings.clone(), secrets.clone(), &base_call("azure")).await;
     env_key_outcome.expect("the provider answered");
     assert_eq!(
         azure_target(env_key_calls).api_key.as_ref().map(secret),
         Some("azure-openai")
     );
-    settings.azure_openai_api_key = None;
-    let (api_key_outcome, api_key_calls) = ran(settings, &base_call("azure")).await;
+    secrets
+        .environment
+        .lock()
+        .await
+        .remove("AZURE_OPENAI_API_KEY");
+    let (api_key_outcome, api_key_calls) = ran_with(settings, secrets, &base_call("azure")).await;
     api_key_outcome.expect("the provider answered");
     assert_eq!(
         azure_target(api_key_calls).api_key.as_ref().map(secret),
@@ -613,12 +642,14 @@ async fn vertex_selection() {
     let mut settings = settings();
     settings.vertex_project = Some("global-project".to_owned());
     settings.vertex_location = Some("global-location".to_owned());
-    settings.vertexai_project = Some("env-project".to_owned());
-    settings.vertexai_location = Some("env-location".to_owned());
-    settings.vertexai_credentials = Some(SecretString::from("env-credentials".to_owned()));
+    let environment = environment_only(&[
+        ("VERTEXAI_PROJECT", "env-project"),
+        ("VERTEXAI_LOCATION", "env-location"),
+        ("VERTEXAI_CREDENTIALS", "env-credentials"),
+    ]);
     let mut call = base_call("vertex_ai");
     call.params.vertex_project = Some("request-project".to_owned());
-    let (outcome, calls) = ran(settings.clone(), &call).await;
+    let (outcome, calls) = ran_with(settings.clone(), environment.clone(), &call).await;
     outcome.expect("the provider answered");
     let target = vertex_target(calls);
     assert_eq!(target.vertex_project.as_deref(), Some("request-project"));
@@ -628,7 +659,7 @@ async fn vertex_selection() {
         Some("env-credentials")
     );
     call.params.vertex_project = None;
-    let (global_outcome, global_calls) = ran(settings, &call).await;
+    let (global_outcome, global_calls) = ran_with(settings, environment, &call).await;
     global_outcome.expect("the provider answered");
     assert_eq!(
         vertex_target(global_calls).vertex_project.as_deref(),
@@ -914,6 +945,7 @@ async fn tuning_dispatch_failure() {
             }),
         },
         settings: settings(),
+        secrets: environment_only(&[]),
     };
     let outcome = service.create(&base_call("openai")).await;
     assert!(matches!(
@@ -942,6 +974,7 @@ async fn tuning_dispatch_runs_in_caller_task() {
                         failure: None,
                     },
                     settings: settings(),
+                    secrets: environment_only(&[]),
                 };
                 service
                     .create(&base_call("openai"))

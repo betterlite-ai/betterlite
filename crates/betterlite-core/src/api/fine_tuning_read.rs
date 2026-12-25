@@ -13,6 +13,7 @@ use serde_json::Number;
 use thiserror::Error;
 
 use crate::api::resource_sdk_settings::ResourceSdkRequestOptions;
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
 use crate::api::resource_sdk_settings::timeout::{
     FineTuningTimeout, StructuredTimeout, TimeoutError, TimeoutValue,
 };
@@ -265,6 +266,8 @@ where
         #[source]
         source: serde_json::Error,
     },
+    #[error(transparent)]
+    Secret(#[from] LiveChainError),
     #[error(transparent)]
     Dispatch(DispatchError),
 }

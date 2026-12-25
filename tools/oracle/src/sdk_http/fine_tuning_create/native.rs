@@ -3,6 +3,7 @@ use super::client::{self, HttpBuilder};
 use super::outcome::{Outcome, RunOutcome, job_view};
 use super::{azure, vertex};
 use crate::sdk_http::error::SdkHttpError;
+use crate::sdk_http::file_provider_read::case_secrets;
 use crate::sdk_http::result::{Failure, kinds::SdkResult};
 use betterlite_azure::fine_tuning::error::AzureFineTuneError;
 use betterlite_core::api::fine_tuning_create::connection::CreateParams;
@@ -67,6 +68,7 @@ async fn one(run: &Run, api_base: &str, env: &BTreeMap<String, String>) -> RunOu
             urls: Arc::clone(&urls),
         },
         settings: settings(env),
+        secrets: case_secrets(env),
     };
     let outcome = service.create(&create_call(run, api_base)).await;
     let request_url = urls
@@ -126,6 +128,7 @@ fn project(error: &FineTuningCreateError<SendError>) -> Failure {
         },
         FineTuningCreateError::Timeout(_)
         | FineTuningCreateError::Data(_)
+        | FineTuningCreateError::Secret(_)
         | FineTuningCreateError::Dispatch(_) => exception_failure(&error.to_string()),
     }
 }

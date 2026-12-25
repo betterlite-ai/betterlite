@@ -14,10 +14,13 @@ use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_provider::api::fine_tuning_dispatch::error::FineTuningDispatchError;
 use betterlite_provider::api::fine_tuning_dispatch::send::{CreateDispatch, WireDispatch};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 use serde::de::DeserializeOwned;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::convert::failures::{TuningFailure, wire_failure};
 use super::convert::{CancelCall, CreateCall, NativeCall, ReadCall, SettingsWire};
@@ -29,6 +32,8 @@ mod tests;
 pub(crate) struct TuningCore {
     environment: BTreeMap<String, String>,
     dispatch: WireDispatch,
+    // the SDK without a configured manager reads get_secret from the session's environment
+    secrets: LiveSecrets,
 }
 
 impl TuningCore {
@@ -39,6 +44,10 @@ impl TuningCore {
         let client = ProxiedClient::outbound(&Arc::new(policy))
             .map_err(|source| wire_failure(WireError::Client { source }))?;
         Ok(Self {
+            secrets: LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(AsyncMutex::new(environment.clone())),
+            },
             environment,
             dispatch: WireDispatch { client },
         })
@@ -63,6 +72,7 @@ impl TuningCore {
         let service = FineTuningCreate {
             dispatch,
             settings: resource_sdk(settings),
+            secrets: self.secrets.clone(),
         };
         let job = service
             .create(&request)
@@ -84,6 +94,7 @@ impl TuningCore {
                 let service = FineTuningRead {
                     dispatch: self.dispatch.clone(),
                     settings: self.settings_of(settings)?,
+                    secrets: self.secrets.clone(),
                 };
                 let outcome = service.run(&input).await.map_err(TuningFailure::Read)?;
                 read_text(outcome)
@@ -96,6 +107,7 @@ impl TuningCore {
                 let service = FineTuningCancel {
                     dispatch: self.dispatch.clone(),
                     settings: self.settings_of(settings)?,
+                    secrets: self.secrets.clone(),
                 };
                 let job = service.run(&request).await.map_err(TuningFailure::Cancel)?;
                 serde_json::to_string(&job).map_err(|source| {
