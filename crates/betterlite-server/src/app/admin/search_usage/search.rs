@@ -7,7 +7,7 @@ use betterlite_core::api::search_providers::registry::SearchRegistry;
 use betterlite_core::api::search_providers::registry::error::SearchConfigError;
 use betterlite_core::search::call_log::logging_state;
 use betterlite_core::search::error::SearchFailure;
-use betterlite_core::search::{SearchRequest, SearchServices, asearch};
+use betterlite_core::search::{SearchRequest, SearchServices, SearchTransport, asearch};
 use betterlite_error::error::class_message;
 use betterlite_error::error::exception_name::exception_name;
 use betterlite_http::proxy::pool::ClientPool;
@@ -60,11 +60,13 @@ impl ProviderSearch {
         };
         let services = SearchServices {
             lookup: &registry,
-            pool: &self.pool,
-            tls: &tls,
-            proxy: &shared.http.policy,
-            core: &core,
-            network_mock: shared.http.network_mock,
+            transport: SearchTransport {
+                pool: &self.pool,
+                tls: &tls,
+                proxy: &shared.http.policy,
+                core: &core,
+                network_mock: shared.http.network_mock,
+            },
         };
         Box::pin(asearch(&request, &services, &mut log))
             .await
