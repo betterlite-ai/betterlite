@@ -1,0 +1,26 @@
+# B4721 route 5 step b: the config is read first, then a caller without PROXY_ADMIN gets the object 403 that prints its role
+name: mcp-server-admin-make-public-non-admin-403
+config: |
+  general_settings:
+    master_key: sk-mcp-admin-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-make-public-non-admin-403}
+upstream: []
+database:
+  seed:
+    users: [{user_id: mcp-admin-internal}, {user_id: mcp-admin-viewer}]
+    keys:
+      - {token: sk-mcp-admin-internal, user_id: mcp-admin-internal, role: internal_user}
+      - {token: sk-mcp-admin-viewer, user_id: mcp-admin-viewer, role: proxy_admin_viewer}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/make_public
+      headers: {authorization: Bearer sk-mcp-admin-internal, content-type: application/json}
+      body: &ids {mcp_server_ids: [test-srv-1]}
+    compare: &compare {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /v1/mcp/make_public
+      headers: {authorization: Bearer sk-mcp-admin-viewer, content-type: application/json}
+      body: *ids
+    compare: *compare

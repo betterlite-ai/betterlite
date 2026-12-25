@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, user_api_key_has_admin_view};
 use betterlite_cache::backend::CacheBackend;
 use betterlite_db::mcp::table_access::types::McpTableError;
-use betterlite_db::mcp_server_encoding::request::McpServerRequest;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_mcp::registry::lookup::ServerLookups as _;
 use betterlite_mcp::registry::resolution::{
@@ -23,7 +22,7 @@ use super::SessionError;
 // ast-grep-ignore: no-long-names
 use super::TEMPORARY_MCP_SERVER_TTL_SECONDS as SESSION_TTL;
 use super::redis_copy::read_redis_copy;
-use crate::mcp::server_writes::{DRAFT, DraftOptions, ServerWriteError};
+use crate::mcp::server_writes::{DRAFT, DraftOptions, ServerWriteError, row_request};
 use betterlite_server_guardrails::failure_hook::ports::Clock;
 
 pub mod ports;
@@ -160,7 +159,7 @@ where
         let Some(database) = self.database.as_deref() else {
             return Ok(());
         };
-        let draft = draft_request(request)?;
+        let draft = row_request(request).map_err(RequestError::from)?;
         let options = DraftOptions {
             touched_by: created_by.to_owned(),
             ttl_seconds: SESSION_TTL,
@@ -276,13 +275,6 @@ where
     ) -> LookupFuture<'lookup, Option<MCPServer>> {
         Box::pin(async move { self.get_cached_temporary_server(server_id).await })
     }
-}
-
-// B4712's draft write takes the row encoder's request type, which carries the same wire names
-fn draft_request(request: &NewMCPServerRequest) -> Result<McpServerRequest, RequestError> {
-    let encoded = serde_json::to_string(request)?;
-    let decoded = serde_json::from_str(&encoded)?;
-    Ok(decoded)
 }
 
 // a draft read only finds and decodes one row, so the write-path variants cannot come back from it

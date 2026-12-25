@@ -9,7 +9,6 @@ use betterlite_server_management::user_update::effects::UserUpdateEffects as _;
 
 use super::BulkState;
 use crate::routes::tests::state_for;
-use crate::state::audit_sink::Slot as AuditSinkSlot;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::shared_config;
 
@@ -34,7 +33,7 @@ async fn bulk_route_evicts_the_live_cache_after_late_installation() {
         CallerIdentity::default(),
         None,
     );
-    let parts = AuditSinkSlot::parts(&server);
+    let parts = &server.audit_sink.parts;
     assert!(Arc::ptr_eq(
         effects
             .audit

@@ -1,0 +1,21 @@
+# B4721 route 1 step a: without a database every caller gets the 500, before the payload checks and the admin gate
+name: mcp-server-admin-create-no-database-500
+config: |
+  general_settings:
+    master_key: sk-mcp-admin-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-create-no-database-500}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: &master {authorization: Bearer sk-mcp-admin-master, content-type: application/json}
+      body: {server_id: test-srv-1, server_name: test_weather, url: "https://mcp.example.test/sse", transport: sse, auth_type: none}
+    compare: &compare {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # a server name with the separator would be a 400, but the database check comes first
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: *master
+      body: {server_id: test-srv-2, server_name: test-weather, url: "https://mcp.example.test/sse", transport: sse, auth_type: none}
+    compare: *compare

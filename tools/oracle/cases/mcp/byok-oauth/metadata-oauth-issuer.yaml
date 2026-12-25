@@ -1,0 +1,18 @@
+# B4678 through B8624's mount: the /v1/mcp/oauth issuer path answers the same document with the BYOK issuer
+name: mcp-byok-oauth-metadata-oauth-issuer
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-byok-master
+env: {}
+request:
+  method: GET
+  path: /.well-known/oauth-authorization-server/v1/mcp/oauth
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

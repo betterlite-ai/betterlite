@@ -1,0 +1,19 @@
+# B4678 through B8624's mount: the grant type check runs before the code lookup, with the no-cache headers on the error
+name: mcp-byok-oauth-token-unsupported-grant
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-byok-master
+env: {}
+request:
+  method: POST
+  path: /v1/mcp/oauth/token
+  headers: {}
+  body_kind: bytes
+  body: {fixture: mcp-byok-token/unsupported-grant.form, content_type: application/x-www-form-urlencoded}
+upstream: []
+compare:
+  headers: [content-type, cache-control, pragma]
+  headers_present: [cache-control, pragma]
+  upstream_headers: []
+  ignore: []

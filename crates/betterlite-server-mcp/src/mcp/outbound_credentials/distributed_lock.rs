@@ -1,9 +1,12 @@
 mod tests;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_redis::cache_primitives::namespace::check_and_fix_namespace;
+use betterlite_redis::redis_cache::RedisCache;
+use betterlite_redis::redis_client_reuse::error::ClientReuseError;
 use betterlite_redis::redis_live_client::{LiveAsyncClient, LiveClientError};
 use redis::{Cmd, Value};
 
@@ -29,6 +32,8 @@ pub trait DistributedLock: Send + Sync {
 pub enum CommandError {
     #[error(transparent)]
     Live(#[from] LiveClientError),
+    #[error(transparent)]
+    Connect(#[from] ClientReuseError),
 }
 
 #[async_trait]
@@ -42,6 +47,17 @@ impl RedisCommands for LiveAsyncClient {
     #[cfg_attr(test, mutants::skip)]
     async fn run(&self, command: &Cmd) -> Result<Value, CommandError> {
         Ok(self.query(command).await?)
+    }
+}
+
+// redis_cache.init_async_client(): the proxy's RedisCache hands out its live client per command, reconnecting on its own
+#[async_trait]
+impl RedisCommands for Arc<RedisCache> {
+    // The live client needs a running Redis, which the unit tests fake at the RedisCommands seam.
+    #[cfg_attr(test, mutants::skip)]
+    async fn run(&self, command: &Cmd) -> Result<Value, CommandError> {
+        let client = self.transport.async_client().await?;
+        Ok(client.query(command).await?)
     }
 }
 

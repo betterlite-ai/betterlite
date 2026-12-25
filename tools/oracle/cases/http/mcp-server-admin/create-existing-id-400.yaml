@@ -1,0 +1,29 @@
+# B4721 route 1 step f: a server_id the registry already resolves is refused before the write
+name: mcp-server-admin-create-existing-id-400
+config: |
+  general_settings:
+    master_key: sk-mcp-admin-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-create-existing-id-400}
+upstream: []
+database:
+  seed: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: &master {authorization: Bearer sk-mcp-admin-master, content-type: application/json}
+      body: {server_id: test-srv-1, server_name: test_weather, url: "https://mcp.example.test/sse", transport: sse, auth_type: none}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: &clock each database stamps its own creation time}
+        - {pointer: /updated_at, why: *clock}
+  # another name, so only the id can refuse it
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: *master
+      body: {server_id: test-srv-1, server_name: test_notes, url: "https://mcp.example.test/notes", transport: http, auth_type: none}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

@@ -9,9 +9,9 @@ use betterlite_mcp::server_record::MCPServer;
 
 use super::TokenStoreUnavailable;
 
-// LiteLLM's ServerLookup: get_mcp_server_by_id, read once per refresh.
+// LiteLLM's ServerLookup: get_mcp_server_by_id, read once per refresh; async, since the registry sits behind its reload lock.
 pub trait ServerLookup: Send + Sync {
-    fn server(&self, server_id: &str) -> Option<Arc<MCPServer>>;
+    fn server(&self, server_id: &str) -> impl Future<Output = Option<Arc<MCPServer>>> + Send;
 }
 
 // LiteLLM's TokenEndpointPost: the parsed JSON answer, or None for any transport, status or JSON failure.
@@ -73,8 +73,8 @@ impl EpochClock for SystemEpochClock {
 }
 
 impl<T: ServerLookup + ?Sized> ServerLookup for Arc<T> {
-    fn server(&self, server_id: &str) -> Option<Arc<MCPServer>> {
-        (**self).server(server_id)
+    async fn server(&self, server_id: &str) -> Option<Arc<MCPServer>> {
+        (**self).server(server_id).await
     }
 }
 

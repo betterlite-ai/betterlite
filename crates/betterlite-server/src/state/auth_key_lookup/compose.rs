@@ -30,6 +30,8 @@ use crate::state::shared::routed_stores;
 // The one composition the slot hands out: the authenticator a request reads through and the cache and invalidation the management routes evict.
 pub(crate) struct Composed {
     pub(crate) authenticator: Arc<dyn KeyAuthenticator>,
+    // the MCP subject and admission reads go through the same lookups the authenticator holds
+    pub(crate) lookups: Arc<KeyLookups>,
     pub(crate) invalidation: Arc<AuthInvalidation>,
     pub(crate) cache: Arc<build::GatewayCache>,
 }
@@ -48,16 +50,18 @@ pub(super) fn compose(
     let key_cache: Arc<dyn KeyCache> = Arc::<build::GatewayCache>::clone(&cache);
     install_identity_ports(state, &reader, &key_cache, &permissions, &writer)?;
     install_master_cache(state, &writer, tasks);
+    let lookups = Arc::new(KeyLookups {
+        reader: Some(reader),
+        cache: key_cache,
+        writer,
+        permissions: Some(permissions),
+    });
     let authenticator: Arc<dyn KeyAuthenticator> = Arc::new(HashedKeyAuthenticator {
-        lookups: Arc::new(KeyLookups {
-            reader: Some(reader),
-            cache: key_cache,
-            writer,
-            permissions: Some(permissions),
-        }),
+        lookups: Arc::clone(&lookups),
     });
     Ok(Composed {
         authenticator,
+        lookups,
         invalidation,
         cache,
     })

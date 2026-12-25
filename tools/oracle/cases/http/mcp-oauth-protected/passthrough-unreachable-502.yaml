@@ -1,0 +1,23 @@
+# B7972 through B8624's mount: a pass-through server whose metadata hosts never answer is a 502 naming it, with nothing cached
+name: mcp-oauth-protected-passthrough-unreachable-502
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-protected-master
+  mcp_servers:
+    upstream:
+      url: https://upstream.invalid/mcp
+      transport: http
+      auth_type: true_passthrough
+env: {}
+request:
+  method: GET
+  path: /.well-known/oauth-protected-resource/mcp/upstream
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

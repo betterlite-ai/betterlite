@@ -1,12 +1,21 @@
 #![cfg(any(test, feature = "testing"))]
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::DualCache;
+use betterlite_config::sections::config_param_cache::Settings as ParamCacheSettings;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_db::stored_cipher::DbCipher;
+use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
+use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces};
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use betterlite_server_ops::server_registries::offline::pass_through_state;
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::state::shared::SharedConfigSync;
 
@@ -28,13 +37,27 @@ impl ConfigOverlayPort for NoStoredConfig {
 }
 
 impl SharedConfigSync {
-    // the group a test builds a ServerState over: no pass-through routes or credentials, no stored config and no overrides
+    // the group a test builds a ServerState over: no pass-through routes or credentials, no stored config, no overrides and no signing key
     #[must_use]
-    pub fn offline() -> Self {
+    pub fn offline(config_cache: Arc<DualCache<LocalMemoryOps>>) -> Self {
         Self {
             pass_through: Arc::new(pass_through_state()),
             config_overlay: Arc::new(NoStoredConfig),
             runtime_overrides: Arc::default(),
+            live_config: Arc::new(AsyncMutex::new(ProxyConfigState::new(
+                PathBuf::new(),
+                false,
+            ))),
+            cipher: Arc::new(DbCipher {
+                settings: CipherSettings {
+                    signing_key: None,
+                    algorithm: Algorithm::XSalsa20Poly1305,
+                },
+                nonces: OsNonces,
+                diagnostics: TracingDiagnostics,
+            }),
+            config_cache,
+            config_ttl_seconds: ParamCacheSettings::default().ttl_seconds,
         }
     }
 }

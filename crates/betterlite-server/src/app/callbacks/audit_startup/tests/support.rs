@@ -130,9 +130,9 @@ impl Workspace {
     }
 }
 
-pub(super) struct RecordingLogger {
-    pub(super) name: String,
-    pub(super) delivered: Mutex<Vec<StandardAuditLogPayload>>,
+pub(crate) struct RecordingLogger {
+    pub(crate) name: String,
+    pub(crate) delivered: Mutex<Vec<StandardAuditLogPayload>>,
 }
 
 #[async_trait]
@@ -153,7 +153,7 @@ impl CallbackLogger for RecordingLogger {
     }
 }
 
-pub(super) struct NamedResolver {
+pub(crate) struct NamedResolver {
     pub(super) calls: Mutex<Vec<String>>,
     pub(super) loggers: Mutex<BTreeMap<String, Arc<dyn CallbackLogger>>>,
 }
@@ -190,8 +190,8 @@ impl DedicatedAuditLoggerBuilder for RecordingBuilder {
     }
 }
 
-pub(super) struct RecordingRepository {
-    pub(super) inserted: Mutex<Vec<AuditLogRecord>>,
+pub(crate) struct RecordingRepository {
+    pub(crate) inserted: Mutex<Vec<AuditLogRecord>>,
 }
 
 #[async_trait]
@@ -231,14 +231,14 @@ pub(super) fn record() -> AuditLogRecord {
     }
 }
 
-pub(super) struct AuditFixture {
-    pub(super) service: AuditService,
-    pub(super) resolver: Arc<NamedResolver>,
-    pub(super) logger: Arc<RecordingLogger>,
-    pub(super) repository: Arc<RecordingRepository>,
+pub(crate) struct AuditFixture {
+    pub(crate) service: AuditService,
+    pub(crate) resolver: Arc<NamedResolver>,
+    pub(crate) logger: Arc<RecordingLogger>,
+    pub(crate) repository: Arc<RecordingRepository>,
 }
 
-pub(super) fn start(settings: &AuditSettings) -> AuditFixture {
+pub(crate) fn start(settings: &AuditSettings) -> AuditFixture {
     let logger = Arc::new(RecordingLogger {
         name: "otel".to_owned(),
         delivered: Mutex::new(Vec::new()),

@@ -4,13 +4,12 @@ use std::sync::Arc;
 
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use betterlite_server::server::inputs::{ServerInputs, StartupOutputs};
-use betterlite_server::state::shared::{SharedConfigSync, SharedGuardrails, SharedModelSync};
+use betterlite_server::server::inputs::{AuditServiceSlot, ServerInputs, StartupOutputs};
+use betterlite_server::state::shared::{SharedGuardrails, SharedModelSync};
 
 use crate::deployment_sync::DeploymentSync;
 use crate::lifespan::ports::{ServeAddress, ServeApp};
 use crate::lifespan::started::Started;
-use crate::lifespan::started::config_sync::ConfigSync;
 use crate::lifespan::started::model_sync::ModelSync;
 
 // the server reads the one instance of each value the group made, so every member is a clone of start's Arc
@@ -29,17 +28,6 @@ impl From<&ModelSync> for SharedModelSync {
     }
 }
 
-// the overlay state and the object sync stay in Started, since the server crate cannot name this crate's types
-impl From<&ConfigSync> for SharedConfigSync {
-    fn from(group: &ConfigSync) -> Self {
-        Self {
-            pass_through: Arc::clone(&group.pass_through),
-            config_overlay: Arc::clone(&group.config_overlay),
-            runtime_overrides: Arc::clone(&group.runtime_overrides),
-        }
-    }
-}
-
 // the server reads the guardrail values start loaded, each a clone of start's Arc
 impl From<&Started> for SharedGuardrails {
     fn from(started: &Started) -> Self {
@@ -54,19 +42,16 @@ impl From<&Started> for SharedGuardrails {
 impl Started {
     // the server clones each instance start made, so stop still holds its own after run returns
     #[must_use]
-    #[expect(clippy::too_many_lines, reason = "one line per StartupOutputs field")]
     pub fn outputs(&self) -> StartupOutputs {
         StartupOutputs {
             db: self.database.as_ref().map(|db| Arc::clone(&db.store)),
             routed_db: self.database.as_ref().map(RoutedStores::from),
             redis: self.redis.as_ref().clone(),
             model_sync: SharedModelSync::from(&self.model_sync),
-            config_sync: SharedConfigSync::from(&self.config_sync),
+            config_sync: self.config_sync.shared.clone(),
             cli: self.cli.clone(),
             auth_cache: Arc::clone(&self.auth_cache.cache),
-            response_cache: Arc::clone(&self.cache.slot),
-            cache_reinit: Arc::clone(&self.cache.reinit),
-            cache_settings: Arc::clone(&self.cache.settings),
+            cache: self.cache.clone(),
             cache_writes: Arc::clone(&self.cache_writes),
             secrets: Arc::clone(&self.secrets),
             live_secrets: LiveSecrets::from(self),
@@ -96,6 +81,7 @@ impl Started {
             in_flight: Arc::clone(&self.in_flight),
             shutdown: Arc::clone(&self.shutdown),
             tool_calls: Arc::clone(&self.tool_calls),
+            audit: Arc::new(AuditServiceSlot::from(Arc::clone(&self.stop.audit))),
         }
     }
 }

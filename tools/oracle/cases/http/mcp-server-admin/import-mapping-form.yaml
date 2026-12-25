@@ -1,0 +1,27 @@
+# B4721 route 2: the mcpServers mapping imports every entry in input order, with the bearer header lifted into credentials
+name: mcp-server-admin-import-mapping-form
+config: |
+  general_settings:
+    master_key: sk-mcp-admin-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-import-mapping-form}
+upstream: []
+database:
+  seed: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server/import
+      headers: {authorization: Bearer sk-mcp-admin-master, content-type: application/json}
+      body:
+        mcpServers:
+          weather: {type: sse, url: "https://mcp.example.test/sse", description: synthetic weather tools}
+          notes app:
+            url: "https://mcp.example.test/notes"
+            headers: {Authorization: Bearer test-token, X-Team: test-team}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /imported/0/server_id, why: &uuid each proxy generates its own server uuid}
+        - {pointer: /imported/1/server_id, why: *uuid}

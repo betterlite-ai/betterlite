@@ -109,7 +109,9 @@ pub fn map_key_failure(error: KeyLookupError) -> KeyReadFailure<KeyLookupError> 
     }
 }
 
-pub(super) fn outage_message(error: &(dyn Error + 'static)) -> Option<String> {
+// _raise_503_if_db_unavailable: the outage anywhere on the cause chain, as the 503 text
+#[must_use]
+pub fn outage_message(error: &(dyn Error + 'static)) -> Option<String> {
     let mut chain = Chain::default();
     let mut current = Some(error);
     for _ in 0..MAX_CHAIN_DEPTH {

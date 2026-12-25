@@ -746,8 +746,8 @@ struct Node {
 }
 
 impl UpstreamFailure for Node {
-    fn response(&self) -> Option<&UpstreamResponse> {
-        self.response.as_ref()
+    fn response(&self) -> Option<UpstreamResponse> {
+        self.response.clone()
     }
 
     fn cause(&self) -> Option<&dyn UpstreamFailure> {

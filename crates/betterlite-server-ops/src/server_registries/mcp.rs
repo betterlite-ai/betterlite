@@ -4,7 +4,9 @@ pub mod parts;
 pub mod ports;
 mod tests;
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::mcp_env_values::StdioPolicy as ConfigStdioPolicy;
@@ -16,6 +18,10 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_mcp::config_loader::config::McpServerConfig;
 use betterlite_mcp::config_loader::loader::ConfigLoader;
+use betterlite_mcp::credential_contracts::byok_cache::{
+    BYOK_CREDENTIAL_CACHE_MAX_SIZE, BYOK_CREDENTIAL_CACHE_TTL_SECS, ByokCredentialCache,
+    SystemClock,
+};
 use betterlite_mcp::dcr_hydration::DcrHydration;
 use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_mcp::discovery_slots::settings::DiscoverySettings;
@@ -76,6 +82,8 @@ pub struct McpRegistry {
     pub lister: Arc<ToolListerCell>,
     pub slots: Arc<McpSlots>,
     pub prefixes: PrefixPolicy,
+    // LiteLLM's byok_credential_cache: the one per-worker cache every BYOK reader and writer shares
+    pub byok_credentials: Arc<ByokCredentialCache>,
     pub parts: Collaborators,
 }
 
@@ -101,6 +109,12 @@ impl McpRegistry {
             lister: Arc::new(ToolListerCell::default()),
             slots: held.slots,
             prefixes,
+            byok_credentials: Arc::new(ByokCredentialCache {
+                max_size: BYOK_CREDENTIAL_CACHE_MAX_SIZE,
+                ttl: Duration::from_secs(BYOK_CREDENTIAL_CACHE_TTL_SECS),
+                clock: Box::new(SystemClock),
+                entries: Mutex::new(HashMap::new()),
+            }),
             parts,
         })
     }

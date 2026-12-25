@@ -80,12 +80,13 @@ impl Default for ListingRequest<'_> {
     }
 }
 
+// the clients, the instruction cache and the local tools are the gateway's one instance of each, shared with the other MCP parts
 pub struct ToolListing<F, I> {
-    pub clients: UpstreamClients,
+    pub clients: Arc<UpstreamClients>,
     pub fetcher: F,
-    pub instructions: I,
+    pub instructions: Arc<I>,
     pub registry: SharedRegistry,
-    pub local_tools: ToolRegistry,
+    pub local_tools: Arc<ToolRegistry>,
     pub owners: Mutex<ToolOwners>,
     pub prefix_policy: PrefixPolicy,
     pub timeout: Duration,
@@ -93,7 +94,7 @@ pub struct ToolListing<F, I> {
     pub redactor: Redactor,
 }
 
-impl<F: ToolFetcher, I: ServerInstructions + Sync> ToolListing<F, I> {
+impl<F: ToolFetcher, I: ServerInstructions + Send + Sync> ToolListing<F, I> {
     pub async fn list_tools(
         &self,
         allowed_servers: &[String],

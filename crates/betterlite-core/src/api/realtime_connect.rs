@@ -6,11 +6,13 @@ pub mod token;
 use std::error::Error;
 use std::sync::Arc;
 
+use betterlite_config::api::realtime_connect::RealtimeConnectionSettings;
 use betterlite_context::resource_config_selection::realtime::RealtimeConfigTag;
 use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_openai::realtime::url::QueryParams;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize;
@@ -19,6 +21,7 @@ use thiserror::Error;
 use crate::api::realtime_backend_transport::dial::RealtimeWebSocketDialer;
 use crate::api::realtime_contracts::config::BaseRealtimeConfig;
 use crate::api::realtime_contracts::error::HeaderMap;
+use crate::api::realtime_http_calls::error::LiveReadError;
 use crate::api::vertex_chirp::target::AccessTokenResolver;
 use crate::dispatch::error::DispatchError;
 
@@ -72,6 +75,13 @@ pub struct RealtimeConnectParams {
     pub azure_username: Option<String>,
     pub azure_password: Option<SecretString>,
     pub azure_scope: Option<String>,
+}
+
+// the section's globals and the live lookup the Azure and OpenAI branches read their environment names through per call
+#[derive(Clone, Copy)]
+pub struct ConnectSources<'deps> {
+    pub settings: &'deps RealtimeConnectionSettings,
+    pub secrets: &'deps LiveSecrets,
 }
 
 pub struct RealtimeConnectCall<'call> {
@@ -189,6 +199,8 @@ where
     Dispatch(OperationError),
     #[error(transparent)]
     NotBuilt(#[from] DispatchError),
+    #[error(transparent)]
+    Secret(#[from] LiveReadError),
     #[error("the realtime logging update failed")]
     Logging {
         #[from]

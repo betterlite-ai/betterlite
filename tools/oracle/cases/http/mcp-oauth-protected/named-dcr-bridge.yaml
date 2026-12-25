@@ -1,0 +1,24 @@
+# B7972 through B8624's mount: a DCR bridge answers before any upstream fetch
+name: mcp-oauth-protected-named-dcr-bridge
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-protected-master
+  mcp_servers:
+    bridge:
+      url: https://bridge.example.test/mcp
+      transport: http
+      auth_type: true_passthrough
+      dcr_bridge: true
+env: {}
+request:
+  method: GET
+  path: /.well-known/oauth-protected-resource/mcp/bridge
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

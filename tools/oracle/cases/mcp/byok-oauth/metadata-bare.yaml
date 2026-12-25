@@ -1,0 +1,18 @@
+# B4678 through B8624's mount: the bare authorization-server path answers the BYOK document with the request base as issuer
+name: mcp-byok-oauth-metadata-bare
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-byok-master
+env: {}
+request:
+  method: GET
+  path: /.well-known/oauth-authorization-server
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

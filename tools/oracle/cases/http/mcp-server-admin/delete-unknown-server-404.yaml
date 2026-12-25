@@ -1,0 +1,16 @@
+# B4721 route 4 step c: deleting an id no row carries is the object 404 naming the id
+name: mcp-server-admin-delete-unknown-server-404
+config: |
+  general_settings:
+    master_key: sk-mcp-admin-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-delete-unknown-server-404}
+upstream: []
+database:
+  seed: {}
+steps:
+  - request:
+      method: DELETE
+      path: /v1/mcp/server/test-srv-missing
+      headers: {authorization: Bearer sk-mcp-admin-master}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

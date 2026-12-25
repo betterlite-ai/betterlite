@@ -1,3 +1,5 @@
+pub mod credential_table;
+pub mod http;
 pub mod settings;
 mod tests;
 
@@ -6,11 +8,14 @@ use std::time::Duration;
 
 use betterlite_config::sections::mcp_env_values::PayloadRules;
 use betterlite_config::types::Config;
+use betterlite_db::database_replica::availability::Availability;
 use betterlite_mcp::credential_contracts::byok_cache::SystemClock;
 use betterlite_mcp::sso_assertions::cache::{CacheState, SsoAssertionCache};
+use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_server_ops::server_registries::mcp::McpRegistry;
 
+use self::credential_table::CredentialTable;
 use self::settings::McpSettings;
 use crate::state::shared::Shared;
 
@@ -24,6 +29,8 @@ pub struct McpCore {
     pub payload: Arc<PayloadRules>,
     pub sso_assertions: Arc<SsoAssertionCache>,
     pub config_declares_id_jag: bool,
+    // None without a database, as LiteLLM's prisma_client is
+    pub credentials: Option<Arc<CredentialTable>>,
 }
 
 impl McpCore {
@@ -41,6 +48,14 @@ impl McpCore {
                 state: Mutex::new(CacheState::default()),
             }),
             config_declares_id_jag: declares_id_jag(config),
+            credentials: shared.db.as_ref().map(|db| {
+                Arc::new(CredentialTable {
+                    db: Arc::clone(db),
+                    availability: Arc::new(Availability::default()),
+                    publish: redis_config_change_publisher(shared.redis.usage.clone()),
+                    cipher: Arc::clone(&shared.mcp_registry.parts.cipher),
+                })
+            }),
         }
     }
 }

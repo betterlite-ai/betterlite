@@ -1,0 +1,38 @@
+# B4721 route 3 step c: a valid edit from an internal user or a viewer stops at the admin gate with the route text
+name: mcp-server-admin-update-non-admin-403
+config: |
+  general_settings:
+    master_key: sk-mcp-admin-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-update-non-admin-403}
+upstream: []
+database:
+  seed:
+    users: [{user_id: mcp-admin-internal}, {user_id: mcp-admin-viewer}]
+    keys:
+      - {token: sk-mcp-admin-internal, user_id: mcp-admin-internal, role: internal_user}
+      - {token: sk-mcp-admin-viewer, user_id: mcp-admin-viewer, role: proxy_admin_viewer}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: {authorization: Bearer sk-mcp-admin-master, content-type: application/json}
+      body: {server_id: test-srv-1, server_name: test_weather, url: "https://mcp.example.test/sse", transport: sse, auth_type: none}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: &clock each database stamps its own creation time}
+        - {pointer: /updated_at, why: *clock}
+  - request:
+      method: PUT
+      path: /v1/mcp/server
+      headers: {authorization: Bearer sk-mcp-admin-internal, content-type: application/json}
+      body: &edit {server_id: test-srv-1, description: an edit the caller may not make}
+    compare: &compare {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: PUT
+      path: /v1/mcp/server
+      headers: {authorization: Bearer sk-mcp-admin-viewer, content-type: application/json}
+      body: *edit
+    compare: *compare

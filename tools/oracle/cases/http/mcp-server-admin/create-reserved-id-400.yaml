@@ -1,0 +1,22 @@
+# B4721 route 1 step e: the two SpecialMCPServerName ids are refused for an admin with the object 400
+name: mcp-server-admin-create-reserved-id-400
+config: |
+  general_settings:
+    master_key: sk-mcp-admin-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-create-reserved-id-400}
+upstream: []
+database:
+  seed: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: &master {authorization: Bearer sk-mcp-admin-master, content-type: application/json}
+      body: {server_id: all-proxy-mcpservers, server_name: test_weather, url: "https://mcp.example.test/sse", transport: sse, auth_type: none}
+    compare: &compare {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: *master
+      body: {server_id: all-team-mcpservers, server_name: test_weather, url: "https://mcp.example.test/sse", transport: sse, auth_type: none}
+    compare: *compare

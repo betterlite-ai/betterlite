@@ -91,10 +91,10 @@ async fn handoff_outputs_share_the_caches() {
     let started = handoff.started();
     let outputs = started.outputs();
     assert!(Arc::ptr_eq(&outputs.auth_cache, &started.auth_cache.cache));
-    assert!(Arc::ptr_eq(&outputs.response_cache, &started.cache.slot));
-    assert!(Arc::ptr_eq(&outputs.cache_reinit, &started.cache.reinit));
+    assert!(Arc::ptr_eq(&outputs.cache.slot, &started.cache.slot));
+    assert!(Arc::ptr_eq(&outputs.cache.reinit, &started.cache.reinit));
     assert!(Arc::ptr_eq(
-        &outputs.cache_settings,
+        &outputs.cache.settings,
         &started.cache.settings
     ));
     assert!(Arc::ptr_eq(&outputs.cache_writes, &started.cache_writes));
@@ -136,6 +136,7 @@ async fn handoff_live_secrets_share_the_lookup() {
     assert!(Arc::ptr_eq(&live.environment, &started.environment));
     let router_secrets = started
         .config_sync
+        .shared
         .pass_through
         .credentials
         .read()
@@ -287,13 +288,31 @@ async fn handoff_outputs_config_sync_shares_the_arcs() {
     let handoff = start_handoff(PLAIN).await;
     let started = handoff.started();
     let outputs = started.outputs();
-    let group = &started.config_sync;
+    let group = &started.config_sync.shared;
     let shared = &outputs.config_sync;
     assert!(Arc::ptr_eq(&shared.pass_through, &group.pass_through));
     assert!(Arc::ptr_eq(&shared.config_overlay, &group.config_overlay));
     assert!(Arc::ptr_eq(
         &shared.runtime_overrides,
         &group.runtime_overrides
+    ));
+    drop(outputs);
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_live_config_is_the_overlays_own_lock() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let group = &started.config_sync;
+    let live = group.overlay.lock().await.live_config();
+    let shared = &outputs.config_sync;
+    assert!(Arc::ptr_eq(&shared.live_config, &live));
+    assert!(Arc::ptr_eq(&shared.cipher, &group.shared.cipher));
+    assert!(Arc::ptr_eq(
+        &shared.config_cache,
+        &group.shared.config_cache
     ));
     drop(outputs);
     handoff.stop().await;

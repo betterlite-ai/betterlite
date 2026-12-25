@@ -1,0 +1,35 @@
+# B4721 route 3 step f: dcr_bridge without an auth_type in the edit checks the stored one, printed as a Python repr in the 400
+name: mcp-server-admin-update-dcr-bridge-wrong-auth-400
+config: |
+  general_settings:
+    master_key: sk-mcp-admin-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-update-dcr-bridge-wrong-auth-400}
+upstream: []
+database:
+  seed: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: &master {authorization: Bearer sk-mcp-admin-master, content-type: application/json}
+      body: {server_id: test-srv-1, server_name: test_weather, url: "https://mcp.example.test/sse", transport: sse, auth_type: none}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: each database stamps its own creation time}
+        - {pointer: /updated_at, why: each database stamps its own update time}
+  - request:
+      method: PUT
+      path: /v1/mcp/server
+      headers: *master
+      body: {server_id: test-srv-1, dcr_bridge: true}
+    compare: &compare {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # an explicit null auth_type is still None, so the stored value decides again
+  - request:
+      method: PUT
+      path: /v1/mcp/server
+      headers: *master
+      body: {server_id: test-srv-1, dcr_bridge: true, auth_type: null}
+    compare: *compare

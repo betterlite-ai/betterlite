@@ -1,0 +1,18 @@
+# B7972 through B8624's mount: the aggregate /mcp resource document
+name: mcp-oauth-protected-aggregate-resource
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-protected-master
+env: {}
+request:
+  method: GET
+  path: /.well-known/oauth-protected-resource/mcp
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

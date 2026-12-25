@@ -66,8 +66,9 @@ fn executor(config: &Config) -> ChatExecutor {
 }
 
 async fn shared_over(outputs: StartupOutputs) -> Arc<Shared> {
-    let chat = executor(&empty_config());
-    shared_from_startup(&chat, outputs, &TaskTracker::new(), false)
+    let config = empty_config();
+    let chat = executor(&config);
+    shared_from_startup(&config, &chat, outputs, &TaskTracker::new(), false)
         .await
         .unwrap()
 }
@@ -82,7 +83,7 @@ async fn unreachable_redis(outputs: &StartupOutputs) -> Arc<RedisCache> {
         namespace: None,
         redis_flush_size: None,
     };
-    let wiring = &outputs.cache_reinit.env.wiring;
+    let wiring = &outputs.cache.reinit.env.wiring;
     let environment: BTreeMap<String, String> = BTreeMap::new();
     Arc::new(wiring.build(request, &environment).await.unwrap())
 }
@@ -103,7 +104,7 @@ async fn inputs_shared_holds_the_startup_instances() {
     let in_flight = Arc::clone(&outputs.in_flight);
     let secrets = Arc::clone(&outputs.secrets);
     let factory = Arc::clone(&outputs.redis.factory);
-    let response_cache = Arc::clone(&outputs.response_cache);
+    let response_cache = Arc::clone(&outputs.cache.slot);
     let proxy_config = Arc::clone(&outputs.proxy_config);
     let shared = shared_over(outputs).await;
     assert!(Arc::ptr_eq(shared.db.as_ref().unwrap(), &store));
@@ -347,15 +348,6 @@ async fn inputs_model_sync_in_memory_group_is_offline() {
 }
 
 #[tokio::test]
-async fn inputs_spend_runtime_shares_the_lifespan_slot() {
-    let outputs = StartupOutputs::in_memory().unwrap();
-    let slot = Arc::clone(&outputs.spend_runtime);
-    assert!(slot.get().is_none());
-    let shared = shared_over(outputs).await;
-    assert!(Arc::ptr_eq(&shared.spend_runtime, &slot));
-}
-
-#[tokio::test]
 async fn inputs_config_sync_is_the_outputs_group() {
     let outputs = StartupOutputs::in_memory().unwrap();
     let group = outputs.config_sync.clone();
@@ -393,6 +385,15 @@ async fn inputs_config_sync_in_memory_group_is_empty() {
         .serve_pass_through_endpoints(&[])
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn inputs_spend_runtime_shares_the_lifespan_slot() {
+    let outputs = StartupOutputs::in_memory().unwrap();
+    let slot = Arc::clone(&outputs.spend_runtime);
+    assert!(slot.get().is_none());
+    let shared = shared_over(outputs).await;
+    assert!(Arc::ptr_eq(&shared.spend_runtime, &slot));
 }
 
 #[tokio::test]

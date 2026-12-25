@@ -1,4 +1,6 @@
-mod tests;
+pub(crate) mod tests;
+
+use std::sync::Arc;
 
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_mcp::oauth_state::SealCipher;
@@ -13,7 +15,19 @@ const SEALED_FAILURE: DecryptPolicy = DecryptPolicy {
 
 // B7530's cipher for the OAuth state, the sealed codes and the bridge payloads, over the salt-key codec every table uses
 pub struct StoredSealCipher {
-    pub cipher: DbCipher,
+    pub cipher: Arc<DbCipher>,
+}
+
+impl StoredSealCipher {
+    // decrypt_value_helper on one field, whose policy picks the failure's log level and value
+    #[must_use]
+    pub fn open(&self, value: &str, field: &str, policy: DecryptPolicy) -> Option<String> {
+        let stored = StoredValue::<()>::Text(SecretString::from(value));
+        match self.cipher.decrypt_value(stored, field, policy)? {
+            StoredValue::Text(text) => Some(text.expose_secret().to_owned()),
+            StoredValue::Other(()) => None,
+        }
+    }
 }
 
 impl SealCipher for StoredSealCipher {
@@ -33,10 +47,6 @@ impl SealCipher for StoredSealCipher {
     }
 
     fn decrypt(&self, value: &str, field: &str) -> Option<String> {
-        let stored = StoredValue::<()>::Text(SecretString::from(value));
-        match self.cipher.decrypt_value(stored, field, SEALED_FAILURE)? {
-            StoredValue::Text(text) => Some(text.expose_secret().to_owned()),
-            StoredValue::Other(()) => None,
-        }
+        self.open(value, field, SEALED_FAILURE)
     }
 }

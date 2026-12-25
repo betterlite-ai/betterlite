@@ -58,7 +58,7 @@ where
         let Some(refresh_token) = token.refresh_token.as_deref() else {
             return Ok(None);
         };
-        let Some(server) = self.server_lookup.server(server_id) else {
+        let Some(server) = self.server_lookup.server(server_id).await else {
             return Ok(None);
         };
         let Some(token_url) = server.effective_token_url().filter(|url| !url.is_empty()) else {

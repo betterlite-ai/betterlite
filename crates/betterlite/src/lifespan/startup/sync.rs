@@ -5,7 +5,9 @@ use betterlite_db::key_user_writes::retry::SystemWriteClock;
 use betterlite_db::tool_spend::TokioPause;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_logging::state::ProxyLogging;
+use betterlite_server::state::shared::SharedConfigSync;
 use betterlite_server_management::python_hooks::PythonHooks;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use betterlite_server_ops::server_registries::PassThroughState;
 // ast-grep-ignore: no-long-names
@@ -86,7 +88,14 @@ pub(super) async fn step(
         config_path.as_deref(),
     )
     .await?;
-    Ok(build_sync(&loaders, database, overlay, runtime_overrides))
+    let live_config = overlay.state.lock().await.live_config();
+    Ok(build_sync(
+        &loaders,
+        database,
+        overlay,
+        runtime_overrides,
+        live_config,
+    ))
 }
 
 fn build_sync(
@@ -94,8 +103,9 @@ fn build_sync(
     database: Option<&DatabaseHandle>,
     overlay: OverlayBuild,
     runtime_overrides: Arc<RuntimeOverrides>,
+    live_config: Arc<AsyncMutex<ProxyConfigState>>,
 ) -> ConfigSync {
-    let prompts = &loaders.loaded.prompts;
+    let (prompts, values) = (&loaders.loaded.prompts, &loaders.loaded.values);
     let router = loaders.shared.router.get();
     let object_sync = build_object_sync(ObjectSyncInputs {
         overlay: &overlay.state,
@@ -111,12 +121,18 @@ fn build_sync(
         store: database.map(|handle| loaders.store(handle, &overlay)),
     });
     ConfigSync {
-        pass_through: Arc::clone(&loaders.non_llm.pass_through),
         overlay: overlay.state,
-        config_overlay: overlay.port,
-        runtime_overrides,
         route_installer: overlay.installer,
         object_sync,
+        shared: SharedConfigSync {
+            pass_through: Arc::clone(&loaders.non_llm.pass_through),
+            config_overlay: overlay.port,
+            runtime_overrides,
+            live_config,
+            cipher: Arc::clone(&values.cipher),
+            config_cache: Arc::clone(&values.config_cache),
+            config_ttl_seconds: values.config_ttl_seconds,
+        },
     }
 }
 

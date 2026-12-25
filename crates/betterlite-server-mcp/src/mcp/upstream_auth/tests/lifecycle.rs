@@ -106,8 +106,8 @@ fn materializes(
 
 struct Failure(Option<UpstreamResponse>);
 impl UpstreamFailure for Failure {
-    fn response(&self) -> Option<&UpstreamResponse> {
-        self.0.as_ref()
+    fn response(&self) -> Option<UpstreamResponse> {
+        self.0.clone()
     }
     fn cause(&self) -> Option<&dyn UpstreamFailure> {
         None

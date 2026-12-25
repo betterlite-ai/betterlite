@@ -1,0 +1,24 @@
+# B4721 route 2 step b: without LITELLM_ENABLE_MCP_STDIO a command entry fails its conversion, and the remote entry beside it still imports
+name: mcp-server-admin-import-stdio-disabled-error
+config: |
+  general_settings:
+    master_key: sk-mcp-admin-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-import-stdio-disabled-error}
+upstream: []
+database:
+  seed: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server/import
+      headers: {authorization: Bearer sk-mcp-admin-master, content-type: application/json}
+      body:
+        mcpServers:
+          local: {command: npx, args: ["-y", "test-server"], env: {TEST_TOKEN: test-value}}
+          weather: {type: sse, url: "https://mcp.example.test/sse"}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /imported/0/server_id, why: each proxy generates its own server uuid}
