@@ -1,6 +1,7 @@
 #![cfg(test)]
 
-use std::convert::Infallible;
+use std::fmt;
+use std::future::ready;
 use std::sync::Arc;
 
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
@@ -16,17 +17,17 @@ use indexmap::IndexMap;
 
 use super::{Assembly, merged};
 
-// LiteLLM raises before its completion call, so a provider request fails the test
+// LiteLLM raises before its completion call; a provider error would leave the bridge error without the session's class
 struct Unreached;
 
 impl CompletionClient for Unreached {
-    type Error = Infallible;
+    type Error = fmt::Error;
 
-    async fn completion(
+    fn completion(
         &self,
         _arguments: &CompletionArguments,
-    ) -> Result<CompletionOutput, Infallible> {
-        panic!("a request without messages never reaches the provider")
+    ) -> impl Future<Output = Result<CompletionOutput, fmt::Error>> + Send {
+        ready(Err(fmt::Error))
     }
 }
 

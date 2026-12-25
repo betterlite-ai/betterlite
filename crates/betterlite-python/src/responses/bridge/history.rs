@@ -23,13 +23,13 @@ enum NoSessionStore {}
 
 impl SpendLogQuery for NoSessionStore {
     #[cfg_attr(test, mutants::skip)]
-    async fn session_logs(
+    fn session_logs(
         &self,
         _sql: &'static str,
         _request_id: &str,
-    ) -> Result<Vec<SessionLog>, TableError> {
+    ) -> impl Future<Output = Result<Vec<SessionLog>, TableError>> + Send {
         let &never = self;
-        match never {}
+        async move { match never {} }
     }
 }
 
@@ -37,12 +37,12 @@ impl ColdStorageReader for NoSessionStore {
     type Error = Infallible;
 
     #[cfg_attr(test, mutants::skip)]
-    async fn proxy_server_request(
+    fn proxy_server_request(
         &self,
         _object_key: &str,
-    ) -> Result<Option<IndexMap<String, Json>>, Infallible> {
+    ) -> impl Future<Output = Result<Option<IndexMap<String, Json>>, Infallible>> + Send {
         let &never = self;
-        match never {}
+        async move { match never {} }
     }
 }
 
