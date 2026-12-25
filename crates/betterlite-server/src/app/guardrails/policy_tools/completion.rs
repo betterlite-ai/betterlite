@@ -41,7 +41,8 @@ pub(crate) struct JudgeLookup {
 }
 
 pub(crate) struct RouterGuardCompletion {
-    pub(crate) judge: JudgeLookup,
+    // shared with the decision model, which resolves its model through the same lookup
+    pub(crate) judge: Arc<JudgeLookup>,
     pub(crate) sdk: SdkJudge,
 }
 
@@ -100,7 +101,7 @@ impl RouterGuardCompletion {
             })
             .map_err(Arc::new);
         Self {
-            judge: JudgeLookup {
+            judge: Arc::new(JudgeLookup {
                 router: LiveJudgeRouter {
                     handle: Arc::clone(&state.shared.router),
                     completion: router_completion(state)
@@ -108,7 +109,7 @@ impl RouterGuardCompletion {
                         .map_err(Arc::new),
                 },
                 tables: CatalogTables::new(Arc::clone(&state.shared.bundled_catalog)),
-            },
+            }),
             sdk: SdkJudge(sdk),
         }
     }

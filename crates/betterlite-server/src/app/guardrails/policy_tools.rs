@@ -1,5 +1,6 @@
 mod agent_chat;
 pub(crate) mod completion;
+mod decisions;
 mod embedder;
 mod tests;
 
@@ -138,7 +139,7 @@ pub fn mount(
         .merge(catalog)
 }
 
-// The guardrail classes read both slots per call; a slot keeps its first value, so a second start only logs
+// The guardrail classes read every slot per call; a slot keeps its first value, so a second start only logs
 pub fn start(state: &Arc<ServerState>) -> Ready<()> {
     let classes = &state.shared.guardrails.classes;
     let bare = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()));
@@ -152,9 +153,12 @@ pub fn start(state: &Arc<ServerState>) -> Ready<()> {
         (Err(error), _) => tracing::error!(%error, "the guardrail embedder could not be built"),
         (Ok(_), Err(error)) => tracing::error!(%error, "the guardrail embedder has no caller"),
     }
-    let completion: Arc<dyn GuardCompletion> = Arc::new(RouterGuardCompletion::from_state(state));
-    if classes.completion().0.set(completion).is_err() {
+    let completion = Arc::new(RouterGuardCompletion::from_state(state));
+    let judge = Arc::clone(&completion.judge);
+    let held: Arc<dyn GuardCompletion> = completion;
+    if classes.completion().0.set(held).is_err() {
         tracing::error!("the guardrail completion was already set");
     }
+    decisions::start(state, judge);
     ready(())
 }
