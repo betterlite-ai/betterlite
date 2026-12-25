@@ -1,3 +1,4 @@
+# cr-user's key has no route list, so the route gate answers 401; cr-routed's key lists the route, so the handler's own 403 answers, before the date range check.
 name: b8663-capture-rate-auth-admin-viewer-and-foreign-user
 config: |
   general_settings:
@@ -11,10 +12,12 @@ database:
       - {user_id: cr-admin}
       - {user_id: cr-viewer}
       - {user_id: cr-user}
+      - {user_id: cr-routed}
     keys:
       - {token: sk-b8663-capture-admin, user_id: cr-admin, role: proxy_admin}
       - {token: sk-b8663-capture-viewer, user_id: cr-viewer, role: proxy_admin_viewer}
       - {token: sk-b8663-capture-user, user_id: cr-user, role: internal_user}
+      - {token: sk-b8663-capture-routed, user_id: cr-routed, role: internal_user, allowed_routes: [/spend/capture_rate]}
     daily_usage:
       - {table: user, id: cr-du-1, entity_id: cr-user, date: "2026-09-17", key_index: 2, model: gpt-4o, custom_llm_provider: openai, spend: 7.5, api_requests: 3, successful_requests: 3}
 steps:
@@ -26,8 +29,10 @@ steps:
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18", headers: {authorization: Bearer sk-b8663-capture-user}, body: null}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}
-  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-18&end_date=2026-09-17", headers: {authorization: Bearer sk-b8663-capture-user}, body: null}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}
+  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18", headers: {authorization: Bearer sk-b8663-capture-routed}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-18&end_date=2026-09-17", headers: {authorization: Bearer sk-b8663-capture-routed}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18", headers: {authorization: Bearer sk-b8663-capture-unknown}, body: null}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message; the 401 status, type, param and code are the contract"}]}
   - request: {method: GET, path: "/spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18", headers: {}, body: null}
