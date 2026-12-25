@@ -36,7 +36,12 @@ async fn applied_num_retries_carry_a_500_on_to_the_200() {
     let applied = AppliedSettings::from_values(&values).unwrap();
     *state.shared.router.get().unwrap().applied.write().unwrap() = Arc::new(applied);
     let completion = router_completion(&state).unwrap();
-    let body = response_body(completion.acompletion(chat_request()).await.unwrap());
+    let body = response_body(
+        completion
+            .acompletion(chat_request(), None, None)
+            .await
+            .unwrap(),
+    );
     assert_eq!(hidden_model_id(&body), Some("dep-one"));
     let sent = upstream.finish().unwrap();
     assert_eq!(sent.len(), 2);
