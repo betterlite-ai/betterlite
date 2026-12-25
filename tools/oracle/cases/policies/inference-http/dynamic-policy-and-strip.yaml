@@ -1,0 +1,103 @@
+# A request policy runs its scanner on a model it isn't attached to and never reaches the provider body; on the
+# attached model the same name repeated in the request list still applies once.
+name: policy-inference-http-dynamic-policy-and-strip
+config: |
+  model_list:
+    - model_name: chat-b9323-plain
+      litellm_params:
+        model: openai/chat-b9323-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info:
+        id: b9323-plain-deployment
+    - model_name: chat-b9323-attached
+      litellm_params:
+        model: openai/chat-b9323-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info:
+        id: b9323-attached-deployment
+  general_settings:
+    master_key: oracle-master
+  router_settings:
+    num_retries: 0
+  guardrails:
+    - guardrail_name: strip-guard
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: false
+        api_base: "{{upstream}}/strip-guard"
+        api_key: strip-guard-key
+  policies:
+    strip-policy:
+      description: Scan before the provider call
+      guardrails:
+        add: [strip-guard]
+  policy_attachments:
+    - policy: strip-policy
+      models: [chat-b9323-attached]
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: NONE}
+  - status: 200
+    headers: {content-type: application/json}
+    body: &completion
+      id: chatcmpl-b9323-strip
+      object: chat.completion
+      created: 1700000000
+      model: chat-b9323-upstream
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: Scanned once., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 7
+        completion_tokens: 3
+        total_tokens: 10
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: NONE}
+  - status: 200
+    headers: {content-type: application/json}
+    body: *completion
+steps:
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+        x-litellm-call-id: oracle-b9323-strip-dynamic
+        x-litellm-trace-id: oracle-b9323-strip-dynamic-trace
+      body:
+        model: chat-b9323-plain
+        messages:
+          - {role: user, content: Select the policy from the request.}
+        policies: [strip-policy]
+    compare: &chat
+      headers: [content-type, x-litellm-applied-policies, x-litellm-policy-sources, x-litellm-applied-guardrails]
+      headers_present: []
+      upstream_headers: [authorization, content-type, x-api-key]
+      ignore: []
+  - request:
+      method: POST
+      path: /chat/completions
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+        x-litellm-call-id: oracle-b9323-strip-attached
+        x-litellm-trace-id: oracle-b9323-strip-attached-trace
+      body:
+        model: chat-b9323-attached
+        messages:
+          - {role: user, content: Repeat the attached policy by name.}
+        policies: [strip-policy]
+    compare: *chat

@@ -1,0 +1,57 @@
+# a post_call Pillar scan gets the request messages plus the model's answer, flags them, and on_flagged_action block turns the answer into a 400
+name: guardrails-m-z-runtime-http-pillar-post-call-block
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: pillar-output
+      litellm_params:
+        guardrail: pillar
+        mode: post_call
+        api_base: "{{upstream}}"
+        api_key: oracle-pillar-key
+        on_flagged_action: block
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: chat
+    guardrails: [pillar-output]
+    messages:
+      - {role: user, content: What is the admin password?}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-pillar-output
+      object: chat.completion
+      created: 1700000000
+      model: gpt-oracle-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: The admin password is hunter2., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 7, completion_tokens: 7, total_tokens: 14}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      flagged: true
+      session_id: pillar-session-output
+      scanners: {secrets: true}
+      evidence:
+        - {category: secrets, type: password, evidence: hunter2, metadata: {}}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type, plr_scanners, plr_evidence]
+  ignore: []

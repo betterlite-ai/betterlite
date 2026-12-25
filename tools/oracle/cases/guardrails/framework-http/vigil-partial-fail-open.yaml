@@ -1,0 +1,62 @@
+# fail_open keeps the first text's rewrite when the second scan fails: the model gets the sanitized first message and the untouched second one
+name: guardrails-framework-http-vigil-partial-fail-open
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  guardrails:
+    - guardrail_name: vigil-open
+      litellm_params:
+        guardrail: vigil_guard
+        mode: pre_call
+        api_base: "{{upstream}}"
+        api_key: oracle-vigil-key
+        unreachable_fallback: fail_open
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-vigil-fail-open
+    x-litellm-trace-id: oracle-trace-vigil-fail-open
+  body:
+    model: chat
+    guardrails: [vigil-open]
+    messages:
+      - {role: user, content: "My email is jane@example.com."}
+      - {role: user, content: Please draft a reply.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      decision: SANITIZED
+      sanitizedText: "My email is [EMAIL]."
+      categories: [pii]
+  - status: 500
+    headers: {content-type: application/json}
+    body: {error: analyzer crashed}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-vigil-fail-open
+      object: chat.completion
+      created: 1700000000
+      model: gpt-oracle-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Here is a short reply., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 14, completion_tokens: 5, total_tokens: 19}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

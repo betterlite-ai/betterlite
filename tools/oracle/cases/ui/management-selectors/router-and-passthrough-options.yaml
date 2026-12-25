@@ -1,0 +1,144 @@
+# RouterSettingsAccordion GETs /router/settings with no query and reads fields[].field_name, ui_field_name,
+# field_description, options and link plus routing_strategy_descriptions; the routing_strategy options come from the
+# Router's own strategy list and each field_value from router_settings. The key and team forms list pass-through routes
+# through getPassThroughEndpointsCall, which GETs /config/pass_through_endpoint, or /config/pass_through_endpoint/team/<id>
+# when a team is picked, and reads endpoints[].path and id. Every row carries its own id, since a config row without
+# one gets a fresh uuid at startup; the two POSTs are setup, as the Pass-Through page makes them. Team core lists only the
+# routes in its metadata.allowed_passthrough_routes, team open has none set and lists every route, and an unknown team is 404.
+name: ui-management-selectors-router-and-passthrough-options
+config: |
+  model_list:
+    - model_name: oracle-chat
+      litellm_params:
+        model: openai/gpt-4o
+        api_key: oracle-key
+  router_settings:
+    routing_strategy: least-busy
+    num_retries: 2
+  general_settings:
+    master_key: oracle-master
+    store_model_in_db: true
+    pass_through_endpoints:
+      - id: pt-selector-config
+        path: /ui-selector-config
+        target: https://config.example.invalid/v1
+env: {ORACLE_CASE_GROUP: ui-management-selectors-router-and-passthrough-options}
+upstream: []
+database:
+  seed:
+    users: [{user_id: admin-user, user_email: admin@example.com}]
+    keys: [{token: sk-admin, user_id: admin-user, role: proxy_admin}]
+    teams:
+      - {team_id: core, team_alias: Core, metadata: {allowed_passthrough_routes: [/ui-selector-saved]}}
+      - {team_id: open, team_alias: Open}
+steps:
+  - request:
+      method: GET
+      path: /router/settings
+      headers: &admin {authorization: Bearer sk-admin, content-type: application/json}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /fields/0/field_name
+          reference: routing_strategy
+          rust: routing_strategy
+          why: the accordion keys each control by field_name, routing strategy first
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/management_endpoints/router_settings_endpoints.py#L94-L103
+        - pointer: /fields/0/ui_field_name
+          reference: Routing Strategy
+          rust: Routing Strategy
+          why: the control's label is ui_field_name, not the config key
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/management_endpoints/router_settings_endpoints.py#L94-L103
+        - pointer: /fields/0/options
+          reference: [simple-shuffle, least-busy, usage-based-routing, latency-based-routing, cost-based-routing, usage-based-routing-v2, lar1]
+          rust: [simple-shuffle, least-busy, usage-based-routing, latency-based-routing, cost-based-routing, usage-based-routing-v2, lar1]
+          why: the strategy picker's options are filled from the Router's routing_strategy Literal, in its order
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/router_settings_endpoints.py#L104-L113
+        - pointer: /fields/0/field_value
+          reference: least-busy
+          rust: least-busy
+          why: the configured router_settings value wins over the router attribute
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/router_settings_endpoints.py#L115-L140
+        - pointer: /fields/3/field_value
+          reference: 2
+          rust: 2
+          why: num_retries shows the configured retry count
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/router_settings_endpoints.py#L115-L140
+        - pointer: /fields/19/link
+          reference: https://docs.litellm.ai/docs/proxy/tag_routing
+          rust: https://docs.litellm.ai/docs/proxy/tag_routing
+          why: tag filtering is the field that carries a documentation link for its help icon
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/management_endpoints/router_settings_endpoints.py#L249-L256
+        - pointer: /routing_strategy_descriptions/least-busy
+          reference: Routes to the deployment with the lowest number of ongoing requests.
+          rust: Routes to the deployment with the lowest number of ongoing requests.
+          why: the picker shows each strategy's description next to its option
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/management_endpoints/router_settings_endpoints.py#L82-L90
+  - request:
+      method: POST
+      path: /config/pass_through_endpoint
+      headers: *admin
+      body: {id: pt-selector-saved, path: /ui-selector-saved, target: https://saved.example.invalid/v1}
+    compare: &json
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /config/pass_through_endpoint
+      headers: *admin
+      body: {id: pt-selector-other, path: /ui-selector-other, target: https://other.example.invalid/v1}
+    compare: *json
+  - request: {method: GET, path: /config/pass_through_endpoint, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /endpoints/0/id
+          reference: pt-selector-config
+          rust: pt-selector-config
+          why: the config row lists first, under the id the config gives it
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L3580-L3595
+        - pointer: /endpoints/1/path
+          reference: /ui-selector-saved
+          rust: /ui-selector-saved
+          why: the saved rows follow in the order they were created
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L3580-L3595
+        - pointer: /endpoints/2/id
+          reference: pt-selector-other
+          rust: pt-selector-other
+          why: a saved row keeps the id it was created with
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L3758-L3778
+  - request: {method: GET, path: /config/pass_through_endpoint/team/core, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /endpoints/0/path
+          reference: /ui-selector-saved
+          rust: /ui-selector-saved
+          why: a team with allowed_passthrough_routes in its metadata lists only those paths
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L3504-L3548
+  - request: {method: GET, path: /config/pass_through_endpoint/team/open, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /endpoints/2/path
+          reference: /ui-selector-other
+          rust: /ui-selector-other
+          why: a team without allowed_passthrough_routes lists every route
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L3504-L3548
+  - request: {method: GET, path: /config/pass_through_endpoint/team/missing, headers: *admin, body: null}
+    compare: *json
