@@ -14,7 +14,7 @@ use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_completion::types::AsyncAnswer;
+use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope};
 use betterlite_sdk::router_generic::ANTHROPIC_MESSAGES;
 use betterlite_sdk::router_passthrough::ALLM_PASSTHROUGH_ROUTE;
 use rstest::rstest;
@@ -244,11 +244,11 @@ async fn the_user_router_knows_the_proxy_call_types(#[case] call_type: &str) {
     let user_answer = built
         .calls
         .generic
-        .dispatch_generic_call_type(call_type, args.clone())
+        .dispatch_generic_call_type(call_type, args.clone(), &AttemptScope::default())
         .await;
     let proxy_answer = proxy
         .generic
-        .dispatch_generic_call_type(call_type, args)
+        .dispatch_generic_call_type(call_type, args, &AttemptScope::default())
         .await;
     assert_eq!(
         matches!(user_answer, Err(GenericError::UnknownCallType(_))),
