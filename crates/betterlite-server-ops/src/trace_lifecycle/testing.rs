@@ -2,7 +2,7 @@
 
 use std::convert::Infallible;
 use std::future::{Future, ready};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use axum::body::Body;
@@ -59,6 +59,8 @@ impl ReceiverFailure for EmptyReceiverFailure {
 #[derive(Default)]
 pub struct EmptyReceiver {
     storage: Arc<DiscardedRows>,
+    // the trace ids the routes asked for, so a test sees a read reach the receiver it handed over
+    pub asked: Mutex<Vec<String>>,
 }
 
 pub struct EmptyReceivers;
@@ -111,21 +113,25 @@ impl TraceRuntime for EmptyReceiver {
 
     async fn get_trace(
         &self,
-        _trace_id: &str,
+        trace_id: &str,
         _scope: &TraceScope,
         _trace_ref: &str,
     ) -> Result<Option<Trace>, TraceReadError> {
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.push(trace_id.to_owned());
         Ok(None)
     }
 
+    // a span lives in a trace, and this receiver keeps none, so the read answers through the trace lookup
     async fn get_span(
         &self,
-        _trace_id: &str,
+        trace_id: &str,
         _span_id: &str,
-        _scope: &TraceScope,
-        _trace_ref: &str,
+        scope: &TraceScope,
+        trace_ref: &str,
     ) -> Result<Option<SpanDetail>, TraceReadError> {
-        Ok(None)
+        let trace = self.get_trace(trace_id, scope, trace_ref).await?;
+        Ok(trace.and(None))
     }
 
     async fn get_span_error(
