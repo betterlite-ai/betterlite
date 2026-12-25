@@ -39,7 +39,7 @@ impl InjectionJudge for CallJudge<'_> {
                 ]),
             ),
         ]);
-        let answer = match Box::pin(router.acompletion(request)).await {
+        let answer = match Box::pin(router.acompletion(request, None, None)).await {
             Ok(answer) => answer,
             Err(error) => {
                 *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);

@@ -3,7 +3,8 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use futures_util::stream::BoxStream;
 
-use crate::operation::{OperationError, OperationRequest, OperationResult};
+use crate::compatible_embedding_call::credentials;
+use crate::operation::{OperationError, OperationRequest, OperationResult, RequestKind};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter;
@@ -112,6 +113,19 @@ impl Adapter for SelfHosted {
         catalog: &CatalogCapabilities,
     ) -> Result<PreparedRequest, OperationError> {
         gateway::prepare(*self, request, deployment, catalog)
+    }
+
+    // the llamafile and lm_studio embeddings read OPENAI_LIKE_API_BASE and OPENAI_LIKE_API_KEY here; every other member and request reads nothing
+    async fn credentials<'call>(
+        &'call self,
+        request: &'call OperationRequest,
+        deployment: &'call mut Deployment,
+    ) -> Result<(), OperationError> {
+        let shared = matches!(self, Self::Llamafile | Self::LmStudio);
+        if shared && matches!(request.kind(), RequestKind::Embedding(_)) {
+            return credentials::stage(deployment).await;
+        }
+        Ok(())
     }
 
     async fn execute(

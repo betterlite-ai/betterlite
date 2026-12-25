@@ -1,0 +1,30 @@
+name: passthrough-sdk-call-vllm-query-and-model
+config: |
+  model_list:
+    - model_name: vllm-oracle
+      litellm_params: {model: hosted_vllm/oracle-model, api_base: "{{upstream}}", api_key: oracle-vllm-key}
+  router_settings: {num_retries: 0}
+env: {}
+# the upstream target keeps the query, its body names the resolved oracle-model, and the deployment's api_key never becomes x-api-key since VLLM's get_api_key returns None
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-vllm-oracle-query
+      object: chat.completion
+      created: 1700000000
+      model: oracle-model
+      choices: [{index: 0, message: {role: assistant, content: Hello from vLLM.}, finish_reason: stop}]
+      usage: {prompt_tokens: 1, completion_tokens: 4, total_tokens: 5}
+request:
+  method: POST
+  path: /vllm/v1/chat/completions?oracle_tag=q1
+  headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b101-vllm-query}
+  body:
+    model: vllm-oracle
+    messages: [{role: user, content: hi}]
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: []
+  upstream_headers: [x-api-key, authorization]
+  ignore: []

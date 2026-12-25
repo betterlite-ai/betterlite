@@ -1,0 +1,21 @@
+name: linkup
+# Linkup sends the default depth=standard and outputType=searchResults and projects a text and an image result.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: parity-linkup, litellm_params: {search_provider: linkup, api_key: sk-linkup-fixture, api_base: "{{upstream}}/v1"}}
+env: {}
+request:
+  method: POST
+  path: /v1/search/parity-linkup
+  headers: {authorization: Bearer search-parity, content-type: application/json}
+  body: {query: linkup search}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      results:
+        - {type: text, name: Linkup text result, url: "https://linkup.example.test/text", content: Linkup text content.}
+        - {type: image, name: Linkup image result, url: "https://linkup.example.test/image.png"}
+compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization, content-type], ignore: []}

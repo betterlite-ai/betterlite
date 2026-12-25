@@ -2,8 +2,6 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use betterlite_config::sections::compatible_embedding_settings;
-use betterlite_config::sections::openai_like_settings;
 use betterlite_config::sections::self_hosted_dispatch::Settings as SectionSettings;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
@@ -95,8 +93,6 @@ pub(super) struct Fixture {
     pub(super) timeout: Option<Duration>,
     pub(super) settings: SectionSettings,
     pub(super) environment: BTreeMap<String, String>,
-    pub(super) globals: compatible_embedding_settings::Globals,
-    pub(super) compatible: compatible_embedding_settings::Settings,
     pub(super) input: EmbeddingInput,
     pub(super) aembedding: bool,
 }
@@ -117,8 +113,6 @@ impl Fixture {
             timeout: None,
             settings: SectionFixture::default().into_settings(),
             environment: BTreeMap::new(),
-            globals: compatible_embedding_settings::Globals::default(),
-            compatible: compatible_embedding_settings::Settings::default(),
             input: EmbeddingInput::Text(String::from("hello")),
             aembedding: false,
         }
@@ -126,18 +120,6 @@ impl Fixture {
 
     pub(super) fn configure(&mut self, section: SectionFixture) {
         self.settings = section.into_settings();
-    }
-
-    pub(super) fn openai_like(
-        &mut self,
-        api_base: Option<&str>,
-        api_key: Option<&str>,
-    ) -> &mut Self {
-        self.compatible.openai_like = openai_like_settings::Settings {
-            api_base: api_base.map(str::to_owned),
-            api_key: api_key.map(SecretString::from),
-        };
-        self
     }
 }
 

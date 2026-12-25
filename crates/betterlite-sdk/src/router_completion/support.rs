@@ -6,7 +6,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
 use super::ports::{ApiBaseLookup, DeploymentClients};
-use super::types::{Deployment, DeploymentSlot, RouterError};
+use super::types::{AttemptScope, Deployment, DeploymentSlot, RouterError};
 use super::{ATTEMPTED_TARGETS, CONTENT_BLOCKED, SILENT_MODEL};
 use crate::call_setup::RequestMap;
 
@@ -18,6 +18,7 @@ pub(crate) struct AttemptContext {
     pub(crate) deployment: Deployment,
     pub(crate) request: RequestMap,
     pub(crate) model_name: Option<String>,
+    pub(crate) scope: AttemptScope,
 }
 
 #[derive(Clone, Copy)]
@@ -217,13 +218,12 @@ pub(crate) fn initial_hidden_params(
     hidden
 }
 
-pub(super) fn with_identity(mut body: Json, mut hidden: JsonObject) -> Json {
+pub(super) fn with_identity(body: &mut Json, mut hidden: JsonObject) {
     // The stream seed's empty headers must never replace a provider's response headers.
     hidden.shift_remove("additional_headers");
     for (name, value) in hidden {
-        set_hidden_param(&mut body, &name, value);
+        set_hidden_param(body, &name, value);
     }
-    body
 }
 
 // kwargs.setdefault(name, {}).update(metadata_defaults): the defaults win over the request's own metadata keys.
