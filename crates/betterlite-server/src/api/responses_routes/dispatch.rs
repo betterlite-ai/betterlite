@@ -1,5 +1,6 @@
 use super::answer::RequestLog;
 use super::provider::Provider;
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::success_logging::SuccessExit;
 use async_trait::async_trait;
 use betterlite_context::call_context::{CallContext, CallInputs};
@@ -67,7 +68,7 @@ impl Dispatched {
     }
 
     // the state the pipeline put back, or None when the call was dropped while it held it, beside the chat answer a bridged call recorded
-    pub(super) fn logged(self, exit: SuccessExit) -> Option<RequestLog> {
+    pub(super) fn logged(self, exit: SuccessExit, failure: Arc<FailureExit>) -> Option<RequestLog> {
         let logging = self
             .pipeline
             .logging
@@ -77,6 +78,7 @@ impl Dispatched {
         Some(RequestLog {
             state: Arc::new(Mutex::new(logging)),
             exit,
+            failure,
             bridged: Arc::clone(&self.pipeline.provider.bridged),
             cache: None,
         })

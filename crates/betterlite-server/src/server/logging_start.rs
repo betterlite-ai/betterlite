@@ -20,14 +20,19 @@ use betterlite_logging::payload::deps::{
     AbsentSavedCacheCost, PayloadSettings, PayloadSources, SystemPayloadClock, TagConfig,
 };
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_logging::registry::startup::set_resolver;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
+use indexmap::IndexMap;
 use thiserror::Error;
 
 use super::ServerError;
 use crate::proxy_logging::startup::register_callback_loggers;
+use crate::routing::router_observations::{RouterSuccesses, SUCCESS_CALLBACK_NAME};
 use crate::routing::routing_budgets::logger::register_budget_logger;
 use crate::state::ServerState;
 use crate::state::sdk_callbacks::names::InterceptionName;
@@ -70,7 +75,7 @@ pub(crate) fn start_logging(
     })?)
 }
 
-// LiteLLM's startup order over the one registry: the budget limiter, the configured callbacks, the legacy guardrails, the router's budget limiter, then the proxy hooks
+// LiteLLM's startup order over the one registry: the budget limiter, the configured callbacks, the legacy guardrails, the router's callbacks, then the proxy hooks
 pub(super) fn fill_registry(config: &Config, state: &ServerState) -> Result<(), ServerError> {
     let mut registry = state
         .shared
@@ -100,7 +105,7 @@ pub(super) fn fill_registry(config: &Config, state: &ServerState) -> Result<(), 
         },
     };
     start_legacy_guardrails(legacy, &mut starter)?;
-    register_budget_logger(state, &mut registry);
+    register_router_loggers(state, &mut registry);
     // _add_proxy_hooks appends after the configured callbacks, the limiter first, then PROXY_HOOKS order
     let logging = &state.shared.proxy_logging;
     logging.register_limiter_loggers(&mut registry);
@@ -161,4 +166,18 @@ fn payload_sources(state: &ServerState) -> PayloadSources {
         // without B906's conversion a usage with input_tokens and output_tokens fails the payload, so a native Responses reply never logs
         responses_converter: Arc::new(logging_usage),
     }
+}
+
+// Router.__init__ adds deployment_callback_on_success to the async success list, then builds RouterBudgetLimiting, which adds itself to litellm.callbacks; both come after load_config's callbacks and before the proxy hooks
+fn register_router_loggers(state: &ServerState, registry: &mut CallbackRegistry) {
+    if let Some(successes) = RouterSuccesses::of_server(state) {
+        let identity = CallbackIdentity {
+            class_name: SUCCESS_CALLBACK_NAME.to_owned(),
+            attributes: IndexMap::new(),
+        };
+        let sink = CallbackSink::Logger(Arc::new(successes));
+        let registration = registry.register(identity, sink, CallbackList::Success);
+        tracing::debug!(?registration, "router success callback registration");
+    }
+    register_budget_logger(state, registry);
 }
