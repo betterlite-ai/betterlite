@@ -8,8 +8,8 @@ use betterlite_models::model_registration::JsonObject;
 use super::support::{
     Cancelling, Checked, Cooldown, Fixture, Grouped, Providers, RequestSetup, Windows, body,
     deployment, error_of, group_and_ids, hidden, hidden_with, metadata, no_deployment_of, number,
-    object, paused, picked, run_checked, run_healthy, run_route, run_simple, run_windowed, seeded,
-    text, weighted, with_info,
+    object, paused, picked, pinned_parts, run_checked, run_healthy, run_route, run_simple,
+    run_windowed, seeded, text, weighted, with_info,
 };
 use crate::context::{self, RouteStage};
 use crate::deployment_catalog::error::CatalogLookupError;
@@ -580,7 +580,7 @@ pub(super) async fn web_search_filtered_pool() {
 pub(super) async fn pinned_but_empty() {
     let fixture = Fixture::plain(group_and_ids(&[("gpt-4o", "a")]));
     let mut setup = RequestSetup::new("gpt-4o");
-    setup.pinned = true;
+    setup.affinity = Some(pinned_parts());
     setup.excluded = vec![String::from("a")];
     let error = run_simple(&fixture, &setup).await.unwrap_err();
     assert!(matches!(&error, RoutingError::NoDeployment(_)));
@@ -590,7 +590,7 @@ pub(super) async fn pinned_but_empty() {
 pub(super) async fn pinned_pool_uses_strategy() {
     let fixture = Fixture::plain(vec![weighted("gpt-4o", "a", 0), weighted("gpt-4o", "b", 5)]);
     let mut setup = RequestSetup::new("gpt-4o");
-    setup.pinned = true;
+    setup.affinity = Some(pinned_parts());
     let result = run_simple(&fixture, &setup).await.unwrap();
     assert_eq!(picked(&result), "b");
     assert_eq!(result.strategy, Some(Strategy::SimpleShuffle));
