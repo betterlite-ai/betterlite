@@ -62,7 +62,11 @@ impl<'call> ProxyOperations<'call> {
         }
     }
 
-    fn family(&self, kind: RerankConfig, key: Option<SecretString>) -> FamilyRerankConfig<'_> {
+    const fn family(
+        &self,
+        kind: RerankConfig,
+        key: Option<SecretString>,
+    ) -> FamilyRerankConfig<'_> {
         FamilyRerankConfig {
             config: kind,
             cohere: self.context.cohere,

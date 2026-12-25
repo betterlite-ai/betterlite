@@ -63,7 +63,7 @@ impl<'call> Operations<'call> {
     }
 
     #[cfg_attr(test, mutants::skip)]
-    fn family(
+    const fn family(
         &self,
         family_kind: RerankConfig,
         key: Option<SecretString>,
