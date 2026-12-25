@@ -152,7 +152,7 @@ pub(in crate::api) async fn upstream(
 
 pub(in crate::api) async fn answer_of(response: Response) -> (StatusCode, JsonValue) {
     let status = response.status();
-    let bytes = to_bytes(response.into_body(), 65_536)
+    let bytes = to_bytes(response.into_body(), 0x0001_0000)
         .await
         .expect("the answer is bounded");
     let body = serde_json::from_slice(&bytes).expect("the answer is JSON");
