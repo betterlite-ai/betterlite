@@ -9,6 +9,7 @@ import { CHAT_REPLY, RESPONSES_REPLY, startProvider, type ProviderCall } from ".
 test.describe.configure({ mode: "serial", timeout: 300_000 });
 
 const AGENT = "browser-agent";
+const TRANSFORM_MODEL = "openai/gpt-4o-mini";
 const calls: ProviderCall[] = [];
 let provider: Server | undefined;
 
@@ -66,7 +67,8 @@ test("a compliance quick test is blocked by the configured guardrail", async ({ 
 
 test("transforms a request into the provider call without sending it", async ({ page }) => {
   await page.goto(uiPath("transform-request/"));
-  const request = { model: CHAT_MODEL, messages: [{ role: "user", content: "hello" }] };
+  // the route calls litellm itself, not the router, so the body names a provider model that OPENAI_API_BASE sends to the mock
+  const request = { model: TRANSFORM_MODEL, messages: [{ role: "user", content: "hello" }] };
   await page.getByPlaceholder(/Press Cmd\/Ctrl \+ Enter to transform/).fill(JSON.stringify(request));
   const before = calls.length;
   const transformed = nextCall(page, "POST", "/utils/transform_request");

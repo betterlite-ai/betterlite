@@ -1,0 +1,31 @@
+# /model-insights/tasks checks the database before the window, so a reversed range still answers the db_not_connected 500.
+name: model-insights-tasks-no-database
+config: |
+  general_settings:
+    master_key: oracle-b8272-tasks
+  model_list: []
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /model-insights/tasks
+      headers:
+        Authorization: Bearer oracle-b8272-tasks
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /model-insights/tasks?metric=tokens&start_date=2026-02-01&end_date=2026-01-01
+      headers:
+        Authorization: Bearer oracle-b8272-tasks
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
