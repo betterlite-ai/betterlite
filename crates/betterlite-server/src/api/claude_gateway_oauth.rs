@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::body::to_bytes;
 use axum::extract::{Request, State};
 use axum::http::uri::PathAndQuery;
-use axum::http::{StatusCode, Uri};
+use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -17,7 +17,7 @@ use betterlite_core::api::claude_gateway_oauth::{
     AccessToken, Authorization, ClaudeGatewayOauthInput, GRANTS, Metadata, Rejection,
 };
 use betterlite_core::api::claude_gateway_policy::{ClaudeGatewayPolicyInput, evaluate};
-use betterlite_secrets::secret_codec::{OsNonces, StoredCipher, diagnostics::TracingDiagnostics};
+use betterlite_secrets::secret_codec::{StoredCipher, diagnostics::TracingDiagnostics};
 use betterlite_server_base::custom_url::CustomUrls;
 use betterlite_server_base::middleware::request_root_paths::get_request_root_path;
 use betterlite_server_base::request_form::{FORM_CONTENT_TYPES, FormError, read_form};
@@ -27,6 +27,7 @@ use betterlite_server_management::cli_login_flow::cache::{DeleteError, Stores};
 use betterlite_server_management::cli_login_flow::error::LoginError;
 use betterlite_server_management::saml_entrypoints::error::internal_error;
 use betterlite_server_management::sso_login_entry::response::detail;
+use betterlite_server_management::sso_login_entry::state::SharedEntropy;
 use chrono::{DateTime, Utc};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
@@ -41,7 +42,7 @@ pub(crate) struct Gateway {
     urls: CustomUrls,
     public: Option<Router>,
     stores: Stores,
-    codec: SessionTokenCodec<OsNonces, TracingDiagnostics>,
+    codec: SessionTokenCodec<SharedEntropy, TracingDiagnostics>,
     clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
     limits: ApiLimits,
 }
@@ -49,23 +50,23 @@ pub(crate) struct Gateway {
 impl Gateway {
     pub(crate) fn new(
         config: &Config,
+        urls: CustomUrls,
         public: Option<Router>,
         stores: Stores,
+        entropy: SharedEntropy,
         clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
     ) -> Self {
         let settings = &config.sections.session_token_codec;
         let policy = ClaudeGatewayPolicyInput::from(&config.sections.claude_gateway_policy);
         Self {
             enabled: evaluate(&policy).enabled,
-            urls: CustomUrls {
-                proxy_base_url: config.sections.sso_status_debug.proxy_base_url.clone(),
-            },
+            urls,
             public,
             stores,
             codec: SessionTokenCodec {
                 cipher: StoredCipher {
                     settings: config.general_settings.cipher.clone(),
-                    nonces: OsNonces,
+                    nonces: entropy,
                     diagnostics: TracingDiagnostics,
                 },
                 max_ui_session_budget: settings.max_ui_session_budget,
@@ -98,7 +99,7 @@ enum GatewayError {
     #[error("Could not mint CLI token")]
     Mint(#[from] SessionTokenError),
     #[error("Could not read CLI login")]
-    Load(LoginError),
+    Load(#[source] LoginError),
     #[error("Could not claim CLI session")]
     Claim(#[from] LoginError),
     #[error("Could not remove CLI session")]
@@ -125,10 +126,17 @@ impl IntoResponse for GatewayError {
 }
 
 pub(crate) fn mount(gateway: Arc<Gateway>) -> Router {
+    // Axum otherwise sends HEAD through GET, while FastAPI's GET-only route answers 405 with Allow GET.
+    let unsupported = || async {
+        (
+            [(header::ALLOW, "GET")],
+            detail(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed"),
+        )
+    };
     Router::new()
         .route(
             "/claude_code_gateway/.well-known/oauth-authorization-server",
-            get(discovery),
+            get(discovery).head(unsupported).fallback(unsupported),
         )
         .route(AUTHORIZATION, post(authorize))
         .route(TOKEN, post(token))

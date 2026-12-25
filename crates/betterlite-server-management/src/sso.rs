@@ -25,6 +25,7 @@ use betterlite_config::loader::ConfigError;
 use betterlite_db::sso_assertion_rows::PostgresAssertionRows;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_mcp::sso_assertions::store::DbSsoAssertionStore;
+use betterlite_server_base::custom_url::CustomUrls;
 use chrono::{DateTime, Utc};
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -64,10 +65,14 @@ pub struct Mounted {
     pub keyed: Router,
     pub public: Router,
     pub stores: Stores,
+    pub urls: CustomUrls,
+    pub entropy: SharedEntropy,
 }
 
 pub fn mount(services: &Services) -> Result<Mounted, ConfigError> {
     let exchange = (services.0)()?;
+    let urls = exchange.cli.urls.clone();
+    let entropy = exchange.cli.entropy.clone();
     let stores = exchange.cli.stores;
     let keyed = routes(services)?;
     let public = public_routes(services)?;
@@ -75,6 +80,8 @@ pub fn mount(services: &Services) -> Result<Mounted, ConfigError> {
         keyed,
         public,
         stores,
+        urls,
+        entropy,
     })
 }
 

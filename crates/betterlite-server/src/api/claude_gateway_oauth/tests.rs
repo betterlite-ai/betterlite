@@ -14,16 +14,18 @@ use betterlite_server_management::cli_login_flow::cache::{Local, Store as _, Sto
 use betterlite_server_management::cli_login_flow::error::LoginError;
 use betterlite_server_management::cli_login_flow::{self, Login, decode_cli_flow};
 use betterlite_server_management::sso_login_entry::state::SharedEntropy;
+use betterlite_server_management::sso_pkce::VerifierEntropy;
 use chrono::DateTime;
 use futures_util::future::join_all;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use std::error::Error as _;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 
-use super::{Gateway, mount};
+use super::{Gateway, GatewayError, mount};
 use crate::app::management::memory_sso::generation;
 use crate::routes::tests::{router, state_for};
 
@@ -68,6 +70,19 @@ async fn send(app: &Router, path: &str, body: &str, status: u16) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
+async fn send_form_type(app: &Router, content_type: &str, body: &str, status: u16) -> String {
+    let request = Request::post(TOKEN)
+        .header(header::HOST, "gateway.example")
+        .header(header::CONTENT_TYPE, content_type)
+        .body(Body::from(body.to_owned()))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status().as_u16(), status);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
 #[rstest]
 #[case::metadata(DISCOVERY)]
 #[case::authorization(DEVICE)]
@@ -79,6 +94,51 @@ async fn gateway_disabled_404(#[case] path: &str) {
         send(&app, path, "grant_type=refresh_token", 404).await,
         r#"{"error":"not_found"}"#
     );
+}
+
+#[rstest]
+#[case::head_enabled("enable_claude_code_gateway: true", "HEAD")]
+#[case::head_disabled("", "HEAD")]
+#[case::post_enabled("enable_claude_code_gateway: true", "POST")]
+#[case::post_disabled("", "POST")]
+#[tokio::test]
+async fn discovery_rejects_unsupported_methods(#[case] settings: &str, #[case] method: &str) {
+    let app = application(settings).await;
+    let request = Request::builder()
+        .method(method)
+        .uri(DISCOVERY)
+        .header(header::HOST, "gateway.example")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(response.headers()[header::ALLOW], "GET");
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+    if method != "HEAD" {
+        let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
+        assert_eq!(bytes.as_ref(), br#"{"detail":"Method Not Allowed"}"#);
+    }
+}
+
+#[rstest]
+#[case::metadata(DISCOVERY, "GET")]
+#[case::authorization(DEVICE, "POST")]
+#[case::token(TOKEN, "POST")]
+#[tokio::test]
+async fn trailing_slash_not_redirected(#[case] path: &str, #[case] method: &str) {
+    let app = application("enable_claude_code_gateway: true").await;
+    let request = Request::builder()
+        .method(method)
+        .uri(format!("{path}/"))
+        .header(header::HOST, "gateway.example")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(response.headers().get(header::LOCATION).is_none());
+    let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
+    assert_eq!(bytes.as_ref(), br#"{"detail":"Not Found"}"#);
 }
 
 #[derive(Deserialize)]
@@ -206,17 +266,43 @@ fn loads_settings(
 }
 
 #[tokio::test]
-async fn custom_proxy_base_url() {
-    let lookup = BTreeMap::from([(
-        "PROXY_BASE_URL".to_owned(),
-        "https://front.example/root/".to_owned(),
-    )]);
-    let loaded = ConfigLoader { lookup }
-        .load("general_settings: {enable_claude_code_gateway: true, use_x_forwarded_for: true}")
-        .unwrap();
-    let app = router(state_for(&loaded), Router::new(), Router::new());
-    let body = send(&app, DISCOVERY, "", 200).await;
-    assert!(body.contains(r#""issuer":"https://front.example/root/claude_code_gateway""#));
+async fn yaml_proxy_base_url() {
+    let loaded = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(concat!(
+        "general_settings:\n",
+        "  master_key: sk-gateway-test\n",
+        "  enable_claude_code_gateway: true\n",
+        "  allow_cli_sso_verification_uri_complete: true\n",
+        "environment_variables:\n",
+        "  PROXY_BASE_URL: https://front.example/root/\n",
+    ))
+    .unwrap();
+    let server = state_for(&loaded);
+    generation::load(&server).await.unwrap();
+    let app = router(server, Router::new(), Router::new());
+    assert_eq!(
+        send(&app, DISCOVERY, "", 200).await,
+        r#"{"issuer":"https://front.example/root/claude_code_gateway","device_authorization_endpoint":"https://front.example/root/claude_code_gateway/oauth/device_authorization","token_endpoint":"https://front.example/root/claude_code_gateway/oauth/token","grant_types_supported":["urn:ietf:params:oauth:grant-type:device_code","refresh_token"]}"#
+    );
+    let device: Device = serde_json::from_str(&send(&app, DEVICE, "", 200).await).unwrap();
+    let id = device
+        .device_code
+        .expose_secret()
+        .split_once('.')
+        .unwrap()
+        .0;
+    let base = format!("https://front.example/root/sso/key/generate?source=litellm-cli&key={id}");
+    assert_eq!(device.verification_uri, base);
+    let complete = format!("{base}&user_code={}", device.user_code.expose_secret());
+    assert_eq!(
+        device
+            .verification_uri_complete
+            .as_ref()
+            .map(|value| value.expose_secret()),
+        Some(complete.as_str())
+    );
 }
 
 #[rstest]
@@ -259,6 +345,15 @@ enum Backend {
 }
 
 async fn fixture(backend: Backend, session: &str, flags: (bool, bool)) -> Harness {
+    fixture_with_entropy(backend, session, flags, SharedEntropy::default()).await
+}
+
+async fn fixture_with_entropy(
+    backend: Backend,
+    session: &str,
+    flags: (bool, bool),
+    entropy: SharedEntropy,
+) -> Harness {
     let loaded = config("enable_claude_code_gateway: true");
     let memory = Local::from_clock(Arc::new(|| DateTime::UNIX_EPOCH)).unwrap();
     let stores = match backend {
@@ -276,16 +371,19 @@ async fn fixture(backend: Backend, session: &str, flags: (bool, bool)) -> Harnes
     record.session_data = serde_json::from_str(session).unwrap();
     (record.sso_complete, record.user_code_verified) = flags;
     stores.save(ID, &record).await.unwrap();
+    let urls = CustomUrls::default();
     let login = Login {
         stores: stores.clone(),
         settings: loaded.sections.cli_login_flow,
-        urls: CustomUrls::default(),
-        entropy: SharedEntropy::default(),
+        urls: urls.clone(),
+        entropy: entropy.clone(),
     };
     let state = Arc::new(Gateway::new(
         &loaded,
+        urls,
         Some(cli_login_flow::routes(login)),
         stores.clone(),
+        entropy,
         Arc::new(|| DateTime::UNIX_EPOCH),
     ));
     Harness {
@@ -457,12 +555,39 @@ async fn mint_error_preserves_code() {
     .unwrap();
     let app = mount(Arc::new(Gateway::new(
         &no_key,
+        CustomUrls::default(),
         None,
         harness.stores.clone(),
+        SharedEntropy::default(),
         Arc::new(|| DateTime::UNIX_EPOCH),
     )));
     exchange(&app, "poll", 500).await;
     exchange(&harness.app, "poll", 200).await;
+}
+
+struct FailingEntropy;
+
+impl VerifierEntropy for FailingEntropy {
+    fn fill(&self, _bytes: &mut [u8]) -> Result<(), getrandom::Error> {
+        Err(getrandom::Error::UNSUPPORTED)
+    }
+}
+
+#[tokio::test]
+async fn failing_entropy_preserves_flow() {
+    let entropy = SharedEntropy(Arc::new(FailingEntropy));
+    let harness = fixture_with_entropy(Backend::Redis, SESSION, (true, true), entropy).await;
+    assert_eq!(
+        exchange(&harness.app, "poll", 500).await,
+        r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#
+    );
+    harness.stores.load(ID).await.unwrap();
+}
+
+#[test]
+fn load_error_keeps_source() {
+    let error = GatewayError::Load(LoginError::Unavailable);
+    assert!(error.source().is_some());
 }
 
 #[tokio::test]
@@ -515,6 +640,36 @@ async fn rejects_large_form() {
     )
     .await;
     assert_eq!(body, r#"{"detail":"There was an error parsing the body"}"#);
+}
+
+#[tokio::test]
+async fn mixed_case_form_media_type_decodes() {
+    let app = application("enable_claude_code_gateway: true").await;
+    assert_eq!(
+        send_form_type(
+            &app,
+            "Application/X-WWW-Form-Urlencoded; charset=UTF-8",
+            "grant_type=refresh_token",
+            401,
+        )
+        .await,
+        r#"{"error":"invalid_grant","error_description":"This gateway does not issue refresh tokens; sign in again"}"#
+    );
+}
+
+#[tokio::test]
+async fn leading_ampersands_count_as_form_fields() {
+    let app = application("enable_claude_code_gateway: true").await;
+    let accepted = format!("{}grant_type=refresh_token", "&".repeat(999));
+    assert_eq!(
+        send(&app, TOKEN, &accepted, 401).await,
+        r#"{"error":"invalid_grant","error_description":"This gateway does not issue refresh tokens; sign in again"}"#
+    );
+    let rejected = format!("{}grant_type=refresh_token", "&".repeat(1000));
+    assert_eq!(
+        send(&app, TOKEN, &rejected, 400).await,
+        r#"{"detail":"Too many fields. Maximum number of fields is 1000."}"#
+    );
 }
 
 #[tokio::test]
