@@ -43,6 +43,7 @@ use crate::api::anthropic_messages_routes::tests::support::logging_state;
 use crate::app::tests::started_state;
 use crate::proxy_logging::adapters::limiter::loggers::logger_identity;
 use crate::routes::tests::state_for;
+use crate::routing::router_observations::SUCCESS_CALLBACK_NAME;
 use crate::routing::routing_budgets::logger::CALLBACK_NAME;
 use crate::server::chat_setup::chat_executor;
 use crate::server::inputs::StartupOutputs;
@@ -511,5 +512,15 @@ async fn registry_lists_the_budget_limiter_only_with_budgets() {
     let (classes, loggers) = handler_view(&state);
     assert_eq!(listed(&classes, CALLBACK_NAME), 0);
     assert_eq!(listed(&loggers, CALLBACK_NAME), 0);
+    Slot::wiring(&state).unwrap().pipeline.stop().await;
+}
+
+#[tokio::test]
+async fn registry_lists_the_router_success_callback_once() {
+    let state = started_state(&loaded(BUDGETED_CALLBACKS)).await;
+    let (classes, loggers) = handler_view(&state);
+    // the async success list only, so the input and failure handlers never see it
+    assert_eq!(listed(&loggers, SUCCESS_CALLBACK_NAME), 1);
+    assert_eq!(listed(&classes, SUCCESS_CALLBACK_NAME), 0);
     Slot::wiring(&state).unwrap().pipeline.stop().await;
 }

@@ -40,9 +40,11 @@ use indexmap::IndexMap;
 pub(super) mod cache;
 mod cost;
 mod estimate;
+mod failure;
 mod state;
 mod success;
 use self::cost::StreamCost;
+use self::failure::log_failure;
 use self::state::stream_state;
 use self::success::log_terminal;
 
@@ -133,10 +135,12 @@ fn events(
         let policy = ResponsesIdSecurity { settings: &server.config.sections.responses_id_security, cipher: &cipher, limits: ApiLimits::default() };
         let mut rewritten = BTreeMap::new();
         let mut terminal = false;
+        let mut broken = None;
         while let Some(payload) = source.next_payload().await {
             let bytes = match payload {
                 Ok(bytes) => bytes,
-                Err(error) => { yield Err(failure(match error { SourceFailure::Decode(text) => text, SourceFailure::Transport(transport) => transport.message })); return; }
+                // the iterator stops cleanly on a read or protocol error once a terminal event came in
+                Err(error) => { broken = match error { SourceFailure::Transport(transport) if terminal && transport.is_transport() => None, SourceFailure::Transport(transport) => Some(transport.message), SourceFailure::Decode(text) => Some(text) }; break; }
             };
             if bytes == b"[DONE]" { break; }
             match event(&bytes, &setup.custom_llm_provider, &policy, context.as_ref(), &mut rewritten) {
@@ -144,16 +148,18 @@ fn events(
                     let event_terminal = restates_terminal_event(body.get("type"));
                     terminal |= event_terminal;
                     if let Err(error) = restate_stream_event(&setup.custom_llm_provider, event_terminal, &mut body) {
-                        yield Err(failure(error.to_string()));
-                        return;
+                        broken = Some(error.to_string());
+                        break;
                     }
                     if let Some(completed) = cost.stamp(&mut body, &mut state).await { log_terminal(&log, &mut state, completed, &server.executor.redactor).await; }
                     yield Ok(StreamItem::Chunk(StreamChunk { body, kind: ChunkKind::Event, hidden: IndexMap::new() }));
                 }
-                Err(error) => { yield Err(failure(error.to_string())); return; }
+                Err(error) => { broken = Some(error.to_string()); break; }
             }
         }
-        if !terminal { yield Err(failure(String::from("Responses stream ended before a terminal event"))); }
+        if broken.is_none() && !terminal { broken = Some(String::from("Responses stream ended before a terminal event")); }
+        // _handle_failure runs on any error the iterator raises, after the terminal event too
+        if let Some(message) = broken { log_failure(&log, &mut state, &message, &server.executor.redactor).await; yield Err(failure(message)); }
     }.boxed()
 }
 
