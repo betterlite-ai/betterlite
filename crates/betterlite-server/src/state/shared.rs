@@ -199,8 +199,9 @@ where
 
 // prisma_client.db for every server read: the startup database, or the CLI writer alone when the proxy started without one
 pub(crate) fn routed_stores(state: &Arc<ServerState>) -> Option<RoutedStores> {
-    match &state.shared.routed_db {
-        Some(stores) => Some(stores.clone()),
-        None => cli_writer_store(state).map(RoutedStores::writer_only),
-    }
+    state
+        .shared
+        .routed_db
+        .clone()
+        .or_else(|| cli_writer_store(state).map(RoutedStores::writer_only))
 }
