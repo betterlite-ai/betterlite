@@ -1,0 +1,160 @@
+name: b8662-scoped-key-hash-and-user-team-self-scope
+config: |
+  general_settings:
+    master_key: oracle-b8662-scoped-self
+env: {}
+native_feature_eligibility: true
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: u1}
+      - {user_id: u2}
+      - {user_id: u3}
+    teams:
+      - {team_id: team-a, team_alias: alpha}
+      - {team_id: team-b, team_alias: beta}
+    keys:
+      - {token: sk-b8662-scoped-u1, user_id: u1, team_id: team-a, role: internal_user}
+      - {token: sk-b8662-scoped-u2, user_id: u2, team_id: team-a, role: internal_user}
+      - {token: sk-b8662-scoped-u3, user_id: u3, role: internal_user}
+      - {token: sk-b8662-scoped-u1-b, user_id: u1, team_id: team-b, role: internal_user}
+    dashboard:
+      logs:
+        - {request_id: self-1, call_type: acompletion, start_time: "2026-07-20 00:00:00", end_time: "2026-07-20 00:00:01", key_index: 0, user: u1, team_id: team-a, model: gpt-a, spend: 0.5, prompt_tokens: 10, completion_tokens: 2, total_tokens: 12}
+        - {request_id: self-2, call_type: acompletion, start_time: "2026-07-21 23:59:59", end_time: "2026-07-22 00:00:00", key_index: 0, user: u1, team_id: team-a, model: gpt-a, spend: 0.25, prompt_tokens: 4, completion_tokens: 1, total_tokens: 5}
+        - {request_id: self-3, call_type: acompletion, start_time: "2026-07-21 10:00:00", end_time: "2026-07-21 10:00:01", key_index: 1, user: u2, team_id: team-a, model: gpt-b, spend: 2, prompt_tokens: 20, completion_tokens: 8, total_tokens: 28}
+        - {request_id: self-4, call_type: acompletion, start_time: "2026-07-21 11:00:00", end_time: "2026-07-21 11:00:01", key_index: 3, user: u1, team_id: team-b, model: gpt-c, spend: 4, prompt_tokens: 40, completion_tokens: 16, total_tokens: 56}
+        - {request_id: self-5, call_type: acompletion, start_time: "2026-07-22 00:00:00", end_time: "2026-07-22 00:00:01", key_index: 0, user: u1, team_id: team-a, model: gpt-a, spend: 8, prompt_tokens: 80, completion_tokens: 32, total_tokens: 112}
+        - {request_id: self-6, call_type: acompletion, start_time: "2026-07-20 05:00:00", end_time: "2026-07-20 05:00:01", key_index: 2, user: u3, model: gpt-a, spend: 1, prompt_tokens: 1, completion_tokens: 1, total_tokens: 2}
+steps:
+  - request:
+      method: GET
+      path: /key/spend/report?start_date=2026-07-20&end_date=2026-07-21
+      headers: {authorization: Bearer sk-b8662-scoped-u1}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /key/spend/report?start_date=2026-07-20&end_date=2026-07-21&api_key=sk-b8662-scoped-u1
+      headers: {authorization: Bearer sk-b8662-scoped-u1}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /key/spend/report?start_date=2026-07-20&end_date=2026-07-21&api_key=ece1a794b3a4258ae7ab3af8e9c35153566fdb728f511872029e29bd17bc6929
+      headers: {authorization: Bearer sk-b8662-scoped-u1}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /key/spend/report?start_date=2026-07-20&end_date=2026-07-21&api_key=879f17fdcdcfb66646ee8350f7e8eb43243c9ad16e3408bea37ff418874ca282
+      headers: {authorization: Bearer sk-b8662-scoped-u1}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /key/spend/report?start_date=2026-07-20&end_date=2026-07-21&api_key=
+      headers: {authorization: Bearer sk-b8662-scoped-u1}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /user/spend/report?start_date=2026-07-20&end_date=2026-07-21
+      headers: {authorization: Bearer sk-b8662-scoped-u1}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /user/spend/report?start_date=2026-07-20&end_date=2026-07-21&internal_user_id=u2
+      headers: {authorization: Bearer sk-b8662-scoped-u1}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /user/spend/report?start_date=2026-07-20&end_date=2026-07-21&internal_user_id=
+      headers: {authorization: Bearer sk-b8662-scoped-u2}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /team/spend/report?start_date=2026-07-20&end_date=2026-07-21
+      headers: {authorization: Bearer sk-b8662-scoped-u2}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /team/spend/report?start_date=2026-07-20&end_date=2026-07-21&team_id=team-b
+      headers: {authorization: Bearer sk-b8662-scoped-u2}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /team/spend/report?start_date=2026-07-20&end_date=2026-07-21&team_id=team-b
+      headers: {authorization: Bearer sk-b8662-scoped-u1-b}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /team/spend/report?start_date=2026-07-20&end_date=2026-07-21
+      headers: {authorization: Bearer sk-b8662-scoped-u3}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /team/spend/report?start_date=2026-07-20&end_date=2026-07-21&team_id=team-a
+      headers: {authorization: Bearer oracle-b8662-scoped-self}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
