@@ -82,6 +82,7 @@ fn fake_routing() -> Arc<FakeRouting> {
         sync_selections: Mutex::new(Vec::new()),
         checks: Mutex::new(Vec::new()),
         sync_checks: Mutex::new(VecDeque::new()),
+        handles: Mutex::new(Vec::new()),
     })
 }
 
@@ -104,6 +105,7 @@ fn fake_compaction() -> Arc<FakeCompaction> {
     Arc::new(FakeCompaction {
         calls: Arc::new(Mutex::new(Vec::new())),
         fail_with: Arc::new(Mutex::new(None)),
+        log: Arc::new(CompactionLog::default()),
     })
 }
 
