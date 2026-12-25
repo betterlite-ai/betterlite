@@ -31,7 +31,7 @@ fn protected_server_with_chat(master_key: &str, chat: Router) -> Router {
     }
     .load(&format!("general_settings:\n  master_key: {master_key}\n"))
     .unwrap();
-    routes::router(state_for(&config), chat, Router::new())
+    routes::tests::router(state_for(&config), chat, Router::new())
 }
 
 async fn echo_principal_subject(Extension(context): Extension<AuthContext>) -> String {

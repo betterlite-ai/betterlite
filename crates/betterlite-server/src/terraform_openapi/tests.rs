@@ -13,7 +13,7 @@ use betterlite_config::types::Config;
 use serde_json::value::RawValue;
 use tower::ServiceExt as _;
 
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 
 // every docs setting starts unset so the host running the tests cannot move the route

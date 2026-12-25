@@ -1,0 +1,86 @@
+# The first pipeline step passes with on_pass allow, so the second step never calls its scanner and the provider
+# answers right after the first scan.
+name: policy-inference-http-pre-call-short-circuit
+config: |
+  model_list:
+    - model_name: chat-b9323-short
+      litellm_params:
+        model: openai/chat-b9323-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info:
+        id: b9323-short-deployment
+  general_settings:
+    master_key: oracle-master
+  router_settings:
+    num_retries: 0
+  guardrails:
+    - guardrail_name: first-guard
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: false
+        api_base: "{{upstream}}/first-guard"
+        api_key: first-guard-key
+    - guardrail_name: second-guard
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: false
+        api_base: "{{upstream}}/second-guard"
+        api_key: second-guard-key
+  policies:
+    short-circuit:
+      description: Allow as soon as the first scan passes
+      guardrails:
+        add: [first-guard, second-guard]
+      pipeline:
+        mode: pre_call
+        steps:
+          - guardrail: first-guard
+            on_pass: allow
+          - guardrail: second-guard
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: NONE}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-b9323-short
+      object: chat.completion
+      created: 1700000000
+      model: chat-b9323-upstream
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: One scan was enough., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 8
+        completion_tokens: 5
+        total_tokens: 13
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+steps:
+  - request:
+      method: POST
+      path: /openai/deployments/chat-b9323-short/chat/completions
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+        x-litellm-call-id: oracle-b9323-short
+        x-litellm-trace-id: oracle-b9323-short-trace
+      body:
+        model: chat-b9323-short
+        messages:
+          - {role: user, content: Stop the pipeline after the first pass.}
+        policies: [short-circuit]
+    compare:
+      headers: [content-type, x-litellm-applied-policies, x-litellm-policy-sources, x-litellm-applied-guardrails]
+      headers_present: []
+      upstream_headers: [authorization, content-type, x-api-key]
+      ignore: []
