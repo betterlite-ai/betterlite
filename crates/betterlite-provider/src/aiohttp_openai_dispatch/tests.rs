@@ -194,14 +194,34 @@ fn only_a_buffered_body_gets_the_router_stream_false() {
         sent_body(r#"{"model":"g","messages":[],"stream":false}"#, false),
         buffered
     );
-    let streamed: JsonValue = serde_json::from_str(
-        r#"{"model":"up","messages":[],"stream":true,"stream_options":{"include_usage":true}}"#,
-    )
-    .unwrap();
+    let streamed: JsonValue =
+        serde_json::from_str(r#"{"model":"up","messages":[],"stream":true}"#).unwrap();
     assert_eq!(
         sent_body(r#"{"model":"g","messages":[],"stream":true}"#, true),
         streamed
     );
+}
+
+fn a_stream_to_the_openai_host_gets_no_stream_options() {
+    let request = OperationRequest::Stream(Box::new(ChatOperation {
+        model: String::from("up"),
+        request: ChatRequest::parse(br#"{"model":"g","messages":[],"stream":true}"#).unwrap(),
+        control: ControlOptions::default(),
+    }));
+    let PreparedRequest::Stream(prepared) = AiohttpOpenAi
+        .prepare(
+            &request,
+            &deployment(DEFAULT_AIOHTTP_BASE, Some("k")),
+            &catalog(),
+        )
+        .unwrap()
+    else {
+        panic!("a stream request prepares the stream request");
+    };
+    let body: JsonValue = serde_json::from_slice(&prepared.http.body).unwrap();
+    let wanted: JsonValue =
+        serde_json::from_str(r#"{"model":"up","messages":[],"stream":true}"#).unwrap();
+    assert_eq!(body, wanted);
 }
 
 fn embedding_is_unsupported_before_http() {
@@ -344,6 +364,7 @@ fn an_absent_base_reaches_the_bare_openai_host() {
 #[case::provider_error(provider_error_status_is_a_provider_error)]
 #[case::stream_variant(stream_request_keeps_the_stream_variant)]
 #[case::router_stream_false(only_a_buffered_body_gets_the_router_stream_false)]
+#[case::openai_host_stream_options(a_stream_to_the_openai_host_gets_no_stream_options)]
 #[case::embedding_unsupported(embedding_is_unsupported_before_http)]
 fn provider_framework_tests_behavior(#[case] check: fn()) {
     check();

@@ -67,6 +67,7 @@ use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
 use betterlite_server_ops::reload_routes::ports::{CatalogReload, ReloadConfigStore};
+use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use tokio::sync::RwLock as AsyncRwLock;
@@ -176,6 +177,7 @@ pub struct Shared {
     pub proxy_config: Arc<ProxyConfigState>,
     pub prompts: Arc<AsyncRwLock<InMemoryPromptRegistry>>,
     pub agents: Arc<SharedAgents>,
+    pub mcp_registry: Arc<McpRegistry>,
     // the one vector store and index registry config boot and the database loaders fill
     pub vector_stores: Arc<VectorStores>,
     pub budget: Arc<BudgetServices>,
@@ -185,8 +187,11 @@ pub struct Shared {
     pub mcp_area: OnceLock<Arc<McpState>>,
     pub router_completion: OnceLock<RouterCompletion>,
     // the router's strategy registries, which server start fills and the deployment sync shares
-    pub strategies: Arc<OnceLock<Arc<LiveStrategies>>>,
+    pub strategies: StrategiesSlot,
 }
+
+// the strategy registration slot, empty until server start registers the loaded config
+pub type StrategiesSlot = Arc<OnceLock<Arc<LiveStrategies>>>;
 
 pub(crate) struct CacheEvents(pub(crate) &'static str);
 

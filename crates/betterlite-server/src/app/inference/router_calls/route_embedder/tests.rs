@@ -16,7 +16,7 @@ use betterlite_sdk::router_single_calls::RouterSingleCalls;
 use betterlite_semantic::EmbedError;
 use indexmap::IndexMap;
 
-use super::{query_request, route_documents, route_query};
+use super::{Embed, query_request, route_embed};
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::app::inference::router_calls::assemble;
 use crate::app::inference::router_completion::router_completion;
@@ -116,8 +116,13 @@ fn calls(answer: Answer) -> Calls {
         (String::from("embedding"), embedding),
         (String::from("aembedding"), aembedding),
     ];
-    let genai = Arc::new(GoogleSdkCall::new(&state, &state.shared.environment).unwrap());
-    let built = assemble(&state, router_completion(&state).unwrap(), executors, genai).unwrap();
+    let built = assemble(
+        &state,
+        router_completion(&state).unwrap(),
+        executors,
+        Arc::new(GoogleSdkCall::new(&state, &state.shared.environment).unwrap()),
+    )
+    .unwrap();
     Calls {
         single: built.single,
         blocking,
@@ -171,7 +176,7 @@ fn caller() -> CallerContext {
 async fn route_embedder_documents_run_the_blocking_embedding_call() {
     let calls = calls(Answer::Vectors);
     let texts_in = vec![String::from("first"), String::from("second")];
-    let vectors = route_documents(&calls.single, "embed", texts_in)
+    let vectors = route_embed(&calls.single, "embed", Embed::Documents(texts_in))
         .await
         .unwrap();
     assert_eq!(vectors, decoded());
@@ -186,10 +191,11 @@ async fn route_embedder_documents_run_the_blocking_embedding_call() {
 #[tokio::test]
 async fn route_embedder_query_runs_the_async_embedding_call_with_the_caller_fields() {
     let calls = calls(Answer::Vectors);
-    let request = query_request("embed", "the whole question", &caller());
-    let vectors = route_query(&calls.single, "embed", String::from("the whole"), request)
-        .await
-        .unwrap();
+    let call = Embed::Query {
+        text: String::from("the whole"),
+        request: Box::new(query_request("embed", "the whole question", &caller())),
+    };
+    let vectors = route_embed(&calls.single, "embed", call).await.unwrap();
     assert_eq!(vectors, decoded());
     assert!(calls.blocking.seen.lock().unwrap().is_empty());
     let seen = calls.asynchronous.seen.lock().unwrap();
@@ -243,9 +249,13 @@ fn route_embedder_query_request_sends_a_null_flag_and_no_session_ids_when_the_ca
 #[tokio::test]
 async fn route_embedder_a_stream_answer_is_an_error_on_both_calls() {
     let calls = calls(Answer::Stream);
-    let documents = route_documents(&calls.single, "embed", vec![String::from("first")]).await;
-    let request = query_request("embed", "text", &CallerContext::default());
-    let query = route_query(&calls.single, "embed", String::from("text"), request).await;
+    let first = Embed::Documents(vec![String::from("first")]);
+    let documents = route_embed(&calls.single, "embed", first).await;
+    let call = Embed::Query {
+        text: String::from("text"),
+        request: Box::new(query_request("embed", "text", &CallerContext::default())),
+    };
+    let query = route_embed(&calls.single, "embed", call).await;
     assert!(matches!(documents, Err(EmbedError::Other(_))));
     assert!(matches!(query, Err(EmbedError::Other(_))));
     assert_eq!(calls.blocking.seen.lock().unwrap().len(), 1);
