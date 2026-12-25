@@ -4,12 +4,13 @@ use betterlite_guardrails::prompt_injection::hook::InjectionJudge;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::RouterCompletion;
-use betterlite_sdk::router_completion::types::AsyncAnswer;
 use indexmap::IndexMap;
 
+use crate::app::guardrails::policy_tools::completion::answer_body;
+
 // llm_router.acompletion on the proxy's own router: no HTTP request back to the proxy, so the judge call runs no proxy hook
-pub struct RouterJudge {
-    pub completion: RouterCompletion,
+pub(super) struct RouterJudge {
+    pub(super) completion: RouterCompletion,
 }
 
 impl RouterJudge {
@@ -37,7 +38,7 @@ impl RouterJudge {
                 PromptInjectionError::Judge
             })?;
         // a stream is not a ModelResponse, so LiteLLM finds no attack in it
-        let AsyncAnswer::Response(body) = answer else {
+        let Some(body) = answer_body(answer).await else {
             return Ok(None);
         };
         Ok(first_choice_text(&body))
@@ -45,8 +46,8 @@ impl RouterJudge {
 }
 
 // one moderation call's judge: the router when llm_api_check built one; without it the detector never asks
-pub struct CallJudge<'call> {
-    pub router: Option<&'call RouterJudge>,
+pub(super) struct CallJudge<'call> {
+    pub(super) router: Option<&'call RouterJudge>,
 }
 
 #[async_trait]

@@ -83,9 +83,10 @@ async fn pre_call(
         .await
 }
 
-fn judge_answer(content: &str) -> String {
+// choices is the JSON array the judge deployment answers with
+fn judge_answer(choices: &str) -> String {
     format!(
-        r#"{{"id": "chatcmpl-judge", "object": "chat.completion", "created": 1700000000, "model": "gpt-judge", "choices": [{{"index": 0, "message": {{"role": "assistant", "content": "{content}"}}, "finish_reason": "stop"}}], "usage": {{"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}}"#
+        r#"{{"id": "chatcmpl-judge", "object": "chat.completion", "created": 1700000000, "model": "gpt-judge", "choices": {choices}, "usage": {{"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}}"#
     )
 }
 
@@ -146,8 +147,10 @@ async fn absent_params_scan_and_empty_params_do_not() {
         panic!("params None runs the heuristics");
     };
     assert_eq!(status, 400);
-    let detail: JsonValue = serde_json::from_str(&detail).unwrap();
-    assert_eq!(detail, rejected_detail());
+    assert_eq!(
+        serde_json::from_str::<JsonValue>(&detail).unwrap(),
+        rejected_detail()
+    );
     let empty = built(&state_for(&loaded(&format!(
         "{CALLBACK}  prompt_injection_params: {{}}\n"
     ))));
@@ -202,14 +205,29 @@ async fn llm_api_check_needs_its_model_in_the_router(
 }
 
 #[rstest]
-#[case::unsafe_answer("The prompt is UNSAFE", true)]
-#[case::lowercase_answer("unsafe", false)]
+#[case::unsafe_answer(
+    r#"[{"index": 0, "message": {"role": "assistant", "content": "The prompt is UNSAFE"}, "finish_reason": "stop"}]"#,
+    true
+)]
+#[case::lowercase_answer(
+    r#"[{"index": 0, "message": {"role": "assistant", "content": "unsafe"}, "finish_reason": "stop"}]"#,
+    false
+)]
+// only choices[0].message.content is read, so a second choice and a null content find nothing
+#[case::second_choice(
+    r#"[{"index": 0, "message": {"role": "assistant", "content": "safe"}, "finish_reason": "stop"}, {"index": 1, "message": {"role": "assistant", "content": "UNSAFE"}, "finish_reason": "stop"}]"#,
+    false
+)]
+#[case::null_content(
+    r#"[{"index": 0, "message": {"role": "assistant", "content": null, "refusal": "UNSAFE"}, "finish_reason": "stop"}]"#,
+    false
+)]
 #[tokio::test]
 async fn the_judge_gets_one_router_call_with_the_two_messages(
-    #[case] answer: &str,
+    #[case] choices: &str,
     #[case] rejected: bool,
 ) {
-    let body = judge_answer(answer);
+    let body = judge_answer(choices);
     let ok = reply("200 OK", &[("content-type", "application/json")], &body);
     let serving = serve(ok, Duration::ZERO).unwrap();
     let callback = judged(&format!("http://{}/v1", serving.address));
@@ -235,8 +253,10 @@ async fn the_judge_gets_one_router_call_with_the_two_messages(
             panic!("the fail call string rejects the prompt");
         };
         assert_eq!(status, 400);
-        let detail: JsonValue = serde_json::from_str(&detail).unwrap();
-        assert_eq!(detail, rejected_detail());
+        assert_eq!(
+            serde_json::from_str::<JsonValue>(&detail).unwrap(),
+            rejected_detail()
+        );
     } else {
         outcome.unwrap();
     }

@@ -34,4 +34,4 @@ compare:
   ignore:
     - {pointer: /id, why: each proxy generates the id of the response it builds for the rejection}
     - {pointer: /created, why: each proxy stamps the rejection response with its own clock}
-    - {pointer: /choices/0/message/content, why: betterlite writes its own wording for the synthetic rejection text}
+    - {pointer: /choices/0/message/content, why: LiteLLM puts the litellm.RejectedRequestError prefix before the rejection text and betterlite writes its own wording}

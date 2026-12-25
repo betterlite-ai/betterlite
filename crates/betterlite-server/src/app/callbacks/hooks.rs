@@ -29,7 +29,8 @@ pub enum HookError {
     // its message already names azure_content_safety
     #[error(transparent)]
     AzureContentSafety(#[from] azure_content_safety::BuildError),
-    #[error("the detect_prompt_injection callback could not be built")]
+    // LiteLLM stops startup with update_environment's own PromptInjectionDetection text
+    #[error(transparent)]
     PromptInjection(#[from] prompt_injection::BuildError),
 }
 

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_guardrails::prompt_injection::error::PromptInjectionError;
 use betterlite_guardrails::prompt_injection::hook::{
@@ -14,9 +15,10 @@ use betterlite_guardrails::prompt_injection::pool::HeuristicsPool;
 use betterlite_models::billing_text::FormattedPromptData;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_server_guardrails::guardrail_dispatch::hook_errors::{convert, http_detail};
+use betterlite_server_guardrails::guardrail_dispatch::hook_errors::http_detail;
 
 use self::judge::{CallJudge, RouterJudge};
+use crate::api::anthropic_messages_routes::errors::blocked::decision_json;
 use crate::app::inference::router_completion::{RouterPortError, router_completion};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
@@ -31,7 +33,7 @@ pub enum BuildError {
     // update_environment's own text: no model list, or llm_api_name is not one of its model names
     #[error(transparent)]
     Environment(PromptInjectionError),
-    #[error("the prompt injection judge cannot reach the router")]
+    #[error("the router completion for the prompt injection judge cannot be built")]
     Router(#[source] RouterPortError),
 }
 
@@ -113,7 +115,7 @@ impl ProxyCallback for InjectionCallback {
         data: &mut JsonMap,
         call_type: HookCallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
-        let fields = PromptFields::read(data)?;
+        let fields = PromptFields::read(data);
         let outcome = self
             .detector
             .pre_call(detector_call_type(call_type), &fields.request())
@@ -132,7 +134,7 @@ impl ProxyCallback for InjectionCallback {
         _user_api_key_dict: Option<&UserAPIKeyAuth>,
         call_type: HookCallType,
     ) -> Result<(), ProxyHookError> {
-        let fields = PromptFields::read(data)?;
+        let fields = PromptFields::read(data);
         let judge = CallJudge {
             router: self.judge.as_ref(),
         };
@@ -152,16 +154,16 @@ struct PromptFields {
 }
 
 impl PromptFields {
-    fn read(data: &JsonMap) -> Result<Self, ProxyHookError> {
-        Ok(Self {
+    // walked value by value, so the hook body is never written out and parsed again
+    fn read(data: &JsonMap) -> Self {
+        Self {
             messages: data
                 .get("messages")
-                .filter(|messages| messages.is_array())
-                .map(convert)
-                .transpose()?,
-            prompt: data.get("prompt").map(convert).transpose()?,
-            input: data.get("input").map(convert).transpose()?,
-        })
+                .and_then(JsonValue::as_array)
+                .map(|messages| messages.iter().map(decision_json).collect()),
+            prompt: data.get("prompt").map(decision_json),
+            input: data.get("input").map(decision_json),
+        }
     }
 
     fn request(&self) -> FormattedPromptData<'_> {
