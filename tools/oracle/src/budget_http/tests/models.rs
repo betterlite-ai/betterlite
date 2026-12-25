@@ -1,4 +1,4 @@
-use super::observe::{Probe, Want, observe};
+use super::observe::{Probe, Want, Watch, observe};
 use super::peers::{BudgetPeers, Setup};
 use super::{CHAT_REDIS, ERROR_TEXT, KEY_CLOCKS, REQUESTS, Requests, SERVED, compared};
 
@@ -17,7 +17,8 @@ fn model_charge_http() {
     let setup = Setup {
         config: CHAT_REDIS,
         answers: SERVED,
-        columns: MODEL_BUDGET,
+        columns: &[MODEL_BUDGET],
+        counters: &[],
     };
     let Some(peers) = BudgetPeers::start(&setup) else {
         return;
@@ -27,7 +28,7 @@ fn model_charge_http() {
     assert_eq!(served.status, 200);
     // the success callback writes the model counter after the answer, so the refusal waits for that write
     let usage = Probe::Answer(&requests.key_info, MODEL_USAGE);
-    observe(&peers, &usage, Want::Spent);
+    observe(&peers, &usage, Want::Spent, Watch::Until);
     let [refused, _] = compared(&peers, &requests.chat, &ERROR_TEXT);
     assert_ne!(refused.status, 200);
     compared(&peers, &requests.key_info, &KEY_CLOCKS);
@@ -40,7 +41,8 @@ fn session_charge_http() {
     let setup = Setup {
         config: SESSION,
         answers: SERVED,
-        columns: SESSION_AGENT,
+        columns: &[SESSION_AGENT],
+        counters: &[],
     };
     let Some(peers) = BudgetPeers::start(&setup) else {
         return;
@@ -48,7 +50,12 @@ fn session_charge_http() {
     let requests: Requests = serde_saphyr::from_str(REQUESTS).unwrap();
     let [first, _] = compared(&peers, &requests.session_one, &[]);
     assert_eq!(first.status, 200);
-    observe(&peers, &Probe::Counter(SESSION_COUNTER), Want::Spent);
+    observe(
+        &peers,
+        &Probe::Counter(SESSION_COUNTER),
+        Want::Spent,
+        Watch::Until,
+    );
     let [spent, _] = compared(&peers, &requests.session_one, &ERROR_TEXT);
     assert_eq!(spent.status, 429);
     let [other, _] = compared(&peers, &requests.session_two, &[]);

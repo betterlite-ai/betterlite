@@ -13,6 +13,7 @@ mod models;
 mod observe;
 mod peers;
 mod reservations;
+mod resets;
 
 const REQUESTS: &str = include_str!("../../fixtures/budget-lifecycle/requests.yaml");
 const SERVED: &str = include_str!("../../fixtures/budget-lifecycle/served.yaml");

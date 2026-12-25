@@ -14,7 +14,8 @@ fn fallback_paid_target_http() {
     let setup = Setup {
         config: FALLBACK,
         answers: FAILOVER,
-        columns: EXHAUSTED,
+        columns: &[EXHAUSTED],
+        counters: &[],
     };
     let Some(peers) = BudgetPeers::start(&setup) else {
         return;
@@ -32,7 +33,8 @@ fn fallback_policy_disabled_http() {
     let setup = Setup {
         config: FALLBACK_OPEN,
         answers: FAILOVER,
-        columns: EXHAUSTED,
+        columns: &[EXHAUSTED],
+        counters: &[],
     };
     let Some(peers) = BudgetPeers::start(&setup) else {
         return;
