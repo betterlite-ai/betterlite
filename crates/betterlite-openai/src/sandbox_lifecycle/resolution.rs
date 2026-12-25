@@ -1,6 +1,9 @@
 use secrecy::SecretString;
 use serde_json::{Map, Value};
 
+// What a sandbox tool registry answers for a name: LiteLLM reads sandbox_provider, api_key and api_base from it
+pub type ToolFields = Map<String, Value>;
+
 #[derive(Debug, Clone)]
 pub struct SandboxToolParams {
     pub sandbox_provider: String,
