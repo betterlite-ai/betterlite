@@ -6,7 +6,7 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
 
-use super::support::{NoSecrets, build, guardrail, litellm_params, priced, secrets, text};
+use super::support::{build, guardrail, litellm_params, no_secrets, priced, secrets, text};
 use crate::azure_content_safety::api_version::DEFAULT_API_VERSION;
 use crate::azure_content_safety::base::DEFAULT_TIMEOUT;
 use crate::azure_prompt_shield::cost::CostTier;
@@ -15,21 +15,22 @@ use crate::azure_prompt_shield::guardrail::AzurePromptShieldGuardrail;
 
 const BASE: &str = "http://127.0.0.1:1";
 
-fn priced_guardrail() -> AzurePromptShieldGuardrail {
+async fn priced_guardrail() -> AzurePromptShieldGuardrail {
     build(
         priced(
             BASE,
             Some(text("paid")),
             Some(GuardrailValue::Decimal(0.25)),
         ),
-        &NoSecrets,
+        &no_secrets(),
     )
+    .await
 }
 
-#[test]
-fn an_update_replaces_credentials_pricing_version_and_timeout() {
+#[tokio::test]
+async fn an_update_replaces_credentials_pricing_version_and_timeout() {
     let lookup = secrets(&[("AZURE_KEY", "updated-key")]);
-    let mut guardrail = guardrail(BASE);
+    let mut guardrail = guardrail(BASE).await;
     guardrail
         .update_litellm_params(
             &litellm_params(
@@ -41,6 +42,7 @@ fn an_update_replaces_credentials_pricing_version_and_timeout() {
             ),
             &lookup,
         )
+        .await
         .unwrap();
     assert_eq!(guardrail.transport.api_key.expose_secret(), "updated-key");
     assert_eq!(guardrail.transport.api_base, "http://new-base");
@@ -79,10 +81,15 @@ fn an_update_replaces_credentials_pricing_version_and_timeout() {
     r#"{"guardrail": "azure/prompt_shield", "mode": "pre_call", "timeout": -1.0, "api_base": "http://changed"}"#,
     "timeout must be a non-negative number"
 )]
-fn an_invalid_update_leaves_the_guardrail_untouched(#[case] update: &str, #[case] message: &str) {
-    let mut guardrail = priced_guardrail();
+#[tokio::test]
+async fn an_invalid_update_leaves_the_guardrail_untouched(
+    #[case] update: &str,
+    #[case] message: &str,
+) {
+    let mut guardrail = priced_guardrail().await;
     let error = guardrail
-        .update_litellm_params(&litellm_params(update), &NoSecrets)
+        .update_litellm_params(&litellm_params(update), &no_secrets())
+        .await
         .unwrap_err();
     assert!(error.to_string().contains(message), "{error}");
     assert_eq!(guardrail.transport.api_base, BASE);
@@ -96,16 +103,17 @@ fn an_invalid_update_leaves_the_guardrail_untouched(#[case] update: &str, #[case
     );
 }
 
-#[test]
-fn an_invalid_timeout_keeps_the_conversion_error_as_its_source() {
-    let mut guardrail = priced_guardrail();
+#[tokio::test]
+async fn an_invalid_timeout_keeps_the_conversion_error_as_its_source() {
+    let mut guardrail = priced_guardrail().await;
     let error = guardrail
         .update_litellm_params(
             &litellm_params(
                 r#"{"guardrail": "azure/prompt_shield", "mode": "pre_call", "timeout": -1.0}"#,
             ),
-            &NoSecrets,
+            &no_secrets(),
         )
+        .await
         .unwrap_err();
     assert!(
         matches!(&error, PromptShieldError::InvalidTimeout { .. }),
@@ -114,88 +122,92 @@ fn an_invalid_timeout_keeps_the_conversion_error_as_its_source() {
     assert!(error.source().is_some(), "{error}");
 }
 
-#[test]
-fn an_update_without_credentials_keeps_the_running_ones() {
-    let mut guardrail = guardrail(BASE);
+#[tokio::test]
+async fn an_update_without_credentials_keeps_the_running_ones() {
+    let mut guardrail = guardrail(BASE).await;
     guardrail
         .update_litellm_params(
             &litellm_params(
                 r#"{"guardrail": "azure/prompt_shield", "mode": "pre_call", "cost_tier": "free"}"#,
             ),
-            &NoSecrets,
+            &no_secrets(),
         )
+        .await
         .unwrap();
     assert_eq!(guardrail.transport.api_key.expose_secret(), "azure-key");
     assert_eq!(guardrail.transport.api_base, BASE);
     assert_eq!(guardrail.cost_tier, Some(CostTier::Free));
 }
 
-#[test]
-fn a_plain_credential_in_an_update_replaces_the_running_key() {
-    let mut guardrail = guardrail(BASE);
+#[tokio::test]
+async fn a_plain_credential_in_an_update_replaces_the_running_key() {
+    let mut guardrail = guardrail(BASE).await;
     guardrail
         .update_litellm_params(
             &litellm_params(
                 r#"{"guardrail": "azure/prompt_shield", "mode": "pre_call", "api_key": "plain-new-key"}"#,
             ),
-            &NoSecrets,
-        )
+            &no_secrets(),
+        ).await
         .unwrap();
     assert_eq!(guardrail.transport.api_key.expose_secret(), "plain-new-key");
 }
 
-#[test]
-fn an_empty_api_version_in_an_update_counts_as_unset() {
-    let mut guardrail = guardrail(BASE);
+#[tokio::test]
+async fn an_empty_api_version_in_an_update_counts_as_unset() {
+    let mut guardrail = guardrail(BASE).await;
     guardrail
         .update_litellm_params(
             &litellm_params(
                 r#"{"guardrail": "azure/prompt_shield", "mode": "pre_call", "api_version": ""}"#,
             ),
-            &NoSecrets,
+            &no_secrets(),
         )
+        .await
         .unwrap();
     assert_eq!(guardrail.transport.api_version, DEFAULT_API_VERSION);
 }
 
-#[test]
-fn a_null_api_version_in_an_update_resets_to_the_default() {
-    let mut guardrail = guardrail(BASE);
+#[tokio::test]
+async fn a_null_api_version_in_an_update_resets_to_the_default() {
+    let mut guardrail = guardrail(BASE).await;
     guardrail.transport.api_version = "2023-01-01".to_owned();
     guardrail
         .update_litellm_params(
             &litellm_params(
                 r#"{"guardrail": "azure/prompt_shield", "mode": "pre_call", "api_version": null}"#,
             ),
-            &NoSecrets,
+            &no_secrets(),
         )
+        .await
         .unwrap();
     assert_eq!(guardrail.transport.api_version, DEFAULT_API_VERSION);
 }
 
-#[test]
-fn an_update_without_a_timeout_restores_the_default() {
-    let mut guardrail = guardrail(BASE);
+#[tokio::test]
+async fn an_update_without_a_timeout_restores_the_default() {
+    let mut guardrail = guardrail(BASE).await;
     guardrail.transport.timeout = Duration::from_secs(5);
     guardrail
         .update_litellm_params(
             &litellm_params(r#"{"guardrail": "azure/prompt_shield", "mode": "pre_call"}"#),
-            &NoSecrets,
+            &no_secrets(),
         )
+        .await
         .unwrap();
     assert_eq!(guardrail.transport.timeout, DEFAULT_TIMEOUT);
 }
 
-#[test]
-fn an_os_environ_credential_never_overwrites_the_running_key() {
-    let mut guardrail = guardrail(BASE);
+#[tokio::test]
+async fn an_os_environ_credential_never_overwrites_the_running_key() {
+    let mut guardrail = guardrail(BASE).await;
     let error = guardrail
         .update_litellm_params(
             &litellm_params(
                 r#"{"guardrail": "azure/prompt_shield", "mode": "pre_call", "api_key": "os.environ/UNSET_KEY"}"#,
             ),
-            &NoSecrets,
-        )
+            &no_secrets(),
+        ).await
         .unwrap_err();
     assert!(
         matches!(&error, PromptShieldError::UnsetSecret { .. }),
