@@ -230,17 +230,14 @@ where
     Call: Future,
     Releases: SessionReleases + ?Sized,
 {
-    tokio::select! {
-        biased;
-        output = pre_call => Ok(output),
-        () = cancellation.cancelled() => {
-            releases
-                .release_parallel()
-                .await
-                .map_err(|source| PreCallCancelled::Parallel { source })?;
-            Err(PreCallCancelled::Cancelled)
-        }
-    }
+    let Some(output) = cancellation.run_until_cancelled(pre_call).await else {
+        releases
+            .release_parallel()
+            .await
+            .map_err(|source| PreCallCancelled::Parallel { source })?;
+        return Err(PreCallCancelled::Cancelled);
+    };
+    Ok(output)
 }
 
 // the except branch for every upstream failure but a refused handshake: the redacted text as server_error, then 1011
