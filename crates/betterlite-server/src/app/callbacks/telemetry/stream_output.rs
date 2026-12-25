@@ -66,7 +66,10 @@ impl StreamOutputAssembler for LangfuseStreamAssembler {
 }
 
 // the logged chunks and messages are the same JSON the builder reads, in the value type the OTel model carries
-fn converted<T: DeserializeOwned>(values: &[OtelModelValue]) -> Result<Vec<T>, serde_json::Error> {
+fn converted<T>(values: &[OtelModelValue]) -> Result<Vec<T>, serde_json::Error>
+where
+    T: DeserializeOwned,
+{
     values
         .iter()
         .map(|value| serde_json::to_value(value).and_then(serde_json::from_value))
