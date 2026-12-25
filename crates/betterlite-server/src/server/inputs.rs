@@ -11,7 +11,7 @@ pub mod model_sync_offline;
 pub mod offline;
 mod tests;
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::auth_cache::AuthCache;
@@ -24,6 +24,7 @@ use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
+use betterlite_logging::registry::CallbackRegistry;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_policy::attachment::AttachmentRegistry;
 use betterlite_policy::registry::PolicyRegistry;
@@ -51,7 +52,9 @@ use crate::server::listener::ListenerOptions;
 use crate::shared_ports::cache::CacheRuntime;
 use crate::spend::startup::SpendProducerHandle;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
-use crate::state::shared::{SharedConfigSync, SharedGuardrails, SharedModelSync, SharedRedis};
+use crate::state::shared::{
+    SharedCli, SharedConfigSync, SharedGuardrails, SharedModelSync, SharedRedis,
+};
 
 impl Clone for SharedRedis {
     fn clone(&self) -> Self {
@@ -74,6 +77,7 @@ pub struct StartupOutputs {
     pub redis: SharedRedis,
     pub model_sync: SharedModelSync,
     pub config_sync: SharedConfigSync,
+    pub cli: SharedCli,
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     pub cache: CacheRuntime,
     pub cache_writes: Arc<CacheWriteTracker>,
@@ -83,6 +87,7 @@ pub struct StartupOutputs {
     pub plugins: Arc<PluginRegistry>,
     pub jwt_signer: Arc<JwtSignerSlot>,
     pub proxy_logging: Arc<ProxyLogging>,
+    pub callbacks: Arc<RwLock<CallbackRegistry>>,
     pub guardrails: SharedGuardrails,
     pub policy_registry: Arc<Mutex<PolicyRegistry>>,
     pub attachment_registry: Arc<Mutex<AttachmentRegistry>>,

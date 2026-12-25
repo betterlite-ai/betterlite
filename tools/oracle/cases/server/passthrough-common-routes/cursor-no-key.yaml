@@ -1,0 +1,19 @@
+name: passthrough-common-routes-cursor-no-key
+# No CURSOR_API_KEY and no cursor entry in the credential list answers 401 with LiteLLM's Cursor message, byte for byte.
+config: |
+  general_settings:
+    master_key: oracle-master
+env:
+  CURSOR_API_BASE: "{{upstream}}"
+request:
+  method: GET
+  path: /cursor/v0/agents
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

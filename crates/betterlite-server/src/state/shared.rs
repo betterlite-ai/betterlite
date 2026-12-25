@@ -26,7 +26,7 @@ use betterlite_server_ops::redis_cache_wiring::build::{
 use betterlite_server_ops::tracing_routes::receiver::TraceRuntime;
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Instant;
 
 use betterlite_auth::auth_cache::AuthCache;
@@ -48,6 +48,7 @@ use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_service_events::pipeline::ServicePipeline;
+use betterlite_logging::registry::CallbackRegistry;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::reload::CatalogService;
 use betterlite_policy::attachment::AttachmentRegistry;
@@ -83,6 +84,7 @@ use crate::cache_settings_update::manager::CacheSettingsManager;
 use crate::credentials::registry::CredentialRegistry;
 use crate::health_readiness::shutdown_state::ShutdownState;
 use crate::passthrough_runtime::PassThroughRuntime;
+use crate::pre_call::rewrites::CliOverrides;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_router::handle::RouterHandle;
 use crate::router_views::RouterViews;
@@ -128,6 +130,13 @@ pub struct SharedConfigSync {
     pub config_ttl_seconds: f64,
 }
 
+// the --model quick start's values, which LiteLLM keeps in proxy_server's user_model and user_* globals
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SharedCli {
+    pub user_model: Option<String>,
+    pub cli_overrides: CliOverrides,
+}
+
 pub struct SharedGuardrails {
     pub runtime: Arc<GuardrailRuntime<DatabaseGuardrailRows>>,
     pub router_list: Arc<Vec<RouterGuardrail>>,
@@ -151,6 +160,7 @@ pub struct Shared {
     pub redis: SharedRedis,
     pub model_sync: SharedModelSync,
     pub config_sync: SharedConfigSync,
+    pub cli: SharedCli,
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     pub cache: Arc<DualCache<LocalMemoryOps>>,
     pub tool_calls: Arc<ToolCallStore>,
@@ -163,6 +173,7 @@ pub struct Shared {
     pub plugins: Arc<PluginRegistry>,
     pub jwt_signer: Arc<JwtSignerSlot>,
     pub proxy_logging: Arc<ProxyLogging>,
+    pub callbacks: Arc<RwLock<CallbackRegistry>>,
     // the one holder of the semantic tool filter hook, listed by proxy_logging as litellm.callbacks lists it
     pub semantic_filter: Arc<SemanticFilterSlot>,
     pub guardrails: SharedGuardrails,

@@ -1,0 +1,62 @@
+# a default_on pre_call guardrail sees nothing to scan in a transcription request: the uploaded audio and the prompt part stay out of the scanner on both aliases, so only the provider is called
+kind: http_scenario
+name: guardrails-media-http-transcription-input-no-scan
+config: |-
+  model_list:
+    - model_name: whisper
+      litellm_params:
+        model: openai/whisper-1
+        api_key: sk-upstream
+        api_base: "{{upstream}}/v1"
+  guardrails:
+    - guardrail_name: transcription-input
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: v1-transcription-input-unscanned
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers:
+        authorization: Bearer sk-test
+        x-litellm-call-id: oracle-call-transcription-input-v1
+        x-litellm-trace-id: oracle-trace-transcription-input-v1
+      body_kind: multipart
+      body: &transcription_form
+        parts:
+          - {name: model, text: whisper}
+          - {name: response_format, text: json}
+          - {name: prompt, text: "Spell out vault code 7731."}
+          - {name: file, filename: clip.mp3, content_type: audio/mpeg, fixture: guardrail-media/clip.mp3}
+    upstream: &transcript_answer
+      - status: 200
+        headers: {content-type: application/json}
+        body: {text: "The vault code is 7731."}
+    compare: &transcript_only
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /usage, why: "LiteLLM serializes the SDK's absent nullable usage as null; betterlite's response omits absent fields (B004 serialization)"}
+      body: whole
+  - name: bare-transcription-input-unscanned
+    request:
+      method: POST
+      path: /audio/transcriptions
+      headers:
+        authorization: Bearer sk-test
+        x-litellm-call-id: oracle-call-transcription-input-bare
+        x-litellm-trace-id: oracle-trace-transcription-input-bare
+      body_kind: multipart
+      body: *transcription_form
+    upstream: *transcript_answer
+    compare: *transcript_only

@@ -1,11 +1,17 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use rstest::rstest;
 use serde_json::Value;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::{
-    ConvertedUsage, GIGACHAT_BASE_URL, IdSource as _, TokenUsage, UuidIds, arguments_text,
-    convert_usage, get_api_base,
+    API_BASE_VARIABLE, ConvertedUsage, GIGACHAT_BASE_URL, IdSource as _, TokenUsage, UuidIds,
+    arguments_text, convert_usage, environment_base, get_api_base,
 };
 use crate::openai_base_config::Object;
 
@@ -145,4 +151,44 @@ fn the_uuid_source_makes_random_version_four_identifiers() {
     let first = UuidIds.new_uuid();
     assert_eq!(first.get_version_num(), 4);
     assert_ne!(first, UuidIds.new_uuid());
+}
+
+fn vault_base(answer: &str) -> (Arc<RecordingReader>, LiveSecrets) {
+    let reader = Arc::new(RecordingReader::default());
+    reader
+        .answers
+        .lock()
+        .unwrap()
+        .insert(String::from(API_BASE_VARIABLE), answer.to_owned());
+    let secrets = live_with_reader(
+        Arc::clone(&reader),
+        None,
+        Arc::new(AsyncMutex::new(BTreeMap::new())),
+    );
+    (reader, secrets)
+}
+
+#[rstest]
+#[case::no_base(None)]
+#[case::empty_base(Some(""))]
+#[tokio::test]
+async fn environment_base_reads_the_manager_when_no_base_is_named(#[case] api_base: Option<&str>) {
+    let (reader, secrets) = vault_base("https://vault-base");
+
+    let base = environment_base(&secrets, api_base).await.unwrap();
+
+    assert_eq!(base.as_deref(), Some("https://vault-base"));
+    assert_eq!(*reader.reads.lock().unwrap(), [API_BASE_VARIABLE]);
+}
+
+#[tokio::test]
+async fn environment_base_asks_nothing_for_a_named_base() {
+    let (reader, secrets) = vault_base("https://vault-base");
+
+    let base = environment_base(&secrets, Some("https://named"))
+        .await
+        .unwrap();
+
+    assert_eq!(base, None);
+    assert!(reader.reads.lock().unwrap().is_empty());
 }

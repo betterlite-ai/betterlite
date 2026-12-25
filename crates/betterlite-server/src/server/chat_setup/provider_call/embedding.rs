@@ -90,7 +90,7 @@ pub(crate) async fn provider_embedding_with(
         request: request.clone(),
     }));
     let prepared = provider
-        .prepare_with_secrets(&operation, &inputs, &executor.catalog)
+        .prepare_with_secrets(&operation, &mut inputs, &executor.catalog)
         .await
         .map_err(embedding_error)?;
     let started = Instant::now();
