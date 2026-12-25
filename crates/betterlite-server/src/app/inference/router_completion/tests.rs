@@ -878,6 +878,59 @@ fn default_fallbacks_count_as_a_content_policy_target() {
     assert!(!plain_adapter.blocks("chat", &json(CONTENT_FILTER_RESPONSE), &request));
 }
 
+#[tokio::test]
+async fn metadata_keys_reach_the_assembled_answer() {
+    let state = base_state();
+    assert!(install_router(&state, false));
+    let target = stand_in(None);
+    let completion = assembled(&state, &target);
+    let body = response_body(
+        completion
+            .acompletion(chat_request(), None, None)
+            .await
+            .unwrap(),
+    );
+    let hidden = response_hidden(&body);
+    assert_eq!(
+        hidden.get("litellm_model_name"),
+        Some(&Json::Text(String::from("openai/gpt-4o")))
+    );
+    assert!(matches!(hidden.get("_response_ms"), Some(Json::Number(_))));
+    assert!(matches!(
+        hidden.get("callback_duration_ms"),
+        Some(Json::Number(_))
+    ));
+    assert!(hidden.contains_key("litellm_call_id"));
+    assert!(matches!(hidden.get("response_cost"), Some(Json::Number(_))));
+    assert_eq!(hidden_model_id(&body), Some("dep-one"));
+}
+
+#[tokio::test]
+async fn metadata_keys_reach_the_stream_seed() {
+    let state = base_state();
+    assert!(install_router(&state, false));
+    let target = stand_in(None);
+    let completion = assembled(&state, &target);
+    let AsyncAnswer::Stream(stream) = completion
+        .acompletion(stream_request(), None, None)
+        .await
+        .unwrap()
+    else {
+        panic!("the completion answered a response");
+    };
+    let hidden = stream.hidden_params();
+    assert_eq!(
+        hidden.get("litellm_model_name"),
+        Some(&Json::Text(String::from("openai/gpt-4o")))
+    );
+    assert!(matches!(hidden.get("_response_ms"), Some(Json::Number(_))));
+    assert!(matches!(hidden.get("response_cost"), Some(Json::Number(_))));
+    assert_eq!(
+        hidden.get("model_id"),
+        Some(&Json::Text(String::from("dep-one")))
+    );
+}
+
 // BASE_CONFIG weighs dep-one alone, so only the request's scoped weights can send a call to dep-two
 #[tokio::test]
 async fn scoped_weights_send_the_call_to_the_weighted_deployment() {
