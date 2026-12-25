@@ -117,11 +117,11 @@ async fn tokens_reach_the_handler_and_the_count_comes_back() {
     let reply: CountResponse = serde_json::from_value(json!({"input_tokens": 12})).unwrap();
     let counter = adapter(Answer::Reply(Some(reply)));
 
-    let counted = counter
+    let answer = counter
         .handle_count_tokens_request(&body(), &params(), "anthropic.claude-3-haiku")
         .await;
 
-    assert_eq!(counted, Ok(json!({"input_tokens": 12})));
+    assert_eq!(answer, Ok(json!({"input_tokens": 12})));
     let calls = counter
         .handler
         .calls

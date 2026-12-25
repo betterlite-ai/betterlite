@@ -1,5 +1,5 @@
 use std::fmt::Display;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_core::api::vector_store_access::store::ManagedVectorStore;
 use betterlite_core::api::vector_tool_selection::selection::get_vector_store_by_name;
@@ -42,40 +42,40 @@ impl VectorRegistryPort for VectorRegistryAdapter {
             .is_some()
     }
 
-    // is_vector_store_index: B1062's index registry matches the name exactly
+    // is_vector_store_index: B1062's index registry matches the name exactly, as the by-name read does
     fn is_index(&self, name: &str) -> bool {
-        self.vector_stores
-            .indexes
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|registry| registry.contains_name(name))
+        self.index_by_name(name).is_some()
     }
 
     // get_vector_store_index_by_name: the two litellm_params fields the routes read
     fn index_by_name(&self, name: &str) -> Option<VectorStoreIndex> {
-        self.vector_stores
-            .indexes
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .and_then(|registry| registry.find_by_name(name))
-            .map(|index| VectorStoreIndex {
+        registry_read(&self.vector_stores.indexes, |registry| {
+            let index = registry.find_by_name(name)?;
+            Some(VectorStoreIndex {
                 vector_store_name: index.litellm_params.vector_store_name.clone(),
                 vector_store_index: index.litellm_params.vector_store_index.clone(),
             })
+        })
     }
 
     // B1063's get_litellm_managed_vector_store_from_registry_by_name, with no database fallback
     fn store_by_name(&self, vector_store_name: &str) -> Option<ManagedVectorStore> {
-        self.vector_stores
-            .stores
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .and_then(|registry| get_vector_store_by_name(registry, vector_store_name))
-            .map(ManagedVectorStore)
+        registry_read(&self.vector_stores.stores, |registry| {
+            get_vector_store_by_name(registry, vector_store_name).map(ManagedVectorStore)
+        })
     }
+}
+
+// one read of a registry that stays None until a loader creates it
+fn registry_read<R, T, F>(registry: &RwLock<Option<R>>, read: F) -> Option<T>
+where
+    F: FnOnce(&R) -> Option<T>,
+{
+    registry
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .and_then(read)
 }
 
 // ProviderConfigManager.get_provider_vector_stores_config: AzureAIVectorStoreConfig and MilvusVectorStoreConfig
@@ -178,7 +178,10 @@ impl StoreConfig for AzureSearch {
 }
 
 // a provider config error reaches the route as its text, the ValueError message LiteLLM answers with
-fn answered<T, E: Display>(result: Result<T, E>) -> Result<T, ProviderError> {
+fn answered<T, E>(result: Result<T, E>) -> Result<T, ProviderError>
+where
+    E: Display,
+{
     result.map_err(|error| ProviderError {
         message: error.to_string(),
     })

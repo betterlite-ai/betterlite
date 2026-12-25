@@ -29,23 +29,16 @@ fn key(models: &[&str], team_models: &[&str], team_id: Option<&str>) -> UserAPIK
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
 }
 
-fn lists(entries: &[&[&str]]) -> Vec<Vec<String>> {
-    entries
-        .iter()
-        .map(|list| list.iter().map(|model| (*model).to_owned()).collect())
-        .collect()
-}
-
 #[rstest]
-#[case::key_and_team_lists(&["gpt-4o"], &["claude-3"], None, &[&["gpt-4o"], &["claude-3"]])]
-#[case::all_team_models_without_a_team(&["all-team-models"], &["claude-3"], None, &[&[], &["claude-3"]])]
-#[case::all_team_models_with_a_team(&["all-team-models"], &["claude-3"], Some("team-1"), &[&["claude-3"], &["claude-3"]])]
+#[case::key_and_team_lists(&["gpt-4o"], &["claude-3"], None, vec![vec!["gpt-4o"], vec!["claude-3"]])]
+#[case::all_team_models_without_a_team(&["all-team-models"], &["claude-3"], None, vec![vec![], vec!["claude-3"]])]
+#[case::all_team_models_with_a_team(&["all-team-models"], &["claude-3"], Some("team-1"), vec![vec!["claude-3"], vec!["claude-3"]])]
 #[tokio::test]
 async fn router_allowlists_without_a_database_are_the_key_and_team_lists(
     #[case] models: &[&str],
     #[case] team_models: &[&str],
     #[case] team_id: Option<&str>,
-    #[case] expected: &[&[&str]],
+    #[case] expected: Vec<Vec<&str>>,
 ) {
     let state = state_for(&empty_config());
     assert!(!state.model_grant_intersection.database);
@@ -59,5 +52,5 @@ async fn router_allowlists_without_a_database_are_the_key_and_team_lists(
         .await
         .unwrap();
 
-    assert_eq!(allowlists, lists(expected));
+    assert_eq!(allowlists, expected);
 }
