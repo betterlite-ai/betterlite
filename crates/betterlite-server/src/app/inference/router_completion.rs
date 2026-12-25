@@ -2,7 +2,7 @@ mod assemble;
 mod inputs;
 mod settings;
 mod source;
-mod tests;
+pub(crate) mod tests;
 mod tool_calls;
 
 use std::collections::BTreeMap;

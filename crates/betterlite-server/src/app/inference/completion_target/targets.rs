@@ -7,6 +7,7 @@ use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
 use betterlite_sdk::call_wrapper::error::{CallError, field_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
+use betterlite_sdk::completion_call::request::dispatch_model_id;
 use betterlite_sdk::completion_call::target_async::AsyncCompletionTarget;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Deadline;
 
@@ -66,7 +67,9 @@ async fn call_target(
     logging: Option<&LoggingHandle>,
     kind: CallKind,
 ) -> Result<CallOutcome, CallError> {
-    let deployment = resolve_deployment(client, &request)?;
+    let mut deployment = resolve_deployment(client, &request)?;
+    // the SDK dispatch keys a router attempt by its model_info.id, so the one-deployment dispatch answers to it
+    deployment.model_id = dispatch_model_id(&request, &deployment.model_id);
     let deadline = Deadline(deployment.timeout);
     let bridge = client.bridge();
     let calls = Arc::<ChatCalls>::clone(&client.calls);

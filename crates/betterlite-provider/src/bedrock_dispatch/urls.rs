@@ -71,7 +71,7 @@ fn special_url( call: &Completion, runtime: &BedrockRuntime, regions: RegionInpu
                 classified(error.status_code(), error)
             });
     }
-    let globals = mantle_globals(&runtime.globals, regions);
+    let globals = mantle_globals(&runtime.globals.mantle, regions);
     mantle_chat::url::complete_url(api_base, &call.model, options, &globals).map_err(rejected)
 }
 
@@ -89,8 +89,11 @@ pub(super) fn mantle_endpoint(input: &mut Call, globals: &Globals) -> Result<(),
         api_key: input.api_key.as_ref(),
         aws_region_name: plan.aws_region_name.as_deref(),
     };
-    let endpoint =
-        chat_endpoint_inputs(params, &mantle_globals(globals, regions), &plan.price_map)?;
+    let endpoint = chat_endpoint_inputs(
+        params,
+        &mantle_globals(&globals.mantle, regions),
+        &plan.price_map,
+    )?;
     plan.api_base = Some(endpoint.api_base);
     input.api_key = endpoint.api_key;
     let (_, model) = split_region_prefix(&plan.model);

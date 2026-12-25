@@ -14,6 +14,7 @@ use crate::helpers::{RESPONSE_COST_HEADER, set_response_cost_in_hidden_params};
 
 mod answers;
 mod recording_edges;
+mod success;
 mod support;
 
 use support::{

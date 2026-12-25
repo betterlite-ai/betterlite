@@ -2,6 +2,7 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, restore_correlation_context,
 };
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -9,6 +10,8 @@ pub struct ChatStream {
     pub model_response: Json,
     pub json_mode: bool,
     pub converted_from_mock: bool,
+    // CustomStreamWrapper's _hidden_params additional_headers: process_response_headers over the provider's headers
+    pub additional_headers: AdditionalHeaders,
 }
 
 // The three shapes a call can return; the sync path never stamps correlation ids, so only async code asks

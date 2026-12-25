@@ -95,9 +95,9 @@ pub struct DatabaseConfigParamStore {
 impl DatabaseConfigParamStore {
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B10299 builds this store over the one database handle
-    pub fn new(database: DatabaseHandle) -> Self {
+    pub fn new(database: &DatabaseHandle) -> Self {
         Self {
-            stores: RoutedStores::from(&database),
+            stores: RoutedStores::from(database),
         }
     }
 }
