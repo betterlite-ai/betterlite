@@ -71,9 +71,12 @@ pub struct Mounted {
 
 pub fn mount(services: &Services) -> Result<Mounted, ConfigError> {
     let exchange = (services.0)()?;
-    let urls = exchange.cli.urls.clone();
-    let entropy = exchange.cli.entropy.clone();
-    let stores = exchange.cli.stores;
+    let Login {
+        stores,
+        urls,
+        entropy,
+        ..
+    } = exchange.cli;
     let keyed = routes(services)?;
     let public = public_routes(services)?;
     Ok(Mounted {

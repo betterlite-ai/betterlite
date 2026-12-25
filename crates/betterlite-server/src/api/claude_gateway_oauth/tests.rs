@@ -25,7 +25,7 @@ use std::error::Error as _;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 
-use super::{Gateway, GatewayError, mount};
+use super::{Gateway, GatewayDependencies, GatewayError, mount};
 use crate::app::management::memory_sso::generation;
 use crate::routes::tests::{router, state_for};
 
@@ -52,21 +52,17 @@ async fn application(settings: &str) -> Router {
     router(server, Router::new(), Router::new())
 }
 
-async fn send_request(
-    app: &Router,
-    method: &str,
-    path: &str,
-    content_type: &str,
-    body: &str,
-    status: u16,
-) -> String {
-    let request = Request::builder()
+fn form_request(method: &str, path: &str, content_type: &str, body: &str) -> Request<Body> {
+    Request::builder()
         .method(method)
         .uri(path)
         .header(header::HOST, "gateway.example")
         .header(header::CONTENT_TYPE, content_type)
         .body(Body::from(body.to_owned()))
-        .unwrap();
+        .unwrap()
+}
+
+async fn send_response(app: &Router, request: Request<Body>, status: u16) -> String {
     let response = app.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status().as_u16(), status);
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
@@ -76,19 +72,8 @@ async fn send_request(
 
 async fn send(app: &Router, path: &str, body: &str, status: u16) -> String {
     let method = if path == DISCOVERY { "GET" } else { "POST" };
-    send_request(
-        app,
-        method,
-        path,
-        "application/x-www-form-urlencoded",
-        body,
-        status,
-    )
-    .await
-}
-
-async fn send_form_type(app: &Router, content_type: &str, body: &str, status: u16) -> String {
-    send_request(app, "POST", TOKEN, content_type, body, status).await
+    let request = form_request(method, path, "application/x-www-form-urlencoded", body);
+    send_response(app, request, status).await
 }
 
 #[rstest]
@@ -356,15 +341,9 @@ async fn fixture(backend: Backend, session: &str, flags: (bool, bool)) -> Harnes
     fixture_with_entropy(backend, session, flags, SharedEntropy::default()).await
 }
 
-async fn fixture_with_entropy(
-    backend: Backend,
-    session: &str,
-    flags: (bool, bool),
-    entropy: SharedEntropy,
-) -> Harness {
-    let loaded = config("enable_claude_code_gateway: true");
+fn fixture_stores(backend: Backend) -> Stores {
     let memory = Local::from_clock(Arc::new(|| DateTime::UNIX_EPOCH)).unwrap();
-    let stores = match backend {
+    match backend {
         Backend::Local => Stores {
             local: Some(memory),
             redis: None,
@@ -373,7 +352,17 @@ async fn fixture_with_entropy(
             local: None,
             redis: Some(memory),
         },
-    };
+    }
+}
+
+async fn fixture_with_entropy(
+    backend: Backend,
+    session: &str,
+    flags: (bool, bool),
+    entropy: SharedEntropy,
+) -> Harness {
+    let loaded = config("enable_claude_code_gateway: true");
+    let stores = fixture_stores(backend);
     let mut record = decode_cli_flow(br#"{"poll_secret_hash":""}"#).unwrap();
     record.poll_secret_hash = hash_token("poll");
     record.session_data = serde_json::from_str(session).unwrap();
@@ -388,10 +377,12 @@ async fn fixture_with_entropy(
     };
     let state = Arc::new(Gateway::new(
         &loaded,
-        urls,
-        Some(cli_login_flow::routes(login)),
-        stores.clone(),
-        entropy,
+        GatewayDependencies {
+            urls,
+            public: Some(cli_login_flow::routes(login)),
+            stores: stores.clone(),
+            entropy,
+        },
         Arc::new(|| DateTime::UNIX_EPOCH),
     ));
     Harness {
@@ -563,10 +554,12 @@ async fn mint_error_preserves_code() {
     .unwrap();
     let app = mount(Arc::new(Gateway::new(
         &no_key,
-        CustomUrls::default(),
-        None,
-        harness.stores.clone(),
-        SharedEntropy::default(),
+        GatewayDependencies {
+            urls: CustomUrls::default(),
+            public: None,
+            stores: harness.stores.clone(),
+            entropy: SharedEntropy::default(),
+        },
         Arc::new(|| DateTime::UNIX_EPOCH),
     )));
     exchange(&app, "poll", 500).await;
@@ -653,14 +646,14 @@ async fn rejects_large_form() {
 #[tokio::test]
 async fn mixed_case_form_media_type_decodes() {
     let app = application("enable_claude_code_gateway: true").await;
+    let request = form_request(
+        "POST",
+        TOKEN,
+        "Application/X-WWW-Form-Urlencoded; charset=UTF-8",
+        "grant_type=refresh_token",
+    );
     assert_eq!(
-        send_form_type(
-            &app,
-            "Application/X-WWW-Form-Urlencoded; charset=UTF-8",
-            "grant_type=refresh_token",
-            401,
-        )
-        .await,
+        send_response(&app, request, 401).await,
         r#"{"error":"invalid_grant","error_description":"This gateway does not issue refresh tokens; sign in again"}"#
     );
 }

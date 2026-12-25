@@ -47,26 +47,30 @@ pub(crate) struct Gateway {
     limits: ApiLimits,
 }
 
+pub(crate) struct GatewayDependencies {
+    pub(crate) urls: CustomUrls,
+    pub(crate) public: Option<Router>,
+    pub(crate) stores: Stores,
+    pub(crate) entropy: SharedEntropy,
+}
+
 impl Gateway {
     pub(crate) fn new(
         config: &Config,
-        urls: CustomUrls,
-        public: Option<Router>,
-        stores: Stores,
-        entropy: SharedEntropy,
+        dependencies: GatewayDependencies,
         clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
     ) -> Self {
         let settings = &config.sections.session_token_codec;
         let policy = ClaudeGatewayPolicyInput::from(&config.sections.claude_gateway_policy);
         Self {
             enabled: evaluate(&policy).enabled,
-            urls,
-            public,
-            stores,
+            urls: dependencies.urls,
+            public: dependencies.public,
+            stores: dependencies.stores,
             codec: SessionTokenCodec {
                 cipher: StoredCipher {
                     settings: config.general_settings.cipher.clone(),
-                    nonces: entropy,
+                    nonces: dependencies.entropy,
                     diagnostics: TracingDiagnostics,
                 },
                 max_ui_session_budget: settings.max_ui_session_budget,

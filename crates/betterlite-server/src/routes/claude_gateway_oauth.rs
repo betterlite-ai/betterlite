@@ -6,7 +6,7 @@ use betterlite_server_management::cli_login_flow::cache::Stores;
 use betterlite_server_management::sso_login_entry::state::SharedEntropy;
 use chrono::Utc;
 
-use crate::api::claude_gateway_oauth::{Gateway, mount};
+use crate::api::claude_gateway_oauth::{Gateway, GatewayDependencies, mount};
 use crate::routes::with_request_timeout;
 use crate::state::ServerState;
 
@@ -30,10 +30,12 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     };
     with_request_timeout(mount(Arc::new(Gateway::new(
         &state.config,
-        urls,
-        public,
-        stores,
-        entropy,
+        GatewayDependencies {
+            urls,
+            public,
+            stores,
+            entropy,
+        },
         Arc::new(Utc::now),
     ))))
 }
