@@ -34,7 +34,7 @@ fn failed_label(state: &ServerState, name: &str) -> String {
         .unwrap();
     let series = collector.series_in_use_order();
     let (values, _sample) = series.first().unwrap();
-    values.get(position).unwrap().clone()
+    values[position].clone()
 }
 
 #[tokio::test]
