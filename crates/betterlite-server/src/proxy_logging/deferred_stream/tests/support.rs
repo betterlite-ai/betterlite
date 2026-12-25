@@ -413,7 +413,7 @@ impl ProxyCallback for DataWriter {
     fn iterator_hook<'stream>(
         &'stream self,
         source: ItemStream<'stream>,
-        mut call: IteratorCall<'stream>,
+        call: IteratorCall<'stream>,
     ) -> HookStream<'stream> {
         call.request_data
             .insert(WRITTEN.to_owned(), GuardrailValue::Boolean(true));

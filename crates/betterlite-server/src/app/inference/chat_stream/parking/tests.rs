@@ -39,8 +39,8 @@ use crate::state::ServerState;
 const GUARD: &str = "parkingGuard";
 const GPT_4O_REPLY: &str = r#"{"object":"chat.completion","model":"gpt-4o","usage":{"prompt_tokens":1000,"completion_tokens":500,"total_tokens":1500}}"#;
 
-fn post_call() -> Option<LitellmParamsMode> {
-    Some(LitellmParamsMode::One("post_call".to_owned()))
+fn post_call() -> LitellmParamsMode {
+    LitellmParamsMode::One("post_call".to_owned())
 }
 
 fn blocked() -> ProxyHookError {
@@ -93,7 +93,7 @@ fn request_state() -> Arc<Mutex<LoggingState>> {
 
 #[tokio::test]
 async fn parking_arms_one_parking_that_the_logged_request_holds() {
-    let (server, _hooked) = guarded(post_call(), true, Ok(None)).await;
+    let (server, _hooked) = guarded(Some(post_call()), true, Ok(None)).await;
     let state = request_state();
     let caller = caller_over(&server, &state);
     let parking = chat_parking(&caller, &counter(&server), &api_key())
@@ -119,7 +119,7 @@ async fn parking_arms_one_parking_that_the_logged_request_holds() {
 
 #[rstest]
 #[case::no_event_hook(None, true)]
-#[case::no_stream_parts(post_call(), false)]
+#[case::no_stream_parts(Some(post_call()), false)]
 #[tokio::test]
 async fn parking_without_an_active_post_call_guardrail_arms_nothing(
     #[case] event_hook: Option<LitellmParamsMode>,
@@ -137,7 +137,7 @@ async fn parking_without_an_active_post_call_guardrail_arms_nothing(
 
 #[tokio::test]
 async fn parking_bills_the_failure_row_through_the_servers_cost_slot() {
-    let (server, _hooked) = guarded(post_call(), true, Ok(None)).await;
+    let (server, _hooked) = guarded(Some(post_call()), true, Ok(None)).await;
     let state = request_state();
     let caller = caller_over(&server, &state);
     let parking = chat_parking(&caller, &counter(&server), &api_key())
@@ -169,7 +169,7 @@ fn upstream_frames() -> BoxStream<'static, Result<Vec<u8>, HttpError>> {
 
 #[tokio::test]
 async fn parking_a_blocked_stream_runs_the_hook_once_and_leaves_nothing_armed() {
-    let (server, hooked) = guarded(post_call(), true, Err(blocked())).await;
+    let (server, hooked) = guarded(Some(post_call()), true, Err(blocked())).await;
     let state = request_state();
     let request = ChatRequest::parse(
         br#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"stream":true}"#,

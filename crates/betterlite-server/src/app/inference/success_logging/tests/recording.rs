@@ -71,10 +71,10 @@ impl CallbackLogger for SeenSuccesses {
 }
 
 // the booted wiring with its success handler's registry replaced by one that holds the recording logger
-pub(crate) fn record_successes<Recorder: CallbackLogger + 'static>(
-    state: &Arc<ServerState>,
-    seen: &Arc<Recorder>,
-) {
+pub(crate) fn record_successes<Recorder>(state: &Arc<ServerState>, seen: &Arc<Recorder>)
+where
+    Recorder: CallbackLogger + 'static,
+{
     let wiring = Slot::wiring(state).unwrap();
     let mut registry = CallbackRegistry::new(10_usize);
     let identity = CallbackIdentity {

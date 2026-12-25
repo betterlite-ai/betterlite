@@ -76,8 +76,8 @@ struct Parked {
     _test: TestProxyLogging,
 }
 
-fn post_call() -> Option<LitellmParamsMode> {
-    Some(LitellmParamsMode::One("post_call".to_owned()))
+fn post_call() -> LitellmParamsMode {
+    LitellmParamsMode::One("post_call".to_owned())
 }
 
 async fn parked(
@@ -133,7 +133,7 @@ async fn chat_parking_blocked_stream_logs_once_after_the_hook_ran_on_the_assembl
         status: 400,
         detail: "the guardrail blocked the stream".to_owned(),
     };
-    let (hooked, seen) = streamed(parked(post_call(), false, Err(blocked)).await).await;
+    let (hooked, seen) = streamed(parked(Some(post_call()), false, Err(blocked)).await).await;
     let hooks = lock(&hooked.seen).clone();
     assert_eq!(hooks.len(), 1);
     let (_data, response) = &hooks[0];
@@ -152,7 +152,7 @@ async fn chat_parking_blocked_stream_logs_once_after_the_hook_ran_on_the_assembl
 
 #[tokio::test]
 async fn chat_parking_hook_reads_the_streams_request_data_writes() {
-    let (hooked, seen) = streamed(parked(post_call(), true, Ok(None)).await).await;
+    let (hooked, seen) = streamed(parked(Some(post_call()), true, Ok(None)).await).await;
     let hooks = lock(&hooked.seen).clone();
     assert_eq!(hooks.len(), 1);
     let (data, _response) = &hooks[0];
