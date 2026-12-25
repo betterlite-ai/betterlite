@@ -85,6 +85,7 @@ use crate::budget_services::BudgetServices;
 use crate::cache_settings_update::manager::CacheSettingsManager;
 use crate::credentials::registry::CredentialRegistry;
 use crate::health_readiness::shutdown_state::ShutdownState;
+use crate::pass_through_lifecycle::handler::PassThroughHandler;
 use crate::passthrough_runtime::PassThroughRuntime;
 use crate::pre_call::rewrites::CliOverrides;
 use crate::proxy_logging::state::ProxyLogging;
@@ -208,6 +209,8 @@ pub struct Shared {
     // the trace receiver the routes read, None while no trace store runs
     pub trace_receiver: Option<Arc<dyn TraceRuntime>>,
     pub pass_through_logging: OnceLock<Arc<PassThroughRuntime>>,
+    // B3613's one handler over that runtime, which mount and mount_public both hand to their families
+    pub pass_through_handler: OnceLock<Arc<PassThroughHandler>>,
     pub mcp_area: OnceLock<Arc<McpState>>,
     pub router_completion: OnceLock<AssembledCompletion>,
     // the lifespan's live spend log row count, read on each /sso/get/ui_settings request

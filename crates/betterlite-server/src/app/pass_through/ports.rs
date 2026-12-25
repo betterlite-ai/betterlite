@@ -26,7 +26,6 @@ use self::vertex::{CredentialAdapter, KeyAuthAdapter, RelayAdapter};
 use crate::api::vector_search_routes::registry::Stores;
 use crate::pass_through_credentials::PassthroughEndpointRouter;
 use crate::passthrough_route_helpers::routes::PassThroughRoutes;
-use crate::shared_ports::settings::ProxySettingsStore;
 use crate::state::ServerState;
 use crate::state::shared::routed_stores;
 
@@ -34,11 +33,10 @@ use crate::state::shared::routed_stores;
 pub type BedrockCountTokens =
     CountTokensAdapter<BedrockCountTokensHandler<ProxiedClient, AwsCredentialChain>>;
 
-// The values Shared does not hold: the credential router, the handler factory, the settings store, the grant read tracker and the vector endpoint tables
+// The values the ports take besides Shared: the credential router lock, the route factory, the grant read tracker and the vector endpoint tables
 pub struct PortInputs {
     pub credentials: Arc<RwLock<PassthroughEndpointRouter>>,
     pub routes: Arc<dyn PassThroughRoutes>,
-    pub settings: ProxySettingsStore,
     pub tasks: TaskTracker,
     pub tables: Arc<dyn VectorEndpointTables>,
 }
@@ -54,7 +52,6 @@ pub struct PassThroughPorts {
     pub credentials: Arc<CredentialAdapter>,
     pub relay: Arc<RelayAdapter>,
     pub count_tokens: Arc<BedrockCountTokens>,
-    pub settings: Arc<ProxySettingsStore>,
 }
 
 impl PassThroughPorts {
@@ -96,7 +93,6 @@ impl PassThroughPorts {
             count_tokens: Arc::new(CountTokensAdapter {
                 handler: counter.handler,
             }),
-            settings: Arc::new(inputs.settings),
         }
     }
 }

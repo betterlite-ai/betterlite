@@ -1,4 +1,5 @@
 use betterlite_bedrock::aws_endpoints::error::AwsEndpointError;
+use betterlite_config::tls::TlsPolicyError;
 use betterlite_logging::worker::WorkerError;
 use betterlite_redact::error::RedactionError;
 use betterlite_tokenizer::count::error::CountError;
@@ -49,5 +50,10 @@ pub enum PassThroughStateError {
     Pipeline {
         #[source]
         source: RouterCallsError,
+    },
+    #[error("the startup TLS policy could not be read: {source}")]
+    Tls {
+        #[source]
+        source: TlsPolicyError,
     },
 }

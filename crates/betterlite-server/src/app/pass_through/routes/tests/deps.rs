@@ -20,7 +20,7 @@ use crate::app::pass_through::routes::deps::handler::{HandlerParts, pass_through
 use crate::app::pass_through::routes::deps::logging::PassThroughLogs;
 use crate::app::pass_through::routes::deps::pool::SharedClientPool;
 use crate::app::pass_through::routes::deps::runtime::shared_runtime;
-use crate::app::pass_through::routes::deps::shared_credentials;
+use crate::app::pass_through::routes::deps::{PassThroughState, shared_credentials};
 use crate::pass_through_lifecycle::request_prep::logging::{
     LoggingObjectFactory as _, LoggingObjectSpec, PassThroughLoggingObject,
 };
@@ -278,4 +278,30 @@ async fn failure_dispatch_leaves_a_state_the_success_side_holds() {
             .is_none()
     );
     assert!(held.is_some());
+}
+
+#[tokio::test]
+async fn every_mount_shares_the_process_values() {
+    let state = server_state();
+    let first = PassThroughState::new(&state).unwrap();
+    let second = PassThroughState::new(&state).unwrap();
+    let process = &state.shared.config_sync.pass_through;
+    assert!(Arc::ptr_eq(&first.runtime, &second.runtime));
+    assert!(Arc::ptr_eq(&first.handler, &second.handler));
+    assert!(Arc::ptr_eq(
+        &first.handler,
+        state.shared.pass_through_handler.get().unwrap()
+    ));
+    assert!(Arc::ptr_eq(&first.vertex_tokens, &second.vertex_tokens));
+    assert!(Arc::ptr_eq(&first.vertex_tokens, &process.vertex_tokens));
+    assert!(Arc::ptr_eq(&first.routes, &second.routes));
+    assert!(Arc::ptr_eq(&first.dispatch.routes, &process.routes));
+    assert!(Arc::ptr_eq(
+        &first.credentials.router,
+        &second.credentials.router
+    ));
+    assert!(Arc::ptr_eq(
+        &first.ports.credentials.router,
+        &process.credentials
+    ));
 }

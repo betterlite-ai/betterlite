@@ -113,35 +113,58 @@ pub fn create_pass_through_route(
     )
 }
 
+// what the URL branch closes over, for the targets get_instance_fn does not resolve
+#[derive(Clone)]
+pub struct UrlEndpoints {
+    pub relay: Arc<dyn PassThroughRelay>,
+    pub sse: Arc<dyn SseOpener>,
+    pub ping_interval_seconds: Option<PingSetting>,
+}
+
+impl UrlEndpoints {
+    // create_pass_through_route's except branch: the endpoint relays the request to the target URL
+    #[must_use]
+    pub fn endpoint(&self, params: PassThroughRouteParams) -> PassThroughEndpoint {
+        PassThroughEndpoint {
+            kind: EndpointKind::Url(Box::new(relay::UrlBranch {
+                params,
+                relay: Arc::clone(&self.relay),
+                sse: Arc::clone(&self.sse),
+                ping_interval_seconds: self.ping_interval_seconds.clone(),
+            })),
+            marker: MARKER,
+        }
+    }
+}
+
+const MARKER: EndpointMarker = EndpointMarker {
+    attribute: ENDPOINT_MARKER,
+    value: true,
+};
+
 // a target get_instance_fn resolves becomes the adapter endpoint; any other target is a URL
 #[must_use]
 pub fn create_endpoint(deps: EndpointDeps, params: PassThroughRouteParams) -> PassThroughEndpoint {
-    let kind = match deps
+    let resolved = deps
         .parts
         .adapters
-        .resolve(&params.target, params.config_file_path.as_deref())
-    {
-        Some(adapter) => {
-            let adapter_id = Uuid::new_v4().to_string();
-            deps.parts.adapters.install(&adapter_id, adapter);
-            EndpointKind::Adapter {
-                adapter_id,
-                completion: deps.parts.completion,
-            }
-        }
-        None => EndpointKind::Url(Box::new(relay::UrlBranch {
-            params,
+        .resolve(&params.target, params.config_file_path.as_deref());
+    let Some(adapter) = resolved else {
+        let urls = UrlEndpoints {
             relay: deps.relay,
             sse: deps.parts.sse,
             ping_interval_seconds: deps.parts.ping_interval_seconds,
-        })),
+        };
+        return urls.endpoint(params);
     };
+    let adapter_id = Uuid::new_v4().to_string();
+    deps.parts.adapters.install(&adapter_id, adapter);
     PassThroughEndpoint {
-        kind,
-        marker: EndpointMarker {
-            attribute: ENDPOINT_MARKER,
-            value: true,
+        kind: EndpointKind::Adapter {
+            adapter_id,
+            completion: deps.parts.completion,
         },
+        marker: MARKER,
     }
 }
 

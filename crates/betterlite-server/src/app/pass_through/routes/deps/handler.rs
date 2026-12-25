@@ -7,6 +7,8 @@ use betterlite_logging::passthrough_stream_logging::router::StreamLoggingRouter;
 use betterlite_logging::reservation_binding::ReservationBinder;
 use betterlite_redact::secret::Redactor;
 
+use super::error::PassThroughStateError;
+use super::failure::RuntimeFailureDispatch;
 use super::logging::PassThroughLogs;
 use super::pool::SharedClientPool;
 use crate::pass_through_lifecycle::handler::keepalive::CommentPingKeepalive;
@@ -16,15 +18,43 @@ use crate::pass_through_lifecycle::request_prep::prepare::{PassThroughDeps, Requ
 use crate::pass_through_lifecycle::request_prep::send::UpstreamSender;
 use crate::pass_through_lifecycle::request_prep::types::ProxyHooks;
 use crate::passthrough_runtime::PassThroughRuntime;
+use crate::proxy_logging::failure_ports::runtime::failure_runtime;
 use crate::state::ServerState;
 
-// The shared values B3613's handler closes over; mount and mount_public each build one handler over the same ones
+// The shared values B3613's handler closes over, read once by the first mount
 pub struct HandlerParts<'parts> {
     pub runtime: &'parts PassThroughRuntime,
     pub wiring: &'parts LoggingWiring,
     pub hooks: Arc<dyn ProxyHooks>,
     pub failures: Arc<dyn StreamFailureDispatch>,
     pub redactor: Arc<Redactor>,
+}
+
+// B3613's one handler per process: the first mount stores it in Shared.pass_through_handler and every later mount reads that one
+pub fn shared_handler(
+    state: &ServerState,
+    runtime: &PassThroughRuntime,
+    wiring: &LoggingWiring,
+    hooks: Arc<dyn ProxyHooks>,
+) -> Result<Arc<PassThroughHandler>, PassThroughStateError> {
+    let slot = &state.shared.pass_through_handler;
+    if let Some(handler) = slot.get() {
+        return Ok(Arc::clone(handler));
+    }
+    let failures = Arc::new(
+        failure_runtime(state).map_err(|source| PassThroughStateError::Failure { source })?,
+    );
+    let parts = HandlerParts {
+        runtime,
+        wiring,
+        hooks,
+        failures: Arc::new(RuntimeFailureDispatch {
+            runtime: Arc::clone(&failures),
+        }),
+        redactor: Arc::clone(&failures.redactor),
+    };
+    let handler = Arc::new(pass_through_handler(state, parts));
+    Ok(Arc::clone(slot.get_or_init(|| handler)))
 }
 
 // pass_through_request's collaborators over the server's one client, the proxy hooks and the shared runtime
