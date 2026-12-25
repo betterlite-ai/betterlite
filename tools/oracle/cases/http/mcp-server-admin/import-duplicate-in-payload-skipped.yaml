@@ -1,0 +1,26 @@
+# B4721 route 2 step d: a later entry whose alias an earlier entry of the same payload carries is skipped as a duplicate
+name: mcp-server-admin-import-duplicate-in-payload-skipped
+config: |
+  general_settings:
+    master_key: sk-mcp-admin-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-import-duplicate-in-payload-skipped}
+upstream: []
+database:
+  seed: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server/import
+      headers: {authorization: Bearer sk-mcp-admin-master, content-type: application/json}
+      body:
+        mcp_servers:
+          - {name: weather, type: url, url: "https://mcp.example.test/first"}
+          - {name: Weather, type: url, url: "https://mcp.example.test/second"}
+          - {name: notes, type: url, url: "https://mcp.example.test/notes"}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /imported/0/server_id, why: &uuid each proxy generates its own server uuid}
+        - {pointer: /imported/1/server_id, why: *uuid}

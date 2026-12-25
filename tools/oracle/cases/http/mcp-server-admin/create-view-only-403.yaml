@@ -1,0 +1,19 @@
+# B4721 route 1 step d: PROXY_ADMIN_VIEW_ONLY is not an admin, so the viewer gets the same 403 as an internal user
+name: mcp-server-admin-create-view-only-403
+config: |
+  general_settings:
+    master_key: sk-mcp-admin-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-create-view-only-403}
+upstream: []
+database:
+  seed:
+    users: [{user_id: mcp-admin-viewer}]
+    keys:
+      - {token: sk-mcp-admin-viewer, user_id: mcp-admin-viewer, role: proxy_admin_viewer}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: {authorization: Bearer sk-mcp-admin-viewer, content-type: application/json}
+      body: {server_id: test-srv-1, server_name: test_weather, url: "https://mcp.example.test/sse", transport: sse, auth_type: none}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

@@ -1,0 +1,22 @@
+# B4721 route 3 step g: an unknown server_id is the object 404, and with no snapshot the discovery check is skipped, so that edit ends there too
+name: mcp-server-admin-update-unknown-server-404
+config: |
+  general_settings:
+    master_key: sk-mcp-admin-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-update-unknown-server-404}
+upstream: []
+database:
+  seed: {}
+steps:
+  - request:
+      method: PUT
+      path: /v1/mcp/server
+      headers: &master {authorization: Bearer sk-mcp-admin-master, content-type: application/json}
+      body: {server_id: test-srv-missing, description: nothing to edit}
+    compare: &compare {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: PUT
+      path: /v1/mcp/server
+      headers: *master
+      body: {server_id: test-srv-missing, per_server_oauth_discovery: true}
+    compare: *compare
