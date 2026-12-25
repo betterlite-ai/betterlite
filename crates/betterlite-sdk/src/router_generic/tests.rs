@@ -87,7 +87,7 @@ fn executor_args(test_harness: &Harness) -> RequestMap {
 
 fn run_request(test_harness: &Harness) -> RequestMap {
     let runs = lock(&test_harness.fakes.fallbacks.runs);
-    runs[0].request.clone()
+    runs[0].run.request.clone()
 }
 
 fn video_request() -> RequestMap {

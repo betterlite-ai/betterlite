@@ -519,11 +519,15 @@ pub(super) struct GenericFallbackUpdate {
     pub(super) metadata_key: String,
 }
 
+// a walk the fake was handed: its run, and its attempt, which a test calls again as the retry or a fallback hop
+pub(super) struct RecordedRun {
+    pub(super) run: FallbackRun,
+    pub(super) attempt: Arc<dyn GenericAttempt>,
+}
+
 pub(super) struct FakeGenericFallbacks {
     pub(super) updates: Mutex<VecDeque<GenericFallbackUpdate>>,
-    pub(super) runs: Mutex<Vec<FallbackRun>>,
-    // the attempt each run was handed, so a test can run its retry or fallback hop again
-    pub(super) attempts: Mutex<Vec<Arc<dyn GenericAttempt>>>,
+    pub(super) runs: Mutex<Vec<RecordedRun>>,
     pub(super) run_error: Mutex<Option<GenericError>>,
 }
 
@@ -548,8 +552,10 @@ impl GenericFallbacks for FakeGenericFallbacks {
         run: Box<FallbackRun>,
         attempt: Arc<dyn GenericAttempt>,
     ) -> Result<GenericOutcome, GenericError> {
-        lock(&self.attempts).push(Arc::clone(&attempt));
-        lock(&self.runs).push((*run).clone());
+        lock(&self.runs).push(RecordedRun {
+            run: (*run).clone(),
+            attempt: Arc::clone(&attempt),
+        });
         let failure = lock(&self.run_error).take();
         if let Some(error) = failure {
             return Err(error);
