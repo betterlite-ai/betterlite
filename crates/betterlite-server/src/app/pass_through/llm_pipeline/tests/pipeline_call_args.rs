@@ -15,8 +15,8 @@ fn pipeline_gigachat_gets_the_pooled_client(
 ) {
     let mut data =
         object(r#"{"method": "POST", "endpoint": "api/v1/chat/completions", "model": "GigaChat"}"#);
-    let provider = JsonValue::String(provider.to_owned());
-    data.insert("custom_llm_provider".to_owned(), provider);
+    let provider_value = JsonValue::String(provider.to_owned());
+    data.insert("custom_llm_provider".to_owned(), provider_value);
     if let Some(given) = client {
         data.insert("client".to_owned(), given);
     }

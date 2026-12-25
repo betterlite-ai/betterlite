@@ -15,6 +15,7 @@ use betterlite_server_passthrough::passthrough_processor::{
     BaseProcessCall, LlmRequestProcessor as _, ProcessedReply,
 };
 use indexmap::IndexMap;
+use tokio::time::sleep;
 
 use super::support::{
     JSON_HEADERS, SSE_HEADERS, budget_exception, configured, installed, key, logging_state, object,
@@ -61,7 +62,7 @@ impl PreCall<UserAPIKeyAuth> for FakePreCall {
         &self,
         input: PreCallInput<'_, UserAPIKeyAuth>,
     ) -> Result<PreCallOutput, PreCallError> {
-        tokio::time::sleep(self.delay).await;
+        sleep(self.delay).await;
         let seen = (
             input.route_type,
             input.model.map(str::to_owned),

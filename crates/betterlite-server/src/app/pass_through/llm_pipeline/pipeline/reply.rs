@@ -101,14 +101,16 @@ async fn branched(
                 headers: &headers,
             };
             let buffered = buffered_reply(scope, view, &bytes, &custom).await;
-            return Ok(match buffered.map_err(PipelineError::from)? {
-                Some(answer) => Shaped::Answered(ProcessedReply::Direct(answer)),
-                None => Shaped::Unbuffered(Unbuffered {
-                    status,
-                    headers,
-                    body: *bytes,
-                }),
-            });
+            return Ok(buffered.map_err(PipelineError::from)?.map_or_else(
+                || {
+                    Shaped::Unbuffered(Unbuffered {
+                        status,
+                        headers,
+                        body: *bytes,
+                    })
+                },
+                |answer| Shaped::Answered(ProcessedReply::Direct(answer)),
+            ));
         }
     };
     let upstream = StreamedReply {

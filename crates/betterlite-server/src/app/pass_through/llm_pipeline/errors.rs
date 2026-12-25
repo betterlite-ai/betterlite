@@ -1,3 +1,4 @@
+use std::iter;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -28,7 +29,7 @@ use crate::proxy_logging::state::ProxyLogging;
 const BAD_REQUEST: u16 = 400;
 
 // What _handle_llm_api_exception reads off self.data when the route's except clause runs; it builds the failure headers itself
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FailureContext {
     pub data: JsonMap,
     pub call_id: Option<String>,
@@ -86,7 +87,7 @@ impl ExceptionMapper<UserAPIKeyAuth, PassthroughFailure> for PassthroughErrors {
 impl From<ProxyModelNotFoundError> for LlmApiFailure {
     fn from(not_found: ProxyModelNotFoundError) -> Self {
         let error = JsonValue::String(not_found.detail.error);
-        let detail = JsonValue::Object([("error".to_owned(), error)].into_iter().collect());
+        let detail = JsonValue::Object(iter::once(("error".to_owned(), error)).collect());
         Self::from((ProxyModelNotFoundError::STATUS.as_u16(), detail))
     }
 }
