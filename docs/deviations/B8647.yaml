@@ -1,0 +1,5 @@
+task: B8647
+deviations:
+  - what: The agents API routes are registered when the app is built, not on the first request under /v1/agents, /agents or /agent/ as LiteLLM's lazy agents feature does.
+    why: betterlite has no import cost to defer, so every request gets the same answer; only LiteLLM's OpenAPI document leaves these routes out until a request warms the feature.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_lazy_features.py#L96-L100
