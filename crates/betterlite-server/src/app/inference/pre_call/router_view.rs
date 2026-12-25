@@ -7,7 +7,7 @@ use betterlite_auth::auth_model_patterns::pattern::UnresolvedProviderInference;
 use betterlite_auth::auth_request_models::RequestedModels;
 use betterlite_auth::entity_model_access::error::EntityModelAccessError;
 use betterlite_auth::entity_model_access::resolved::{ResolvedDeps, can_key_call_resolved_model};
-use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
+use betterlite_config::sections::fallback_plans::chains::FallbackChainEntry;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
 use betterlite_core::api::model_credentials::CredentialSource;
@@ -16,7 +16,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::CatalogTables;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router::deployment_credentials::selection::credential_deployment;
-use betterlite_router::fallback_plans::chains::{ProviderNames, get_fallback_model_group};
+use betterlite_router::fallback_plans::chains::fallback_model_names;
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
@@ -73,19 +73,7 @@ impl RouterView<StepKey> for ProxyRouterView {
             || self.tables.context(&snapshot),
             |held| held.lookup.resolution(),
         );
-        let names = ProviderNames {
-            catalog: resolution.catalog,
-            known_model_names: resolution.known_model_names,
-            custom_providers: resolution.custom_providers,
-            environment: resolution.environment,
-            registry: &resolution.registry,
-        };
-        let matched = get_fallback_model_group(&chain, model, &names)?;
-        let models = matched.targets.into_iter().map(|target| match target {
-            FallbackTarget::Model(name) => name.clone(),
-            FallbackTarget::Parameters(parameters) => parameters.model.clone(),
-        });
-        Some(models.collect())
+        fallback_model_names(&chain, model, &resolution)
     }
 
     // can_key_call_resolved_model over the serving router's deployments and the group aliases, before the alias target is written

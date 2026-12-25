@@ -12,8 +12,10 @@ use betterlite_auth::agent_access_groups::access::AgentAccess;
 use betterlite_auth::agent_policy::AgentResponse as PolicyAgent;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_server_mcp::agent_endpoints::agent_models::AgentModelRows;
 use betterlite_server_mcp::agent_endpoints::agent_reads::access::{
     AgentAccessPolicy, AgentRegistryAccess,
@@ -21,8 +23,10 @@ use betterlite_server_mcp::agent_endpoints::agent_reads::access::{
 use tower::ServiceExt as _;
 
 use super::routes;
+use super::state::team_public_names;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
+use crate::proxy_router::router::ProxyRouter;
 use crate::routes::tests::{snapshot_over, state_for};
 use crate::state::ServerState;
 
@@ -248,4 +252,28 @@ async fn model_management_follows_a_swapped_cost_map() {
     let (status, after) = call_with_agents(&app, Some(&master), "/model/deprecations", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(deprecated_names(&after), vec!["retiring"]);
+}
+
+// TeamModelNameTranslator's map, shared with /v1/models: a team row's public name only while use_team_public_model_name holds
+#[test]
+fn team_public_names_follow_use_team_public_model_name() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("model_list:\n  - model_name: model_name_t1_abc\n    litellm_params: {model: openai/gpt-4o}\n")
+    .expect("config");
+    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
+    let model_info = &mut parts.entries[0].model_info;
+    model_info.insert("team_id".to_owned(), Json::Text("t1".to_owned()));
+    model_info.insert(
+        "team_public_model_name".to_owned(),
+        Json::Text("gpt-team".to_owned()),
+    );
+    let router = ProxyRouter::build(parts).expect("router");
+    assert!(team_public_names(Some(&router), false).is_empty());
+    assert!(team_public_names(None, true).is_empty());
+    assert_eq!(
+        team_public_names(Some(&router), true),
+        BTreeMap::from([("model_name_t1_abc".to_owned(), "gpt-team".to_owned())])
+    );
 }

@@ -1,0 +1,13 @@
+# create_model_info_response refuses a fallback_type outside its three categories with a 400.
+name: models-include-metadata-bad-fallback-type
+config: |
+  model_list:
+    - {model_name: oracle-chat, litellm_params: {model: openai/oracle-chat}}
+env: {}
+request:
+  method: GET
+  path: /v1/models?include_metadata=true&fallback_type=bogus
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

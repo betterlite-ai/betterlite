@@ -1,0 +1,14 @@
+# A Claude Code client sees each routable model under its claude-router- id, with the routing name as source_model.
+name: models-claude-code-view-list
+config: |
+  model_list:
+    - {model_name: oracle-chat, litellm_params: {model: openai/oracle-chat}}
+    - {model_name: claude-oracle, litellm_params: {model: anthropic/claude-oracle}}
+env: {}
+request:
+  method: GET
+  path: /v1/models
+  headers: {authorization: Bearer oracle-master, anthropic-version: "2023-06-01", user-agent: "claude-cli/2.0.0 (external, cli)"}
+  body: null
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

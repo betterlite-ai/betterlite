@@ -28,7 +28,8 @@ pub struct Slot {
     pub(crate) service: ListingService,
     // the one models_by_provider of the process, which the model_info_v1 listing reads too
     pub(crate) sets: Arc<ProviderSets>,
-    providers: CatalogModels,
+    // the provider catalogue a wildcard or infer_model_from_keys expands through, which /v1/models lists with
+    pub(crate) providers: CatalogModels,
 }
 impl Slot {
     #[must_use]
@@ -66,7 +67,7 @@ pub(crate) struct ProviderSets {
     pub(crate) listings: CatalogDerived<ProviderListings>,
 }
 
-struct CatalogModels {
+pub(crate) struct CatalogModels {
     sets: Arc<ProviderSets>,
     provider_list: Vec<ProviderId>,
     environment: EnvironmentSnapshot,

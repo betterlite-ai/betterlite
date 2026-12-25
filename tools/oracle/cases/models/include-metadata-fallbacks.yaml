@@ -1,0 +1,16 @@
+# include_metadata attaches each row's general fallbacks from the router's fallback plan.
+name: models-include-metadata-fallbacks
+config: |
+  model_list:
+    - {model_name: oracle-chat, litellm_params: {model: openai/oracle-chat}}
+    - {model_name: oracle-azure, litellm_params: {model: azure/oracle-azure}}
+  router_settings:
+    fallbacks: [{oracle-chat: [oracle-azure]}]
+env: {}
+request:
+  method: GET
+  path: /v1/models?include_metadata=true
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

@@ -70,7 +70,7 @@ mod model_group_write;
 mod model_info_shared;
 mod model_info_v1;
 mod model_info_v2;
-mod model_management;
+pub(crate) mod model_management;
 mod model_patch;
 mod model_prompt_preview;
 pub(crate) mod model_public_settings;
@@ -289,7 +289,7 @@ pub(crate) fn router(state: Arc<ServerState>, chat: Router, embeddings: Router) 
         ))
         .layer(Extension(state));
     let application = base_application()
-        .merge(model_routes(&router_state.config.model_list))
+        .merge(model_routes())
         .merge(chat)
         .merge(embeddings)
         .merge(stub_router!(&router_state))

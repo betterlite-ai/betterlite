@@ -1,6 +1,6 @@
-mod access;
+pub(crate) mod access;
 mod error;
-mod ports;
+pub(crate) mod ports;
 mod state;
 mod tests;
 

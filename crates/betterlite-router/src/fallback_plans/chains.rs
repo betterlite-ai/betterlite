@@ -104,6 +104,28 @@ pub fn get_fallback_model_group<'plan>(
     select(resolved, stripped, generic)
 }
 
+// get_fallback_model_group's target model names under the provider names a resolution context holds, as get_all_fallbacks lists them
+#[must_use]
+pub fn fallback_model_names(
+    chain: &[FallbackChainEntry],
+    model_group: &str,
+    resolution: &ResolutionContext<'_>,
+) -> Option<Vec<String>> {
+    let names = ProviderNames {
+        catalog: resolution.catalog,
+        known_model_names: resolution.known_model_names,
+        custom_providers: resolution.custom_providers,
+        environment: resolution.environment,
+        registry: &resolution.registry,
+    };
+    let matched = get_fallback_model_group(chain, model_group, &names)?;
+    let models = matched.targets.into_iter().map(|target| match target {
+        FallbackTarget::Model(name) => name.clone(),
+        FallbackTarget::Parameters(parameters) => parameters.model.clone(),
+    });
+    Some(models.collect())
+}
+
 fn chain_keys(chain: &[FallbackChainEntry]) -> Vec<&str> {
     chain
         .iter()

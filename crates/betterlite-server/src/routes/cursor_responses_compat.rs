@@ -50,7 +50,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let services = Services {
         dispatch: keepalive::Dispatch::new(state),
         server: Arc::clone(state),
-        models: model_routes(&state.config.model_list),
+        models: model_routes(),
         chat,
         pre_call: pre_call_step(state),
         stamps: StreamStamps::default(),

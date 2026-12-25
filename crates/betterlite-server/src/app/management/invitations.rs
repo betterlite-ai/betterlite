@@ -23,6 +23,18 @@ use crate::state::ServerState;
 use crate::state::end_user_identity::{user_lookup, wall_clock};
 
 pub(super) fn database(state: &ServerState) -> Option<InvitationDatabase> {
+    let store = state.shared.db.as_ref()?;
+    let scope = admin_scope(state)?;
+    Some(InvitationDatabase {
+        invitations: Arc::new(PostgresInvitations {
+            store: store.as_ref().clone(),
+        }),
+        scope: Arc::new(scope),
+    })
+}
+
+// _user_has_admin_privileges' user and team reads over the proxy's database, absent without one
+pub(crate) fn admin_scope(state: &ServerState) -> Option<AdminScope> {
     let shared = &state.shared;
     let store = shared.db.as_ref()?;
     let settings = &state.end_user_identity.validation.settings;
@@ -32,7 +44,7 @@ pub(super) fn database(state: &ServerState) -> Option<InvitationDatabase> {
         settings,
         &shared.cache_writes.tasks,
     )?;
-    let scope = AdminScope {
+    Some(AdminScope {
         users: Arc::new(LookupUserReads {
             lookup,
             clock: wall_clock(),
@@ -41,12 +53,6 @@ pub(super) fn database(state: &ServerState) -> Option<InvitationDatabase> {
         teams: Arc::new(PostgresTeamReads {
             store: store.as_ref().clone(),
         }),
-    };
-    Some(InvitationDatabase {
-        invitations: Arc::new(PostgresInvitations {
-            store: store.as_ref().clone(),
-        }),
-        scope: Arc::new(scope),
     })
 }
 

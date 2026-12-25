@@ -3,6 +3,7 @@
 mod available;
 mod errors;
 mod info;
+mod listing_view;
 mod response;
 
 use std::collections::{BTreeMap, BTreeSet};

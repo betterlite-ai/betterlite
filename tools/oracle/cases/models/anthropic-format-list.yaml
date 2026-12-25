@@ -1,0 +1,14 @@
+# An anthropic-version header turns the rows into Anthropic's model list, named by the configured display_name.
+name: models-anthropic-format-list
+config: |
+  model_list:
+    - {model_name: oracle-chat, litellm_params: {model: openai/oracle-chat}, model_info: {display_name: Oracle Chat}}
+    - {model_name: oracle-azure, litellm_params: {model: azure/oracle-azure}}
+env: {}
+request:
+  method: GET
+  path: /v1/models
+  headers: {authorization: Bearer oracle-master, anthropic-version: "2023-06-01"}
+  body: null
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
