@@ -27,9 +27,8 @@ use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::azure_dispatch::call_environment::PrepareWithSecrets as _;
 use betterlite_provider::operation::{
-    ChatCompletion, ChatOperation, OperationError, OperationRequest, OperationResult,
+    ChatCompletion, ChatOperation, OperationRequest, OperationResult,
 };
-use betterlite_provider::prepared::PreparedRequest;
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
@@ -41,11 +40,12 @@ use futures_util::stream::{self, BoxStream};
 use crate::routes::chat::call_hooks::RouteCall;
 use crate::routes::chat::headers::success_headers;
 use crate::routes::chat::streaming::recovery;
-use crate::server::chat_setup::legacy_providers::LegacyProviders;
+use crate::server::chat_setup::legacy_providers::{LegacyProviders, handler};
 use crate::server::chat_setup::provider_call::{CallError, chat_error, vertex_operation};
 
 use self::chunks::{ChatChunks, Origin, first_answer, frames_answer};
 use self::pump::{FrameSource, Pump, next_frame};
+use self::usage_options::strip_stream_usage;
 
 use super::CompletionCalls;
 use super::bridge::{chat_call_failure, converted};
@@ -77,7 +77,10 @@ pub(crate) async fn provider_stream(
     control: ControlOptions,
     route: StreamRoute<'_>,
 ) -> Result<(OperationResult, HeaderMap), CallError<ChatError>> {
-    let provider = Provider::from_deployment(deployment, route.azure).map_err(chat_error)?;
+    let provider = match Provider::from_deployment(deployment, route.azure) {
+        Ok(provider) => provider,
+        Err(missing) => return handler::stream(route.legacy, missing, deployment, request).await,
+    };
     let mut inputs = Deployment::from_chat(deployment);
     inputs.anthropic = route.anthropic.cloned();
     inputs.regional = route.regional.cloned();
@@ -116,23 +119,6 @@ pub(crate) async fn provider_stream(
     let upstream_headers = answer.headers().clone();
     let result = provider.decode(&prepared, answer).map_err(chat_error)?;
     Ok((result, upstream_headers))
-}
-
-// the chat route's auto-injected usage options have no place in a bridged completion's provider body
-fn strip_stream_usage(prepared: &mut PreparedRequest) -> Result<(), CallError<ChatError>> {
-    let PreparedRequest::Stream(chat) = prepared else {
-        return Ok(());
-    };
-    let Json::Object(mut fields) = serde_json::from_slice(&chat.http.body)
-        .map_err(|source| chat_error(OperationError::Encode { source }))?
-    else {
-        return Ok(());
-    };
-    if fields.shift_remove("stream_options").is_some() {
-        chat.http.body = serde_json::to_vec(&Json::Object(fields))
-            .map_err(|source| chat_error(OperationError::Encode { source }))?;
-    }
-    Ok(())
 }
 
 // The completion route's stream headers: the text answer is an event stream the client reads at once
@@ -236,7 +222,7 @@ pub(super) async fn streamed(
 ) -> Result<TextStreamAnswer, TextCompletionFailure> {
     let started = Instant::now();
     #[rustfmt::skip]
-    let route=StreamRoute{usage:StreamUsage::Text,anthropic:calls.state.anthropic_runtime.runtime.as_ref().ok(),regional:None,self_hosted:calls.state.self_hosted_runtime.runtime.as_ref().ok(),subscription:Some(&calls.state.subscription_runtime),azure:&calls.state.azure_runtime.composition};
+    let route=StreamRoute{usage:StreamUsage::Text,anthropic:calls.state.anthropic_runtime.runtime.as_ref().ok(),regional:None,self_hosted:calls.state.self_hosted_runtime.runtime.as_ref().ok(),subscription:Some(&calls.state.subscription_runtime),azure:&calls.state.azure_runtime.composition,legacy:Some(&calls.state.shared.legacy_providers)};
     #[rustfmt::skip]
     let (result, headers) = provider_stream(&calls.state.executor, &call.deployment, chat, control, route)
     .await
@@ -298,3 +284,4 @@ fn include_usage(request: &CompletionRequest) -> bool {
 pub(crate) mod chunks;
 pub(crate) mod pump;
 mod tests;
+mod usage_options;

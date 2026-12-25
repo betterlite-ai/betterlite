@@ -1,15 +1,21 @@
+pub(crate) mod handler;
 mod tests;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use betterlite_auth::auth_model_lists::providers::is_declared_provider;
 use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
 use betterlite_config::types::Config;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::legacy_dispatch::settings::{LegacyInputs, LegacySettings};
+use betterlite_provider::operation::OperationError;
 use betterlite_server_management::python_hooks::slots::LoadedHook;
 use betterlite_server_management::python_hooks::{HooksError, PythonHooks};
 use secrecy::ExposeSecret as _;
+
+// main.py tries these two arms only after the custom_provider_map one (L6061-L6071)
+const AFTER_CUSTOM_ARM: [&str; 2] = ["langgraph", "langflow"];
 
 // what a deployment's own litellm_params set, since its resolved base and key may come from the OpenAI fallbacks
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +90,25 @@ impl LegacyProviders {
             .iter()
             .rfind(|(name, _hook)| name == provider)
             .map(|(_name, hook)| hook)
+    }
+
+    // a provider LiteLLM names keeps its own arm, since main.py asks custom_provider_map only after every built-in one
+    pub fn custom_handler(
+        &self,
+        missing: OperationError,
+    ) -> Result<(String, &LoadedHook), OperationError> {
+        let OperationError::UnavailableAdapter { provider } = &missing else {
+            return Err(missing);
+        };
+        if is_declared_provider(provider) && !AFTER_CUSTOM_ARM.contains(&provider.as_str()) {
+            return Err(missing);
+        }
+        let hook = self
+            .handler(provider)
+            .ok_or_else(|| OperationError::UnknownProvider {
+                provider: provider.clone(),
+            })?;
+        Ok((provider.clone(), hook))
     }
 }
 

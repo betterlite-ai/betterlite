@@ -17,6 +17,7 @@ use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 
 use super::{CallError, Runtimes};
+use crate::server::chat_setup::legacy_providers::handler;
 
 pub(crate) fn embedding_error(error: OperationError) -> CallError<EmbeddingError> {
     let route = match error {
@@ -79,8 +80,10 @@ pub(crate) async fn provider_embedding_with(
     request: &EmbeddingRequest,
     runtimes: Runtimes<'_>,
 ) -> Result<(EmbeddingResponse, HeaderMap, Duration), CallError<EmbeddingError>> {
-    let provider =
-        Provider::from_deployment(deployment, runtimes.azure).map_err(embedding_error)?;
+    let provider = match Provider::from_deployment(deployment, runtimes.azure) {
+        Ok(provider) => provider,
+        Err(missing) => return handler::embed(runtimes.legacy, missing, deployment, request).await,
+    };
     let mut inputs = Deployment::from_chat(deployment);
     if matches!(&provider, Provider::Gemini(_)) {
         studio_embedding_settings(&mut inputs, &executor.vertex_dispatch_settings);

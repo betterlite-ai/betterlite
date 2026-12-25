@@ -30,7 +30,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
-use super::legacy_providers::LegacyProviders;
+use super::legacy_providers::{LegacyProviders, handler};
 
 // the runtimes one provider call reaches: the Anthropic gateway and the startup Azure composition
 #[derive(Clone, Copy)]
@@ -97,7 +97,10 @@ async fn provider_chat(
     control: ControlOptions,
     runtimes: Runtimes<'_>,
 ) -> Result<(OperationResult, HeaderMap, Duration), CallError<ChatError>> {
-    let provider = Provider::from_deployment(deployment, runtimes.azure).map_err(chat_error)?;
+    let provider = match Provider::from_deployment(deployment, runtimes.azure) {
+        Ok(provider) => provider,
+        Err(missing) => return handler::chat(runtimes.legacy, missing, deployment, request).await,
+    };
     let mut inputs = Deployment::from_chat(deployment);
     inputs.anthropic = runtimes.anthropic.cloned();
     inputs.regional = runtimes.regional.cloned();

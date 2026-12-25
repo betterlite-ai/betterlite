@@ -291,4 +291,5 @@ pub(super) fn decode(call: &Call, upstream: Upstream) -> Result<OperationResult,
     }
 }
 
+pub mod handler;
 mod tests;
