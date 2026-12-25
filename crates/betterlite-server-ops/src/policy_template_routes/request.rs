@@ -34,7 +34,7 @@ pub fn decode_enrich_request(
     bytes: &[u8],
     max_competitors: usize,
 ) -> Result<EnrichTemplateRequest, EnrichRequestError> {
-    let request: EnrichTemplateRequest = decode_body(bytes)?;
+    let request: EnrichTemplateRequest = decode_body(bytes).map_err(|error| error.typed(&[]))?;
     if let Some(competitors) = &request.competitors
         && competitors.len() > max_competitors
     {

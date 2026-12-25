@@ -12,9 +12,12 @@ use betterlite_models::decisions::Json;
 use betterlite_models::params::ParameterError;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::cohere_streams::CohereStreamVersion;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use rstest::rstest;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::timeout;
 
 use super::*;
@@ -67,13 +70,22 @@ fn runtime_with(entries: &[(&str, &str)]) -> Arc<RegionalRuntime> {
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect();
-    let config = ConfigLoader { lookup }.load("model_list: []\n").unwrap();
+    let config = ConfigLoader {
+        lookup: lookup.clone(),
+    }
+    .load("model_list: []\n")
+    .unwrap();
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(lookup)),
+    };
     Arc::new(
         RegionalRuntime::new(
             &config,
             &client(),
             Arc::default(),
             Arc::new(config.sections.user_url_policy.clone()),
+            secrets,
         )
         .unwrap(),
     )

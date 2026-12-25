@@ -1,0 +1,25 @@
+name: catalog-merge
+# The management list puts config-only first, then the database rows newest first, all masked; the database's shared row overrides the config's in the router too.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: config-only, litellm_params: {search_provider: tinyfish, api_key: sk-tinyfish-config-only}, search_tool_info: {description: Tool only the config holds}}
+    - {search_tool_name: shared, litellm_params: {search_provider: tinyfish, api_key: sk-tinyfish-config-shared}, search_tool_info: {description: Shared tool from the config}}
+env: {TINYFISH_API_BASE: "{{upstream}}"}
+database:
+  seed: {search_tools: catalog}
+steps:
+  - request: {method: POST, path: /v1/search/shared, headers: {authorization: Bearer search-parity, content-type: application/json}, body: {query: database override}}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [x-api-key], ignore: []}
+  - request: {method: POST, path: /search/config-only, headers: {authorization: Bearer search-parity, content-type: application/json}, body: {query: config fallback}}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [x-api-key], ignore: []}
+  - request: {method: GET, path: /v1/search/tools, headers: {authorization: Bearer search-parity}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /search_tools/search-tool-shared, headers: {authorization: Bearer search-parity}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /search_tools/list, headers: {authorization: Bearer search-parity}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+upstream:
+  - {status: 200, headers: {content-type: application/json}, body: {query: database override, results: [{title: Database shared tool, url: "https://catalog.example.test/shared", snippet: Shared row.}]}}
+  - {status: 200, headers: {content-type: application/json}, body: {query: config fallback, results: [{title: Config-only tool, url: "https://catalog.example.test/config-only", snippet: Config row.}]}}

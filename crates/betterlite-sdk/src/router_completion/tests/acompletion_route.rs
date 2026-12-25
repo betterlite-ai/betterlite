@@ -11,7 +11,7 @@ async fn acompletion_route_prompt_management_returns_the_factory_answer() {
     call.insert(String::from("stream"), Json::Bool(true));
     let answer = harness
         .router
-        .acompletion(call)
+        .acompletion(call, None, None)
         .await
         .expect("the factory answers");
     let AsyncAnswer::Response(body) = answer else {
@@ -42,7 +42,7 @@ async fn acompletion_route_integer_priority_schedules_the_call() {
     call.insert(String::from("priority"), json("3"));
     let answer = harness
         .router
-        .acompletion(call)
+        .acompletion(call, None, None)
         .await
         .expect("the scheduled call answers");
     let AsyncAnswer::Response(body) = answer else {
@@ -86,7 +86,7 @@ async fn acompletion_route_default_priority_schedules_the_call_once() {
     call.insert(String::from("priority"), Json::Null);
     harness
         .router
-        .acompletion(call)
+        .acompletion(call, None, None)
         .await
         .expect("the scheduled call answers");
     assert_eq!(*lock(&harness.scheduler.priorities), vec![7_i64]);
@@ -101,7 +101,7 @@ async fn acompletion_route_absent_priority_runs_the_fallback_executor() {
     let harness = Harness::new(settings(), deployment("group", "dep-model"));
     harness
         .router
-        .acompletion(chat_request("group"))
+        .acompletion(chat_request("group"), None, None)
         .await
         .expect("the fallback executor answers");
     assert!(lock(&harness.scheduler.priorities).is_empty());
@@ -124,7 +124,7 @@ async fn acompletion_route_non_integer_priority_runs_the_fallback_executor() {
     call.insert(String::from("priority"), text("high"));
     harness
         .router
-        .acompletion(call)
+        .acompletion(call, None, None)
         .await
         .expect("the fallback executor answers");
     assert!(lock(&harness.scheduler.priorities).is_empty());
@@ -138,7 +138,7 @@ async fn acompletion_route_keeps_a_true_stream_flag() {
     call.insert(String::from("stream"), Json::Bool(true));
     harness
         .router
-        .acompletion(call)
+        .acompletion(call, None, None)
         .await
         .expect("the fallback executor answers");
     let seen = lock(&harness.async_target.seen);

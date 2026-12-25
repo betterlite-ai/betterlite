@@ -20,12 +20,12 @@ async fn chat_failure_posts_on_the_pre_call_state() {
     let upstream = rejecting();
     let config = xai_config(&format!("http://{}/v1", upstream.address));
     let server = state_for(&config);
-    let errors = Arc::new(ErrorLayer::new(Redactor::clone(&server.redactor)).unwrap());
     let route = ChatRouteState {
         executor: Arc::clone(&server.executor),
+        counter: Arc::clone(&server.chat_calls().unwrap().counter),
         calls: server.chat_calls().unwrap(),
         include_call_id: false,
-        errors: Arc::clone(&errors),
+        errors: Arc::new(ErrorLayer::new(Redactor::clone(&server.redactor)).unwrap()),
         step: Arc::new(OnceCell::new()),
         cache: Arc::new(OnceCell::new()),
     };
@@ -49,7 +49,7 @@ async fn chat_failure_posts_on_the_pre_call_state() {
         id: "call_fixed",
         include_in_body: false,
         started: Instant::now(),
-        errors: &errors,
+        errors: &route.errors,
     };
     let deployment = server.executor.deployments[0].clone();
     let response = Box::pin(execute_chat(&route, prepared, &deployment, &call)).await;

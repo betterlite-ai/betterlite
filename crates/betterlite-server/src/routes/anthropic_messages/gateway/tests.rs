@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_core::api::messages_compaction::dispatch::ClearCall;
 use betterlite_core::api::messages_native_call::MessagesConfigSelector as _;
@@ -244,7 +245,8 @@ fn two_chat_config(first: &str, second: &str) -> Config {
 async fn the_route_builds_the_gateway_dispatch_and_optional_routing() {
     let empty_state = state_for(&load(""));
     let (dispatch, routing) = super::super::dispatch_and_routing(&empty_state);
-    assert!(routing.is_none());
+    // B8804: the route holds the router port with no model_list too; the port reads the handle's router at each call
+    assert!(routing.is_some_and(|active| !active.is_recognized_model("messages-test")));
     let data = anthropic_request(
         "http://127.0.0.1:1",
         r#", "mock_response":"route dispatch""#,
@@ -256,7 +258,17 @@ async fn the_route_builds_the_gateway_dispatch_and_optional_routing() {
 
     let configured_state = state_for(&anthropic_config("http://127.0.0.1:1"));
     let (_, configured_routing) = super::super::dispatch_and_routing(&configured_state);
-    assert!(configured_routing.is_some());
+    let installed = configured_state
+        .shared
+        .router
+        .install_from_config(
+            &configured_state.config,
+            false,
+            RouterConstruction::default(),
+        )
+        .unwrap();
+    assert!(installed);
+    assert!(configured_routing.is_some_and(|active| active.is_recognized_model("messages-test")));
 }
 
 fn summary_config(api_base: &str, summary_api_base: &str) -> Config {

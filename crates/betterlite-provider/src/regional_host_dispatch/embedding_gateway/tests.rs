@@ -11,6 +11,8 @@ use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::controls::call_params::DropParams;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use http::HeaderMap;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -54,6 +56,10 @@ fn runtime() -> Arc<RegionalRuntime> {
             &client(),
             Arc::default(),
             Arc::new(config().sections.user_url_policy.clone()),
+            LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::default(),
+            },
         )
         .expect("the runtime"),
     )
@@ -153,30 +159,6 @@ fn drop_params_reads_the_call_and_the_global_setting() {
     both.drop_params = Some(DropParams::Flag(false));
     both.global_drop_params = true;
     assert!(super::drop_params(&both));
-}
-
-// The arm's own key is the credential the GigaChat embedding request carries, and an empty one is no credential.
-#[test]
-fn credentials_reads_the_arm_key_and_skips_an_empty_one() {
-    let entry = entry("EmbeddingsGigaR");
-    let prepared = Provider::Regional(Regional::Gigachat)
-        .prepare(&request(), &entry, &catalog())
-        .expect("the prepared embedding call");
-    let PreparedRequest::Regional(regional) = prepared else {
-        panic!("a regional prepared request");
-    };
-    let Call::Embedding(gateway) = &regional.call else {
-        panic!("an embedding call");
-    };
-    let mut call = gateway.call.clone();
-    assert_eq!(
-        super::credentials(&call).map(|key| key.expose_secret().to_owned()),
-        Some(String::from("route-key"))
-    );
-    call.api_key = Some(SecretString::from(""));
-    assert!(super::credentials(&call).is_none());
-    call.api_key = None;
-    assert!(super::credentials(&call).is_none());
 }
 
 const REPLY: &str = r#"{"object":"list","data":[{"object":"embedding","embedding":[0.1],"index":0}],"model":"emb","usage":{"prompt_tokens":1,"total_tokens":1}}"#;

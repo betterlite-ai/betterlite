@@ -15,6 +15,8 @@ use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
 use secrecy::SecretString;
 use serde_json::Number;
@@ -49,6 +51,22 @@ fn catalog() -> CatalogCapabilities {
     }
 }
 
+fn runtime(catalog: ModelCatalog) -> Arc<RegionalRuntime> {
+    Arc::new(
+        RegionalRuntime::new(
+            &config(),
+            &client(),
+            store_over(Arc::new(catalog)),
+            Arc::new(config().sections.user_url_policy.clone()),
+            LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::default(),
+            },
+        )
+        .expect("the runtime"),
+    )
+}
+
 fn entry(model: &str, api_base: &str) -> Deployment {
     Deployment {
         model: String::from(model),
@@ -64,7 +82,7 @@ fn entry(model: &str, api_base: &str) -> Deployment {
         global_drop_params: false,
         provider_affinity_header: None,
         anthropic: None,
-        regional: Some(runtime("{}")),
+        regional: Some(runtime(ModelCatalog::default())),
         self_hosted: None,
         subscription: None,
         model_id: Some(String::from("dep-compatible")),
@@ -179,18 +197,10 @@ fn compatible_slugs(
 }
 
 // The runtime the deployment carries, over a cost map the test picks.
-fn runtime(costs: &str) -> Arc<RegionalRuntime> {
+fn reasoning_runtime(costs: &str) -> Arc<RegionalRuntime> {
     let catalog =
         ModelCatalog::parse(costs.as_bytes(), UnknownFields::Reject).expect("the model cost map");
-    Arc::new(
-        RegionalRuntime::new(
-            &config(),
-            &client(),
-            store_over(Arc::new(catalog)),
-            Arc::new(config().sections.user_url_policy.clone()),
-        )
-        .expect("the runtime"),
-    )
+    runtime(catalog)
 }
 
 fn with_runtime(mut entry: Deployment, runtime: Arc<RegionalRuntime>) -> Deployment {
@@ -252,7 +262,7 @@ fn a_provider_parameter_reaches_the_body_top_level() {
 fn a_reasoning_tencent_model_maps_the_effort_into_thinking() {
     let entry = with_runtime(
         entry("deepseek-v3", "https://host"),
-        runtime(REASONING_COSTS),
+        reasoning_runtime(REASONING_COSTS),
     );
     let prepared = Provider::Regional(Regional::Tencent)
         .prepare(&request(REASONING), &entry, &catalog())
@@ -266,7 +276,10 @@ fn a_reasoning_tencent_model_maps_the_effort_into_thinking() {
 
 fn tencent_thinking_body(model: &str) -> Object {
     let input = br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"thinking":{"type":"enabled","budget_tokens":128},"reasoning_effort":"none"}"#;
-    let deployment = with_runtime(entry(model, "https://host"), runtime(REASONING_COSTS));
+    let deployment = with_runtime(
+        entry(model, "https://host"),
+        reasoning_runtime(REASONING_COSTS),
+    );
     let prepared = Provider::Regional(Regional::Tencent)
         .prepare(&request(input), &deployment, &catalog())
         .unwrap();

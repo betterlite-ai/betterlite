@@ -115,10 +115,11 @@ fn recorded(
 #[test]
 fn realtime_success_prices_the_summed_response_done_usage_at_the_call_model() {
     let result = transcript(&[FIRST_DONE, SECOND_DONE]);
+    // the stage prices the provider-prefixed call model, and the rig's catalog matches exact keys only
     let (cost, _seen) = recorded(
         "_arealtime",
         &result,
-        &[("gpt-4o-realtime-preview", PREVIEW)],
+        &[("openai/gpt-4o-realtime-preview", PREVIEW)],
     );
     // 30 prompt tokens at 0.000005 and 15 completion tokens at 0.00002.
     assert_eq!(cost, Some(decimal("0.00045")));

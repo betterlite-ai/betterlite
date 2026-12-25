@@ -11,6 +11,8 @@ use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::embedding::{EmbeddingInput, EmbeddingRequest};
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use http::HeaderMap;
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -65,6 +67,10 @@ fn experimental_deployment() -> Deployment {
         &client,
         Arc::default(),
         Arc::new(config.sections.user_url_policy.clone()),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
     )
     .expect("runtime");
     runtime.hosted.experimental_handler = true;

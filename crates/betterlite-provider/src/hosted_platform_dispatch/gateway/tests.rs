@@ -24,14 +24,18 @@ use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use futures_util::StreamExt as _;
 use http::header::AUTHORIZATION;
 use rstest::rstest;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinSet;
 
 use crate::azure_dispatch::call::Composition;
+use crate::azure_dispatch::call_environment::PrepareWithSecrets as _;
 use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
     OperationResult,
@@ -45,6 +49,7 @@ use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 
 use super::HostedPlatform;
 
+mod live_credentials;
 mod reply;
 mod request_headers;
 
@@ -95,13 +100,22 @@ fn runtime() -> Arc<RegionalRuntime> {
 fn runtime_with_lookup(lookup: BTreeMap<String, String>) -> Arc<RegionalRuntime> {
     let proxy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(proxy)).unwrap();
-    let config = ConfigLoader { lookup }.load("model_list: []\n").unwrap();
+    let config = ConfigLoader {
+        lookup: lookup.clone(),
+    }
+    .load("model_list: []\n")
+    .unwrap();
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(lookup)),
+    };
     Arc::new(
         RegionalRuntime::new(
             &config,
             &client,
             Arc::default(),
             Arc::new(config.sections.user_url_policy.clone()),
+            secrets,
         )
         .unwrap(),
     )
@@ -787,7 +801,8 @@ fn a_deployment_without_the_gateway_runtime_stays_unavailable(
 #[case::cloudflare(HostedPlatform::Cloudflare, "@cf/meta/llama-3.1-8b-instruct")]
 #[case::perplexity(HostedPlatform::Perplexity, "sonar")]
 #[case::nvidia_nim(HostedPlatform::NvidiaNim, "nvidia/nemotron-4-340b-instruct")]
-fn no_openai_value_reaches_a_platform(#[case] platform: HostedPlatform, #[case] model: &str) {
+#[tokio::test]
+async fn no_openai_value_reaches_a_platform(#[case] platform: HostedPlatform, #[case] model: &str) {
     let environment = BTreeMap::from([
         (
             String::from("OPENAI_API_KEY"),
@@ -803,11 +818,14 @@ fn no_openai_value_reaches_a_platform(#[case] platform: HostedPlatform, #[case] 
         ),
         (String::from("CLOUDFLARE_ACCOUNT_ID"), String::from("acct")),
     ]);
-    let (resolved, entry) = routed_deployment_with_lookup(platform, model, "", None, environment);
+    let (resolved, mut entry) =
+        routed_deployment_with_lookup(platform, model, "", None, environment);
     assert_eq!(resolved, Provider::HostedPlatform(platform));
     assert!(
         matches!(
-            resolved.prepare(&chat(model, false, ""), &entry, &catalog()),
+            resolved
+                .prepare_with_secrets(&chat(model, false, ""), &mut entry, &catalog())
+                .await,
             Err(OperationError::MissingApiKey)
         ),
         "{platform:?}"

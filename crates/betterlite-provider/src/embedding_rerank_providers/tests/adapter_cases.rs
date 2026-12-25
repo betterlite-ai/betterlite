@@ -4,6 +4,8 @@ use std::sync::Arc;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use tokio::time::timeout;
 
 use super::*;
@@ -25,6 +27,10 @@ fn runtime() -> Arc<RegionalRuntime> {
             &client(),
             Arc::default(),
             Arc::new(config.sections.user_url_policy.clone()),
+            LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::default(),
+            },
         )
         .unwrap(),
     )

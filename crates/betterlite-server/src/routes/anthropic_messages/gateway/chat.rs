@@ -16,12 +16,14 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::chat::{ChatRequest, RequestError};
 use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_router::deployment_identity::spec::DEFAULT_FLAGS;
 use futures_util::stream::BoxStream;
 use secrecy::SecretString;
 use thiserror::Error;
 
-// acompletion's own kwargs: the deployment choice, the deadline, the provider, the proxy objects
-const CALL_KEYS: [&str; 14] = [
+// acompletion's own kwargs: the deployment choice, the deadline, the provider, the proxy objects, and the router's caching flag, which the response cache step owns as on the chat route
+const CALL_KEYS: [&str; 15] = [
+    "caching",
     "custom_llm_provider",
     "litellm_call_id",
     "litellm_metadata",
@@ -38,10 +40,9 @@ const CALL_KEYS: [&str; 14] = [
     "api_key",
 ];
 // a call control the chat call cannot apply is refused by name instead of reaching the provider body
-const REFUSED_KEYS: [&str; 10] = [
+const REFUSED_KEYS: [&str; 9] = [
     "api_version",
     "base_url",
-    "caching",
     "context_window_fallback_dict",
     "extra_headers",
     "max_retries",
@@ -182,8 +183,12 @@ fn chat_request(fields: &Object) -> Result<(ChatRequest, ChatOverrides), Gateway
     if let Some(value) = kept.shift_remove("model_info") {
         match value {
             Json::Null => {}
+            // the router hands over the deployment's whole model_info: its id picks the deployment and its default flags change no call
             Json::Object(info) => {
-                if let Some(name) = info.keys().find(|name| name.as_str() != "id") {
+                if let Some(name) = info
+                    .keys()
+                    .find(|name| name.as_str() != "id" && !DEFAULT_FLAGS.contains(&name.as_str()))
+                {
                     return Err(GatewayChatError::Request(RequestError::Unsupported {
                         name: format!("model_info.{name}"),
                     }));

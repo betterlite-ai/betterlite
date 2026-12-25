@@ -261,11 +261,11 @@ async fn from_outputs(outputs: StartupOutputs) -> Arc<Shared> {
 #[tokio::test]
 async fn shared_classes_keep_outputs() {
     let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
-    let runtime = Arc::clone(&outputs.guardrail_runtime);
-    let list = Arc::clone(&outputs.router_guardrails);
-    let classes = Arc::clone(&outputs.guardrail_classes);
-    let policies = Arc::clone(&outputs.policy_registry);
-    let attachments = Arc::clone(&outputs.attachment_registry);
+    let runtime = Arc::clone(&outputs.guardrails.runtime);
+    let list = Arc::clone(&outputs.guardrails.router_list);
+    let classes = Arc::clone(&outputs.guardrails.classes);
+    let policies = Arc::clone(&outputs.policies.policies);
+    let attachments = Arc::clone(&outputs.policies.attachments);
     let shared = from_outputs(outputs).await;
     assert!(Arc::ptr_eq(&runtime, &shared.guardrails.runtime));
     assert!(Arc::ptr_eq(&list, &shared.guardrails.router_list));

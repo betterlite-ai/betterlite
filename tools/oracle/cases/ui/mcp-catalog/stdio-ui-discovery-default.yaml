@@ -1,0 +1,10 @@
+# Without LITELLM_ENABLE_MCP_STDIO the same public read reports mcp_stdio_enabled false, so the form hides stdio.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/stdio_gate.py#L14-L15
+name: ui-mcp-catalog-stdio-ui-discovery-default
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-mcp-catalog-stdio-ui-discovery-default}
+upstream: []
+steps:
+  - request: {method: GET, path: /.well-known/litellm-ui-config, headers: {}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

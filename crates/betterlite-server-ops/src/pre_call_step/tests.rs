@@ -667,6 +667,7 @@ async fn standalone_applies_the_cli_overrides() {
         request_timeout: None,
         max_tokens: None,
         api_base: None,
+        headers: None,
     };
     let settings = settings_with(overrides, pre_call);
     let step = PreCallStep::<TestKey>::standalone(settings, default_redactor());

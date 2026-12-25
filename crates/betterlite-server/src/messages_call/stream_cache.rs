@@ -73,7 +73,7 @@ impl MessagesStreamCacheTarget for StreamTarget {
 }
 
 // the Messages route logs no success yet (B10347, B10348), so the replay has no logging object to stamp or bill; docs/deviations/B125.yaml
-struct UnloggedReplay;
+pub(super) struct UnloggedReplay;
 
 impl CachedStreamLogging for UnloggedReplay {
     fn stamp_cache_hit(&self) {}
@@ -99,6 +99,23 @@ pub(super) fn replayed(events: Vec<String>) -> SharedSource {
 
 // wrapper_async's stream branch: B4304 decides, and a wrapped stream goes through B980's writer, which stores it once when it ends
 pub(super) fn written(attempt: Box<CacheAttempt>, source: SharedSource) -> SharedSource {
+    if !wraps(&attempt) {
+        return source;
+    }
+    let SharedSource {
+        items,
+        snapshot,
+        buffered,
+    } = source;
+    SharedSource {
+        items: writer_items(writer(attempt, ItemChunks { items })),
+        snapshot,
+        buffered,
+    }
+}
+
+// B4304's choice for an async stream: only a wrapped one is stored
+pub(super) fn wraps(attempt: &CacheAttempt) -> bool {
     let handler = StreamCacheHandler {
         cache_configured: true,
         supported_call_types: Some(attempt.cache.supported_call_types.as_slice()),
@@ -107,26 +124,17 @@ pub(super) fn written(attempt: Box<CacheAttempt>, source: SharedSource) -> Share
     };
     // ast-grep-ignore: no-long-names
     match wrap_streaming_result_for_cache(ResultKind::AsyncStream, attempt.call_type, &handler) {
-        Ok(StreamCacheWrap::Wrap) => {}
-        Ok(StreamCacheWrap::PassThrough) => return source,
+        Ok(StreamCacheWrap::Wrap) => true,
+        Ok(StreamCacheWrap::PassThrough) => false,
         Err(error) => {
             tracing::warn!(%error, "the stream was not stored in the response cache");
-            return source;
+            false
         }
-    }
-    let SharedSource {
-        items,
-        snapshot,
-        buffered,
-    } = source;
-    SharedSource {
-        items: writer_items(writer(attempt, items)),
-        snapshot,
-        buffered,
     }
 }
 
-fn writer(attempt: Box<CacheAttempt>, items: ItemStream) -> MessagesStreamCacheWriter<ItemChunks> {
+// B980's writer over a provider stream, storing through the attempt's cache once the stream ends
+pub(super) fn writer<S>(attempt: Box<CacheAttempt>, stream: S) -> MessagesStreamCacheWriter<S> {
     let settings = MessagesStreamCacheSettings {
         original_function: attempt.handler.original_function.clone(),
         supported_call_types: Some(attempt.cache.supported_call_types.clone()),
@@ -145,7 +153,7 @@ fn writer(attempt: Box<CacheAttempt>, items: ItemStream) -> MessagesStreamCacheW
         }),
         limits: ApiLimits::default(),
     };
-    MessagesStreamCacheWriter::new(ItemChunks { items }, settings, deps)
+    MessagesStreamCacheWriter::new(stream, settings, deps)
 }
 
 // the writer's chunks go back out as the route's items; its store step runs after the last chunk, and LiteLLM never turns a cache write problem into a stream error

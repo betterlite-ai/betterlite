@@ -25,6 +25,7 @@ use betterlite_sdk::router_single_calls::ports::{BlockingFallbacks, PreCallCheck
 
 use super::error::{MessagesSetup, RouterCallsError};
 use crate::app::inference::router_completion::RouterPortError;
+use crate::messages_call::cached::routed::CachedMessagesEntry;
 use crate::routes::anthropic_messages::gateway::router_messages::GatewayRouterMessages;
 use crate::routing::fallback_attempts::{FallbackAccess, FallbackBudget};
 use crate::routing::retry_policy;
@@ -93,7 +94,7 @@ pub(super) fn call_ports(
 }
 
 fn messages_ports(
-    state: &ServerState,
+    state: &Arc<ServerState>,
     source: &Arc<dyn RouterSource>,
     fallbacks: Arc<FallbacksConfig>,
 ) -> Result<MessagesPorts, RouterCallsError> {
@@ -110,10 +111,13 @@ fn messages_ports(
             source: Arc::clone(source),
             dispatcher: Arc::new(dispatcher),
         }),
-        entry: Arc::new(MessagesEntryAdapter {
-            source: Arc::clone(source),
-            config: Arc::new(config),
-        }),
+        entry: CachedMessagesEntry::new(
+            state,
+            MessagesEntryAdapter {
+                source: Arc::clone(source),
+                config: Arc::new(config),
+            },
+        ),
         refusal: Arc::new(RefusalChecksAdapter {
             source: Arc::clone(source),
             config: Arc::new(RefusalConfig {

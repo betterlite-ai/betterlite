@@ -3,6 +3,8 @@
 use betterlite_config::loader::ConfigLoader;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -164,6 +166,10 @@ fn lm_studio_experimental_handler_uses_base_handler_authorization_precedence(
             &client(),
             Arc::default(),
             Arc::new(config.sections.user_url_policy.clone()),
+            LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::default(),
+            },
         )
         .expect("the regional runtime"),
     );

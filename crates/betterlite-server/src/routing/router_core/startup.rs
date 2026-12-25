@@ -12,7 +12,7 @@ use betterlite_router::io_token_reservations::reservation::{
     IoReservation, clear_reservation, read_reservation, stash_reservation,
 };
 use betterlite_router::io_token_reservations::service::IoTokenReservations;
-use betterlite_router::model_rate_limits::service::{IoTokenReservationHook, ModelRateLimits};
+use betterlite_router::model_rate_limits::service::IoTokenReservationHook;
 use betterlite_router::prompt_affinity::service::{CountingGate, InjectionDefaults};
 use betterlite_router::routing_state::counter::RouterCounters;
 use betterlite_router::routing_state_store::RoutingStateStore;
@@ -27,7 +27,7 @@ use tokio_util::task::TaskTracker;
 
 use super::RouterServices;
 use super::rpm::windows::CacheWindows;
-use crate::routing::model_rate_limits::{self, ModelRateLimitStores};
+use crate::routing::model_rate_limits::{ModelRateLimitInputs, ModelRateLimitStores};
 use crate::routing::prompt_affinity::facts::{self, CatalogFactsError};
 use crate::routing::prompt_affinity::{PromptAffinityError, PromptAffinityInputs};
 use crate::state::ServerState;
@@ -55,7 +55,7 @@ pub fn startup_services(state: &ServerState) -> Result<RouterServices, StartupSe
     let inputs = prompt_affinity_inputs(state, Arc::clone(&counter))?;
     let started = RouterServices::from_config(&state.config, inputs)?;
     let services = started
-        .with_model_rate_limits(model_rate_limits_check(state, counter))
+        .with_model_rate_limits(model_rate_limits_inputs(state, counter))
         .with_usage_windows(Arc::new(CacheWindows {
             cache: Arc::clone(&state.shared.cache),
         }));
@@ -100,7 +100,11 @@ fn prompt_affinity_inputs(
     })
 }
 
-fn model_rate_limits_check(state: &ServerState, counter: Arc<Counter>) -> Option<ModelRateLimits> {
+// what ModelRateLimitingCheck is built from; a server without a routing runtime has no stores to count in
+fn model_rate_limits_inputs(
+    state: &ServerState,
+    counter: Arc<Counter>,
+) -> Option<ModelRateLimitInputs> {
     let runtime = state.token_limits.as_ref()?;
     let pool = Arc::clone(&runtime.pool);
     let io = Arc::clone(&runtime.io);
@@ -118,12 +122,11 @@ fn model_rate_limits_check(state: &ServerState, counter: Arc<Counter>) -> Option
         reservations: Arc::new(reservations),
         tasks: runtime.refunds.clone(),
     });
-    model_rate_limits::build(
-        &state.config.sections.model_rate_limits,
+    Some(ModelRateLimitInputs {
         stores,
-        Some(hook),
-        Arc::new(SystemTime::now),
-    )
+        io: Some(hook),
+        clock: Arc::new(SystemTime::now),
+    })
 }
 
 // LiteLLM keeps each request's io reservation in that request's kwargs, so one check serves concurrent requests

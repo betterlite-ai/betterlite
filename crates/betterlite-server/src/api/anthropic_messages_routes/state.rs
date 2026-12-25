@@ -12,9 +12,9 @@ use crate::api::anthropic_messages_routes::hooks::MessagesHooks;
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::pipeline::MessagesPipeline;
 use crate::app::inference::success_logging::SuccessExit;
-use crate::messages_call::MessagesCallSteps;
-use crate::messages_call::outcome::MessagesRouting;
+use crate::messages_call::MessagesCallParts;
 use crate::pre_call::step_port::PreCall;
+use crate::router_views::RouterViews;
 use crate::server::ServerError;
 use crate::shared_stream::generator::{DEFAULT_LIMITS, SharedStreamGenerator};
 use crate::shared_stream::passthrough::PassThroughHooks as StreamPassThroughHooks;
@@ -78,8 +78,9 @@ impl MessagesSettings {
 pub(crate) struct MessagesRouteParts {
     pub(crate) pre_call: Arc<dyn PreCall<MessagesKey>>,
     pub(crate) generator: SharedStreamGenerator<MessagesKey, StreamPassThroughHooks>,
-    pub(crate) calls: MessagesCallSteps,
-    pub(crate) routing: Option<Arc<dyn MessagesRouting>>,
+    pub(crate) calls: MessagesCallParts,
+    // LiteLLM's llm_router is None until the config or the database sync installs one, so each request asks this slot; None keeps the routing for every request
+    pub(crate) router_slot: Option<Arc<RouterViews>>,
     pub(crate) hooks: Arc<dyn MessagesHooks>,
     pub(crate) success: Result<SuccessExit, ServerError>,
 }
@@ -91,8 +92,8 @@ impl MessagesRouteServices {
         let pipeline = Arc::new(MessagesPipeline {
             pre_call: parts.pre_call,
             generator: parts.generator,
-            calls: Arc::new(parts.calls),
-            routing: parts.routing,
+            calls: parts.calls,
+            router_slot: parts.router_slot,
             hooks: parts.hooks,
             settings: Arc::clone(&shared_settings),
             success: parts.success,
