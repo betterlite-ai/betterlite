@@ -21,6 +21,8 @@ description: 'Implement POST /auto_router/test_routing over B379 dry-run authori
   Booted case from B9691: ui/model-forms/routing-test-saved-and-unsaved replays the auto-router form request POST /auto_router/test_routing against a saved and an unsaved config, with the request shape from the routing tester paragraph of the B9691 task file.'
 scope:
   paths:
+  - "crates/betterlite-server/src/routes/model_management.rs"
+  - "crates/betterlite-server/src/routes/model_management/access.rs"
   - crates/betterlite-server-inference/src/auto_router_preview.rs
   - crates/betterlite-server-inference/src/auto_router_preview/**
   - crates/betterlite-server/src/routes/auto_router_preview.rs
