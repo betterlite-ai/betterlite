@@ -161,7 +161,7 @@ async fn failure_stops_downstream() {
     let reached = Arc::new(AtomicBool::new(false));
     let mut request = signed_request();
     request.extensions_mut().insert(Arc::clone(&reached));
-    let application = routes::router(
+    let application = routes::tests::router(
         state,
         Router::new().route(CHAT_ROUTE, get(mark_called)),
         Router::new(),

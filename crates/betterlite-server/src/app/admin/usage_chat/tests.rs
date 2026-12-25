@@ -42,7 +42,7 @@ use uuid::Uuid;
 use super::chat_state;
 use super::stream::LiveChat;
 use crate::auth::auth_key_lookup::tests::caller_through_key_stage;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::{empty_config, state_for};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;

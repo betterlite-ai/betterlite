@@ -40,7 +40,7 @@ use crate::api::audio_routes::calls::{
 };
 use crate::api::audio_routes::{AudioState, router as audio_router};
 use crate::auth::auth_identity::AuthContext;
-use crate::routes::router as server_router;
+use crate::routes::tests::router as server_router;
 use crate::routes::tests::state_for;
 
 pub(super) const SPEECH_BODY: &str = r#"{"model":"tts","input":"hello","voice":"alloy"}"#;
