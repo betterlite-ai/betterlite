@@ -74,7 +74,7 @@ pub fn build(state: &Arc<ServerState>) -> Result<Arc<InjectionCallback>, BuildEr
         .as_ref()
         .is_some_and(|params| params.llm_api_check);
     let judge = llm_api_check
-        .then(|| router_completion(state))
+        .then(|| router_completion(state).map(|assembled| assembled.completion))
         .transpose()
         .map_err(BuildError::Router)?;
     Ok(Arc::new(InjectionCallback { detector, judge }))
