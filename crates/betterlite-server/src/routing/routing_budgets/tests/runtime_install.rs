@@ -5,6 +5,7 @@ use std::time::Duration;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
+use betterlite_logging::registry::phases::CallbackList;
 use betterlite_models::decisions::Json;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -20,6 +21,7 @@ use crate::app::inference::router_completion::tests::applied_checks::apply_check
 use crate::app::inference::router_completion::tests::chat_request;
 use crate::routes::tests::state_for;
 use crate::routing::routing_budgets::Installed;
+use crate::routing::routing_budgets::logger::CALLBACK_NAME;
 use crate::state::ServerState;
 
 // one deployment and no budget, so startup has no limiter to install
@@ -70,6 +72,16 @@ async fn installed_limiter(state: &ServerState) -> Arc<Installed> {
     timeout(Duration::from_secs(2), filled).await.unwrap()
 }
 
+// the RouterBudgetLimiting entries litellm.callbacks holds
+fn listed_limiters(state: &ServerState) -> usize {
+    let registry = state.shared.callbacks.read().unwrap();
+    let listed = registry.list_identities(CallbackList::Callbacks);
+    listed
+        .iter()
+        .filter(|identity| identity.class_name == CALLBACK_NAME)
+        .count()
+}
+
 async fn close(state: &ServerState, tasks: &TaskTracker) {
     shutdown(tasks).await;
     let server = state.audit_sink.tasks.lock().unwrap().clone();
@@ -102,6 +114,7 @@ async fn runtime_install_adds_the_limiter_once_for_a_list_naming_it() {
         .select(&selection)
         .await
         .expect_err("the budget filter drops the spent deployment");
+    assert_eq!(listed_limiters(&state), 1);
     assert!(refused.to_string().starts_with(CROSSED));
     // the same list again reconciles nothing, so the limiter stays the one the first list built
     apply_checks(&state, &["router_budget_limiting"]);
@@ -111,6 +124,7 @@ async fn runtime_install_adds_the_limiter_once_for_a_list_naming_it() {
         .expect_err("the kept limiter still drops the spent deployment");
     yield_now().await;
     assert!(Arc::ptr_eq(&first, state.routing_budgets.get().unwrap()));
+    assert_eq!(listed_limiters(&state), 1);
     close(&state, &tasks).await;
     assert!(first.runtime.flushes.is_closed());
 }
@@ -157,5 +171,7 @@ async fn runtime_install_never_builds_a_second_limiter() {
         .expect("the startup limiter holds no budget for the row the database added");
     yield_now().await;
     assert!(Arc::ptr_eq(&startup, state.routing_budgets.get().unwrap()));
+    // startup registers its limiter in fill_registry, which this state never ran, so the list registered nothing
+    assert_eq!(listed_limiters(&state), 0);
     close(&state, &tasks).await;
 }
