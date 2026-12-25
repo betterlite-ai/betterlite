@@ -114,21 +114,19 @@ fn answered(
     upstream: UpstreamResponse,
     logging: Option<&Mutex<LoggingState>>,
 ) -> PortResult<MessagesEntryResult> {
-    let decoded = match logging {
-        Some(shared) => transform_reply(
+    // an advisor sub-call or a router call holds no request state, so the transform writes into one of its own
+    let decoded = if let Some(shared) = logging {
+        transform_reply(
             config,
             upstream,
             &mut shared.lock().unwrap_or_else(PoisonError::into_inner),
-        ),
-        // an advisor sub-call or a router call holds no request state, so the transform writes into one of its own
-        None => {
-            let mut detached =
-                super::super::host::logging_state(&host.anthropic.redactor, (host.clock)())
-                    .map_err(|error| {
-                        Box::new(MessagesFailure::plain(error.to_string()).into_native())
-                    })?;
-            transform_reply(config, upstream, &mut detached)
-        }
+        )
+    } else {
+        let mut detached =
+            super::super::host::logging_state(&host.anthropic.redactor, (host.clock)()).map_err(
+                |error| Box::new(MessagesFailure::plain(error.to_string()).into_native()),
+            )?;
+        transform_reply(config, upstream, &mut detached)
     };
     let record = decoded.map_err(|error| host_failure(&error))?;
     let answer = serde_json::to_value(&record)

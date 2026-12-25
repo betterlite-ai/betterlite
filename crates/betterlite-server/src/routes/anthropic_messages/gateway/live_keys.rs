@@ -18,7 +18,7 @@ pub(super) async fn anthropic_send(
     host: &GatewayHost,
     call: NativeMessagesCall<GatewayMessagesConfig>,
     logging: Option<&Mutex<LoggingState>>,
-) -> Result<MessagesEntryResult, NativeMessagesFailure> {
+) -> Result<MessagesEntryResult, Box<NativeMessagesFailure>> {
     let target = LiveAnthropicTarget {
         secrets: &host.secrets,
         use_bearer_for_custom_base: host.use_bearer_for_custom_base,
@@ -26,7 +26,7 @@ pub(super) async fn anthropic_send(
     host.anthropic
         .send_to(call, &target, logging)
         .await
-        .map_err(MessagesFailure::into_native)
+        .map_err(|failure| Box::new(failure.into_native()))
 }
 
 // the host arm's per-call reads over the server's live reader, never its startup environment; a failed read answers with its text
