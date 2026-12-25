@@ -5,7 +5,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::thread;
 use std::time::Duration;
 
-use super::{serve, serve_each};
+use super::{record, serve, serve_each};
 use crate::error::FixtureError;
 use crate::reply::reply;
 
@@ -79,6 +79,35 @@ fn serve_each_answers_each_connection_in_turn() {
         .map(|request| request.line.as_str())
         .collect();
     assert_eq!(lines, ["GET /first HTTP/1.1", "GET /second HTTP/1.1"]);
+}
+
+#[test]
+fn record_answers_each_request_by_itself_until_finish() {
+    let serving = record(|request, address| {
+        let target = format!("{address}{}", request.line);
+        reply("200 fixture", &[], &target)
+    })
+    .unwrap();
+    let gzip_magic = [0x1f_u8, 0x8b, 0x08];
+    let mut stream = TcpStream::connect(serving.address).unwrap();
+    stream
+        .write_all(b"PUT /upload HTTP/1.1\r\nhost: fixture\r\ncontent-length: 3\r\n\r\n")
+        .unwrap();
+    stream.write_all(&gzip_magic).unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    let expected = format!("{}PUT /upload HTTP/1.1", serving.address);
+    assert!(answer.ends_with(&expected), "{answer}");
+    let second = fetch(serving.address, "/ping");
+    assert!(second.ends_with("GET /ping HTTP/1.1"), "{second}");
+    let received = serving.finish().unwrap();
+    let [upload, ping] = received.as_slice() else {
+        panic!("two requests were recorded");
+    };
+    assert_eq!(upload.line, "PUT /upload HTTP/1.1");
+    assert_eq!(upload.body, gzip_magic);
+    assert_eq!(ping.line, "GET /ping HTTP/1.1");
+    assert!(ping.body.is_empty());
 }
 
 fn fetch(address: SocketAddr, path: &str) -> String {
