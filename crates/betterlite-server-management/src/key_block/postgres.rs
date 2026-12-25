@@ -66,12 +66,8 @@ impl KeyBlockStore for PostgresKeyBlock<'_> {
         let statement = update_statement(&converted).map_err(KeyBlockError::Patch)?;
         let json =
             serde_json::to_string(&JsonData::Object(converted)).map_err(KeyBlockError::Encode)?;
-        let client = self
-            .stores
-            .writer
-            .session()
-            .await
-            .map_err(KeyBlockError::Database)?;
+        let writer = &self.stores.writer;
+        let client = writer.session().await.map_err(KeyBlockError::Database)?;
         let stored = client
             .query_opt(statement.as_str(), &[&json, &hash])
             .await
